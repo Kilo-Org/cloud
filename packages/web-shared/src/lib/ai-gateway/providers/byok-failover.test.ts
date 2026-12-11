@@ -7,6 +7,7 @@ import { NextResponse } from 'next/server';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { ProviderRoute } from './get-provider';
 import type { UserByokProviderId } from './openrouter/inference-provider-id';
+import { GatewayRoutingConfigUnavailableError } from './routing-config';
 import type { ByokFailoverAttempt } from './routing-decision';
 import type { Provider, ProviderType } from './types';
 import { sendUpstreamAttemptWithByokFailover } from './byok-failover';
@@ -964,6 +965,48 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
 
     expect((await failoverAttemptsOf(result)).map(attempt => attempt.duration_ms)).toEqual([
       250, 751,
+    ]);
+  });
+
+  it('returns retryable 503 without duplicating failover telemetry when lazy Kilo failover fails closed on cold routing config', async () => {
+    answerAfter(100, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
+    const failover = jest.fn(async () => {
+      throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+    });
+
+    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
+      failover,
+    ]);
+
+    expect(result.attempt.type).toBe('error');
+    if (result.attempt.type === 'error') {
+      expect(result.attempt.response.status).toBe(503);
+      expect(result.attempt.notInvoked).toBeUndefined();
+    }
+    expect(result.failoverAttempts).toBeNull();
+    expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the last invoked route status in failover telemetry when a later lazy Kilo failover throws cold-config 503', async () => {
+    answerAfter(100, upstreamJsonFailure(429, { error: { code: 'rate_limit' } }));
+    answerAfter(150, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
+    const failover = jest.fn(async () => {
+      throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+    });
+
+    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
+      async () => route('second-key', 'anthropic'),
+      failover,
+    ]);
+
+    expect(result.attempt.type).toBe('error');
+    if (result.attempt.type === 'error') {
+      expect(result.attempt.response.status).toBe(503);
+    }
+    const attempts = await failoverAttemptsOf(result);
+    expect(attempts.map(a => ({ status: a.status, code: a.error_code }))).toEqual([
+      { status: 429, code: 'rate_limit' },
+      { status: 500, code: 'server_error' },
     ]);
   });
 });

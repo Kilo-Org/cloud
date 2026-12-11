@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bundleDeliveredEvent } from '../../src/audit/events';
 import { AuditLog } from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
 import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
@@ -1526,7 +1527,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         .mockRejectedValueOnce(new Error('down'));
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
-        .mockReturnValue({ done: false, checkpoint: 0 });
+        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
       try {
         await state.storage.deleteAlarm();
         // First alarm attempts relay, fails, records 60s relay backoff, and schedules 1s backfill.
@@ -1553,7 +1554,7 @@ describe('bundle delivered key index (B2-M01)', () => {
       const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(1);
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
-        .mockReturnValue({ done: false, checkpoint: 0 });
+        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
       try {
         // Simulate an already-relayed log (unrelayedCount === 0) with more backfill slices pending.
         state.storage.sql.exec(
@@ -1594,5 +1595,191 @@ describe('bundle delivered key index (B2-M01)', () => {
           .one().relayed_seq
       ).toBe(2);
     });
+  });
+
+  it('bounds delivered-key backfill by projected key count across startup and multiple alarms', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // 70 deliveries x 100 secrets = 7,000 index rows: exceeds both startup (1,000) and one alarm (5,000).
+    const heavySecrets = Array.from({ length: 100 }, (_, i) => `HEAVY_KEY_${i}:1`);
+    const heavySources = Array.from({ length: 100 }, () => 'own');
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 70 }, () => ({
+        attributes: { secrets: heavySecrets, sources: heavySources },
+        createdAt: now,
+      }))
+    );
+    stub = await restart(stub);
+    // Startup slice stops at 1,000 keys (10 deliveries) instead of scanning all 70 rows synchronously.
+    expect(await checkpoint(stub)).toBe(10);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    // First alarm caps at 5,000 keys (50 deliveries -> seq 60) and re-arms for the tail.
+    expect(await checkpoint(stub)).toBe(60);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
+    });
+    // Second alarm finishes the remaining 10 deliveries (seq 70) and clears pending flag.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(70);
+    const tail = await stub.secretCrudDeliveryTail('HEAVY_KEY_0', 0);
+    expect(tail.scannedAll).toBe(true);
+    expect(tail.deliveriesNamingKey).toBe(70);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBeUndefined();
+    });
+  });
+
+  it('makes forward progress on a single delivery exceeding the per-slice key budget', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // Row 1 has 1,200 secrets (> 1,000 startup cap); row 2 has 1 secret.
+    await seedDeliveries(stub, [
+      {
+        attributes: {
+          secrets: Array.from({ length: 1_200 }, (_, i) => `GIANT_${i}:1`),
+          sources: Array.from({ length: 1_200 }, () => 'own'),
+        },
+        createdAt: now,
+      },
+      { attributes: { secrets: ['TAIL_KEY:1'], sources: ['own'] }, createdAt: now },
+    ]);
+    stub = await restart(stub);
+    // Startup indexes row 1 completely and yields before row 2.
+    expect(await checkpoint(stub)).toBe(1);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('GIANT_0', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('GIANT_1199', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('TAIL_KEY', 0)).deliveriesNamingKey).toBe(1);
+  });
+
+  it('checks the next row projection before inserting so multi-key deliveries do not overshoot the budget', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // 5 deliveries x 256 keys = 1,280 keys: 3 rows fit in the 1,000-key startup budget (768 <= 1,000),
+    // while row 4 would push the slice to 1,024 > 1,000 and must be deferred to the alarm.
+    const batchSecrets = Array.from({ length: 256 }, (_, i) => `BATCH_KEY_${i}:1`);
+    const batchSources = Array.from({ length: 256 }, () => 'own');
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 5 }, () => ({
+        attributes: { secrets: batchSecrets, sources: batchSources },
+        createdAt: now,
+      }))
+    );
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(3);
+    expect(await indexRows(stub)).toHaveLength(768);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(5);
+    expect(await indexRows(stub)).toHaveLength(1_280);
+  });
+
+  it('skips live-indexed suffix (including zero-key deliveries) in O(1) without scanning live rows', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    const liveSecretNames = Array.from({ length: 20 }, (_, i) => `LIVE_KEY_${i}`);
+    await seedDeliveries(stub, [
+      {
+        attributes: {
+          secrets: liveSecretNames.map(name => `${name}:1`),
+          sources: liveSecretNames.map(() => 'own'),
+        },
+        createdAt: now,
+      },
+    ]);
+    // Append 505 real live deliveries (255 multi-key + 250 zero-key), exceeding both the 500-row
+    // slice cap and the 1,000-key startup budget.
+    await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const populated = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'test-etag',
+        stale: false,
+        secrets: liveSecretNames.map(name => ({ name, version: 1, source: 'own' as const })),
+        missing: [],
+        run: null,
+      });
+      const empty = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'empty-etag',
+        stale: false,
+        secrets: [],
+        missing: [],
+        run: null,
+      });
+      for (let i = 0; i < 255; i += 1) {
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', populated, state.storage.kv);
+      }
+      for (let i = 0; i < 250; i += 1) {
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', empty, state.storage.kv);
+      }
+      // Verify directly via SQLite's cursor.rowsRead that backfillDeliveredKeys scans only the
+      // 1 legacy row (seq 1) rather than walking the 505 live-indexed suffix rows.
+      const scanCursors: Array<{ rowsRead: number }> = [];
+      const origExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, 'exec').mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        const cursor = origExec(query, ...bindings);
+        if (query.startsWith('SELECT seq, event FROM audit_event')) {
+          scanCursors.push(cursor);
+        }
+        return cursor;
+      }) as typeof state.storage.sql.exec);
+      try {
+        const res = log.backfillDeliveredKeys(state.storage.kv, 500, 1_000);
+        expect(res).toEqual({ done: true, checkpoint: 506, indexedKeys: 20 });
+        expect(scanCursors).toHaveLength(1);
+        // 1 legacy row + 1 B-tree range-termination probe at seq 2 (never walking the 505 live rows).
+        expect(scanCursors[0].rowsRead).toBeLessThanOrEqual(2);
+      } finally {
+        execSpy.mockRestore();
+      }
+    });
+    const lastKeyTail = await stub.secretCrudDeliveryTail('LIVE_KEY_19', 0);
+    expect(lastKeyTail.scannedAll).toBe(true);
+    expect(lastKeyTail.deliveriesNamingKey).toBe(256);
+  });
+
+  it('catches rollback-era unindexed rows appended past the live-indexed suffix', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // Seq 1: legacy unindexed row.
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['LEGACY_KEY:1'], sources: ['own'] }, createdAt: now },
+    ]);
+    // Seqs 2..11: live-indexed suffix [2, 11].
+    await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      const event = bundleDeliveredEvent({
+        environment: config.environment,
+        workload: 'o11y',
+        etag: 'test-etag',
+        stale: false,
+        secrets: [{ name: 'LIVE_KEY', version: 1, source: 'own' }],
+        missing: [],
+        run: null,
+      });
+      for (let i = 0; i < 10; i += 1) {
+        await log.appendBundleDelivery('sts:staging:bundle:o11y', event, state.storage.kv);
+      }
+    });
+    // Seq 12: simulated rollback writer inserts an unindexed row past suffix.end (11).
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['ROLLBACK_KEY:1'], sources: ['own'] }, createdAt: now },
+    ]);
+    // Startup indexes seq 1, jumps to suffix.end (11), and sees high (12) > 11 so leaves backfill pending.
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(11);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(12);
+    expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('LIVE_KEY', 0)).deliveriesNamingKey).toBe(10);
+    expect((await stub.secretCrudDeliveryTail('ROLLBACK_KEY', 0)).deliveriesNamingKey).toBe(1);
   });
 });

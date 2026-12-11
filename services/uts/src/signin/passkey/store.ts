@@ -342,6 +342,26 @@ export async function completeSignIn(
   };
 }
 
+/**
+ * Spends a verified step-up assertion: its challenge, issued to this session, and its passkey's
+ * counter move. The step-up page and the secret-CRUD confirmation both prove a passkey this way;
+ * what the proof then counts for is each caller's own write.
+ */
+export async function spendStepUpAssertion(
+  tx: UtsDb,
+  input: PasskeyUse,
+  session: { id: string; accountId: string }
+): Promise<'spent' | 'challenge_used' | 'counter_conflict'> {
+  const [challenge] = await tx
+    .update(c)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(usableChallenge(input.challengeHash, 'step_up', session.id))
+    .returning({ rpId: c.rpId });
+  if (!challenge) return 'challenge_used';
+  if (!(await usePasskey(tx, input, challenge.rpId, session.accountId))) return 'counter_conflict';
+  return 'spent';
+}
+
 export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<StepUpResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
@@ -350,14 +370,8 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
   if (input.expectedSessionId !== undefined && live.id !== input.expectedSessionId) {
     return { outcome: 'session_mismatch' };
   }
-  const [challenge] = await tx
-    .update(c)
-    .set({ status: 'consumed', consumedAt: now })
-    .where(usableChallenge(input.challengeHash, 'step_up', live.id))
-    .returning({ rpId: c.rpId });
-  if (!challenge) return { outcome: 'challenge_used' };
-  if (!(await usePasskey(tx, input, challenge.rpId, live.accountId)))
-    return { outcome: 'counter_conflict' };
+  const spent = await spendStepUpAssertion(tx, input, live);
+  if (spent !== 'spent') return { outcome: spent };
   const s = stepUps;
   const { rows } = await tx.execute<{ id: string; expires_at: string }>(sql`
     insert into ${s} (${col(s.accountId)}, ${col(s.browserSessionId)}, ${col(s.purpose)}, ${col(s.passkeyCredentialId)}, ${col(s.challengeHash)}, ${col(s.expiresAt)})
@@ -365,9 +379,10 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     returning ${s.id}, ${s.expiresAt}
   `);
   const stepUpId = rows[0].id;
-  // Fold the completed ceremony into the session's BFF handle, exactly as the secret-CRUD
-  // confirmation does: the mint's freshness check then sees the passkey proof this ceremony
-  // just made, even when the session signed in another way (`sso`) first. A UTS-only session
+  // Fold the completed ceremony into the session's BFF handle: the mint's freshness check then
+  // sees the passkey proof this ceremony just made, even when the session signed in another way
+  // (`sso`) first. Only the staff ceremony marks the proof `staff`, which the step-up-gated staff
+  // scopes require; any other step-up replaces the proof and clears that mark. A UTS-only session
   // has no handle columns, and `browser_sessions_handle_shape` allows either none or all.
   const updated = await tx
     .update(browserSessions)
@@ -376,6 +391,7 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
       handleAmr: sql`case when coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) @> ARRAY['passkey']::uts.auth_method[]
         then ${browserSessions.handleAmr}
         else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
+      handleStepUpPurpose: input.purpose === 'staff' ? 'staff' : null,
     })
     .where(
       and(

@@ -1,9 +1,12 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, and, inArray, or, gt, sql } from 'drizzle-orm';
+import { eq, and, asc, inArray, isNull, ne, or, gt, sql } from 'drizzle-orm';
+import { UTS_MEMBERSHIP_NOTIFY_MAX } from '@kilocode/uts-contracts';
 import {
   internal_read_proxy_revocations,
   kilocode_users,
+  organization_memberships,
+  organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -17,6 +20,7 @@ import {
   invalidatesWebAccountCopy,
   legacyWebAuthorityEnabled,
   webAuthorityEnabled,
+  webAuthorityPayloads,
   type WebAuthorityEvent,
 } from './web-authority-events';
 
@@ -176,6 +180,61 @@ export function primaryEmailAuthorityEvent(email: string, actor: string): UserAu
     kind: 'email',
     body: { actor, primary_email: getDeliveredEmailAddress(email), move: { kind: 'unconfirmed' } },
   };
+}
+
+export type MembershipRemoval = {
+  subject: string;
+  organizationId: string;
+  change: 'removed' | 'demoted';
+  actor: string;
+};
+
+/**
+ * The `membership-removed` event for a membership change, naming the organization's owners and
+ * admins UTS notifies: direct, unblocked, human members other than the subject, of a live
+ * organization. Read in the writer's transaction; the subject is never a recipient, so the read
+ * names the same accounts before and after the subject's own membership write.
+ */
+export async function membershipRemovedEvent(
+  tx: DrizzleTransaction,
+  { subject, organizationId, change, actor }: MembershipRemoval
+): Promise<UserAuthorityEvent> {
+  const recipients = await tx
+    .select({ id: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        inArray(organization_memberships.role, ['owner', 'admin']),
+        isNull(kilocode_users.blocked_at),
+        isNull(kilocode_users.blocked_reason),
+        eq(kilocode_users.is_bot, false),
+        ne(kilocode_users.id, subject),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .orderBy(asc(organization_memberships.kilo_user_id))
+    .limit(UTS_MEMBERSHIP_NOTIFY_MAX);
+  return {
+    kind: 'membership-removed',
+    body: webAuthorityPayloads['membership-removed'].parse({
+      actor,
+      org_id: organizationId,
+      change,
+      notify: recipients.map(row => row.id),
+    }),
+  };
+}
+
+/** Enqueues the subject's `membership-removed` event after its membership write committed in `tx`. */
+export async function enqueueMembershipRemoved(
+  tx: DrizzleTransaction,
+  removal: MembershipRemoval
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  await enqueueUserAuthority(tx, removal.subject, await membershipRemovedEvent(tx, removal));
 }
 
 export async function enqueueUserAuthority(

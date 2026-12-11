@@ -29,8 +29,10 @@ import {
   applyMoonshotModelSettings,
   isKimiModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/moonshotai';
+import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
 import { resolvePreferredProviderOrder } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
   ByokOnlyProvidersConfig,
@@ -63,7 +65,10 @@ import {
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { isQwenExplicitCacheModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
-import { applyGeminiReasoningRequestTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
+import {
+  applyGeminiReasoningRequestTransform,
+  stripOpenRouterGeminiSignatureSuffixes,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import { isMuseModel } from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
 import { addMissingToolSchemaEnumTypes } from '@kilocode/web-shared/lib/ai-gateway/providers/add-missing-tool-schema-enum-types';
@@ -320,6 +325,11 @@ export async function applyProviderSpecificLogic({
 
     repairChatCompletionsTools(requestToMutate.body);
 
+    if (provider.type !== 'openrouter') {
+      // A conversation that OpenRouter served earlier carries signatures only it can read.
+      stripOpenRouterGeminiSignatureSuffixes(requestToMutate.body, provider.type);
+    }
+
     if (isClaudeModel(modelFamilyId)) {
       // Workaround for older clients corrupting Claude reasoning, resulting in:
       // `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified
@@ -359,9 +369,19 @@ export async function applyProviderSpecificLogic({
 
   // Kilo's provider order and exclusions only shape routes Kilo pays for, never a user's own keys.
   if (payer === 'kilo' && isGatewayBackend(provider.type)) {
+    const [preferredProviderOrder, byokOnlyProviders] = await Promise.all([
+      readCachedWithSource(getPreferredProviderOrderConfig),
+      readCachedWithSource(getByokOnlyProvidersConfig),
+    ]);
+    if (preferredProviderOrder.coldDefault) {
+      throw new GatewayRoutingConfigUnavailableError('preferredProviderOrderConfig');
+    }
+    if (byokOnlyProviders.coldDefault) {
+      throw new GatewayRoutingConfigUnavailableError('byokOnlyProvidersConfig');
+    }
     applyPreferredProvider(
-      await getPreferredProviderOrderConfig(),
-      await getByokOnlyProvidersConfig(),
+      preferredProviderOrder.value,
+      byokOnlyProviders.value,
       requestedModel,
       requestToMutate.body,
       isNonTrialEnterprise

@@ -205,7 +205,12 @@ const BindingsShape = {
   observability: z
     .looseObject({
       head_sampling_rate: z.number().optional(),
-      logs: z.looseObject({ head_sampling_rate: z.number().optional() }).optional(),
+      logs: z
+        .looseObject({
+          head_sampling_rate: z.number().optional(),
+          destinations: z.array(z.string()).optional(),
+        })
+        .optional(),
       traces: z.looseObject({ enabled: z.boolean().optional() }).optional(),
       redact_query_string: z.boolean().optional(),
     })
@@ -895,6 +900,19 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
       const logpush = block.block?.logpush ?? mint.config.logpush;
       if (logpush !== false) {
         problems.push(`${block.where}: logpush resolves to ${String(logpush)}; it must be false`);
+      }
+      // Production exports redacted Observability logs strictly to the pinned Axiom destination.
+      const logDestinations =
+        (block.block?.observability ?? mint.config.observability)?.logs?.destinations ?? [];
+      const expectedDestinations =
+        environment === 'production' && !block.preview ? ['axiom-uts-logs'] : [];
+      if (
+        logDestinations.length !== expectedDestinations.length ||
+        logDestinations.some((dest, i) => dest !== expectedDestinations[i])
+      ) {
+        problems.push(
+          `${block.where}: observability.logs.destinations resolves to ${JSON.stringify(logDestinations)}; expected ${JSON.stringify(expectedDestinations)}`
+        );
       }
     }
   }

@@ -18,7 +18,7 @@ import {
 import {
   bindSignupJa4,
   bindSignupJa4Cookie,
-  readSignupJa4,
+  consumeSignupJa4,
   registerSignupJa4,
   signupJa4HashOfReturn,
 } from '../../src/signin/signup/ja4';
@@ -161,7 +161,7 @@ describe('Web sign-up JA4 storage', () => {
     expect((await registered()).rows).toEqual(first.rows);
   });
 
-  it('binds only one browser under concurrency, reads without consuming, and excludes expired rows', async () => {
+  it('binds only one browser under concurrency, consumes once, and excludes expired rows', async () => {
     const txHash = randomBytes(32);
     const digest = 'browser_digest';
     const binderA = randomBytes(32);
@@ -169,7 +169,7 @@ describe('Web sign-up JA4 storage', () => {
     const identity = new IdentityStore(app);
     await identity.transaction(tx => registerSignupJa4(tx, txHash, digest));
     const read = (hash: Uint8Array, binder: Uint8Array) =>
-      identity.drizzle(db => readSignupJa4(db, hash, binder));
+      identity.drizzle(db => consumeSignupJa4(db, hash, binder));
     expect(await read(txHash, binderA)).toBeUndefined();
     expect(
       await sqlStateOf(() =>
@@ -191,10 +191,10 @@ describe('Web sign-up JA4 storage', () => {
     }
     const winner = browserA ? binderA : binderB;
     const loser = browserA ? binderB : binderA;
-    expect(await read(txHash, winner)).toBe(digest);
-    expect(await read(txHash, winner)).toBe(digest);
     expect(await read(txHash, loser)).toBeUndefined();
     expect(await read(randomBytes(32), winner)).toBeUndefined();
+    expect(await read(txHash, winner)).toBe(digest);
+    expect(await read(txHash, winner)).toBeUndefined();
     expect(
       await sqlStateOf(() =>
         app.query(
@@ -246,6 +246,70 @@ describe('Web sign-up JA4 storage', () => {
         )
       )
     ).toBe('23514');
+  });
+
+  it('B3-34: a bound signal is consumed exactly once and is never rewritten or reopened', async () => {
+    const txHash = randomBytes(32);
+    const binder = randomBytes(32);
+    const identity = new IdentityStore(app);
+    await identity.transaction(tx => registerSignupJa4(tx, txHash, 'one_shot_digest'));
+    expect(await identity.transaction(tx => bindSignupJa4(tx, txHash, binder))).toBe(true);
+    const before = await owner.query<{ bound_at: string }>(
+      'SELECT bound_at::text FROM uts.sign_in_signup_ja4 WHERE tx_hash = $1',
+      [txHash]
+    );
+
+    const other = await db.connect('uts_app_b');
+    try {
+      const results = await Promise.all([
+        identity.transaction(tx => consumeSignupJa4(tx, txHash, binder)),
+        new IdentityStore(other).transaction(tx => consumeSignupJa4(tx, txHash, binder)),
+      ]);
+      expect(results.filter(result => result !== undefined)).toEqual(['one_shot_digest']);
+    } finally {
+      await other.end();
+    }
+
+    const { rows } = await owner.query<{ consumed: boolean; bound_at: string }>(
+      `SELECT consumed_at IS NOT NULL AS consumed, bound_at::text
+       FROM uts.sign_in_signup_ja4 WHERE tx_hash = $1`,
+      [txHash]
+    );
+    expect(rows).toEqual([{ consumed: true, bound_at: before.rows[0]?.bound_at }]);
+    expect(await identity.drizzle(tx => consumeSignupJa4(tx, txHash, binder))).toBeUndefined();
+    for (const statement of [
+      'UPDATE uts.sign_in_signup_ja4 SET consumed_at = NULL WHERE tx_hash = $1',
+      'UPDATE uts.sign_in_signup_ja4 SET consumed_at = now() WHERE tx_hash = $1',
+    ]) {
+      expect(await sqlStateOf(() => app.query(statement, [txHash]))).toBe('23514');
+    }
+  });
+
+  it('B3-34: consumption never touches an unbound row or the binding of a bound one', async () => {
+    const txHash = randomBytes(32);
+    const binder = randomBytes(32);
+    const identity = new IdentityStore(app);
+    await identity.transaction(tx => registerSignupJa4(tx, txHash, 'unbound_digest'));
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.sign_in_signup_ja4 SET consumed_at = now() WHERE tx_hash = $1', [
+          txHash,
+        ])
+      )
+    ).toBe('23514');
+    expect(await identity.transaction(tx => bindSignupJa4(tx, txHash, binder))).toBe(true);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.sign_in_signup_ja4 SET consumed_at = now(), binder_hash = $2
+           WHERE tx_hash = $1`,
+          [txHash, randomBytes(32)]
+        )
+      )
+    ).toBe('23514');
+    expect(await identity.drizzle(tx => consumeSignupJa4(tx, txHash, binder))).toBe(
+      'unbound_digest'
+    );
   });
 });
 
@@ -521,7 +585,7 @@ const ja4Store = {
   bind: (txHash: Uint8Array, binderHash: Uint8Array) =>
     new IdentityStore(app).transaction(tx => bindSignupJa4(tx, txHash, binderHash)),
   read: (txHash: Uint8Array, binderHash: Uint8Array) =>
-    new IdentityStore(app).drizzle(db => readSignupJa4(db, txHash, binderHash)),
+    new IdentityStore(app).drizzle(db => consumeSignupJa4(db, txHash, binderHash)),
 };
 
 async function signupSignal() {

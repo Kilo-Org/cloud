@@ -226,10 +226,8 @@ export async function exchangeWebCode(
         )
       );
     const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
-    // The confirmation that completed the step-up writes the session's proof in another
-    // transaction, which can land after the step-up's own `completed_at`. A proof newer than the
-    // folded step-up stays as the one pair: replacing its timestamp with the older candidate
-    // would drop the passkey it proved.
+    // A step-up that moved the session's proof forward after this code's sign-in stays as the one
+    // pair: replacing its timestamp with the older candidate would drop the passkey it proved.
     const keepHandleProof = sql`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${candidateAuthTime}`;
     await tx
       .update(authorizationCodes)
@@ -237,13 +235,19 @@ export async function exchangeWebCode(
       .where(match);
     const candidateAmr =
       step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
+    const amr = sql`${sql.param(candidateAmr)}::uts.auth_method[]`;
+    // The purpose a step-up ceremony proved belongs to that exact proof: it survives only while
+    // the handle keeps the same time and methods, never beside a newer or different pair.
+    const sameHandleProof = sql`(${keepHandleProof}) OR (${browserSessions.handleAuthTime} = ${candidateAuthTime}
+      AND ${browserSessions.handleAmr} @> ${amr} AND ${browserSessions.handleAmr} <@ ${amr})`;
     const [updated] = await tx
       .update(browserSessions)
       .set({
         handleHash,
         handleIssuedAt: sql`now()`,
         handleAuthTime: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAuthTime} ELSE ${candidateAuthTime} END`,
-        handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${sql.param(candidateAmr)}::uts.auth_method[] END`,
+        handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${amr} END`,
+        handleStepUpPurpose: sql`CASE WHEN ${sameHandleProof} THEN ${browserSessions.handleStepUpPurpose} END`,
         lastSeenAt: sql`now()`,
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })

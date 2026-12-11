@@ -16,6 +16,7 @@ import {
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
@@ -50,7 +51,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   byokKiloCreditsFallbackRefusedResponse,
-  chatGptReconnectResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
   credentialUnreadableResponse,
@@ -237,34 +237,37 @@ export async function resolveProviderAndPolicy(
     }
     throw error;
   }
-  const getProviderResult = await getProvider({
-    requestedModel: model,
-    request,
-    user,
-    organizationId: input.organizationId,
-    botId: input.botId,
-    boundedSpending: input.boundedSpending,
-    countryCode: input.countryCode,
-    taskId: input.taskId,
-    getRoutingProviderConfig: async () =>
-      (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
-      request.body.provider,
-    getAllowedProviders: async () =>
-      isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
-    isDirectByokProviderAllowed: isDirectByokServingAllowed,
-    kiloIgnoredProviders,
-    openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
-    managedRoutesOnly: input.managedRoutesOnly,
-    onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
-    loadStoredByokKeys: input.loadStoredByokKeys,
-    byokKiloCreditsFallback,
-    // An auto model always may fall back; see `GetProviderInput.autoModel`.
-    autoModel: modelResolution.kind === 'routed',
-  });
-  if (getProviderResult.kind === 'chatgpt-reconnect') {
-    // The person's enabled ChatGPT connection is terminally dead. Fail readably
-    // instead of silently serving the request through another billing path.
-    return reject(chatGptReconnectResponse(getProviderResult.message, input.organizationId));
+  let getProviderResult;
+  try {
+    getProviderResult = await getProvider({
+      requestedModel: model,
+      request,
+      user,
+      organizationId: input.organizationId,
+      botId: input.botId,
+      boundedSpending: input.boundedSpending,
+      countryCode: input.countryCode,
+      taskId: input.taskId,
+      getRoutingProviderConfig: async () =>
+        (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
+        request.body.provider,
+      getAllowedProviders: async () =>
+        isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
+      isDirectByokProviderAllowed: isDirectByokServingAllowed,
+      kiloIgnoredProviders,
+      openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
+      managedRoutesOnly: input.managedRoutesOnly,
+      onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
+      loadStoredByokKeys: input.loadStoredByokKeys,
+      byokKiloCreditsFallback,
+      // An auto model always may fall back; see `GetProviderInput.autoModel`.
+      autoModel: modelResolution.kind === 'routed',
+    });
+  } catch (error) {
+    if (error instanceof GatewayRoutingConfigUnavailableError) {
+      return reject(temporarilyUnavailableResponse());
+    }
+    throw error;
   }
   if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
     return reject(
@@ -489,7 +492,15 @@ export async function resolveProviderAndPolicy(
   };
 
   const [resolveFirstRoute, ...resolveFailoverRoutes] = getProviderResult.routes;
-  const route = await resolveFirstRoute();
+  let route;
+  try {
+    route = await resolveFirstRoute();
+  } catch (error) {
+    if (error instanceof GatewayRoutingConfigUnavailableError) {
+      return reject(temporarilyUnavailableResponse());
+    }
+    throw error;
+  }
   const rejection = await routeRejection(route);
   if (rejection) return reject(rejection);
 
@@ -537,6 +548,7 @@ export async function resolveProviderAndPolicy(
       try {
         failoverRoute = await resolveRoute();
       } catch (error) {
+        if (error instanceof GatewayRoutingConfigUnavailableError) throw error;
         console.error('[byok-failover] Skipping a failover route that could not be resolved', {
           errorType: error instanceof Error ? error.name : 'unknown',
         });

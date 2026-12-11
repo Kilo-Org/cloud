@@ -548,6 +548,7 @@ export async function decideDeviceCode(
       selectedSsoBrowserSessionId: ssoProof === null ? null : live.id,
       selectedSsoConnection: ssoProof?.connection ?? null,
       selectedSsoOrganization: ssoProof?.organization ?? null,
+      ssoOrganizationId: live.ssoOrganizationId,
     });
   }
   const auditId = await writeSignInAudit(

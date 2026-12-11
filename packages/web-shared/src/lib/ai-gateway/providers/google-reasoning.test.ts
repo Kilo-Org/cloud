@@ -1,11 +1,22 @@
 import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { applyGeminiReasoningRequestTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
+import {
+  applyGeminiReasoningRequestTransform,
+  stripOpenRouterGeminiSignatureSuffixes,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/google-reasoning';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
+  warnExceptInTest: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
   reportCompatHack: jest.fn(),
 }));
+
+const mockedWarn = jest.mocked(warnExceptInTest);
 
 /**
  * The transform writes `google`, `thoughtSignature` and `extra_content`, which the request types
@@ -285,5 +296,45 @@ describe('applyGeminiReasoningRequestTransform compat hack report', () => {
       messagesRewritten: 0,
       signaturesMoved: 0,
     });
+  });
+});
+
+describe('stripOpenRouterGeminiSignatureSuffixes', () => {
+  beforeEach(() => {
+    mockedWarn.mockClear();
+  });
+
+  function signature(data: string) {
+    return { type: 'reasoning.encrypted', format: 'google-gemini-v1', data };
+  }
+
+  it('logs once per request with the number of stripped signatures', () => {
+    const first = { role: 'assistant', content: null, reasoning_details: [signature('a1.e1')] };
+    const second = {
+      role: 'assistant',
+      content: null,
+      reasoning_details: [signature('a2.e2'), signature('a3')],
+    };
+    const body = request({ messages: [first, second] });
+
+    stripOpenRouterGeminiSignatureSuffixes(body, 'vercel');
+
+    expect(first.reasoning_details[0].data).toBe('a1');
+    expect(second.reasoning_details.map(detail => detail.data)).toEqual(['a2', 'a3']);
+    expect(mockedWarn).toHaveBeenCalledTimes(1);
+    expect(mockedWarn).toHaveBeenCalledWith(
+      '[stripOpenRouterGeminiSignatureSuffixes] stripped OpenRouter suffixes',
+      { model: 'google/gemini-3.8-flash', providerType: 'vercel', signatures: 2 }
+    );
+  });
+
+  it('does not log when nothing is stripped', () => {
+    const body = request({
+      messages: [{ role: 'assistant', content: null, reasoning_details: [signature('a1')] }],
+    });
+
+    stripOpenRouterGeminiSignatureSuffixes(body, 'vercel');
+
+    expect(mockedWarn).not.toHaveBeenCalled();
   });
 });

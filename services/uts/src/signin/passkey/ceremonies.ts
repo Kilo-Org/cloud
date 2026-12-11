@@ -13,7 +13,7 @@ import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
 import { sessionCookie, sessionCookieValue } from '../session';
 import type { SignInDeps } from '../deps';
-import type { PasskeyDescriptor, SignInStore } from '../store';
+import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
 import {
   AuthenticationResponseSchema,
   type ResponseChallenge,
@@ -48,11 +48,25 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
 const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
 const RP_NAME = 'Kilo';
 /**
- * The device approval's step-up opt-in. A header, never a body field, so a page served by the new
- * script still passes the previous Worker's strict request schema during a gradual rollout or a
- * rollback; `Headers.get` matches the name case-insensitively.
+ * The step-up context: `device` marks the device approval's step-up, whose refusal may offer the
+ * SSO recovery; `staff` marks the staff step-up page (src/signin/passkey-step-up.ts), the one
+ * ceremony whose proof the step-up-gated staff scopes accept. A header, never a body field, so a
+ * page served by the new script still passes the previous Worker's strict request schema during
+ * a gradual rollout or a rollback; `Headers.get` matches the name case-insensitively.
  */
 const STEP_UP_CONTEXT = 'x-uts-step-up-context';
+
+function stepUpPurposeOf(request: Request): StepUpPurpose {
+  return request.headers.get(STEP_UP_CONTEXT) === 'staff' ? 'staff' : 'generic';
+}
+
+/**
+ * The hash a staff step-up's challenge is stored and looked up under. Options and verification
+ * both name the purpose, so a challenge issued for a generic step-up never completes as the
+ * staff one, nor the reverse.
+ */
+const staffChallengeHash = (challenge: string) => sha256(`staff:${challenge}`);
+
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -187,12 +201,16 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   );
   if (limited !== null) return limited;
   const challenge = await newChallenge();
+  const challengeHash =
+    ceremony === 'step_up' && stepUpPurposeOf(request) === 'staff'
+      ? await staffChallengeHash(base64url(challenge.value))
+      : challenge.hash;
 
   try {
     const created = await deps.signIn(async store =>
       store.createChallenge({
         ceremony,
-        challengeHash: challenge.hash,
+        challengeHash,
         rpId,
         sessionTokenHash,
         newUserHandle:
@@ -295,6 +313,7 @@ async function verifySignIn(
 async function verifyStepUp(
   body: Extract<Verified, { ceremony: 'step_up' }>,
   { sessionTokenHash, challenge }: SessionCeremony,
+  purpose: StepUpPurpose,
   deps: SignInDeps,
   store: SignInStore
 ): Promise<Response> {
@@ -325,6 +344,7 @@ async function verifyStepUp(
     environment: deps.config.environment,
     sessionTokenHash,
     expectedSessionId: body.expectedSessionId,
+    purpose,
   });
   if (stepUp.outcome !== 'completed') {
     return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
@@ -405,12 +425,19 @@ export async function handlePasskeyVerify(request: Request, deps: SignInDeps): P
   if (sessionTokenHash === null) return refused('no_session');
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return refused('unknown_challenge');
-  const session = { sessionTokenHash, challenge };
-  return await inStore(deps, store =>
-    body.ceremony === 'registration'
-      ? verifyRegistration(body, session, deps, store)
-      : verifyStepUp(body, session, deps, store)
-  );
+  if (body.ceremony === 'registration') {
+    const session = { sessionTokenHash, challenge };
+    return await inStore(deps, store => verifyRegistration(body, session, deps, store));
+  }
+  const purpose = stepUpPurposeOf(request);
+  const session = {
+    sessionTokenHash,
+    challenge:
+      purpose === 'staff'
+        ? { challenge: challenge.challenge, hash: await staffChallengeHash(challenge.challenge) }
+        : challenge,
+  };
+  return await inStore(deps, store => verifyStepUp(body, session, purpose, deps, store));
 }
 
 async function inStore(

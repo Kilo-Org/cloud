@@ -16,7 +16,13 @@ type NewFamily = Pick<
   | 'selectedSsoBrowserSessionId'
   | 'selectedSsoConnection'
   | 'selectedSsoOrganization'
-> & { id: string; amr: readonly string[]; refreshable: boolean };
+> & {
+  id: string;
+  amr: readonly string[];
+  refreshable: boolean;
+  /** The organization the approving browser proved through SSO, or null; written only here. */
+  ssoOrganizationId: string | null;
+};
 
 export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
   // Signing starts after commit. Leave one minute before the family itself becomes unusable.
@@ -26,13 +32,14 @@ export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
   await tx.execute(sql`
     INSERT INTO ${thirdPartyGrantFamilies} (
       id, account_id, client_id, consent_id, scopes, org_id, auth_time, amr, expires_at,
-      selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization
+      selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization,
+      sso_organization_id
     ) VALUES (
       ${family.id}, ${family.accountId}, ${family.clientId}, ${family.consentId},
       ${sql.param(family.scopes)}::text[], ${family.orgId}, ${family.authTime},
       array(select distinct method from unnest(${sql.param(family.amr)}::uts.auth_method[]) method order by method),
       now() + ${lifetime}, ${family.selectedSsoBrowserSessionId},
-      ${family.selectedSsoConnection}, ${family.selectedSsoOrganization}
+      ${family.selectedSsoConnection}, ${family.selectedSsoOrganization}, ${family.ssoOrganizationId}
     )
   `);
 }

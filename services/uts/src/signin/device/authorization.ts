@@ -6,7 +6,7 @@ import {
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { requestClient } from '../../oauth/clients';
+import { identifyClient } from '../../oauth/clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../../oauth/errors';
 import { parseScopes, readForm } from '../../oauth/params';
 import { jsonResponse } from '../../responses';
@@ -16,7 +16,11 @@ import {
   clientScopeRefusal,
   orgScopeRefusal,
 } from '../../scopes/policy';
-import type { ThirdPartyClients } from '../../third-party/clients';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+  publicUnknownClientDescription,
+} from '../../third-party/clients';
 import type { ThirdPartyAccess } from '../../third-party/store';
 import { randomCredential, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
@@ -51,8 +55,8 @@ export async function resolveDeviceClient(
       return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
         'Retry-After': String(resolved.retryAfterSeconds),
       });
-    default:
-      return oauthError('invalid_client', 401, 'unknown client');
+    case 'refused':
+      return oauthError('invalid_client', 401, publicClientRefusalDescription(resolved.reason));
   }
 }
 
@@ -69,8 +73,14 @@ export async function handleDeviceAuthorization(
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
-  const identity = requestClient(form.params);
-  if (identity instanceof Response) return identity;
+  const clientIdParam = form.params.one('client_id');
+  if (clientIdParam.status !== 'present') {
+    return oauthError('invalid_request', 400, 'client_id is required once');
+  }
+  const identity = identifyClient(clientIdParam.value);
+  if (identity.kind === 'unknown') {
+    return oauthError('invalid_client', 401, publicUnknownClientDescription(clientIdParam.value));
+  }
   // A first-party client may name the organization its grant acts in (`org`), matching
   // `/authorize`. A third-party client picks its organization on the approval page instead: its
   // request carries none, and one it sends is refused rather than silently ignored.

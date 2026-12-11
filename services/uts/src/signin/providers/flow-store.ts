@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
 import {
@@ -295,6 +295,25 @@ export async function readFlow(
     .from(f)
     .where(liveFlow(state, binder, provider));
   return flow ?? null;
+}
+
+/**
+ * Counts one provider code exchange of a live flow before its callback asks the provider; false
+ * once the flow counted two or is no longer live. Only `exchange_attempts` changes, by one, as the
+ * `sign_in_flow_exchange_attempts` trigger allows.
+ */
+export async function reserveExchangeAttempt(
+  db: UtsDb,
+  state: Uint8Array,
+  binder: Uint8Array,
+  provider: CompleteFlowInput['provider']
+): Promise<boolean> {
+  const counted = await db
+    .update(f)
+    .set({ exchangeAttempts: sql`${f.exchangeAttempts} + 1` })
+    .where(and(liveFlow(state, binder, provider), lt(f.exchangeAttempts, 2)))
+    .returning({ exchangeAttempts: f.exchangeAttempts });
+  return counted.length !== 0;
 }
 
 /** Spends a live flow without a sign-in; a flow already spent or expired stays as it is. */

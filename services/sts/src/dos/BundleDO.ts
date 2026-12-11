@@ -64,9 +64,16 @@ const BUNDLE_GENERATION_KEY = 'bundle-generation';
  */
 export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
-/** Bounded delivered-key backfill: one slice at startup, a few slices per alarm. */
+/**
+ * Bounded delivered-key backfill: one small slice on startup, one bounded slice per alarm.
+ * Bounding each alarm by both row count and projected index keys keeps SQLite work well below
+ * Cloudflare's 30s Durable Object CPU limit without relying on `Date.now()` advancing during
+ * synchronous `workerd` execution, and yields between 1s alarm ticks so live `/v1/bundle` RPCs
+ * are not starved.
+ */
 const DELIVERED_KEY_BACKFILL_ROWS = 500;
-const DELIVERED_KEY_BACKFILL_SLICES_PER_ALARM = 20;
+const DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP = 1_000;
+const DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM = 5_000;
 const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
 const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
 const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
@@ -116,7 +123,8 @@ export class BundleDO extends DurableObject<Env> {
       try {
         const { done } = this.#audit.backfillDeliveredKeys(
           this.ctx.storage.kv,
-          DELIVERED_KEY_BACKFILL_ROWS
+          DELIVERED_KEY_BACKFILL_ROWS,
+          DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP
         );
         if (!done) {
           this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
@@ -373,20 +381,11 @@ export class BundleDO extends DurableObject<Env> {
     this.#audit.pruneIfDue(now);
     let backfillState: 'done' | 'more' | 'failed' = 'done';
     try {
-      let result = this.#audit.backfillDeliveredKeys(
+      const result = this.#audit.backfillDeliveredKeys(
         this.ctx.storage.kv,
-        DELIVERED_KEY_BACKFILL_ROWS
+        DELIVERED_KEY_BACKFILL_ROWS,
+        DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
       );
-      for (
-        let slices = 1;
-        !result.done && slices < DELIVERED_KEY_BACKFILL_SLICES_PER_ALARM;
-        slices += 1
-      ) {
-        result = this.#audit.backfillDeliveredKeys(
-          this.ctx.storage.kv,
-          DELIVERED_KEY_BACKFILL_ROWS
-        );
-      }
       backfillState = result.done ? 'done' : 'more';
       if (backfillState === 'done') this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
       else this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);

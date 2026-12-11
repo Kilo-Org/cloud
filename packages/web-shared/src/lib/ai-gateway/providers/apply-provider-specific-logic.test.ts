@@ -528,6 +528,77 @@ describe('applyProviderSpecificLogic Gemini tool schemas', () => {
   });
 });
 
+describe('applyProviderSpecificLogic OpenRouter Gemini signature suffixes', () => {
+  const model = 'google/gemini-4-neon';
+  const googleSignature = 'AY89a1+FAKE/SIGNATURE==';
+  const openRouterSignature = `${googleSignature}.eyJlbmRwb2ludF9zbHVnIjoiZmFrZSJ9`;
+
+  async function apply(provider: Provider) {
+    const request = makeRequest(model);
+    request.body.messages.push(
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } },
+        ],
+        reasoning_details: [
+          {
+            type: 'reasoning.encrypted',
+            format: 'google-gemini-v1',
+            id: 'call_1',
+            data: openRouterSignature,
+          },
+          { type: 'reasoning.encrypted', format: 'unknown', data: 'other.data' },
+        ],
+      } as never,
+      { role: 'tool', tool_call_id: 'call_1', content: 'done' }
+    );
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body.messages[1];
+  }
+
+  it('keeps the suffix for OpenRouter, which reads it', async () => {
+    const message = await apply(OPENROUTER);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: openRouterSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('strips the suffix for Vercel', async () => {
+    const message = await apply(VERCEL_AI_GATEWAY);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: googleSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('sends direct Gemini routes the signature Google issued', async () => {
+    const message = await apply({
+      ...makeProvider(ReasoningDetailsTransform.GeminiThought),
+      type: 'custom',
+    });
+
+    expect(message).toMatchObject({
+      tool_calls: [{ extra_content: { google: { thought_signature: googleSignature } } }],
+    });
+  });
+});
+
 describe('applyReasoningDetailsTransform', () => {
   function makeReasoningRequest(): Extract<GatewayRequest, { kind: 'chat_completions' }> {
     return {
@@ -2071,5 +2142,115 @@ describe('remainingOnlyProviders', () => {
     ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
   ] as const)('with %s', (_name, only, ignored, expected) => {
     expect(remainingOnlyProviders(only, ignored)).toEqual(expected);
+  });
+});
+
+describe('applyProviderSpecificLogic cold-default fail-closed', () => {
+  it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when preferredProviderOrderConfig failed cold, while allowing user BYOK', async () => {
+    jest.resetModules();
+    // Module boundary test: isolate a fresh cold-default createCachedFetch instance.
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldPreferredOrder = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      { name: 'preferredProviderOrderConfig' }
+    );
+    jest.doMock(
+      '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config',
+      () => ({ getPreferredProviderOrderConfig: coldPreferredOrder })
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+      getByokOnlyProvidersConfig: jest.fn(async () => ({ rules: [] })),
+    }));
+    const { applyProviderSpecificLogic: applyIsolated } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    const makeInput = (userByok: BYOKResult[] | null) => ({
+      provider: OPENROUTER,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      requestToMutate: {
+        kind: 'chat_completions' as const,
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      } as GatewayRequest,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    await expect(applyIsolated(makeInput(null))).rejects.toBeInstanceOf(
+      GatewayRoutingConfigUnavailableError
+    );
+    await expect(
+      applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
+    ).resolves.toBeUndefined();
+  });
+
+  it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when byokOnlyProvidersConfig failed cold, while allowing user BYOK', async () => {
+    jest.resetModules();
+    // Module boundary test: isolate a fresh cold-default createCachedFetch instance.
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldByokOnly = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      { rules: [] },
+      { name: 'byokOnlyProvidersConfig' }
+    );
+    jest.doMock(
+      '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config',
+      () => ({
+        getPreferredProviderOrderConfig: jest.fn(async () => EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG),
+      })
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+      getByokOnlyProvidersConfig: coldByokOnly,
+    }));
+    const { applyProviderSpecificLogic: applyIsolated } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    const makeInput = (userByok: BYOKResult[] | null) => ({
+      provider: OPENROUTER,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      requestToMutate: {
+        kind: 'chat_completions' as const,
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      } as GatewayRequest,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    await expect(applyIsolated(makeInput(null))).rejects.toBeInstanceOf(
+      GatewayRoutingConfigUnavailableError
+    );
+    await expect(
+      applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
+    ).resolves.toBeUndefined();
   });
 });

@@ -139,7 +139,13 @@ export async function rewriteModelResponse_Responses({
               });
             }
             if (json.response.usage) {
-              rewriteUsage(json.response.usage, usageContext, providerMetadata);
+              rewriteUsage(
+                json.response.usage,
+                usageContext,
+                providerMetadata,
+                undefined,
+                reportHack
+              );
             }
             rewriteResponseMetadata(json.response, usageContext);
             rewriteResponseId(json.response, responseIds);

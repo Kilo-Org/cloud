@@ -35,9 +35,9 @@ export async function fetchClaudeWithRetry(
       // Return long Retry-After values to the caller rather than retrying early.
       if (!Number.isFinite(delay) || delay > CLAUDE_RETRY_MAX_DELAY_MS) return response;
       await response.body?.cancel();
+      await setTimeout(delay, undefined, { signal });
       retries += 1;
       retriedStatus = response.status;
-      await setTimeout(delay, undefined, { signal });
     }
   } finally {
     if (retries > 0) {

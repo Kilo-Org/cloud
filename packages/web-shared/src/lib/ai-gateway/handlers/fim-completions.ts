@@ -1,4 +1,7 @@
-import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+import {
+  reportCompatHack,
+  withCompatHackScope,
+} from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import {
   isOrganizationBot,
   organizationBotUsageUserId,
@@ -106,6 +109,10 @@ const FIMRequestBody = z.object({
 });
 
 export async function handleFimCompletionsRequest(request: NextRequest) {
+  return await withCompatHackScope(() => handleFimCompletionsRequestInScope(request));
+}
+
+async function handleFimCompletionsRequestInScope(request: NextRequest) {
   const requestStartedAt = performance.now();
   const requestStartedAtMs = Date.now();
   const requesBodyTextPromise = request.text();
@@ -137,17 +144,6 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     return invalidRequestResponse();
   }
 
-  const strippedFields = Object.keys(requestJson as object).filter(
-    field => !Object.hasOwn(FIMRequestBody.shape, field)
-  );
-  if (strippedFields.length > 0) {
-    reportCompatHack('fim-unknown-fields-stripped', {
-      model: requestBody.model,
-      strippedCount: strippedFields.length,
-      knownFields: strippedFields.filter(field => FIM_KNOWN_UNSUPPORTED_FIELDS.includes(field)),
-    });
-  }
-
   // Resolve provider from model name
   const resolved = resolveFimProvider(requestBody.model);
   if (!resolved) {
@@ -158,6 +154,17 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
       },
       { status: 400 }
     );
+  }
+
+  const strippedFields = Object.keys(requestJson as object).filter(
+    field => !Object.hasOwn(FIMRequestBody.shape, field)
+  );
+  if (strippedFields.length > 0) {
+    reportCompatHack('fim-unknown-fields-stripped', {
+      model: requestBody.model,
+      strippedCount: strippedFields.length,
+      knownFields: strippedFields.filter(field => FIM_KNOWN_UNSUPPORTED_FIELDS.includes(field)),
+    });
   }
   const { provider: fimProvider, upstreamModel } = resolved;
 

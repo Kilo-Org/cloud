@@ -1,6 +1,8 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
+  compatHackResponseDetails,
+  createResponseCompatHackReporter,
   createStreamProgressLogger,
   KEEP_ALIVE_COMMENT,
   logTerminalStreamEvent,
@@ -96,6 +98,9 @@ export async function rewriteModelResponse_Messages({
       let startUsage: ResponseUsage | undefined;
       let providerMetadata: ResponseMetadata['provider_metadata'];
       const progress = createStreamProgressLogger();
+      const reportHack = createResponseCompatHackReporter(
+        compatHackResponseDetails(usageContext, true)
+      );
       const parser = createParser({
         onEvent(event: EventSourceMessage) {
           if (doneReceived || terminalEventReceived) {
@@ -129,7 +134,7 @@ export async function rewriteModelResponse_Messages({
             }
             if (e.message.usage) {
               startUsage = { ...e.message.usage };
-              rewriteUsage(e.message.usage, usageContext, providerMetadata);
+              rewriteUsage(e.message.usage, usageContext, providerMetadata, undefined, reportHack);
             }
             rewriteResponseMetadata(e.message, usageContext);
             rewriteResponseId(e.message, responseIds);
@@ -139,7 +144,7 @@ export async function rewriteModelResponse_Messages({
             const e = json as MessagesApiMessageDelta;
             providerMetadata = json.provider_metadata ?? json.providerMetadata ?? providerMetadata;
             if (e.usage) {
-              rewriteUsage(e.usage, usageContext, providerMetadata, startUsage);
+              rewriteUsage(e.usage, usageContext, providerMetadata, startUsage, reportHack);
             }
           }
           rewriteResponseMetadata(json, usageContext);

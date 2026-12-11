@@ -169,9 +169,12 @@ export function applyReasoningDetailsResponseTransform(
       }
       break;
     case ReasoningDetailsTransform.MistralThinking: {
-      const hasContentParts = isRecord(value) && Array.isArray(value.content);
+      const hasThinkingParts =
+        isRecord(value) &&
+        Array.isArray(value.content) &&
+        value.content.some(part => isRecord(part) && part.type === 'thinking');
       mapMistralThinkingToReasoningDetails(value);
-      if (hasContentParts) report?.('mistral-thinking-moved-to-reasoning-details');
+      if (hasThinkingParts) report?.('mistral-thinking-moved-to-reasoning-details');
       break;
     }
     case null:

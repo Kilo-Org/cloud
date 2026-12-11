@@ -4729,7 +4729,7 @@ describe('compat hack reports', () => {
     ],
     [
       ReasoningDetailsTransform.MistralThinking,
-      { content: [{ type: 'text', text: 'hi' }] },
+      { content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'hmm' }] }] },
       'mistral-thinking-moved-to-reasoning-details',
     ],
   ])('reports the %s reasoning transform once', async (transform, delta, hack) => {
@@ -4738,6 +4738,37 @@ describe('compat hack reports', () => {
     await readOutputStream(result);
 
     expect(reportedHacks()).toEqual([hack]);
+  });
+
+  test('does not report Mistral text-only content chunks', async () => {
+    const chunk = `data: ${JSON.stringify({
+      model: 'vendor-model',
+      choices: [{ delta: { content: [{ type: 'text', text: 'hi' }] } }],
+    })}\n\n`;
+    const result = await rewriteChat(
+      sseResponse(chunk + 'data: [DONE]\n\n'),
+      ReasoningDetailsTransform.MistralThinking
+    );
+    await readOutputStream(result);
+
+    expect(reportedHacks()).toEqual([]);
+  });
+
+  test('reports defaulted usage token details once per stream', async () => {
+    const chunk = `data: ${JSON.stringify({
+      model: 'vendor-model',
+      choices: [],
+      usage: {
+        prompt_tokens: 1,
+        completion_tokens: 1,
+        prompt_tokens_details: {},
+        completion_tokens_details: {},
+      },
+    })}\n\n`;
+    const result = await rewriteChat(sseResponse(chunk + chunk + 'data: [DONE]\n\n'), null);
+    await readOutputStream(result);
+
+    expect(reportedHacks()).toEqual(['usage-token-details-defaulted-to-zero']);
   });
 
   test('reports defaulted usage token details', async () => {

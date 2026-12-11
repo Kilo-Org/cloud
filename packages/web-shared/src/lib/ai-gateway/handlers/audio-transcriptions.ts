@@ -1,4 +1,7 @@
-import { reportCompatHack } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
+import {
+  reportCompatHack,
+  withCompatHackScope,
+} from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { type NextResponse as NextResponseType } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getTranscriptionProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
@@ -207,5 +210,7 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
 export async function handleAudioTranscriptionsRequest(
   request: NextRequest
 ): Promise<NextResponseType<unknown>> {
-  return await handleUsageEndpointRequest(request, transcriptionsEndpoint);
+  return await withCompatHackScope(() =>
+    handleUsageEndpointRequest(request, transcriptionsEndpoint)
+  );
 }

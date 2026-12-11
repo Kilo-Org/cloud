@@ -1,3 +1,4 @@
+import { withCompatHackScope } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { type NextResponse as NextResponseType } from 'next/server';
 import { after, type NextRequest } from 'next/server';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
@@ -151,6 +152,13 @@ export function benchmarkTerminalNoChargeStatus(
 }
 
 export async function handleLlmProxyRequest(
+  request: NextRequest,
+  options?: { benchmark?: BenchmarkCaseContext }
+): Promise<NextResponseType<unknown>> {
+  return await withCompatHackScope(() => handleLlmProxyRequestInScope(request, options));
+}
+
+async function handleLlmProxyRequestInScope(
   request: NextRequest,
   options?: { benchmark?: BenchmarkCaseContext }
 ): Promise<NextResponseType<unknown>> {

@@ -31,9 +31,12 @@ export function applyMistralModelSettings(requestToMutate: GatewayRequest) {
   }
 
   // mistral doesn't support strict for our schema
-  const strictToolCount = (requestToMutate.body.tools ?? []).filter(
-    tool => tool.type === 'function' && tool.function.strict !== undefined
-  ).length;
+  const tools: unknown = requestToMutate.body.tools;
+  const strictToolCount = Array.isArray(tools)
+    ? tools.filter(
+        tool => isRecord(tool) && isRecord(tool.function) && tool.function.strict !== undefined
+      ).length
+    : 0;
   dropToolStrictProperties(requestToMutate.body);
   if (strictToolCount > 0) {
     reportCompatHack('mistral-tool-strict-removed', {

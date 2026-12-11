@@ -162,8 +162,12 @@ export function compatHackResponseDetails(context: ResponseUsageContext, streami
   } satisfies CompatHackDetails;
 }
 
+export type ResponseCompatHackReporter = (hack: string, extra?: CompatHackDetails) => void;
+
 /** Reports each hack at most once per response or stream. */
-export function createResponseCompatHackReporter(details: CompatHackDetails) {
+export function createResponseCompatHackReporter(
+  details: CompatHackDetails
+): ResponseCompatHackReporter {
   const reported = new Set<string>();
   return (hack: string, extra?: CompatHackDetails) => {
     if (reported.has(hack)) return;
@@ -635,7 +639,8 @@ export function rewriteUsage(
   usage: ResponseUsage,
   context: ResponseUsageContext,
   providerMetadata?: VercelProviderMetaData,
-  startUsage?: ResponseUsage
+  startUsage?: ResponseUsage,
+  reportHack?: ResponseCompatHackReporter
 ) {
   const isMessages = context.api_kind === 'messages';
   const isChat = context.api_kind === 'chat_completions';
@@ -683,9 +688,8 @@ export function rewriteUsage(
     }
   }
   if (defaultedFields.length > 0) {
-    reportCompatHack('usage-token-details-defaulted-to-zero', {
-      ...compatHackResponseDetails(context),
-      fields: defaultedFields,
-    });
+    const report =
+      reportHack ?? createResponseCompatHackReporter(compatHackResponseDetails(context));
+    report('usage-token-details-defaulted-to-zero', { fields: defaultedFields });
   }
 }

@@ -104,7 +104,7 @@ export function toMistralChatCompletionsBody(body: object) {
     const model: unknown = Reflect.get(body, 'model');
     reportCompatHack('vertex-mistral-request-body-reduced', {
       model: typeof model === 'string' ? model : undefined,
-      removedFields,
+      removedFieldCount: removedFields.length,
       removedMessageFieldCount,
       remapped,
       strictDroppedCount,

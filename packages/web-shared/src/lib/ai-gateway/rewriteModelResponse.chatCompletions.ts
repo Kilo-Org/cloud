@@ -67,7 +67,7 @@ export async function rewriteModelResponse_ChatCompletions({
       mutate: json => {
         const reportHack = createResponseCompatHackReporter({
           ...compatHackResponseDetails(usageContext, false),
-          upstreamModel: json.model,
+          upstreamModel: typeof json.model === 'string' ? json.model : undefined,
         });
         if (typeof json.id === 'string' && json.id) capture?.setGenerationId(json.id);
         const usage = json.usage as OpenRouterUsage;
@@ -144,7 +144,7 @@ export async function rewriteModelResponse_ChatCompletions({
           const json = JSON.parse(event.data) as ChatCompletionChunk & ResponseMetadata;
           const reportStreamHack = (reportHack ??= createResponseCompatHackReporter({
             ...compatHackResponseDetails(usageContext, true),
-            upstreamModel: json.model,
+            upstreamModel: typeof json.model === 'string' ? json.model : undefined,
           }));
           if (generationId === undefined && json.id) {
             generationId = json.id;
@@ -199,7 +199,7 @@ export async function rewriteModelResponse_ChatCompletions({
           }
 
           if (json.usage) {
-            rewriteUsage(json.usage, usageContext, providerMetadata);
+            rewriteUsage(json.usage, usageContext, providerMetadata, undefined, reportStreamHack);
           }
           rewriteResponseMetadata(json, usageContext);
           rewriteResponseId(json, responseIds);

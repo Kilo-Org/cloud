@@ -86,8 +86,8 @@ export function applyGeminiReasoningRequestTransform(request: OpenRouterChatComp
   delete extra.reasoning_effort;
   delete extra.reasoning;
 
-  const thinkingConfigAdded = reasoningEffort !== 'none';
-  if (thinkingConfigAdded) {
+  const googleBefore = JSON.stringify(extra.google);
+  if (reasoningEffort !== 'none') {
     const existingGoogle = isRecord(extra.google) ? extra.google : {};
     extra.google = {
       ...existingGoogle,
@@ -102,6 +102,7 @@ export function applyGeminiReasoningRequestTransform(request: OpenRouterChatComp
     };
   }
 
+  const thinkingConfigAdded = JSON.stringify(extra.google) !== googleBefore;
   const { messagesRewritten, signaturesMoved } = mapGeminiReasoningDetails(request);
   if (removedFields.length > 0 || thinkingConfigAdded || messagesRewritten > 0) {
     reportCompatHack('gemini-reasoning-request-rewritten', {

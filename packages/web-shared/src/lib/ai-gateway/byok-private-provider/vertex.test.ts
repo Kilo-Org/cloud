@@ -201,7 +201,7 @@ describe('toMistralChatCompletionsBody compat hack report', () => {
     expect(reportCompatHackMock).toHaveBeenCalledTimes(1);
     expect(reportCompatHackMock).toHaveBeenCalledWith('vertex-mistral-request-body-reduced', {
       model: 'mistral-medium-3',
-      removedFields: ['max_completion_tokens', 'seed', 'user'],
+      removedFieldCount: 3,
       removedMessageFieldCount: 2,
       remapped: ['max_completion_tokens->max_tokens', 'seed->random_seed'],
       strictDroppedCount: 1,

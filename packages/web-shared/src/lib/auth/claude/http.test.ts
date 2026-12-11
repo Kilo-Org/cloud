@@ -111,6 +111,23 @@ describe('Claude refusal retries', () => {
     });
   });
 
+  it('does not report a retry aborted during its wait', async () => {
+    const controller = new AbortController();
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      queueMicrotask(() => controller.abort());
+      return new Response('busy', { status: 503, headers: { 'retry-after': '1' } });
+    });
+    await expect(
+      fetchClaudeWithRetry(
+        'https://example.test',
+        async () => ({}),
+        status => status === 503,
+        controller.signal
+      )
+    ).rejects.toThrow();
+    expect(reportCompatHack).not.toHaveBeenCalled();
+  });
+
   it('does not report when no retry happened', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
     await fetchClaudeWithRetry(

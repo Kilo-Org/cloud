@@ -44,6 +44,7 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/compat-hack-log', () => ({
   reportCompatHack: jest.fn(),
+  withCompatHackScope: (run: () => unknown) => run(),
 }));
 jest.mock('@sentry/nextjs', () => ({
   ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),

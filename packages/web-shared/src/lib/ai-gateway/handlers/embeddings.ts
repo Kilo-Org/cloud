@@ -1,3 +1,4 @@
+import { withCompatHackScope } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { NextResponse, type NextResponse as NextResponseType } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
@@ -213,5 +214,5 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 export async function handleEmbeddingsRequest(
   request: NextRequest
 ): Promise<NextResponseType<unknown>> {
-  return await handleUsageEndpointRequest(request, embeddingsEndpoint);
+  return await withCompatHackScope(() => handleUsageEndpointRequest(request, embeddingsEndpoint));
 }

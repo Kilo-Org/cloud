@@ -1,3 +1,4 @@
+import { withCompatHackScope } from '@kilocode/web-shared/lib/ai-gateway/compat-hack-log';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { z } from 'zod';
@@ -166,6 +167,10 @@ async function isSystemOneModel(modelId: string) {
 }
 
 export async function handleSystemOneRequest(request: NextRequest) {
+  return await withCompatHackScope(() => handleSystemOneRequestInScope(request));
+}
+
+async function handleSystemOneRequestInScope(request: NextRequest) {
   const startedAt = performance.now();
   const startedAtMs = Date.now();
   const ipAddress = rawClientIp(request);

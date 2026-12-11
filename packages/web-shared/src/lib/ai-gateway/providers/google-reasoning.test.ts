@@ -266,6 +266,14 @@ describe('applyGeminiReasoningRequestTransform compat hack report', () => {
     });
   });
 
+  it('does not report a request that already carries the thinking config', () => {
+    applyGeminiReasoningRequestTransform(
+      request({ stream: true, google: { thinking_config: { include_thoughts: true } } })
+    );
+
+    expect(reportMock).not.toHaveBeenCalled();
+  });
+
   it('reports a disable without a thinking config', () => {
     applyGeminiReasoningRequestTransform(request({ reasoning: { enabled: false } }));
 

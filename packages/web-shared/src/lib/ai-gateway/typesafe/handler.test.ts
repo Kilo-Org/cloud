@@ -109,6 +109,7 @@ jest.mock('@sentry/nextjs', () => ({
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   errorExceptInTest: jest.fn(),
   warnExceptInTest: jest.fn(),
+  logExceptInTest: jest.fn(),
   sentryLogger: jest.fn(() => jest.fn()),
 }));
 jest.mock('@kilocode/web-shared/lib/bouncer/inference', () => ({

@@ -506,30 +506,38 @@ describe('acknowledged heartbeat', () => {
           processes,
         });
         expect(socket.frames[1]).not.toHaveProperty('gitFailureEvidence');
-        // A Worker older than the outcome subtype rejects that rung and gets the
-        // next one, which still lacks `sandboxV1` and its process inventory.
+        // A Worker older than the outcome subtype rejects that rung; the next
+        // keeps `sandboxV1` and the process inventory, which that Worker has.
         expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(false);
         await waitFor(() => socket.frames.length === 3);
         expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(true);
-        expect(socket.frames[2]).toMatchObject({ supportsGitSigning: true });
-        expect(socket.frames[2]).not.toHaveProperty('sandboxV1');
-        expect(socket.frames[2]).not.toHaveProperty('processes');
+        expect(socket.frames[2]).toMatchObject({
+          sandboxV1: true,
+          supportsGitSigning: true,
+          processes,
+        });
+        expect(socket.frames[2]).not.toHaveProperty('assistantOutcomeSubtype');
+        // Older Workers drop sandboxV1 and its process inventory together.
         await waitFor(() => socket.frames.length === 4);
-        expect(preSigningWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(true);
+        expect(socket.frames[3]).toMatchObject({ supportsGitSigning: true });
+        expect(socket.frames[3]).not.toHaveProperty('sandboxV1');
+        expect(socket.frames[3]).not.toHaveProperty('processes');
         await waitFor(() => socket.frames.length === 5);
-        expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(
+        expect(preSigningWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(true);
+        await waitFor(() => socket.frames.length === 6);
+        expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(
           true
         );
-        await waitFor(() => socket.frames.length === 6);
-        expect(previousWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(true);
         await waitFor(() => socket.frames.length === 7);
-        expect(socket.frames[6]).toEqual({
+        expect(previousWorkerHelloSchema.safeParse(socket.frames[6]).success).toBe(true);
+        await waitFor(() => socket.frames.length === 8);
+        expect(socket.frames[7]).toEqual({
           type: 'hello',
           wrapperId: socket.frames[0].type === 'hello' ? socket.frames[0].wrapperId : '',
           allocationId: 'alloc-1',
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
         });
-        expect(legacyWorkerHelloSchema.safeParse(socket.frames[6]).success).toBe(true);
+        expect(legacyWorkerHelloSchema.safeParse(socket.frames[7]).success).toBe(true);
         socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
         await Bun.sleep(120);
         expect(connection.snapshot().phase).toBe('connected');
@@ -637,18 +645,18 @@ describe('acknowledged heartbeat', () => {
 
   it('keeps prior capabilities when the peer only predates workspaceSnapshots', async () => {
     await withTestSocket(async (connection, socket, disconnected) => {
-      await waitFor(() => socket.frames.length === 6);
-      expect(previousWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(true);
-      expect(socket.frames[5]).toMatchObject({
+      await waitFor(() => socket.frames.length === 7);
+      expect(previousWorkerHelloSchema.safeParse(socket.frames[6]).success).toBe(true);
+      expect(socket.frames[6]).toMatchObject({
         heartbeatAck: true,
         redactsNamedSecrets: true,
         installsSkillsSh: true,
       });
-      expect(socket.frames[5]).not.toHaveProperty('workspaceSnapshots');
+      expect(socket.frames[6]).not.toHaveProperty('workspaceSnapshots');
       socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
       await Bun.sleep(120);
       expect(connection.snapshot().phase).toBe('connected');
-      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(6);
+      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(7);
       expect(disconnected).toEqual([]);
       expect(TestSocket.instances).toHaveLength(1);
     });

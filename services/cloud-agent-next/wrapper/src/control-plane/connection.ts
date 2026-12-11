@@ -41,9 +41,10 @@ const RECONNECT_JITTER_DIVISOR = 4;
  * The first retry keeps every capability and field of the immediately preceding
  * release, including `sandboxV1` and the process inventory, and drops only the
  * newest capability, so a Workspace-first sandbox does not shut the wrapper down
- * on a rollback. Later sets drop `sandboxV1`, then `supportsGitSigning`, so older
- * Workers keep worktree Git, transfers, previews and startup commands. The
- * process inventory exists only beside `sandboxV1`, so older sets omit it.
+ * on a rollback. The next retry drops the outcome subtype, then `sandboxV1` and
+ * its process inventory, then `supportsGitSigning`, so older Workers keep
+ * worktree Git, transfers, previews and startup commands. The process inventory
+ * exists only beside `sandboxV1`, so older sets omit it.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
   {
@@ -53,6 +54,20 @@ const FALLBACK_HELLO_CAPABILITIES = [
     // The merge-base Worker accepts the outcome subtype, so only
     // `gitFailureEvidence` is new in the full hello.
     assistantOutcomeSubtype: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before the outcome subtype still has the workspace-first
+    // runtime; keep it so that rollback target can reconnect.
     installsSkillsSh: true,
     startCommands: true,
     worktreeGit: true,

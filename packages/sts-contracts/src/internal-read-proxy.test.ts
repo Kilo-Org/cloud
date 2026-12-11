@@ -549,15 +549,16 @@ describe('internal-read-proxy contracts', () => {
       isInternalReadProxyAuditEvent(
         eventWith('ai.kilo.internal_read_proxy.token.issued', {
           ...issued,
-          allowedBuckets: ['kilo-audit-archive', 'kilo-backups-01'],
+          allowedBuckets: ['kilo-audit-archive', 'cloud-agent-runtime'],
         })
       )
     ).toBe(true);
     expect(
       isInternalReadProxyAuditEvent(eventWith('ai.kilo.internal_read_proxy.token.issued', issued))
-    ).toBe(true);
+    ).toBe(false);
     for (const allowedBuckets of [
       [],
+      ['not-an-allowlisted-bucket'],
       ['Bad_Bucket!'],
       ['ab'],
       ['-abc'],

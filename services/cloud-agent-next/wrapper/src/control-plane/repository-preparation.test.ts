@@ -18,6 +18,51 @@ function preparation(headCommitTimeoutSubtype?: 'commit_read_timeout') {
   });
 }
 
+describe('createRepositoryPreparation remote retry diagnostics', () => {
+  it('logs the real subcommand of a retried remote command, not fetch', async () => {
+    const logs: string[] = [];
+    let calls = 0;
+    const repository = createRepositoryPreparation({
+      runGit: async () =>
+        ++calls === 1
+          ? {
+              stdout: '',
+              stderr:
+                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 503",
+              exitCode: 128,
+            }
+          : result(0),
+      runSetup: async () => result(0),
+      sleep: async () => undefined,
+      mkdir: async () => undefined,
+      hasGit: async () => true,
+      log: message => logs.push(message),
+    });
+
+    const completed = await repository.runNetworkGit(
+      [
+        '-c',
+        'http.https://github.com/.proactiveAuth=basic',
+        '-c',
+        'http.https://github.com/.followRedirects=false',
+        'ls-remote',
+        '--symref',
+        '--',
+        'https://github.com/o/r.git',
+        'HEAD',
+      ],
+      { cwd: '/workspace/repo' },
+      text => text,
+      new AbortController().signal
+    );
+
+    expect(completed.exitCode).toBe(0);
+    expect(logs).toEqual([
+      'control-plane remote git retry operation=ls-remote attempt=2 of=3 subtype=git_remote_server_error',
+    ]);
+  });
+});
+
 describe('createRepositoryPreparation headCommit timeout subtype', () => {
   it('keeps the legacy subtype when the caller selects none', async () => {
     // The environment builder omits the option, so it must keep the legacy value.

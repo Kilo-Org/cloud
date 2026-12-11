@@ -1293,8 +1293,8 @@ attempt deadline:
 
 | Step | Bound | Retry |
 |---|---|---|
-| Clone or fetch | 6 min total for all roots | Network errors and remote HTTP 5xx: 3 attempts with backoff |
-| Use a prepared repository (`restore`) | 2 min total for all roots | Network errors and remote HTTP 5xx: 3 attempts; failures preserve the workspace and fail preparation |
+| Clone or fetch | 6 min total for all roots | Network errors, rate limits and remote HTTP 5xx: 3 attempts with backoff |
+| Use a prepared repository (`restore`) | 2 min total for all roots | Network errors, rate limits and remote HTTP 5xx: 3 attempts; failures preserve the workspace and fail preparation |
 | Checkout, branch restore | In the clone budget | No |
 | Setup commands | Current per-command limits; once, at the route directory, after every root is in place | No; a failure fails preparation |
 | Kilo runtime start | 2 min | 1 retry |

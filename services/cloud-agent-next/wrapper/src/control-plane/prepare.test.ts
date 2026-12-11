@@ -2308,6 +2308,8 @@ describe('createPreparationManager', () => {
         httpStatus: 404,
       },
     });
+    // A 4xx stays outside the retry budget: exactly one clone attempt.
+    expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(1);
     // The frame must pass the strict wire schema the Sandbox DO parses.
     for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
   });

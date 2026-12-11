@@ -109,6 +109,18 @@ function isRetryableRemoteFailure(
   );
 }
 
+/**
+ * The git subcommand of a remote command, after any leading `-c key=value`
+ * pairs. The callers build these argument lists, so the result is always a
+ * command word; this keeps a retry diagnostic from naming `fetch` for an
+ * `ls-remote` or a bare-repository `init`.
+ */
+function remoteGitOperation(args: string[]): string {
+  let index = 0;
+  while (index < args.length && args[index] === '-c') index += 2;
+  return args[index] ?? 'remote';
+}
+
 export type RunSetupCommand = (
   command: string,
   directory: string,
@@ -205,7 +217,7 @@ export function createRepositoryPreparation(
    * value is bounded; no URL, ref, path or token enters the line.
    */
   function logRemoteRetry(
-    operation: 'clone' | 'fetch',
+    operation: string,
     attempt: number,
     subtype: WorkspaceFailureSubtype
   ): void {
@@ -229,7 +241,7 @@ export function createRepositoryPreparation(
       const failure = gitOperationError(last, 'clone', redact);
       const { subtype } = failure;
       if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) return last;
-      logRemoteRetry('fetch', attempt, subtype);
+      logRemoteRetry(remoteGitOperation(args), attempt, subtype);
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     return last as ExecResult;

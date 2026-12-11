@@ -472,7 +472,8 @@ describe('dependencies and configuration fail closed', () => {
   it.each<[string, Partial<UserBearerEnv>, string]>([
     ['an unmapped environment', { environment: 'preview' }, 'no_uts_environment'],
     ['a missing environment', { environment: undefined }, 'no_uts_environment'],
-    ['an environment with no resource origin', { environment: 'staging' }, 'no_resource_origin'],
+    ['the retired staging environment', { environment: 'staging' }, 'no_uts_environment'],
+    ['an environment with no resource origin', { environment: 'production' }, 'no_resource_origin'],
     ['a missing feed binding', { feed: undefined }, 'no_feed_binding'],
   ])('answers 500 for %s', async (_name, overrides, reason) => {
     const { fixture, decide } = await setup();

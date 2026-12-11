@@ -81,9 +81,7 @@ type WindowExport = {
 const AXIOM_TOKEN_SECRET = 'AUDIT_RELAY_AXIOM_TOKEN';
 const AXIOM_EVENTS_PER_POST = 500;
 
-function environmentFor(
-  env: Pick<Env, 'AUDIT_ENVIRONMENT'>
-): 'development' | 'production' {
+function environmentFor(env: Pick<Env, 'AUDIT_ENVIRONMENT'>): 'development' | 'production' {
   if (env.AUDIT_ENVIRONMENT === 'production') return 'production';
   return 'development';
 }

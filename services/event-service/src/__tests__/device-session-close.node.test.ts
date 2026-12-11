@@ -48,7 +48,13 @@ const credential = async (requestedScope = scope as string, workload = 'web') =>
     'Bearer ' +
     (await signToken(
       signer,
-      serviceClaims({ issuer, environment: 'development', audience, scope: requestedScope, workload })
+      serviceClaims({
+        issuer,
+        environment: 'development',
+        audience,
+        scope: requestedScope,
+        workload,
+      })
     )),
 });
 

@@ -146,6 +146,8 @@ describe('STS token audit events', () => {
     expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:development' }).success).toBe(
       true
     );
-    expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:staging' }).success).toBe(false);
+    expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:staging' }).success).toBe(
+      false
+    );
   });
 });

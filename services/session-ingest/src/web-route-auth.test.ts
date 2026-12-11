@@ -748,7 +748,9 @@ it('grants no access to adjacent routes or to invalidation', async () => {
 });
 
 it('advertises the exact Web service scopes on separate, opt-in metadata', async () => {
-  expect((await request(METADATA_PATH, { env: { STS_ENVIRONMENT: 'development' } })).status).toBe(404);
+  expect((await request(METADATA_PATH, { env: { STS_ENVIRONMENT: 'development' } })).status).toBe(
+    404
+  );
   expect(
     (
       await request(METADATA_PATH, {

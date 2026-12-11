@@ -676,7 +676,11 @@ describe('manager reads', () => {
   it('keeps a resolved alias last-good when its target disappears and recovers on 304', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const canonical = secret('/shared', 'CANONICAL', 'first-fixture', { version: 7 });
-    const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${development.shared.CANONICAL}');
+    const alias = secret(
+      '/workloads/o11y',
+      'O11Y_CF_AE_API_TOKEN',
+      '${development.shared.CANONICAL}'
+    );
     const other = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
     const manager = installManager({ secrets: [canonical, alias, other] });
     const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(canonical.name) });
@@ -719,7 +723,9 @@ describe('manager reads', () => {
     async retainedPlain => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const name = 'O11Y_CF_AE_API_TOKEN';
-      const alias = secret('/workloads/o11y', name, '${development.shared.CANONICAL}', { version: 2 });
+      const alias = secret('/workloads/o11y', name, '${development.shared.CANONICAL}', {
+        version: 2,
+      });
       const fallback = secret('/shared', name, 'same-name-fixture');
       const manager = installManager({
         secrets: retainedPlain
@@ -938,7 +944,11 @@ environmentGrants:
     const own = secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'plain-fixture');
     const shared = secret('/shared', 'CANONICAL', 'canonical-fixture', { version: 6 });
     const ci = secret('/ci/ci-release', 'CI_RELEASE_KEY', 'ci-fixture');
-    const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${development.shared.CANONICAL}');
+    const alias = secret(
+      '/workloads/o11y',
+      'O11Y_CF_AE_API_TOKEN',
+      '${development.shared.CANONICAL}'
+    );
     const manager = installManager({ secrets: [own, shared, ci, alias] });
     await withCiPolicy(refresher => refresher.refreshAll());
     manager.setReadStatus(503);

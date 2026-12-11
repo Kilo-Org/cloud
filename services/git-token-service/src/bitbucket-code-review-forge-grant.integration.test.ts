@@ -403,7 +403,8 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input instanceof Request ? input.url : input));
-        if (url.href === `${STS_ISSUERS.development}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url.href === `${STS_ISSUERS.development}/.well-known/jwks.json`)
+          return Response.json(jwks);
         if (url.origin === 'https://api.bitbucket.org') return bitbucketStandIn(url, init);
         throw new Error('Unexpected network destination');
       })

@@ -67,7 +67,11 @@ it('does not replay a manager assertion whose reply was lost', async () => {
   // the manager failure and reports unavailable, so the empty object waits the manager interval.
   expect(
     await runInDurableObject(bundle, (_instance, state) =>
-      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle('o11y', 'development', {})
+      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
+        'o11y',
+        'development',
+        {}
+      )
     )
   ).toEqual({
     status: 'unavailable',
@@ -87,7 +91,11 @@ it('does not replay a manager assertion whose reply was lost', async () => {
   });
   expect(
     await runInDurableObject(bundle, (_instance, state) =>
-      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle('o11y', 'development', {})
+      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
+        'o11y',
+        'development',
+        {}
+      )
     )
   ).toMatchObject({
     status: 'ok',

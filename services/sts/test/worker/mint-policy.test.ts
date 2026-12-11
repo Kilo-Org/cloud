@@ -160,7 +160,9 @@ describe('UTS grants of the shipped web policy', () => {
       status: 'ok',
       tokens: [{ status: 'issued', ...UTS_GRANTS[0] }],
     });
-    expect(requests).toEqual([expect.objectContaining({ environment: 'production', workload: 'web' })]);
+    expect(requests).toEqual([
+      expect.objectContaining({ environment: 'production', workload: 'web' }),
+    ]);
     vi.restoreAllMocks();
   });
 
@@ -259,10 +261,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   );
 
   it('refuses one request naming the same audience twice, so no token carries two scopes', async () => {
-    const response = await postShipped(
-      await kilocodeToken('kilocode-app', WEB_PROJECT_ID),
-      { tokens: ACCOUNT_GRANTS }
-    );
+    const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
+      tokens: ACCOUNT_GRANTS,
+    });
     // Both entries name the same audience, which the request schema refuses whole.
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ status: 'invalid_request' });
@@ -568,10 +569,9 @@ describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and 
       });
     }
     for (const entry of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
-      const response = await postShipped(
-        await kilocodeToken('kilocode-app', WEB_PROJECT_ID),
-        { tokens: [entry] }
-      );
+      const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
+        tokens: [entry],
+      });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         status: 'ok',
@@ -584,16 +584,27 @@ describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and 
   it.each([
     ['a kilocode-app preview function', WEB_PROJECT_ID, 'preview', undefined],
     ['a kilocode-app custom environment function', WEB_PROJECT_ID, 'qa', WEB_CUSTOM_ID],
-    ['a function from another project id', 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hS', 'production', undefined],
+    [
+      'a function from another project id',
+      'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hS',
+      'production',
+      undefined,
+    ],
   ] as const)(
     'refuses the feed to %s over HTTP',
     async (_name, projectId, environment, customEnvironmentId) => {
-    const token = await kilocodeToken('kilocode-app', projectId, environment, customEnvironmentId);
-    const response = await postShipped(token, { tokens: [FEED] });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ status: 'identity_rejected' });
-    expect(await issuedRows()).toEqual([]);
-  });
+      const token = await kilocodeToken(
+        'kilocode-app',
+        projectId,
+        environment,
+        customEnvironmentId
+      );
+      const response = await postShipped(token, { tokens: [FEED] });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ status: 'identity_rejected' });
+      expect(await issuedRows()).toEqual([]);
+    }
+  );
 
   it('refuses a kilocode-ai-gateway token from another project id', async () => {
     const otherProjectId = 'prj_cFtsRYRBCm4qa8D35LC2j183FohD';

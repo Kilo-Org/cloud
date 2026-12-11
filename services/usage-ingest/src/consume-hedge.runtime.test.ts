@@ -60,7 +60,10 @@ it('consumes a copy published to the hedge queue once, and its EU duplicate as d
             main: fileURLToPath(new URL('./index.ts', import.meta.url).href),
             compatibility_date: production.compatibility_date,
             compatibility_flags: production.compatibility_flags,
-            vars: { STS_ENVIRONMENT: 'development', USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
+            vars: {
+              STS_ENVIRONMENT: 'development',
+              USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
+            },
             queues: { producers: [{ binding: 'USAGE_INGEST_QUEUE', queue: hedgeQueue }] },
           },
         },

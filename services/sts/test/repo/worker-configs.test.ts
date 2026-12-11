@@ -525,13 +525,7 @@ describe('worker config rules', () => {
   });
 
   it('refuses a Durable Object binding into any STS, UTS or audit-relay deployment', () => {
-    const internal = [
-      'sts',
-      'sts-local',
-      'uts',
-      'uts-feed',
-      ...AUDIT_RELAY_DEPLOYMENTS,
-    ];
+    const internal = ['sts', 'sts-local', 'uts', 'uts-feed', ...AUDIT_RELAY_DEPLOYMENTS];
     const config = consumer({
       durable_objects: {
         bindings: internal.map(script => ({
@@ -738,9 +732,7 @@ describe('worker config rules', () => {
     ]);
     expect(
       workerConfigProblems([config], [workerBindingPolicy('consumer', ['development'])])
-    ).toEqual([
-      `${PATH} (top level): policy consumer does not list production, which sts serves`,
-    ]);
+    ).toEqual([`${PATH} (top level): policy consumer does not list production, which sts serves`]);
     expect(
       workerConfigProblems([config], [workerBindingPolicy('consumer', ['production'])])
     ).toEqual([]);

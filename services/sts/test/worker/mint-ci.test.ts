@@ -12,7 +12,6 @@ import {
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
 } from '@kilocode/sts-contracts';
-import { decodeJwt } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
@@ -200,7 +199,9 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       for (const { workload, entry, reason } of refusals) {
         expect(await mintAsShipped(environment, workload, entry)).toEqual({
           status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason: production ? reason : 'unknown_workload' }],
+          tokens: [
+            { status: 'denied', ...entry, reason: production ? reason : 'unknown_workload' },
+          ],
         });
       }
     }

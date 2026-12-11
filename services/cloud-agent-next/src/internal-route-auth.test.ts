@@ -1,4 +1,3 @@
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   INTERNAL_AUTH_OBSERVATION_EVENT,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,

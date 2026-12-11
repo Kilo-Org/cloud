@@ -1862,7 +1862,9 @@ describe('mint', () => {
       httpStatus: 401,
       runId: '9001',
     });
-    expect(failed.data.attributes.tokenName).toMatch(/^sts-development-ci-deploy-bouncer-9001-\d+$/);
+    expect(failed.data.attributes.tokenName).toMatch(
+      /^sts-development-ci-deploy-bouncer-9001-\d+$/
+    );
     expect((await credentialHold())?.hold_ms).toBe(DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS);
     cloudflare.setCreateStatus(200);
     issued((await mint()).result);

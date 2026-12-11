@@ -20,10 +20,7 @@ export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<stri
 );
 
 /** Every deployed name of the audit relay. No other Worker binds it. */
-export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = [
-  'audit-relay',
-  'audit-relay-local',
-];
+export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = ['audit-relay', 'audit-relay-local'];
 
 /** [deployed Worker name, resource]: one right on an audit queue or archive bucket. */
 type Grant = readonly [worker: string, resource: string];

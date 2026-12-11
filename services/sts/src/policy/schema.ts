@@ -1539,7 +1539,9 @@ export function policyFileProblems(
     const grants = policy.environmentGrants[environment];
     if (grants === undefined) continue;
     if (!policy.environments.includes(environment)) {
-      problems.push(`environmentGrants.${environment} names an environment the policy does not list`);
+      problems.push(
+        `environmentGrants.${environment} names an environment the policy does not list`
+      );
     }
     if (
       grants.audiences.length +

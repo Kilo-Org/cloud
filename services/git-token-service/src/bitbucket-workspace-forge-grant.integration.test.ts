@@ -271,7 +271,8 @@ describe.skipIf(!databaseUrl)(
         'fetch',
         vi.fn(async (input: RequestInfo | URL) => {
           const url = String(input instanceof Request ? input.url : input);
-          if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) return Response.json(jwks);
+          if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`)
+            return Response.json(jwks);
           throw new Error('Unexpected network destination');
         })
       );

@@ -552,10 +552,7 @@ describe('the UTS configs themselves', () => {
         observability: { enabled: true, traces: { enabled: true }, redact_query_string: true },
       }))
     );
-    expect(problems.length).toBeGreaterThanOrEqual(2);
-    expect(problems.every(problem => problem.includes('traces.enabled resolves to true'))).toBe(
-      true
-    );
+    expect(problems).toEqual([expect.stringContaining('traces.enabled resolves to true')]);
   });
 
   it('fail a mint block whose logs keep query strings, where a callback carries its code', () => {
@@ -761,7 +758,7 @@ describe('the UTS configs themselves', () => {
       ...feed.config,
       placement: { region: 'aws:eu-central-1' },
     });
-    expect(utsConfigProblems([...configs, placed])).toHaveLength(3);
+    expect(utsConfigProblems([...configs, placed])).toHaveLength(2);
   });
 
   it('fail a UTS test config that deploys under any name but its own', () => {

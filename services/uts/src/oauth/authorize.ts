@@ -38,7 +38,10 @@ import {
 import { requestNetwork } from '../signin/network';
 import { isMailDomain } from '../signin/email/address';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
-import type { ThirdPartyClients } from '../third-party/clients';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+} from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,
@@ -211,6 +214,10 @@ function directError(
       ? 'This sign-in request uses a method Kilo does not accept. Open it from the app that started sign-in, or return to Kilo and start again.'
       : (DIRECT_ERROR_COPY[error] ??
         'This sign-in request cannot continue. Return to Kilo and start sign-in again from the app.');
+  const detail =
+    error === 'invalid_client' && description !== 'unknown client'
+      ? `\n<p>${escapeHtml(description)}</p>`
+      : '';
   const home =
     appOrigin === null
       ? ''
@@ -218,7 +225,7 @@ function directError(
   const response = page(
     'Sign-in request',
     'message',
-    `<p>${escapeHtml(explanation)}</p>${home}`,
+    `<p>${escapeHtml(explanation)}</p>${detail}${home}`,
     status
   );
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
@@ -368,7 +375,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         request,
         appOriginOf(deps.config.environment),
         'invalid_client',
-        'unknown client',
+        publicClientRefusalDescription(resolved.reason),
         401
       );
     const record = resolved.client;

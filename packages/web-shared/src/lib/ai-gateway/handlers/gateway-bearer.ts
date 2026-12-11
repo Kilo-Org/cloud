@@ -457,6 +457,56 @@ async function authorizePresentedBearer(
   return auth;
 }
 
+/**
+ * Authenticates a `GET /api/v1/profile` caller using a UTS `kilo-gateway:profile.read` bearer
+ * token and resolves the live account, organization binding, membership, and SSO policy.
+ */
+export async function resolveGatewayProfileAccount(headers: Headers) {
+  const authorization = headers.get('authorization');
+  if (authorization === null) {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'missing_authorization' });
+  }
+  const token = extractBearerToken(authorization);
+  if (token === null || kiloApiBearerFamily(token) === 'legacy') {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'invalid_bearer' });
+  }
+  // Keep the verifier and STS/feed transport unloaded until a route has a UTS bearer.
+  const { verifyGatewayProfileUtsBearer } = await import('./gateway-uts-verifier');
+  const bearer = await verifyGatewayProfileUtsBearer(authorization, ipAddress(headers) ?? null);
+  if (bearer.kind === 'refused') return refuse(bearer);
+
+  const requested = requestedOrganizationId(headers);
+  if (bearer.kind === 'uts-cimd') {
+    const organizationId = bearer.organizationId?.toLowerCase();
+    if (requested !== null && requested.toLowerCase() !== organizationId) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+    }
+    return getGatewayUtsAccount(
+      bearer.subject,
+      organizationId,
+      undefined,
+      bearer.interactiveSso === undefined
+        ? undefined
+        : { ...bearer.interactiveSso, tokenOrganizationId: organizationId ?? null }
+    );
+  }
+  const bound = bearer.boundOrganizationId?.toLowerCase();
+  if (bound !== undefined && requested !== null && requested.toLowerCase() !== bound) {
+    return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+  }
+  return getGatewayUtsAccount(
+    bearer.subject,
+    bound ?? requested?.toLowerCase(),
+    undefined,
+    bearer.interactiveSso === undefined
+      ? undefined
+      : {
+          ...bearer.interactiveSso,
+          ...(bound !== undefined ? { tokenOrganizationId: bound } : {}),
+        }
+  );
+}
+
 export async function refuseVerifiedLegacyGatewayOrganization(organizationId: string | undefined) {
   const configuredPolicy = process.env.LEGACY_GATEWAY_ORG_HEADER_POLICY;
   const policy =

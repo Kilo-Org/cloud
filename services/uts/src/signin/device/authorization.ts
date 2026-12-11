@@ -16,7 +16,10 @@ import {
   clientScopeRefusal,
   orgScopeRefusal,
 } from '../../scopes/policy';
-import type { ThirdPartyClients } from '../../third-party/clients';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+} from '../../third-party/clients';
 import type { ThirdPartyAccess } from '../../third-party/store';
 import { randomCredential, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
@@ -51,8 +54,8 @@ export async function resolveDeviceClient(
       return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
         'Retry-After': String(resolved.retryAfterSeconds),
       });
-    default:
-      return oauthError('invalid_client', 401, 'unknown client');
+    case 'refused':
+      return oauthError('invalid_client', 401, publicClientRefusalDescription(resolved.reason));
   }
 }
 

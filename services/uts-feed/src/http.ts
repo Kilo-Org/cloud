@@ -55,6 +55,7 @@ function keySetHeaders(
   const staleIfError = Math.min(UTS_JWKS_STALE_IF_ERROR_SECONDS, holdLeft - (maxAge - age));
   return {
     'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
     'Cache-Control': `max-age=${maxAge}, stale-if-error=${staleIfError}`,
     Age: String(age),
     [UTS_JWKS_OLDEST_AGE_HEADER]: String(Math.floor(oldestAgeMs / 1000)),
@@ -87,10 +88,11 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
     case 'unavailable':
       // Reached only when the isolate holds no usable set; the next read may start this late.
       return errorResponse('temporarily_unavailable', 503, {
+        'Access-Control-Allow-Origin': '*',
         'Retry-After': String(KEY_SET_READ_GUARD_MS / 1000),
       });
     case 'misconfigured':
-      return errorResponse('server_error', 500);
+      return errorResponse('server_error', 500, { 'Access-Control-Allow-Origin': '*' });
   }
 }
 
@@ -228,8 +230,28 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const route = feedRoute(pathname);
   if (pathname !== UTS_JWKS_PATH && route === null) return errorResponse('not_found', 404);
+  if (route === null) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          'Access-Control-Allow-Headers': 'Accept',
+          'Access-Control-Max-Age': '86400',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    if (request.method !== 'GET') {
+      return errorResponse('method_not_allowed', 405, {
+        Allow: 'GET, OPTIONS',
+        'Access-Control-Allow-Origin': '*',
+      });
+    }
+    return await keySet(env, ctx);
+  }
   if (request.method !== 'GET') return errorResponse('method_not_allowed', 405, { Allow: 'GET' });
-  if (route === null) return await keySet(env, ctx);
   const config = readConfig(env);
   const admission = await admitFeedRequest(request, config, ctx);
   if (admission.status !== 'admitted') return admission.response;

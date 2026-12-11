@@ -12,6 +12,7 @@ import {
   isInteractiveUserUtsGrant,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_WEB_CLIENT_ID,
   KWF_INFERENCE_GRANTS,
   matchesInternalBotGrant,
@@ -26,6 +27,7 @@ import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
+const PROFILE_SCOPE_ENTRY = utsScopeEntry(KILO_GATEWAY_PROFILE_READ_SCOPE);
 const GATEWAY_INFERENCE_ACTORS: readonly string[] = [UTS_RUNTIME_DELEGATION_ACTOR];
 const SLACK_SCOPE = 'kilo-gateway:slack.inference';
 const GITHUB_SCOPE = 'kilo-gateway:github-bot.inference';
@@ -465,6 +467,70 @@ export async function decideGatewayUtsAccess(
     // Only a person acting in their own session answers to the organization's live SSO policy.
     // A renewable runtime delegation carries `actor` and reaches this branch without `amr`; it
     // keeps its grant-based admission and must not be read as an interactive user token.
+    ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: interactiveSsoOf(claims) } : {}),
+  } as const;
+}
+
+/**
+ * Access-token policy for `GET /api/v1/profile`: admits only direct interactive user tokens
+ * carrying `kilo-gateway:profile.read` (no PATs, bot keys, delegations, or internal bots).
+ */
+export function decideGatewayProfileUtsAccess(result: VerifyResult) {
+  if (!result.ok) {
+    return {
+      kind: 'refused',
+      status: result.status,
+      error: result.error ?? 'invalid_token',
+      reason: result.reason,
+      scope: result.body?.scope,
+      retryAfter: result.headers['retry-after'],
+    } as const;
+  }
+  if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
+    return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
+  }
+  const { actor, clientId, org, subject } = result.caller;
+  const { claims } = result;
+  if (
+    actor !== null ||
+    claims.req !== undefined ||
+    'bot_user' in claims ||
+    claims.automation_runtime === true
+  ) {
+    return insufficientScope('non_user_grant', KILO_GATEWAY_PROFILE_READ_SCOPE);
+  }
+  const cimd = clientId.startsWith('https://');
+  if (
+    !PROFILE_SCOPE_ENTRY ||
+    !PROFILE_SCOPE_ENTRY.allowedClients.includes(cimd ? THIRD_PARTY_CLIENTS : clientId)
+  ) {
+    return insufficientScope('client_not_allowed', KILO_GATEWAY_PROFILE_READ_SCOPE);
+  }
+  if (claims.exp - claims.iat > PROFILE_SCOPE_ENTRY.maxLifetimeSeconds) {
+    return insufficientScope('lifetime', KILO_GATEWAY_PROFILE_READ_SCOPE);
+  }
+  if (cimd) {
+    return {
+      kind: 'uts-cimd',
+      subject,
+      organizationId: org,
+      ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: interactiveSsoOf(claims) } : {}),
+    } as const;
+  }
+  if (org !== null && claims.sid !== undefined && isInteractiveUserUtsGrant(claims)) {
+    return {
+      kind: 'uts',
+      subject,
+      boundOrganizationId: org,
+      interactiveSso: interactiveSsoOf(claims),
+    } as const;
+  }
+  if (org !== null) {
+    return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
+  }
+  return {
+    kind: 'uts',
+    subject,
     ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: interactiveSsoOf(claims) } : {}),
   } as const;
 }

@@ -2,8 +2,11 @@
 
 This guide is for an external app that wants to act for a user's Kilo account and call Kilo's AI
 Gateway. Instead of asking the user to create and paste an API key, your app sends the user through
-an OAuth 2.1 authorization flow and receives short-lived access tokens for one scope:
-`kilo-gateway:inference`.
+an OAuth 2.1 authorization flow and receives short-lived access tokens for:
+
+- `kilo-gateway:inference` (run AI Gateway inference and read available models)
+- `kilo-gateway:profile.read` (optional: read the connected account name, email, consented
+  organization name, and credit balance via `GET /api/v1/profile`)
 
 What you get:
 
@@ -64,7 +67,7 @@ The AI Gateway metadata names the resource and its authorization server:
 {
   "resource": "https://ai-gateway.kilo.ai",
   "authorization_servers": ["https://uts.kiloapps.io"],
-  "scopes_supported": ["kilo-gateway:inference"],
+  "scopes_supported": ["kilo-gateway:inference", "kilo-gateway:profile.read"],
   "bearer_methods_supported": ["header"]
 }
 ```
@@ -81,9 +84,26 @@ refused call alone.
 
 | Item | Value |
 |---|---|
-| Scope | `kilo-gateway:inference` |
+| Scopes | `kilo-gateway:inference` (inference + models), `kilo-gateway:profile.read` (optional account/org/balance read) |
 | Resource indicator (`resource`) | `https://ai-gateway.kilo.ai` |
 | Token audience (`aud` claim) | `kilo-gateway` |
+
+When requesting both scopes (`scope=kilo-gateway:inference kilo-gateway:profile.read`), UTS mints
+one access token per scope in `issued_tokens`, sorted alphabetically. Because
+`kilo-gateway:inference` sorts before `kilo-gateway:profile.read`, the top-level `access_token`
+carries `kilo-gateway:inference`, and your app picks the `kilo-gateway:profile.read` entry from
+`issued_tokens` when calling `GET /api/v1/profile`.
+
+### Browser apps (CORS)
+
+Stateless OAuth discovery and token endpoints on `uts.kiloapps.io`
+(`/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/token`,
+`/revoke`, `/introspect`, `/device_authorization`), JWKS on `uts-feed.kiloapps.io`
+(`/.well-known/jwks.json`), and public routes on `ai-gateway.kilo.ai` (`/api/v1/*`, `/api/v1beta/*`,
+`/.well-known/oauth-protected-resource*`, excluding `/api/v1/internal/*`) send
+`Access-Control-Allow-Origin: *` and handle `OPTIONS` preflights. Browser-only SPAs can exchange
+tokens, refresh tokens, read `/api/v1/profile`, and call inference endpoints directly without a
+proxy.
 
 The `resource` parameter (RFC 8707) is optional but recommended: send `https://ai-gateway.kilo.ai`.
 The exact endpoint URL, such as `https://ai-gateway.kilo.ai/api/v1/chat/completions`, is also
@@ -201,7 +221,7 @@ failed sign-in attempt, not as a background error.
 
 | Situation | What the user gets |
 |---|---|
-| Document missing, not JSON, too large, invalid, or naming another `client_id` | `401 invalid_client`. |
+| Document missing, not JSON, too large, invalid, or naming another `client_id` | `401 invalid_client` with a sanitized `error_description` naming the validation failure (blocked clients still answer `unknown client`). |
 | Document host answers `5xx`, `429`, `408`, times out, or the connection fails | `503 temporarily_unavailable` with `Retry-After`. Retryable. |
 | Document host redirects | `401 invalid_client`. Redirects are never followed. |
 | Too many new clients from one network, or Kilo's own fetch budget is spent | `429 temporarily_unavailable` with `Retry-After`. Retryable. |
@@ -462,11 +482,12 @@ working immediately with `invalid_grant`, while existing access tokens are not r
 working as services observe the revocation, and they expire within 10 minutes anyway. Do not retry a
 code exchange; when you never received the response, send the user through authorization again.
 
-A `503` does not make a retry safe, because the identity store commits before the response is signed.
-A failure after that commit consumes the authorization code or rotates the refresh token, and then
-the signer outage answers `503`. The response does not say whether the store committed, so do not
-retry `authorization_code` or `refresh_token` on `503`: if the store did commit, replaying the code
-or the old refresh token is reuse and revokes the family. Re-authorize the user instead.
+Because the identity store commits before the response is signed, a signer failure after that commit
+has already consumed the authorization code or rotated the refresh token. UTS answers
+`400 invalid_grant` for such post-commit signing failures so your app knows to re-authorize rather
+than replay the spent credential. Likewise, never retry an `authorization_code` or `refresh_token`
+request whose response was lost over the network: if the store committed, replaying the old
+credential is reuse and revokes the family.
 
 ## 5. Call the AI Gateway
 
@@ -497,6 +518,40 @@ curl -sS https://ai-gateway.kilo.ai/api/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"<model-id>","messages":[{"role":"user","content":"Hello"}]}'
 ```
+
+### Read connected account, organization, and balance
+
+If you also requested `kilo-gateway:profile.read`, call `GET /api/v1/profile` with the
+`kilo-gateway:profile.read` access token from `issued_tokens`:
+
+```bash
+curl -sS https://ai-gateway.kilo.ai/api/v1/profile \
+  -H "Authorization: Bearer $PROFILE_ACCESS_TOKEN"
+```
+
+Response (`200`, `Cache-Control: private, no-store`):
+
+```json
+{
+  "account": {
+    "id": "3f6f1f8e-...",
+    "name": "Ada Lovelace",
+    "email": "ada@example.com"
+  },
+  "organization": {
+    "id": "11111111-...",
+    "name": "Acme Corp"
+  },
+  "balance": {
+    "credits": 14.25,
+    "isDepleted": false
+  }
+}
+```
+
+For a personal consent, `organization` is `null` and `balance` is the personal balance. For an
+organization consent, `organization` names only the consented organization (other memberships are
+never listed) and `balance` is the effective organization balance.
 
 ### Organization binding
 
@@ -824,12 +879,12 @@ withdraw at `https://uts.kiloapps.io/signin/apps`.
   If you need a human-readable identity, ask the user for it inside your app.
 - **Public clients only.** No Dynamic Client Registration: `/register` does not exist. There is no
   developer portal, no confidential client, no `client_secret` and no `client_credentials` grant.
-- **One scope for the AI Gateway.** `kilo-gateway:inference` is the only AI Gateway scope a
-  third-party client can hold. Other gateway and account scopes belong to Kilo's own clients;
-  requesting one answers `invalid_scope`.
-- **No DPoP for third-party clients.** The discovery document advertises DPoP algorithms for Kilo's
-  own clients. A third-party authorization or token request that carries `dpop_jkt` or a `DPoP`
-  header is refused with `invalid_request`.
+- **Two third-party AI Gateway scopes.** `kilo-gateway:inference` and `kilo-gateway:profile.read`
+  are the AI Gateway scopes a third-party client can hold. Other gateway and account scopes belong
+  to Kilo's own clients; requesting one answers `invalid_scope`.
+- **No DPoP for third-party clients.** Public discovery omits `dpop_signing_alg_values_supported` so
+  standard OAuth 2.1 SDKs do not enable DPoP automatically. A third-party authorization or token
+  request that carries `dpop_jkt` or a `DPoP` header is refused with `invalid_request`.
 - **No implicit or hybrid flow.** `response_type` must be `code`, and PKCE `S256` is mandatory.
 - **A consent is a grant.** Withdrawing consent at `/signin/apps` ends the grant family: refresh
   calls start answering `invalid_grant`, and issued access tokens stop working as the revocation

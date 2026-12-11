@@ -774,5 +774,30 @@ describe('incomplete signers and missing feed keys', () => {
     }));
     const deployError = await get(allFeedsMisconfigured, T0);
     expect(deployError.status).toBe(500);
+    expect(deployError.headers.get('Access-Control-Allow-Origin')).toBe('*');
+  });
+
+  it('serves wildcard CORS and OPTIONS preflight on JWKS, and never on internal feed routes', async () => {
+    const mint = mintBinding(async () => okAnswer(0, T0));
+    const ok = await get(mint, T0);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const preflight = await handleRequest(
+      new Request('https://uts-feed.example/.well-known/jwks.json', { method: 'OPTIONS' }),
+      env(mint),
+      ctx()
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
+
+    const feedPreflight = await handleRequest(
+      new Request('https://uts-feed.example/revocation/head', { method: 'OPTIONS' }),
+      env(mint),
+      ctx()
+    );
+    expect(feedPreflight.status).toBe(405);
+    expect(feedPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
   });
 });

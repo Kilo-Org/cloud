@@ -499,6 +499,61 @@ function isMachinePath(pathname: string): boolean {
   );
 }
 
+type OAuthCorsPolicy = { methods: string; headers: string };
+
+const OAUTH_DISCOVERY_CORS: OAuthCorsPolicy = {
+  methods: 'GET, OPTIONS',
+  headers: 'Accept',
+};
+
+const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
+  methods: 'POST, OPTIONS',
+  headers: 'Content-Type, Accept, Authorization, DPoP',
+};
+
+/**
+ * Stateless OAuth discovery and machine token endpoints allowed for cross-origin browser clients.
+ * Cookie-authenticated, sign-in, consent, account, and internal paths stay outside this allowlist.
+ */
+function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
+  switch (pathname) {
+    case UTS_AUTHORIZATION_SERVER_METADATA_PATH:
+    case UTS_PROTECTED_RESOURCE_METADATA_PATH:
+      return OAUTH_DISCOVERY_CORS;
+    case UTS_TOKEN_PATH:
+    case UTS_REVOKE_PATH:
+    case UTS_INTROSPECT_PATH:
+    case UTS_DEVICE_AUTHORIZATION_PATH:
+      return OAUTH_MACHINE_CORS;
+    default:
+      return null;
+  }
+}
+
+function oauthCorsPreflight(policy: OAuthCorsPolicy): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': policy.methods,
+      'Access-Control-Allow-Headers': policy.headers,
+      'Access-Control-Max-Age': '86400',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function withOAuthCorsHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Access-Control-Expose-Headers', 'Retry-After, WWW-Authenticate, DPoP-Nonce');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 /**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
@@ -515,8 +570,23 @@ export async function handleRequest(
   ctx: ExecutionContext,
   options: MintOptions | null = null
 ): Promise<Response> {
-  const config = readConfig(env);
   const { pathname } = new URL(request.url);
+  const cors = oauthCorsPolicy(pathname);
+  if (cors !== null && request.method === 'OPTIONS') {
+    return oauthCorsPreflight(cors);
+  }
+  const response = await handleMintRequest(request, pathname, env, ctx, options);
+  return cors === null ? response : withOAuthCorsHeaders(response);
+}
+
+async function handleMintRequest(
+  request: Request,
+  pathname: string,
+  env: Env,
+  ctx: ExecutionContext,
+  options: MintOptions | null
+): Promise<Response> {
+  const config = readConfig(env);
   const favicon = serveUtsFavicon(request.method, pathname);
   if (favicon !== null) return favicon;
   if (pathname === '/') {

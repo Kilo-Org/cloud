@@ -6,7 +6,10 @@ import {
   STS_UTS_PAT_LOOKUP,
 } from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier } from '@kilocode/verify';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/uts-contracts';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+} from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 import { localStsIssuerOf } from '@kilocode/web-shared/lib/sts-deployment';
@@ -17,6 +20,7 @@ import {
   utsPatLookupPort,
 } from '@kilocode/web-shared/lib/user/uts-pat-verification';
 import {
+  decideGatewayProfileUtsAccess,
   decideGatewayUtsAccess,
   gatewayUtsRequest,
   type GatewayChatContext,
@@ -169,4 +173,26 @@ export async function verifyGatewayUtsBearer(
         }
       : undefined
   );
+}
+
+export async function verifyGatewayProfileUtsBearer(
+  authorization: string,
+  clientAddress: string | null
+) {
+  if (state === undefined) state = configureVerifier();
+  if (state === null) {
+    return {
+      kind: 'refused',
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'verifier_unconfigured',
+      retryAfter: '60',
+    } as const;
+  }
+  const result = await state.verify(
+    authorization,
+    { issuer: 'uts', scope: KILO_GATEWAY_PROFILE_READ_SCOPE },
+    { waitUntil, clientAddress }
+  );
+  return decideGatewayProfileUtsAccess(result);
 }

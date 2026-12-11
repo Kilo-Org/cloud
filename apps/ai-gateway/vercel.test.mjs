@@ -56,3 +56,52 @@ test('refuses the retired staging target in vercel.mjs and next.config.mjs with 
     }
   }
 });
+
+test('emits wildcard CORS headers on public gateway routes and excludes internal routes', async () => {
+  const { pathToRegexp } = await import('next/dist/compiled/path-to-regexp');
+  const { default: nextConfig } = await import('./next.config.mjs');
+  const rules = await nextConfig.headers();
+  const headersForPath = pathname => {
+    const matched = {};
+    for (const rule of rules) {
+      if (pathToRegexp(rule.source).test(pathname)) {
+        for (const header of rule.headers) {
+          matched[header.key.toLowerCase()] = header.value;
+        }
+      }
+    }
+    return matched;
+  };
+
+  for (const pathname of [
+    '/.well-known/oauth-protected-resource',
+    '/.well-known/oauth-protected-resource/api/v1/chat/completions',
+    '/.well-known/oauth-protected-resource/api/v1/profile',
+    '/api/v1/chat/completions',
+    '/api/v1/responses',
+    '/api/v1/messages',
+    '/api/v1/models',
+    '/api/v1/profile',
+    '/api/v1beta/models/gemini-2.5-pro:generateContent',
+  ]) {
+    const headers = headersForPath(pathname);
+    assert.equal(headers['access-control-allow-origin'], '*', pathname);
+    assert.equal(headers['access-control-allow-methods'], 'GET, POST, OPTIONS', pathname);
+    assert.equal(headers['access-control-allow-headers'], '*, Authorization', pathname);
+    assert.match(headers['access-control-expose-headers'] ?? '', /WWW-Authenticate/, pathname);
+    assert.equal(headers['access-control-allow-credentials'], undefined, pathname);
+  }
+
+  for (const pathname of [
+    '/api/v1/internal',
+    '/api/v1/internal/auto-routing/denied-models',
+    '/api/v1/internal/benchmark/case-inference',
+    '/.well-known/oauth-protected-resource/api/v1/internal/benchmark/case-inference',
+    '/.well-known/oauth-protected-resource/api/v1/internal/auto-routing/denied-models',
+  ]) {
+    const headers = headersForPath(pathname);
+    assert.equal(headers['access-control-allow-origin'], undefined, pathname);
+    assert.equal(headers['access-control-allow-methods'], undefined, pathname);
+    assert.equal(headers['x-content-type-options'], 'nosniff', pathname);
+  }
+});

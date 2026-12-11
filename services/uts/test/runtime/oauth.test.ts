@@ -2095,9 +2095,9 @@ describe('mint Worker wiring', () => {
       ],
       response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'],
-      dpop_signing_alg_values_supported: ['EdDSA', 'ES256'],
       authorization_response_iss_parameter_supported: true,
     });
+    expect(deployed.dpop_signing_alg_values_supported).toBeUndefined();
     expect(deployed.device_authorization_endpoint).toBeUndefined();
     expect(
       (await fetchMint(formRequest('/device_authorization', { client_id: 'kilo-cli' }))).status
@@ -2665,5 +2665,59 @@ describe('kilo-cli silent org refresh (/token org parameter)', () => {
     );
     expect(wrongClient.status).toBe(400);
     expect(await errorOf(wrongClient)).toBe('invalid_request');
+  });
+});
+
+describe('CORS on stateless OAuth discovery and machine endpoints', () => {
+  it('answers OPTIONS preflight and sets wildcard CORS on discovery and token/revoke/introspect/device_authorization', async () => {
+    for (const [path, methods] of [
+      ['/.well-known/oauth-authorization-server', 'GET, OPTIONS'],
+      ['/.well-known/oauth-protected-resource', 'GET, OPTIONS'],
+      ['/token', 'POST, OPTIONS'],
+      ['/revoke', 'POST, OPTIONS'],
+      ['/introspect', 'POST, OPTIONS'],
+      ['/device_authorization', 'POST, OPTIONS'],
+    ] as const) {
+      const preflight = await fetchMint(
+        new Request(`${config.endpoints.issuer}${path}`, {
+          method: 'OPTIONS',
+          headers: {
+            Origin: 'https://app.example.com',
+            'Access-Control-Request-Method': methods.split(',')[0],
+          },
+        })
+      );
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe(methods);
+      expect(preflight.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+    }
+
+    const discovery = await fetchMint(
+      new Request(`${config.endpoints.issuer}/.well-known/oauth-authorization-server`, {
+        headers: { Origin: 'https://app.example.com' },
+      })
+    );
+    expect(discovery.status).toBe(200);
+    expect(discovery.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(discovery.headers.get('Access-Control-Expose-Headers')).toContain('Retry-After');
+
+    const tokenErr = await fetchMint(
+      formRequest('/token', { grant_type: 'refresh_token' }, { Origin: 'https://app.example.com' })
+    );
+    expect(tokenErr.headers.get('Access-Control-Allow-Origin')).toBe('*');
+  });
+
+  it('never sets CORS headers on cookie-bearing, sign-in, account, or internal endpoints', async () => {
+    for (const path of ['/authorize', '/signin/apps', '/account/pats', '/internal/subjects']) {
+      const preflight = await fetchMint(
+        new Request(`${config.endpoints.issuer}${path}`, {
+          method: 'OPTIONS',
+          headers: { Origin: 'https://app.example.com' },
+        })
+      );
+      expect(preflight.status).not.toBe(204);
+      expect(preflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    }
   });
 });

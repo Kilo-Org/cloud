@@ -5,6 +5,8 @@ import {
   KILO_API_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
 } from './scopes';
@@ -127,6 +129,23 @@ export const KILO_GATEWAY_ENDPOINT_PATHS = [
   '/api/v1/systemone',
 ] as const;
 
+/** The AI gateway's read-only profile and balance endpoint for consented callers. */
+export const KILO_GATEWAY_PROFILE_PATH = '/api/v1/profile';
+
+/**
+ * The scopes advertised for an AI gateway protected-resource path, or null when the path is not a
+ * registered gateway protected resource.
+ */
+export function gatewayProtectedResourceScopes(path: string): readonly string[] | null {
+  if ((KILO_GATEWAY_ENDPOINT_PATHS as readonly string[]).includes(path)) {
+    return [KILO_GATEWAY_INFERENCE_SCOPE];
+  }
+  if (path === KILO_GATEWAY_PROFILE_PATH) {
+    return [KILO_GATEWAY_PROFILE_READ_SCOPE];
+  }
+  return null;
+}
+
 /** The resource origin of `audience` in `environment`, or null when the table names none. */
 export function resourceOriginOf(environment: UtsEnvironment, audience: string): string | null {
   const found = Object.entries(UTS_RESOURCE_ORIGINS[environment]).find(
@@ -137,10 +156,10 @@ export function resourceOriginOf(environment: UtsEnvironment, audience: string):
 
 /**
  * The exact resource identifier an AI gateway endpoint path names in `environment`, or null when
- * the path is not one of `KILO_GATEWAY_ENDPOINT_PATHS`.
+ * the path is not a registered gateway protected resource.
  */
 export function gatewayEndpointResource(environment: UtsEnvironment, path: string): string | null {
-  if (!(KILO_GATEWAY_ENDPOINT_PATHS as readonly string[]).includes(path)) return null;
+  if (gatewayProtectedResourceScopes(path) === null) return null;
   const origin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   return origin === null ? null : `${origin}${path}`;
 }

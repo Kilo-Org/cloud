@@ -9,7 +9,7 @@ import {
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
-import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { handleAuthorize, type PendingAuthorization } from '../../src/oauth/authorize';
 import { paramsOf } from '../../src/oauth/params';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
@@ -26,6 +26,7 @@ import {
   type ClientResolution,
   FAILED_FETCH_PAUSE_MS,
   type ThirdPartyClientsDeps,
+  publicClientRefusalDescription,
   thirdPartyClients,
 } from '../../src/third-party/clients';
 import { consentStep, handleAppsPage } from '../../src/third-party/consent';
@@ -2337,5 +2338,124 @@ describe('prompt=consent review-only retries', () => {
     const personalParamHtml = await personalParamRetry.response.text();
     expect(personalParamHtml).not.toContain('The requested organization is not available');
     expect(personalParamHtml).toContain('id="consent-allow"');
+  });
+});
+
+describe('publicClientRefusalDescription and surfaced CIMD refusal details', () => {
+  it('maps safe CIMD validation failures to actionable messages and hides blocked clients', () => {
+    expect(publicClientRefusalDescription('redirected')).toContain('redirected');
+    expect(publicClientRefusalDescription('not JSON')).toContain('application/json');
+    expect(publicClientRefusalDescription('document names another client id')).toContain(
+      'does not match'
+    );
+    expect(publicClientRefusalDescription('status 404')).toBe(
+      'client_id metadata document returned HTTP 404'
+    );
+    expect(publicClientRefusalDescription('client id has no path')).toContain('non-root path');
+    expect(publicClientRefusalDescription('blocked')).toBe('unknown client');
+    expect(publicClientRefusalDescription('some unexpected internal failure')).toBe(
+      'unknown client'
+    );
+  });
+
+  it('surfaces safe CIMD reasons on /authorize (JSON and HTML) and /device_authorization, while hiding blocked clients', async () => {
+    const authUrl = (clientId: string) =>
+      `${ORIGIN}/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT)}&scope=${encodeURIComponent(KILO_GATEWAY_INFERENCE_SCOPE)}&code_challenge=${'A'.repeat(43)}&code_challenge_method=S256`;
+
+    const refusedDeps = (reason: string) => ({
+      config,
+      grants: (async () => {
+        throw new Error('unexpected grant call');
+      }) as never,
+      scopes: testScopes,
+      handoff: async () => {
+        throw new Error('unexpected handoff');
+      },
+      clients: async () => ({ kind: 'refused', reason }) as ClientResolution,
+      web: { keys: async () => ({ status: 'off' as const }) },
+      attestation: { kind: 'refused' as const },
+    });
+
+    const redirectedJson = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'application/json' } }),
+      refusedDeps('redirected')
+    );
+    expect(redirectedJson.status).toBe(401);
+    await expect(redirectedJson.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id metadata document redirected; redirects are not followed',
+    });
+
+    const redirectedHtml = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'text/html' } }),
+      refusedDeps('redirected')
+    );
+    expect(redirectedHtml.status).toBe(401);
+    expect(await redirectedHtml.text()).toContain(
+      'client_id metadata document redirected; redirects are not followed'
+    );
+
+    const blockedJson = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'application/json' } }),
+      refusedDeps('blocked')
+    );
+    expect(blockedJson.status).toBe(401);
+    await expect(blockedJson.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'unknown client',
+    });
+
+    const blockedHtml = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'text/html' } }),
+      refusedDeps('blocked')
+    );
+    expect(blockedHtml.status).toBe(401);
+    expect(await blockedHtml.text()).not.toContain('blocked');
+
+    const deviceRedirected = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: CLIENT_ID,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().access, testScopes),
+        thirdParty: {
+          clients: async () => ({ kind: 'refused', reason: 'not JSON' }),
+          store: fakeStore().access,
+        },
+      }
+    );
+    expect(deviceRedirected.status).toBe(401);
+    await expect(deviceRedirected.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id metadata document must have an application/json Content-Type',
+    });
+
+    const deviceBlocked = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: CLIENT_ID,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().access, testScopes),
+        thirdParty: {
+          clients: async () => ({ kind: 'refused', reason: 'blocked' }),
+          store: fakeStore().access,
+        },
+      }
+    );
+    expect(deviceBlocked.status).toBe(401);
+    await expect(deviceBlocked.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'unknown client',
+    });
   });
 });

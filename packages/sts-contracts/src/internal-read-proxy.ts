@@ -477,8 +477,6 @@ const DbRequestAttrsShape = {
   sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
 };
 
-const InternalReadProxyAuditTargetSchema = z.string().regex(/^[a-z0-9._-]{1,128}$/);
-
 const UpstreamRequestAttrsShape = {
   tokenId: InternalReadProxyTokenIdSchema,
   attemptId: z.uuid().optional(),

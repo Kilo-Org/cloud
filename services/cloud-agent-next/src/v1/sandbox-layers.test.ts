@@ -347,6 +347,45 @@ describe('one environment-backed sandbox', () => {
     expect(layers.provider).toBe('aws-ec2');
   });
 
+  it('lets a registered provider take the environment size without becoming a caller placement', async () => {
+    const environment = oneRepositoryEnvironment({ sandboxAllocation: 'aws-ec2-8g' });
+    const resolvePlacement = vi.fn(async () => awsPlacement);
+    const layers = await resolveSandboxLayers(
+      deps({ loadEnvironment: async () => environment, resolvePlacement }),
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+        requiredProvider: 'aws-ec2',
+      }
+    );
+    // The registered provider is a constraint, not a caller placement: the
+    // environment's saved size still applies.
+    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'aws-ec2', size: 'medium' });
+    expect(layers.provider).toBe('aws-ec2');
+  });
+
+  it('ignores a saved size when its provider differs from the registered one', async () => {
+    const environment = oneRepositoryEnvironment({ sandboxAllocation: 'aws-ec2-8g' });
+    const resolvePlacement = vi.fn(async () => ({
+      provider: 'vercel' as const,
+      allocation: 'vercel-small' as const,
+      binding: {
+        kind: 'vercel' as const,
+        source: { kind: 'byoc' as const, userId: 'user-1', credentialId: 'credential-1' },
+      } as V1ResolvedPlacement['binding'],
+    }));
+    const layers = await resolveSandboxLayers(
+      deps({ loadEnvironment: async () => environment, resolvePlacement }),
+      {
+        worktreeId: WORKTREE_ID,
+        environmentId: ENVIRONMENT_ID,
+        requiredProvider: 'vercel',
+      }
+    );
+    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'vercel' });
+    expect(layers.provider).toBe('vercel');
+  });
+
   it('uses a pinned placement even when the saved allocation is unmapped', async () => {
     const environment = oneRepositoryEnvironment({
       sandboxAllocation: 'aws-ec2-8g-4vcpu',

@@ -265,8 +265,7 @@ describe('starting a pinned environment or profile workspace', () => {
     vi.mocked(resolveSandboxLayers).mockReset();
   });
 
-  it('rebuilds the preparation from the pinned layers instead of the stripped record', async () => {
-    vi.mocked(resolveSandboxLayers).mockResolvedValue(layers());
+  it('restores a layered workspace disk without reading the environment or profile', async () => {
     const wake = vi.fn(async () => ({ generation: 'generation-1', preparing: true }));
 
     await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
@@ -274,6 +273,29 @@ describe('starting a pinned environment or profile workspace', () => {
       status: 'starting',
     });
 
+    // A verified disk restores from the persisted preparation, so an edited
+    // environment or a deleted profile cannot block access to its files.
+    expect(resolveSandboxLayers).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledExactlyOnceWith({});
+  });
+
+  it('rebuilds the preparation when the disk cannot restore', async () => {
+    vi.mocked(resolveSandboxLayers).mockResolvedValue(layers());
+    const wake = vi
+      .fn()
+      .mockResolvedValueOnce({
+        generation: '',
+        preparing: false,
+        error: { code: 'credential_expired', message: 'Needs a credential', retryable: true },
+      })
+      .mockResolvedValueOnce({ generation: 'generation-2', preparing: true });
+
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
+      generation: 'generation-2',
+      status: 'starting',
+    });
+
+    expect(wake).toHaveBeenNthCalledWith(1, {});
     expect(resolveSandboxLayers).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -287,7 +309,7 @@ describe('starting a pinned environment or profile workspace', () => {
         repositories: [{ platform: 'github', fullName: 'o/r', branch: 'main' }],
       })
     );
-    expect(wake).toHaveBeenCalledWith({
+    expect(wake).toHaveBeenNthCalledWith(2, {
       spec: expect.objectContaining({
         mode: 'environment',
         directory: '/workspace/app',

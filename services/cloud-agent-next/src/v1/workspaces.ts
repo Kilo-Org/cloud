@@ -430,11 +430,11 @@ export async function createSandbox(
     revision = adopted.specRevision;
     spec = adopted.spec;
   } else {
-    const requestedProvider = pinnedProvider ?? input.provider;
     layers = await withTimeout(
       resolveSandboxLayers(sandboxLayerDeps(env, auth), {
         worktreeId,
-        ...(requestedProvider === undefined ? {} : { provider: requestedProvider }),
+        ...(pinnedProvider === undefined ? {} : { requiredProvider: pinnedProvider }),
+        ...(input.provider === undefined ? {} : { provider: input.provider }),
         ...(input.size === undefined ? {} : { size: input.size }),
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
@@ -835,43 +835,24 @@ export async function startSandbox(
   const pinnedSpec = workspace?.spec ?? null;
   // An environment- or profile-backed workspace owns configuration the persisted
   // preparation strips (variables and decrypted secrets) and credentials for
-  // every root. Rebuild the preparation from its pinned layers instead of waking
-  // on the stripped record, so a fresh disk runs its setup and start commands
-  // with the values its create recorded. Other sandboxes keep the wake path.
-  if (
+  // every root. That configuration is rebuilt only when the allocation must
+  // prepare a fresh disk. A verified disk restores from the persisted
+  // preparation alone, so an environment edit or a deleted profile never blocks
+  // access to the files that disk still holds.
+  const layered =
     workspace !== null &&
     pinnedSpec !== null &&
-    (pinnedSpec.environmentId !== null || pinnedSpec.profileId !== null)
-  ) {
-    const worktreeId = cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId);
-    const layers = await withTimeout(
-      resolveSandboxLayers(sandboxLayerDeps(env, auth), {
-        worktreeId,
-        placement: {
-          provider: pinnedSpec.provider,
-          allocation: sandboxAllocationSchema.parse(pinnedSpec.allocation),
-          binding: SandboxProviderBindingSchema.parse(pinnedSpec.providerBinding),
-        },
-        ...(pinnedSpec.environmentId === null ? {} : { environmentId: pinnedSpec.environmentId }),
-        ...(pinnedSpec.profileId === null ? {} : { profileId: pinnedSpec.profileId }),
-        repositories: pinnedSpec.repositories.map(repository => ({
-          platform: adoptedRepositoryPlatform(pinnedSpec, handle.row.gitUrl),
-          fullName: repository.fullName,
-          ...(repository.branch === undefined ? {} : { branch: repository.branch }),
-        })),
-      })
-    );
-    assertLayersMatchAdopted(pinnedSpec, layers);
-    const result = await withTimeout(
-      handle.control.wakeWorkspaceSandbox(
-        preparePlanFor({ worktreeId, layers, specRevision: workspace.specRevision })
-      )
-    );
-    if (result.error !== undefined) throw startFailure(result.error);
-    return { generation: result.generation, status: 'starting' };
-  }
+    ((pinnedSpec.environmentId ?? null) !== null || (pinnedSpec.profileId ?? null) !== null);
   let result = await handle.control.wakeWorkspaceSandbox({});
-  if (result.error?.code === 'credential_expired') {
+  if (
+    result.error !== undefined &&
+    layered &&
+    workspace !== null &&
+    pinnedSpec !== null &&
+    (result.error.code === 'credential_expired' || result.error.code === 'not_ready')
+  ) {
+    result = await rebuiltWake(env, auth, handle, workspace, pinnedSpec);
+  } else if (result.error?.code === 'credential_expired') {
     const [repository] = repositoriesFromRuntime(handle.runtime, handle.row.gitUrl);
     const sessionId = workspaceAnchorSessionId(handle.row.worktreeId);
     if (
@@ -892,6 +873,45 @@ export async function startSandbox(
   }
   if (result.error !== undefined) throw startFailure(result.error);
   return { generation: result.generation, status: 'starting' };
+}
+
+/**
+ * The wake of a layered workspace whose disk cannot restore: rebuild the first
+ * preparation from the pinned environment and profile, with the variables,
+ * secrets and credentials a fresh disk needs.
+ */
+async function rebuiltWake(
+  env: Env,
+  auth: V1Auth,
+  handle: SandboxHandle,
+  workspace: NonNullable<SandboxHandle['runtime']>['workspace'],
+  pinnedSpec: WorkspaceSpecPayload
+): Promise<Awaited<ReturnType<SandboxHandle['control']['wakeWorkspaceSandbox']>>> {
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId);
+  const layers = await withTimeout(
+    resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+      worktreeId,
+      placement: {
+        provider: pinnedSpec.provider,
+        allocation: sandboxAllocationSchema.parse(pinnedSpec.allocation),
+        binding: SandboxProviderBindingSchema.parse(pinnedSpec.providerBinding),
+      },
+      ...(pinnedSpec.environmentId == null ? {} : { environmentId: pinnedSpec.environmentId }),
+      ...(pinnedSpec.profileId == null ? {} : { profileId: pinnedSpec.profileId }),
+      repositories: pinnedSpec.repositories.map(repository => ({
+        platform: adoptedRepositoryPlatform(pinnedSpec, handle.row.gitUrl),
+        fullName: repository.fullName,
+        ...(repository.branch === undefined ? {} : { branch: repository.branch }),
+      })),
+    })
+  );
+  assertLayersMatchAdopted(pinnedSpec, layers);
+  if (workspace === null) throw new Error('The workspace record is unavailable');
+  return await withTimeout(
+    handle.control.wakeWorkspaceSandbox(
+      preparePlanFor({ worktreeId, layers, specRevision: workspace.specRevision })
+    )
+  );
 }
 
 function startFailure(error: ControlPlaneRequestError): V1Failure {

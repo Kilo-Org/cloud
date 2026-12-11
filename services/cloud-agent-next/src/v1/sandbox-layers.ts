@@ -74,6 +74,12 @@ export type SandboxLayerInput = {
   worktreeId: CloudAgentWorktreeId;
   provider?: V1Provider;
   size?: V1Size;
+  /**
+   * The provider a prior registration already fixed. It constrains the choice
+   * but is not the caller's placement, so the environment's saved allocation may
+   * still supply the size.
+   */
+  requiredProvider?: V1Provider;
   /** The already adopted placement of a workspace that must not be re-placed. */
   placement?: V1ResolvedPlacement;
   environmentId?: string;
@@ -453,11 +459,19 @@ export async function resolveSandboxLayers(
   // pinned placement, so it must never translate the saved allocation.
   const explicitPlacement =
     input.placement !== undefined || input.provider !== undefined || input.size !== undefined;
-  const savedPlacement =
+  const savedAllocation =
     explicitPlacement || environment?.environment.sandboxAllocation == null
       ? undefined
       : placementOfSavedAllocation(environment.environment.sandboxAllocation);
-  const provider = input.provider ?? savedPlacement?.provider;
+  // The saved allocation describes one provider. It can supply the size only
+  // when the provider a registration already fixed is that provider.
+  const savedPlacement =
+    savedAllocation !== undefined &&
+    input.requiredProvider !== undefined &&
+    savedAllocation.provider !== input.requiredProvider
+      ? undefined
+      : savedAllocation;
+  const provider = input.requiredProvider ?? input.provider ?? savedPlacement?.provider;
   const size = input.size ?? savedPlacement?.size;
   const placement =
     input.placement ??

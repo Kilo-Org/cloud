@@ -2009,6 +2009,94 @@ describe('sandbox v1 lifecycle and eviction', () => {
     expect(frames).not.toContain('sandbox.prepare');
   });
 
+  it('wakes an environment workspace from its verified disk without its current configuration', async () => {
+    const environment = {
+      environmentId: '99999999-9999-4999-8999-999999999999',
+      owner: { type: 'user' as const, id: USER_ID },
+      configurationRevision: 1,
+      repository: { platform: 'github' as const, repoFullName: 'acme/widgets' },
+    };
+    const environmentSpec = spec({
+      mode: 'environment',
+      directory: '/workspace/app',
+      repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
+      environment,
+      environmentId: environment.environmentId,
+    });
+    const { stub, provider } = await adoptedStub(environmentSpec);
+    Object.assign(provider.adapter, {
+      workspaceSnapshots: {
+        provider: 'cloudflare-containers',
+        compatibleBase: async () => ({ currentBaseImage: 'image-test' }),
+        capture: async () => ({
+          status: 'stored' as const,
+          snapshotId: 'environment-snapshot',
+          capturedAt: Date.now(),
+          baseImage: 'image-test',
+          durationMs: 1,
+        }),
+      },
+      stop: async () => 'terminal' as const,
+    });
+    const { wrapper, allocationId } = await prepareToReady(
+      stub,
+      provider,
+      'wr_environment',
+      true,
+      {
+        ...prepareSpec,
+        directory: '/workspace/app',
+        mode: 'environment',
+        git: { url: 'https://github.com/acme/widgets', platform: 'github' },
+        branch: 'trunk',
+      },
+      {
+        sessionId: prepareSpec.sessionId,
+        git: { token: 'environment-token', platform: 'github' },
+      }
+    );
+    wrapper.heartbeat(false, false, []);
+    await waitFor(async () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+        expect(disk).toMatchObject({ allocationId, prepared: true });
+      })
+    );
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    wrapper.close();
+
+    // No fresh preparation and no environment read: the persisted preparation
+    // restores the verified disk, so a changed environment cannot block the wake.
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+    const next = await connect(provider, 1);
+    expect(provider.launchOptions[1]?.snapshot).toMatchObject({
+      snapshotId: 'environment-snapshot',
+    });
+    await next.wrapper.hello({
+      wrapperId: 'wr_environment_restore',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const prepare = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    expect(prepare).toMatchObject({
+      type: 'sandbox.prepare',
+      spec: {
+        directory: '/workspace/app',
+        workspaceSnapshot: {
+          workspaceId: WORKSPACE_ID,
+          directory: '/workspace/app',
+        },
+      },
+    });
+    next.wrapper.close();
+  });
+
   it('captures before Stop and restores the saved disk on Wake despite a failed chat route', async () => {
     const idleTimeoutMs = 1_800_000;
     const { stub, provider } = await adoptedStub({ idleTimeoutMs });

@@ -413,3 +413,21 @@ void test('create sends the environment and profile ids the API advertises', asy
     size: 'small',
   });
 });
+
+void test('create sends branch overrides for an environment and refuses two repos without one', async () => {
+  const { client, calls } = mock(() => Response.json(sandbox, { status: 201 }));
+  const environmentId = '11111111-1111-4111-8111-111111111111';
+  const repositories = [
+    { platform: 'github' as const, fullName: 'acme/web', branch: 'release' },
+    { platform: 'github' as const, fullName: 'acme/api', branch: 'release' },
+  ];
+
+  await client.sandboxes.create({ environmentId, repositories });
+
+  assert.deepEqual(JSON.parse(calls[0]?.body ?? '{}'), { environmentId, repositories });
+  await assert.rejects(client.sandboxes.create({ repositories }), {
+    kind: 'InvalidRequest',
+    code: 'invalid_option',
+  });
+  assert.equal(calls.length, 1);
+});

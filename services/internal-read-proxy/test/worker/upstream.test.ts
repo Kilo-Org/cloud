@@ -255,4 +255,13 @@ describe('mapUpstreamStatus', () => {
     );
     expect(redactSensitive('err amqp://user:pa/ss@mq:5672')).toBe('err amqp://[secret]@mq:5672');
   });
+
+  it('redacts URL userinfo in linear time on repeated :// inputs without @', () => {
+    const start = Date.now();
+    const repeatedScheme = 'a://'.repeat(200_000);
+    const repeatedColonSlash = 'h://x:1/'.repeat(100_000);
+    expect(redactSensitive(repeatedScheme)).toBe(repeatedScheme);
+    expect(redactSensitive(repeatedColonSlash)).toBe(repeatedColonSlash);
+    expect(Date.now() - start).toBeLessThan(1_000);
+  });
 });

@@ -706,6 +706,7 @@ describe('Sentry internal read proxy', () => {
       'release:"x"user.email:alice@example.com',
       'release:1.0" user.email:alice@example.com',
       'release:"a\\" user.email:alice@example.com',
+      'release:"a\\\\" " user.email:alice@example.com "',
     ]) {
       const rejected = await proxy.post(PATHS.sentryIssuesList, { query: badQuery });
       expect(rejected.status, badQuery).toBe(400);

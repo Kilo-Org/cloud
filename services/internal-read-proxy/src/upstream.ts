@@ -229,10 +229,13 @@ function redactUrlUserinfo(text: string): string {
     }
     if (schemeStart < sep) {
       const afterSep = sep + 3;
+      // Bound scan to the next '://' (and 512 chars) so repeated '://' runs in strict O(n) time.
+      const nextSep = text.indexOf('://', afterSep);
+      const scanLimit = Math.min(nextSep === -1 ? text.length : nextSep, afterSep + 512);
       let lastAt = -1;
       let sawColonBeforeSlash = false;
       let sawSlash = false;
-      for (let i = afterSep; i < text.length; i += 1) {
+      for (let i = afterSep; i < scanLimit; i += 1) {
         const ch = text[i];
         if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '"' || ch === "'") {
           break;

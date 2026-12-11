@@ -101,6 +101,8 @@ function parseSentryQueryTerms(query: string): string[] | null {
 }
 
 export function isAllowedSentryQuery(query: string): boolean {
+  // Reject backslashes outright so no escape-grammar differential with Sentry's parser can hide a key.
+  if (query.includes('\\')) return false;
   const tokens = parseSentryQueryTerms(query);
   if (tokens === null) return false;
   for (const raw of tokens) {

@@ -576,6 +576,7 @@ export async function handleRequest(
     let requestAttributes: Record<string, unknown> = {};
     let admissionAuditFailed = false;
     let dispatchRevoked = false;
+    let dispatchCheckUnavailable = false;
     let releasePromise: Promise<unknown> = Promise.resolve();
     try {
       let executor: RouteExecutor | RouteConnectionRefusal;
@@ -624,13 +625,12 @@ export async function handleRequest(
               ...(nowMs === undefined ? {} : { nowMs }),
             });
           } catch {
-            admissionAuditFailed = true;
+            dispatchCheckUnavailable = true;
             dispatchCheck = { status: 'unauthorized' };
           }
-          if (!admissionAuditFailed && dispatchCheck.status !== 'ok') {
+          if (!dispatchCheckUnavailable && dispatchCheck.status !== 'ok') {
             dispatchRevoked = true;
-          } else if (!admissionAuditFailed) {
-            // Bound execution strictly inside the remaining concurrency lease (2s safety margin).
+          } else if (!dispatchCheckUnavailable) {
             const hardDeadlineMs = lease.expiresAtMs - 2_000;
             if (hardDeadlineMs - Date.now() <= 1_000) {
               const res: InternalReadProxyServiceError = { status: 'timeout' };
@@ -711,6 +711,29 @@ export async function handleRequest(
           .catch(() => undefined),
       ]);
       return jsonResponse({ status: 'unauthorized' }, 401);
+    }
+    if (dispatchCheckUnavailable) {
+      await Promise.allSettled([
+        releasePromise,
+        auditDo
+          .record(
+            shard,
+            buildQueryAuditEvent(
+              config,
+              'ai.kilo.internal_read_proxy.query.failed',
+              'failure',
+              authToken.subject,
+              {
+                service,
+                tokenId: authToken.tokenId,
+                operation,
+                reason: 'dispatch_check_unavailable',
+              }
+            )
+          )
+          .catch(() => undefined),
+      ]);
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
     }
     if (admissionAuditFailed || exec === undefined) {
       await releasePromise;

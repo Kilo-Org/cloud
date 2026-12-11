@@ -30,7 +30,7 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 const SENSITIVE_KEY =
-  /(?:token|secret|password|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i;
+  /(?:(?:access|refresh|id|auth|bearer|api|session|oauth|csrf|jwt|pat|secret)[_-]?token|secret|password|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i;
 const MAX_REDACTION_DEPTH = 32;
 const REDACTED_SECRET = '[secret]';
 
@@ -61,6 +61,13 @@ function redactAeText(text: string): string {
   return redactSensitive(text.replace(EMAIL, '[email]')).replace(IPV4, '[ip]');
 }
 
+function redactAeField(key: string, value: unknown, depth = 0): unknown {
+  const canContainCredential =
+    typeof value === 'string' || (value !== null && typeof value === 'object');
+  if (canContainCredential && SENSITIVE_KEY.test(key)) return REDACTED_SECRET;
+  return redactAeValue(value, depth);
+}
+
 function redactAeValue(value: unknown, depth = 0): unknown {
   if (typeof value === 'string') return redactAeText(value);
   if (value === null || typeof value !== 'object') return value;
@@ -69,7 +76,7 @@ function redactAeValue(value: unknown, depth = 0): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     Object.defineProperty(out, redactAeText(key), {
-      value: SENSITIVE_KEY.test(key) ? REDACTED_SECRET : redactAeValue(item, depth + 1),
+      value: redactAeField(key, item, depth + 1),
       enumerable: true,
       configurable: true,
       writable: true,
@@ -128,9 +135,7 @@ async function executeQuery(
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
       if (!meta.every(column => Object.hasOwn(record, column.name))) return failure(UNAVAILABLE);
-      const row = meta.map(({ name }) =>
-        SENSITIVE_KEY.test(name) ? REDACTED_SECRET : redactAeValue(record[name])
-      );
+      const row = meta.map(({ name }) => redactAeField(name, record[name]));
       rowBytes += bytesOf(row);
       if (rowBytes > MAX_RESPONSE_BYTES) return failure({ status: 'response_too_large' });
       rows.push(row);

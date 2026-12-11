@@ -241,7 +241,7 @@ describe('Analytics Engine data plane', () => {
               {
                 note: `from ${email} at src_${ip}_end`,
                 authorization: 'opaque-value',
-                nested: { password: 1234 },
+                nested: { password: { value: 'opaque-value' }, token_count: '42' },
                 [email]: `src_${ip}_end`,
               },
             ],
@@ -262,7 +262,7 @@ describe('Analytics Engine data plane', () => {
             {
               note: 'from [email] at src_[ip]_end',
               authorization: '[secret]',
-              nested: { password: '[secret]' },
+              nested: { password: '[secret]', token_count: '42' },
               '[email]': 'src_[ip]_end',
             },
           ],
@@ -270,6 +270,43 @@ describe('Analytics Engine data plane', () => {
           'ordinary value',
         ],
       ],
+    });
+  });
+
+  it('preserves session token metrics while masking credential fields', async () => {
+    const sql = `
+      SELECT double6 AS total_tokens, double6 AS access_token_count,
+             true AS cookie_enabled, blob1 AS access_token, blob2 AS api_key,
+             blob3 AS authorization
+      FROM o11y_session_metrics
+    `;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [
+          { name: 'total_tokens', type: 'UInt64' },
+          { name: 'access_token_count', type: 'UInt64' },
+          { name: 'cookie_enabled', type: 'Bool' },
+          { name: 'access_token', type: 'String' },
+          { name: 'api_key', type: 'String' },
+          { name: 'authorization', type: 'String' },
+        ],
+        data: [
+          {
+            total_tokens: 1234,
+            access_token_count: 7,
+            cookie_enabled: true,
+            access_token: 'opaque-access-value',
+            api_key: 'opaque-key-value',
+            authorization: 'opaque-auth-value',
+          },
+        ],
+      })
+    );
+    const result = await query({ sql }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      rows: [[1234, 7, true, '[secret]', '[secret]', '[secret]']],
     });
   });
 

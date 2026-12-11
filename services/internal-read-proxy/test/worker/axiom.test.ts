@@ -486,4 +486,22 @@ describe('Axiom APL query route', () => {
     expect(status).toBe(413);
     expect(result).toEqual({ status: 'response_too_large' });
   });
+
+  it('selects primary non-_totals table with provenance and preserves floats vs integral numbers', async () => {
+    const raw =
+      '{"status":{"rowsMatched":2,"isPartial":false},"tables":[{"name":"_totals","sources":[{"name":"vercel"}],"fields":[{"name":"c","type":"int"}],"columns":[[99]]},{"name":"0","sources":[{"name":"vercel"}],"fields":[{"name":"small","type":"float"},{"name":"bigDot","type":"int"},{"name":"bigExp","type":"int"}],"columns":[[1e-7],[9007199254740993.0],[90071992547409930e-1]]}]}';
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(raw));
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      columns: [
+        { name: 'small', type: 'float' },
+        { name: 'bigDot', type: 'int' },
+        { name: 'bigExp', type: 'int' },
+      ],
+      rows: [[1e-7, '9007199254740993.0', '90071992547409930e-1']],
+      rowCount: 1,
+    });
+  });
 });

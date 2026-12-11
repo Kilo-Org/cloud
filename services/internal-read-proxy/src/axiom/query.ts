@@ -54,6 +54,19 @@ const UpstreamResponseSchema = z.object({
   tables: z.array(UpstreamTableSchema),
 });
 
+function isIntegralJsonNumber(source: string): boolean {
+  const match = /^-?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(source);
+  if (!match) return false;
+  const intPart = match[1] ?? '';
+  const fracPart = (match[2] ?? '').replace(/0+$/, '');
+  const exp = match[3] === undefined ? 0 : Number(match[3]);
+  if (!Number.isSafeInteger(exp)) return false;
+  if (exp >= fracPart.length) return true;
+  if (fracPart.length > 0) return false;
+  const trailingZeros = intPart.length - intPart.replace(/0+$/, '').length;
+  return trailingZeros >= -exp;
+}
+
 function boundedResult(result: InternalReadProxyAxiomAplResult): RouteExecutionOutput {
   const bytesOut = new TextEncoder().encode(JSON.stringify(result)).byteLength;
   if (bytesOut > MAX_RESPONSE_BYTES) return boundedResult({ status: 'response_too_large' });
@@ -123,7 +136,7 @@ async function executeAxiomApl({
           typeof value === 'number' &&
           source !== undefined &&
           (!Number.isFinite(value) ||
-            (!Number.isSafeInteger(value) && /^-?\d+(?:[eE]\+?\d+)?$/.test(source)))
+            (!Number.isSafeInteger(value) && isIntegralJsonNumber(source)))
         ) {
           return source;
         }

@@ -53,9 +53,12 @@ describe('BYOK provider lists', () => {
     ).toEqual([]);
   });
 
-  test('names a stored key of the removed GMI Cloud provider without offering it', () => {
-    expect(getByokProviderDisplayName('gmicloud')).toBe('GMI Cloud (no longer supported)');
-    expect(BYOK_PROVIDERS.map(provider => provider.id as string)).not.toContain('gmicloud');
+  test.each([
+    ['gmicloud', 'GMI Cloud (no longer supported)'],
+    ['perplexity', 'Perplexity (no longer supported)'],
+  ])('names a stored key of the removed %s provider without offering it', (providerId, name) => {
+    expect(getByokProviderDisplayName(providerId)).toBe(name);
+    expect(BYOK_PROVIDERS.map(provider => provider.id as string)).not.toContain(providerId);
   });
 
   test('falls back to the id for a name inherited from the object prototype', () => {

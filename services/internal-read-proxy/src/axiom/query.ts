@@ -149,8 +149,9 @@ async function executeAxiomApl({
   const parsed = UpstreamResponseSchema.safeParse(json);
   if (!parsed.success) return boundedResult(UNAVAILABLE);
   const { tables, status, datasetNames } = parsed.data;
-  const table =
-    tables.find(t => t.name === '0') ?? tables.find(t => t.name !== '_totals') ?? tables[0];
+  const dataTables = tables.filter(t => t.name !== '_totals');
+  if (dataTables.length !== 1) return boundedResult(UNAVAILABLE);
+  const [table] = dataTables;
   if (table === undefined) return boundedResult(UNAVAILABLE);
   const hasSelectedTableProvenance =
     Boolean(datasetNames?.length) || Boolean(table.sources?.length);

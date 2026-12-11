@@ -504,4 +504,38 @@ describe('Axiom APL query route', () => {
       rowCount: 1,
     });
   });
+
+  it('fails closed on _totals-only or multiple non-_totals tables', async () => {
+    for (const tables of [
+      [
+        {
+          name: '_totals',
+          sources: [{ name: 'vercel' }],
+          fields: [{ name: 'c', type: 'int' }],
+          columns: [[1]],
+        },
+      ],
+      [
+        {
+          name: '0',
+          sources: [{ name: 'vercel' }],
+          fields: [{ name: 'a', type: 'int' }],
+          columns: [[1]],
+        },
+        {
+          name: '1',
+          sources: [{ name: 'vercel' }],
+          fields: [{ name: 'b', type: 'int' }],
+          columns: [[2]],
+        },
+      ],
+    ]) {
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({ status: { rowsMatched: 1, isPartial: false }, tables })
+      );
+      const { status, result } = await postApl(BODY, fetchImpl);
+      expect(status).toBe(503);
+      expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+    }
+  });
 });

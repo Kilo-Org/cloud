@@ -198,7 +198,11 @@ export async function POST(request: Request): Promise<Response> {
           if (!revokeAllBrowsers || auth.credentialsRejected !== true) return refused();
           const handleSession = await readBrowserSession(setup, cookieHeader);
           if (handleSession.status === 'unavailable') return retry(handleSession.retryAfterSeconds);
-          if (handleSession.status === 'absent') return refused();
+          if (
+            handleSession.status === 'absent' ||
+            (handleSession.status === 'ended' && !handleSession.wellFormedHandle)
+          )
+            return refused();
           // An unlocked `ended` read cannot prove which account owns the handle (an idle-expired
           // handle could also be concurrently renewed before end-all locks it), so refuse when the
           // caller bound the request to expectedUserId; unbound retries still replay confirmation.

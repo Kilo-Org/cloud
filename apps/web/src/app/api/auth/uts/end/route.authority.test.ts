@@ -435,6 +435,14 @@ describe('a bare UTS session cookie signing out everywhere', () => {
     );
     expect(boundEnded.status).toBe(409);
     expect(endBrowserSession).toHaveBeenCalledTimes(2);
+
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce(staleBinding);
+    jest
+      .mocked(readBrowserSession)
+      .mockResolvedValueOnce({ status: 'ended', wellFormedHandle: false });
+    const malformed = await call({ action: 'prepare', revokeAllBrowsers: true }, bare);
+    expect(malformed.status).toBe(409);
+    expect(endBrowserSession).toHaveBeenCalledTimes(2);
   });
 
   test('a stale retry on a live handle belonging to another account answers session_changed without ending it', async () => {

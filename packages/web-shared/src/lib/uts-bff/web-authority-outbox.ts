@@ -272,7 +272,11 @@ export async function captureDeletedUserAuthority(
   }
   if (process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') return;
   try {
-    await tx.transaction(savepoint => enqueue(savepoint, [event]));
+    await tx.transaction(savepoint => {
+      const outerSeen = readProxyRevokedInTx.get(tx);
+      if (outerSeen) readProxyRevokedInTx.set(savepoint, outerSeen);
+      return enqueue(savepoint, [event]);
+    });
   } catch (error) {
     const cause = error instanceof Error && error.cause ? error.cause : error;
     if (typeof cause !== 'object' || cause === null || !('code' in cause) || cause.code !== '42P01')

@@ -348,7 +348,8 @@ async function runQuery(kind, opts, fetchImpl = fetch) {
     ...(Number.isFinite(opts.timeoutMs) ? { timeoutMs: opts.timeoutMs } : {}),
   };
 
-  const clientTimeoutMs = (Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 10_000) + 15_000;
+  // Worker defaults to 15s DB timeout (23s hard DB budget) plus admission/feed/eligibility overhead.
+  const clientTimeoutMs = (Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 15_000) + 30_000;
   const res = await fetchImpl(`${origin}${path}`, {
     method: 'POST',
     redirect: 'error',

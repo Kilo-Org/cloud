@@ -2,10 +2,9 @@ import 'server-only';
 import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
 
-const MAX_REVOCATION_ATTEMPTS = 50;
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
 function toRevocationReason(raw: string): ReadProxyRevocationReason {
@@ -48,12 +47,7 @@ export async function drainPendingReadProxyRevocations(
   const pending = await db
     .select()
     .from(internal_read_proxy_revocations)
-    .where(
-      and(
-        isNull(internal_read_proxy_revocations.delivered_at),
-        lt(internal_read_proxy_revocations.attempt_count, MAX_REVOCATION_ATTEMPTS)
-      )
-    )
+    .where(isNull(internal_read_proxy_revocations.delivered_at))
     .orderBy(...orderClauses)
     .limit(limit);
   let attempted = 0;

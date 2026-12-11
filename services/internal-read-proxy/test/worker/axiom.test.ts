@@ -49,7 +49,8 @@ function binding(hasSecret: boolean): NonNullable<Env['STS']> {
 
 async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true) {
   const subject = `axiom-${crypto.randomUUID()}`;
-  const testEnv = { ...env, STS: binding(hasSecret), IRP_STAFF_ACCOUNT_IDS: subject };
+  const testEnv = { ...env, STS: binding(hasSecret) };
+
   const authDeps = fakeAuthDeps({}, subject);
   const ctx = createExecutionContext();
   const mintResponse = await handleRequest(

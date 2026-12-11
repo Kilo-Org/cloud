@@ -72,7 +72,8 @@ async function post(
       },
       body: JSON.stringify(body),
     }),
-    { ...env, STS: secret, IRP_STAFF_ACCOUNT_IDS: subject },
+    { ...env, STS: secret },
+
     ctx,
     { authDeps: () => fakeAuthDeps({}, subject), fetch: fetchImpl }
   );

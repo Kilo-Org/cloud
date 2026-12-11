@@ -43,10 +43,8 @@
     "DO_JURISDICTION": "eu",
     "STS_ISSUER": "https://sts.kiloapps.io",
     "WEB_ORIGIN": "https://app.kilo.ai",
-    // Dedicated fail-closed allowlist of platform-admin staff accounts permitted to manage
-    // internal-read-proxy tokens. Empty refuses every management request.
-    "IRP_STAFF_ACCOUNT_IDS": "bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048",
   },
+
   "ratelimits": [
     {
       "name": "REQUEST_RATE_LIMITER",

@@ -304,12 +304,7 @@ export async function handleRequest(
         bodyRead.status
       );
     }
-    const auth = await verifyManageRequest(
-      request,
-      authDeps.verifier,
-      waitUntil,
-      config.staffAccountIds
-    );
+    const auth = await verifyManageRequest(request, authDeps.verifier, waitUntil);
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
         auth.kind === 'unavailable'
@@ -477,28 +472,6 @@ export async function handleRequest(
     }
     const shard = queryAuditShard(authToken.tokenId);
     const auditDo = auditShardStub(env, config, shard);
-    // Enforce IRP_STAFF_ACCOUNT_IDS fail-closed on the data plane too so removing an account from
-    // the allowlist immediately cuts off already-minted tokens before expiry.
-    if (!config.staffAccountIds.has(authToken.subject)) {
-      await auditDo
-        .record(
-          shard,
-          buildQueryAuditEvent(
-            config,
-            'ai.kilo.internal_read_proxy.query.denied',
-            'denied',
-            authToken.subject,
-            {
-              service,
-              tokenId: authToken.tokenId,
-              operation,
-              reason: 'staff_not_allowlisted',
-            }
-          )
-        )
-        .catch(() => undefined);
-      return jsonResponse({ status: 'unauthorized' }, 401);
-    }
     // Consumer-first `attemptId` rollout: contracts already accept the optional field so
     // `audit-relay` learns it first; producer emission lands in a follow-up once `audit-relay`
     // is live, so mixed-version deploys never quarantine query audits.

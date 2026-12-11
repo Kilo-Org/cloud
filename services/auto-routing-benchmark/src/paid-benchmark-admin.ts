@@ -209,12 +209,15 @@ WHERE u.platform_covered = 0`;
 /**
  * Kilo's cover of the cases these requests staged, keyed by the exact case rather than by
  * `request_id`: a platform-covered receipt deliberately carries no paying pool request
- * (`request_id = ''`), so it can never be found by `request_id`. Skip-scanning the
- * primary key of `paid_benchmark_request_cases` finds each request's distinct
- * `(engine_identity, model, variant)` tuples in O(pairs) seeks, probes
- * `IX_paid_attempt_usage_covered_case` only for those tuples, and seeks back to
- * `paid_benchmark_request_cases` by full primary key to check `status <> 'reused'` and
- * `generation`. Kilo spend is reported apart and never credits `charged_microdollars`.
+ * (`request_id = ''`), so it can never be found by `request_id`.
+ *
+ * First skip-scan each request's distinct `(engine_identity, model, variant)` tuples over
+ * `paid_benchmark_request_cases`'s primary key and materialize only pairs that have both a
+ * non-`reused` staged row (covering index probe) and at least one covered receipt (covering
+ * index probe). For those surviving pairs only, drive from `paid_benchmark_request_cases`
+ * into `IX_paid_attempt_usage_covered_case` by all five case-key columns so sparse or
+ * reused-only requests never scan unrelated historical receipts for the same pair. Kilo
+ * spend is reported apart and never credits `charged_microdollars`.
  */
 function platformCoverageSql(requestFilterSql: string): string {
   return `WITH RECURSIVE req_pairs(request_id, engine_identity, model, variant) AS (
@@ -247,31 +250,50 @@ function platformCoverageSql(requestFilterSql: string): string {
        AND rc2.engine_identity > p.engine_identity
      ORDER BY rc2.engine_identity, rc2.model, rc2.variant LIMIT 1)
   )
+),
+covered_pairs(request_id, engine_identity, model, variant) AS MATERIALIZED (
+  SELECT p.request_id, p.engine_identity, p.model, p.variant
+  FROM req_pairs p
+  WHERE EXISTS (
+    SELECT 1 FROM paid_benchmark_request_cases live
+    WHERE live.request_id = p.request_id
+      AND live.model = p.model
+      AND live.variant = p.variant
+      AND live.status IN ('queued', 'running', 'done', 'failed', 'paused')
+  )
+  AND EXISTS (
+    SELECT 1 FROM paid_attempt_usage u0
+    WHERE u0.platform_covered = 1
+      AND u0.engine_identity = p.engine_identity
+      AND u0.model = p.model
+      AND u0.variant = p.variant
+  )
 )
-SELECT p.request_id AS request_id,
+SELECT rc.request_id AS request_id,
   COUNT(u.model_request_id) AS kilo_covered_requests,
   COALESCE(SUM(u.microdollars), 0) AS kilo_covered_spend
-FROM req_pairs p
-CROSS JOIN paid_attempt_usage u
-  ON u.platform_covered = 1
-  AND u.engine_identity = p.engine_identity
-  AND u.model = p.model
-  AND u.variant = p.variant
+FROM covered_pairs p
 CROSS JOIN paid_benchmark_request_cases rc
   ON rc.request_id = p.request_id
-  AND rc.engine_identity = u.engine_identity
-  AND rc.model = u.model
-  AND rc.variant = u.variant
-  AND rc.rep = u.rep
-  AND rc.case_id = u.case_id
+  AND rc.engine_identity = p.engine_identity
+  AND rc.model = p.model
+  AND rc.variant = p.variant
+  AND rc.status <> 'reused'
+  AND rc.generation IS NOT NULL
+CROSS JOIN paid_attempt_usage u
+  ON u.platform_covered = 1
+  AND u.engine_identity = rc.engine_identity
+  AND u.model = rc.model
+  AND u.variant = rc.variant
+  AND u.rep = rc.rep
+  AND u.case_id = rc.case_id
   -- The generation THIS request's row joined, never the run's current one. A cancelled
   -- generation that was later reclaimed bumps the run's counter, so the old request's
   -- paused row must not pick up cover billed to the newer generation, and the newer
   -- generation's request must not inherit the old one's receipts. A row that joined no
   -- generation (staged before the column existed) matches nothing.
-  AND rc.generation = u.generation
-  AND rc.status <> 'reused'
-GROUP BY p.request_id`;
+  AND u.generation = rc.generation
+GROUP BY rc.request_id`;
 }
 
 /**

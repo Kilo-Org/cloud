@@ -567,6 +567,20 @@ describe('the UTS configs themselves', () => {
     ]);
   });
 
+  it('fail a mint block that enables or omits logpush, which exports unredacted callback query strings', () => {
+    expect(utsConfigProblems(mintWith(raw => ({ ...raw, logpush: true })))).toEqual([
+      `${MINT_CONFIG} (top level): logpush resolves to true; it must be false`,
+    ]);
+    expect(
+      utsConfigProblems(
+        mintWith(raw => {
+          const copy = { ...raw };
+          delete copy.logpush;
+          return copy;
+        })
+      )
+    ).toEqual([`${MINT_CONFIG} (top level): logpush resolves to undefined; it must be false`]);
+  });
   it('fail a deployed mint block without the eu jurisdiction or the Frankfurt placement', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({

@@ -283,7 +283,10 @@ describe('Axiom APL query route', () => {
     async location => {
       const datasetNames = location === 'datasetNames' ? ['supabase-production'] : ['vercel'];
       const table = { fields: [{ name: 'message', type: 'string' }], columns: [['a']] };
-      const disallowed = { ...table, sources: [{ name: 'vercel' }, { name: 'supabase-production' }] };
+      const disallowed = {
+        ...table,
+        sources: [{ name: 'vercel' }, { name: 'supabase-production' }],
+      };
       const tables = location === 'first table' ? [disallowed] : [table];
       if (location === 'second table') tables.push(disallowed);
       const fetchImpl = vi.fn<typeof fetch>(async () =>

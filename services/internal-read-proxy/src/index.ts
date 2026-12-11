@@ -566,46 +566,36 @@ export async function sweepActiveTokensAgainstUtsFeed(
         nowMs === undefined ? {} : { nowMs }
       );
       for (const token of active) {
-        try {
-          const feed = await authDeps.verifier.checkBrowserSession(
-            {
-              sub: token.subject,
-              sid: token.tokenId,
-              issuedAt: Math.floor(token.createdAt / 1000),
-            },
-            { waitUntil, feed: 'refresh' }
-          );
-          checked += 1;
-          if (feed.ok) {
-            const coverage = await ledger.recordTokenFeedCheck({
-              tokenId: token.tokenId,
-              service,
-              ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
-              ...(nowMs === undefined ? {} : { nowMs }),
-            });
-            if (coverage.status === 'revoked_coverage_gap') revoked += 1;
-          } else if (feed.reason === 'revoked_session') {
-            const res = await ledger.revokeTokenFromFeed({
-              tokenId: token.tokenId,
-              service,
-              reason: 'revoked_session',
-              ...(nowMs === undefined ? {} : { nowMs }),
-            });
-            if (res.revoked) revoked += 1;
-          }
-          // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
-          // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
-          // a >60m blindness window fails closed on the next check, and stale pre-unblock
-          // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
-        } catch (tokenError) {
-          console.warn(
-            JSON.stringify({
-              event: 'internal_read_proxy.revocation_sweep_token_failed',
-              service,
-              error: tokenError instanceof Error ? tokenError.name : 'Error',
-            })
-          );
+        checked += 1;
+        const feed = await authDeps.verifier.checkBrowserSession(
+          {
+            sub: token.subject,
+            sid: token.tokenId,
+            issuedAt: Math.floor(token.createdAt / 1000),
+          },
+          { waitUntil, feed: 'refresh' }
+        );
+        if (feed.ok) {
+          const coverage = await ledger.recordTokenFeedCheck({
+            tokenId: token.tokenId,
+            service,
+            ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
+            ...(nowMs === undefined ? {} : { nowMs }),
+          });
+          if (coverage.status === 'revoked_coverage_gap') revoked += 1;
+        } else if (feed.reason === 'revoked_session') {
+          const res = await ledger.revokeTokenFromFeed({
+            tokenId: token.tokenId,
+            service,
+            reason: 'revoked_session',
+            ...(nowMs === undefined ? {} : { nowMs }),
+          });
+          if (res.revoked) revoked += 1;
         }
+        // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
+        // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
+        // a >60m blindness window fails closed on the next check, and stale pre-unblock
+        // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
       }
     } catch (error) {
       console.warn(

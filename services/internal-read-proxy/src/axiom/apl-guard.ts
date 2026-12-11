@@ -102,7 +102,9 @@ function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] 
     } else {
       i += 1;
     }
-    const allowed = INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS.find(candidate => candidate === name);
+    const allowed = INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS.find(
+      candidate => candidate === name
+    );
     if (allowed === undefined) return null;
     datasets.add(allowed);
     return allowed;

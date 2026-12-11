@@ -198,17 +198,12 @@ describe('one environment-backed sandbox', () => {
       configurationRevision: 3,
       repository: { platform: 'github', repoFullName: 'acme/widgets' },
     });
-    expect(mergeProfile).toHaveBeenCalledWith(
-      expect.objectContaining({
-        owner: OWNER,
-        environment: expect.objectContaining({
-          envVars: { API_URL: 'https://api.example.com' },
-        }),
-        repoFullName: 'acme/widgets',
-        platform: 'github',
-      })
-    );
-    expect(mergeProfile.mock.calls[0]?.[0]?.profileId).toBeUndefined();
+    expect(mergeProfile).toHaveBeenCalledWith({
+      owner: OWNER,
+      environment: expect.objectContaining({
+        envVars: { API_URL: 'https://api.example.com' },
+      }),
+    });
   });
 
   it('keeps every repository of a multi-repository environment under /workspace', async () => {

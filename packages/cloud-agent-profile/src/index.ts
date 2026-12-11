@@ -34,6 +34,7 @@ export {
 // Session-config merge (main entry point for callers)
 export {
   mergeProfileConfiguration,
+  mergeExplicitProfileConfiguration,
   profileMcpServersToClientRecord,
   ProfileNotFoundError,
   type MergeProfileConfigurationArgs,

@@ -6,7 +6,7 @@ import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
-import { mergeProfileConfiguration } from '@kilocode/cloud-agent-profile';
+import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
@@ -540,7 +540,7 @@ function sandboxLayerDeps(env: Env, auth: V1Auth): SandboxLayerDeps {
     loadEnvironment: environmentId =>
       loadSandboxEnvironment(env, getPgDb(env), environmentOwner(auth.principal), environmentId),
     resolvePlacement: input => resolveV1Placement(env, auth.principal, input),
-    mergeProfile: args => mergeProfileConfiguration(getPgDb(env), args),
+    mergeProfile: args => mergeExplicitProfileConfiguration(getPgDb(env), args),
     resolveGitCredential: repository => gitCredential(env, auth, repository),
     resolveDefaultBranch: (repository, credential) =>
       repositoryDefaultBranch(repository, credential),

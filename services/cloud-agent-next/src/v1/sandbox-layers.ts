@@ -54,8 +54,8 @@ export type SandboxEnvironment = {
 
 /**
  * The side effects a layer resolution needs from the Worker. Tests provide their
- * own; the route supplies the real Git token service, default-branch lookup and
- * environment loader.
+ * own; the route supplies the real Git token service, default-branch lookup,
+ * environment loader and explicit-only profile merge.
  */
 export type SandboxLayerDeps = {
   principal: SandboxPrincipal;
@@ -257,19 +257,18 @@ type ResolvedProfile = MergeProfileConfigurationResult & {
 async function resolveProfile(
   deps: SandboxLayerDeps,
   input: SandboxLayerInput,
-  environment: EnvironmentForSession | undefined,
-  launch: RepositorySource | undefined
+  environment: EnvironmentForSession | undefined
 ): Promise<ResolvedProfile | undefined> {
   if (environment === undefined && input.profileId === undefined) return undefined;
   let merged: MergeProfileConfigurationResult;
   try {
+    // A sandbox resolves profiles explicitly: only the profile it names is
+    // layered. No repository binding and no default profile may contribute,
+    // because a sandbox may only run the profile its caller chose.
     merged = await deps.mergeProfile({
       ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
       owner: environmentOwner(deps.principal),
       ...(deps.principal.orgId === null ? {} : { userId: deps.principal.userId }),
-      ...(launch === undefined || launch.platform === 'bitbucket'
-        ? {}
-        : { repoFullName: launch.fullName, platform: launch.platform }),
       ...(environment === undefined ? {} : { environment: environment.layer }),
     });
   } catch (error) {
@@ -475,7 +474,7 @@ export async function resolveSandboxLayers(
   );
   if (secretError !== null) throw invalid('invalid_network_secrets', secretError);
 
-  const profile = await resolveProfile(deps, input, environment?.environment, sources[0]);
+  const profile = await resolveProfile(deps, input, environment?.environment);
   const resolved = await resolveRepositories(deps, sources);
 
   let environmentReference: SessionEnvironmentReference | null = null;

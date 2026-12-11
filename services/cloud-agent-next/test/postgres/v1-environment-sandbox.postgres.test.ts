@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { createDrizzleClient } from '@kilocode/db/client';
 import {
+  agent_environment_profile_repo_bindings,
   agent_environment_profiles,
   agent_environment_profile_vars,
   cloud_agent_environment_vars,
@@ -20,6 +21,7 @@ import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/worksp
 import { resolvePlacement } from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
+import { resolveChatLayers } from '../../src/v1/chats.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { registerCloudAgentWorkspace } from '../../../session-ingest/src/services/workspace-registration';
 
@@ -194,6 +196,44 @@ async function insertVariable(input: {
   });
 }
 
+async function insertProfile(input: {
+  name: string;
+  isDefault?: boolean;
+  vars?: Record<string, string>;
+}): Promise<string> {
+  const [profile] = await client.db
+    .insert(agent_environment_profiles)
+    .values({
+      owned_by_user_id: userId,
+      name: input.name,
+      is_default: input.isDefault ?? false,
+    })
+    .returning({ id: agent_environment_profiles.id });
+  if (profile === undefined) throw new Error('Profile insert failed');
+  const vars = Object.entries(input.vars ?? {});
+  if (vars.length > 0) {
+    await client.db.insert(agent_environment_profile_vars).values(
+      vars.map(([key, value]) => ({
+        profile_id: profile.id,
+        key,
+        value,
+        is_secret: false,
+        delivery: 'env' as const,
+      }))
+    );
+  }
+  return profile.id;
+}
+
+async function bindProfileToRepository(profileId: string, repoFullName: string) {
+  await client.db.insert(agent_environment_profile_repo_bindings).values({
+    repo_full_name: repoFullName.toLowerCase(),
+    platform: 'github',
+    profile_id: profileId,
+    owned_by_user_id: userId,
+  });
+}
+
 async function clearRows() {
   await client.db
     .delete(cloud_agent_worktrees)
@@ -201,6 +241,9 @@ async function clearRows() {
   await client.db
     .delete(cloud_agent_environments)
     .where(eq(cloud_agent_environments.owned_by_user_id, userId));
+  await client.db
+    .delete(agent_environment_profile_repo_bindings)
+    .where(eq(agent_environment_profile_repo_bindings.owned_by_user_id, userId));
   await client.db
     .delete(agent_environment_profiles)
     .where(eq(agent_environment_profiles.owned_by_user_id, userId));
@@ -245,8 +288,9 @@ afterAll(async () => {
   await client.pool.end();
 });
 
+/** The spec of the most recently adopted workspace. */
 function adoptedSpec(): WorkspaceSpecRecord['spec'] {
-  const [, summary] = [...summaries.entries()][0] ?? [];
+  const summary = [...summaries.values()].at(-1);
   if (summary?.workspace === undefined) throw new Error('No adopted workspace');
   return summary.workspace.spec;
 }
@@ -498,4 +542,99 @@ it('records the AWS secret-read marker for an environment with an AWS network se
   expect(preparedSpec().credentials?.networkSecrets).toMatchObject({
     NPM_TOKEN: { aws: { parameter: expect.stringContaining('/secrets/') } },
   });
+});
+
+it('never inherits a Web default or a repository-binding profile', async () => {
+  const environmentId = await insertEnvironment({ repoFullName: 'acme/widgets' });
+  await insertVariable({ environmentId, key: 'ENVIRONMENT_VAR', value: 'environment' });
+  const defaultProfileId = await insertProfile({
+    name: 'Web default',
+    isDefault: true,
+    vars: { WEB_DEFAULT_VAR: 'web-default', SHARED_VAR: 'from-web-default' },
+  });
+  const bindingProfileId = await insertProfile({
+    name: 'Repository binding',
+    vars: { REPO_BINDING_VAR: 'repo-binding', SHARED_VAR: 'from-binding' },
+  });
+  await bindProfileToRepository(bindingProfileId, 'acme/widgets');
+
+  const environmentOnly = await http('POST', '/v1/sandboxes', { environmentId });
+  expect(environmentOnly.status).toBe(201);
+  const spec = adoptedSpec();
+  expect(spec.profileId).toBeNull();
+  const prepared = preparedSpec().spec;
+  expect(prepared.env).toEqual({ ENVIRONMENT_VAR: 'environment' });
+  expect(prepared.setupCommands).toBeUndefined();
+  expect(prepared.env).not.toHaveProperty('WEB_DEFAULT_VAR');
+  expect(prepared.env).not.toHaveProperty('REPO_BINDING_VAR');
+  expect(prepared.env).not.toHaveProperty('SHARED_VAR');
+
+  const explicitProfileId = await insertProfile({
+    name: 'Explicit',
+    vars: { EXPLICIT_VAR: 'explicit' },
+  });
+  const explicitCreate = await http('POST', '/v1/sandboxes', {
+    environmentId,
+    profileId: explicitProfileId,
+  });
+  expect(explicitCreate.status).toBe(201);
+  const explicitSpec = adoptedSpec();
+  expect(explicitSpec.profileId).toBe(explicitProfileId);
+  const explicitPrepared = preparedSpec().spec;
+  expect(explicitPrepared.env).toEqual({
+    ENVIRONMENT_VAR: 'environment',
+    EXPLICIT_VAR: 'explicit',
+  });
+  expect(explicitPrepared.env).not.toHaveProperty('WEB_DEFAULT_VAR');
+  expect(explicitPrepared.env).not.toHaveProperty('REPO_BINDING_VAR');
+  expect(explicitPrepared.env).not.toHaveProperty('SHARED_VAR');
+  expect(defaultProfileId).not.toBe(explicitProfileId);
+});
+
+it('resolves a chat profile explicitly, without implicit profiles', async () => {
+  const environmentId = await insertEnvironment({ repoFullName: 'acme/widgets' });
+  await insertVariable({ environmentId, key: 'ENVIRONMENT_VAR', value: 'environment' });
+  const explicitProfileId = await insertProfile({
+    name: 'Explicit',
+    vars: { EXPLICIT_VAR: 'explicit' },
+  });
+  await insertProfile({
+    name: 'Web default',
+    isDefault: true,
+    vars: { WEB_DEFAULT_VAR: 'web-default' },
+  });
+  const bindingProfileId = await insertProfile({
+    name: 'Repository binding',
+    vars: { REPO_BINDING_VAR: 'repo-binding' },
+  });
+  await bindProfileToRepository(bindingProfileId, 'acme/widgets');
+
+  const created = await http('POST', '/v1/sandboxes', { environmentId });
+  expect(created.status).toBe(201);
+  const environmentOnly = adoptedSpec();
+  const environmentOnlyLayers = await resolveChatLayers(env, auth, environmentOnly);
+  expect(environmentOnlyLayers.profile?.resolvedProfileId).toBeUndefined();
+  expect(environmentOnlyLayers.profile?.envVars).toEqual({ ENVIRONMENT_VAR: 'environment' });
+
+  const explicitLayers = await resolveChatLayers(env, auth, {
+    ...environmentOnly,
+    profileId: explicitProfileId,
+  });
+  expect(explicitLayers.profile?.resolvedProfileId).toBe(explicitProfileId);
+  expect(explicitLayers.profile?.envVars).toEqual({
+    ENVIRONMENT_VAR: 'environment',
+    EXPLICIT_VAR: 'explicit',
+  });
+  expect(explicitLayers.profile?.envVars).not.toHaveProperty('WEB_DEFAULT_VAR');
+  expect(explicitLayers.profile?.envVars).not.toHaveProperty('REPO_BINDING_VAR');
+
+  const blankLayers = await resolveChatLayers(env, auth, {
+    ...environmentOnly,
+    mode: 'blank',
+    environment: null,
+    environmentId: null,
+    environmentSetupCommandCount: 0,
+    repositories: [],
+  });
+  expect(blankLayers).toEqual({});
 });

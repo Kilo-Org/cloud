@@ -46,7 +46,7 @@ import type { SessionEnvironmentReference } from '../environment-build/reference
 import type { SessionProfileBundle } from '../session-profile.js';
 import { getPgDb } from '../db/pg.js';
 import {
-  mergeProfileConfiguration,
+  mergeExplicitProfileConfiguration,
   ProfileNotFoundError,
   profileMcpServersToClientRecord,
   type MergeProfileConfigurationResult,
@@ -167,31 +167,6 @@ export function chatProfileBundle(merged: MergeProfileConfigurationResult): Sess
   };
 }
 
-/** The repository a profile's binding resolves for, from the pinned environment or the row. */
-function bindingRepository(
-  spec: WorkspaceSpecPayload,
-  gitUrl: string | null
-): { repoFullName: string; platform: 'github' | 'gitlab' } | undefined {
-  const [repository] = spec.repositories;
-  if (repository === undefined) return undefined;
-  if (spec.environment?.repository !== undefined) {
-    const platform = spec.environment.repository.platform;
-    if (platform === 'bitbucket') return undefined;
-    return { repoFullName: repository.fullName, platform };
-  }
-  if (gitUrl === null) return undefined;
-  let hostname: string;
-  try {
-    hostname = new URL(gitUrl).hostname;
-  } catch {
-    return undefined;
-  }
-  return {
-    repoFullName: repository.fullName,
-    platform: hostname === 'github.com' ? 'github' : 'gitlab',
-  };
-}
-
 export type ChatLayers = {
   environment?: SessionEnvironmentReference;
   profile?: SessionProfileBundle;
@@ -206,8 +181,7 @@ export type ChatLayers = {
 export async function resolveChatLayers(
   env: Env,
   auth: V1Auth,
-  spec: WorkspaceSpecPayload,
-  gitUrl: string | null
+  spec: WorkspaceSpecPayload
 ): Promise<ChatLayers> {
   const owner = environmentOwner(auth.principal);
   const environment =
@@ -217,11 +191,13 @@ export async function resolveChatLayers(
   if (environment === undefined && spec.profileId === null) return {};
   let merged: MergeProfileConfigurationResult;
   try {
-    merged = await mergeProfileConfiguration(getPgDb(env), {
+    // A sandbox chat resolves profiles explicitly: only the profile the
+    // workspace pinned is layered. A repository binding and a default profile
+    // may not leak in, exactly as on the create.
+    merged = await mergeExplicitProfileConfiguration(getPgDb(env), {
       ...(spec.profileId === null ? {} : { profileId: spec.profileId }),
       owner,
       ...(auth.principal.orgId === null ? {} : { userId: auth.principal.userId }),
-      ...(bindingRepository(spec, gitUrl) ?? {}),
       ...(environment === undefined ? {} : { environment: environment.environment.layer }),
     });
   } catch (error) {
@@ -266,7 +242,7 @@ export async function createChat(
     throw unavailable('workspace_not_ready', 'The workspace is unavailable', 2);
   // A profile or environment the workspace was created with is pinned here, so a
   // chat merges the same configuration and the workspace pin cannot conflict.
-  const layers = await resolveChatLayers(env, auth, spec, handle.row.gitUrl);
+  const layers = await resolveChatLayers(env, auth, spec);
   const initialMessageId = input.messageId ?? createMessageId();
   // A reclaimed create uses the same ownership row and initial turn.
   const kiloSessionId =

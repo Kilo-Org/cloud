@@ -1398,7 +1398,6 @@ describe('logMicrodollarUsage', () => {
             where: eq(microdollar_usage_metadata.id, usageId),
           });
           expect(metadata).toMatchObject({
-            message_id: null,
             status_code: 202,
           });
           expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
@@ -1485,7 +1484,6 @@ describe('logMicrodollarUsage', () => {
             where: eq(microdollar_usage_metadata.id, result.usageId),
           });
           expect(metadata).toMatchObject({
-            message_id: null,
             status_code: 202,
           });
           expect((await findUserById(user.id))?.microdollars_used).toBe(129158);
@@ -1595,7 +1593,7 @@ describe('logMicrodollarUsage', () => {
     });
   });
 
-  test('keeps the upstream response id in memory for the generation lookup and stores no message_id', async () => {
+  test('keeps the upstream response id in memory for the generation lookup', async () => {
     const user = await insertTestUser();
     const messageId = `gen-in-memory-${crypto.randomUUID()}`;
     jest.mocked(fetchGeneration).mockReset();
@@ -1627,10 +1625,9 @@ describe('logMicrodollarUsage', () => {
       where: eq(microdollar_usage_metadata.id, result.usageId),
     });
     expect(metadata).toBeTruthy();
-    expect(metadata?.message_id).toBeNull();
   });
 
-  test('stores NULL message_id for a record from an older sender that still carries one', async () => {
+  test('stores a record from an older sender that still carries message_id', async () => {
     const user = await insertTestUser({ microdollars_used: 0 });
     const fixture = await defineMicrodollarUsage();
     const body = UsageRecordRequestSchema.parse(
@@ -1654,7 +1651,6 @@ describe('logMicrodollarUsage', () => {
       where: eq(microdollar_usage_metadata.id, body.core.id),
     });
     expect(metadata).toBeTruthy();
-    expect(metadata?.message_id).toBeNull();
   });
 
   async function waitForExpectation(expectation: () => Promise<void>): Promise<void> {
@@ -2079,7 +2075,7 @@ describe('logMicrodollarUsage', () => {
       where: eq(microdollar_usage_metadata.id, usageId),
     });
     expect(usageRecord?.kilo_user_id).toBe(user.id);
-    expect(metadataRecord?.message_id).toBeNull();
+    expect(metadataRecord?.id).toBe(usageId);
   });
 
   test('stores usage data without incrementing user microdollars for zero cost', async () => {

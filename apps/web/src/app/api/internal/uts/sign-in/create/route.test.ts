@@ -305,6 +305,54 @@ it('creates an email account with its verified mailbox identity, and mirrors it'
   ).toEqual({ provider: 'email', uts_import_proof: null });
 });
 
+it.each([
+  ['no name', {}, 'local'],
+  ['an empty name', { name: '' }, 'local'],
+  ['a blank name', { name: '   ' }, 'local'],
+  ['a name', { name: '  Ada Lovelace ' }, 'Ada Lovelace'],
+] as const)('names an OAuth account whose provider sent %s', async (_case, overrides, expected) => {
+  const local = randomUUID();
+  const response = await callJson(oauthCreate(`${local}@gmail.com`, overrides));
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, response.accountId),
+      columns: { google_user_name: true },
+    })
+  ).toEqual({ google_user_name: expected === 'local' ? local : expected });
+});
+
+it('names an Anaconda account that arrives without a name by its local part', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  admission.mockResolvedValue({ ok: true, deployment: production });
+  const local = randomUUID();
+  const response = await callJson(
+    oauthCreate(`${local}@gmail.com`, { provider: 'anaconda', clientId: 'anaconda-uts' })
+  );
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, response.accountId),
+      columns: { google_user_name: true },
+    })
+  ).toEqual({ google_user_name: local });
+});
+
+it('names an email account by its local part', async () => {
+  const local = randomUUID();
+  const response = await callJson(emailCreate(`${local}@example.com`));
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, response.accountId),
+      columns: { google_user_name: true },
+    })
+  ).toEqual({ google_user_name: local });
+});
+
 it('uses the admission id as the new account id', async () => {
   const admissionId = randomUUID();
   const response = await callJson(oauthCreate(uniqueEmail('gmail.com'), { admissionId }));

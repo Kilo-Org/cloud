@@ -202,6 +202,10 @@ async function create(
   });
   if (!plan.importable) return plan.retry ? { outcome: 'retry' } : refused(provider, plan.reason);
 
+  // A provider that sends no name gets the address's local part, as Web sign-up always did.
+  const name =
+    (input.provider === 'email' ? '' : input.name?.trim()) ||
+    email.slice(0, email.lastIndexOf('@'));
   const forwarded = new Headers({ 'x-forwarded-for': input.clientIp });
   if (input.ja4 !== undefined) forwarded.set('x-vercel-ja4-digest', input.ja4);
   let result;
@@ -209,8 +213,7 @@ async function create(
     result = await createOrUpdateUser(
       {
         google_user_email: email,
-        google_user_name:
-          input.provider === 'email' ? email.slice(0, email.lastIndexOf('@')) : (input.name ?? ''),
+        google_user_name: name,
         google_user_image_url: input.provider === 'email' ? '' : (input.imageUrl ?? ''),
         hosted_domain: plan.hostedDomain,
         provider: webAuthProviderId(provider),

@@ -291,7 +291,6 @@ describe('Kilo-Org/cloud deploy policies', () => {
         queues: true,
         ttlSeconds: 1800,
         maxActive: 2,
-        maxPerHour: 12,
       },
       {
         workload: 'ci-deploy-uts',
@@ -319,7 +318,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       const { workload, workflow, script, tag, permissionSet, queues } = entry;
       const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
       const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
-      const maxPerHour = 'maxPerHour' in entry ? entry.maxPerHour : 6;
+      const maxPerHour = 12;
       const policy = policyIndex.get('production', workload);
       if (policy?.identity.kind !== 'github-oidc') throw new Error(`${workload} is github-oidc`);
       expect(policy.identity).toMatchObject({

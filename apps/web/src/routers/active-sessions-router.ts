@@ -29,7 +29,7 @@ import {
 import { decodeJwt } from 'jose';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -400,7 +400,7 @@ async function mintSessionIngestBrowserToken(
   organizationId: string | null = null
 ): Promise<{ token: string; sid: string; exp: number }> {
   // `existing`: a live session can still be served, and minted for, while new issuance is off.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   // The mint names its destination; the credential may only travel to the registered origin.
   if (
     setup === null ||
@@ -460,6 +460,11 @@ async function mintSessionIngestBrowserToken(
     throw instancesReadUnavailable();
   }
 
+  const sessionDeadline = mint.value.sessionDeadline;
+  // A rolled-back issuer that omits `session_deadline` cannot bound this token, so it is refused.
+  if (sessionDeadline === null) {
+    throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
+  }
   const claims = accessTokenClaims(mint.value.token);
   if (
     claims?.iss !== setup.issuer ||
@@ -473,8 +478,7 @@ async function mintSessionIngestBrowserToken(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    mint.value.sessionDeadline === null ||
-    claims.exp > mint.value.sessionDeadline
+    claims.exp > sessionDeadline
   ) {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
   }

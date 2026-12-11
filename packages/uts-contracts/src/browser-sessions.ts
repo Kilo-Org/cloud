@@ -72,8 +72,6 @@ export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 
 export const UTS_BROWSER_RECOVERY_REQUEST_PARAM = 'recovery_request';
 export const UTS_BROWSER_RECOVERY_GRANT_TYPE = 'urn:kilo:oauth:grant-type:web-recovery';
-export const UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE =
-  'urn:kilo:oauth:grant-type:web-code-inspection';
 export const KILO_WEB_RECOVERY_REQUEST_TYP = 'kilo-web-recovery+jwt';
 
 export const BrowserRecoveryBindingSchema = z.strictObject({

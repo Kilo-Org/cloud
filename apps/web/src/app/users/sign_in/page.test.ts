@@ -6,9 +6,11 @@ const mockRedirect = jest.fn((path: string) => {
   throw new Error(`redirect:${path}`);
 });
 const mockHeaders = jest.fn();
+const mockBrowserState = jest.fn();
 const mockGetUserFromAuth = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getBrowserSessionState: () => mockBrowserState(),
   getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
 }));
 
@@ -40,8 +42,9 @@ jest.mock('@/components/auth/BlockedNotification', () => ({
 const START_PATH = '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in';
 
 beforeEach(() => {
-  mockHeaders.mockReset().mockResolvedValue(new Headers());
   mockGetUserFromAuth.mockReset().mockResolvedValue({ user: null });
+  mockHeaders.mockReset().mockResolvedValue(new Headers());
+  mockBrowserState.mockReset().mockResolvedValue({ status: 'signed_out' });
   mockRedirect.mockClear();
   jest.replaceProperty(process, 'env', {
     ...process.env,
@@ -160,6 +163,31 @@ describe('SignInPage', () => {
     await expect(SignInPage({ searchParams: Promise.resolve({ signup: 'true' }) })).rejects.toThrow(
       'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Fsignup%3Dtrue&mode=signup'
     );
+  });
+
+  it('redirects a live UTS session, and reads no session without a UTS cookie', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'kilo-web-session=handle' }));
+    mockBrowserState.mockResolvedValue({
+      status: 'signed_in',
+      family: 'uts',
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      isNewUser: false,
+    });
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      'redirect:/users/after-sign-in'
+    );
+    // `?uts=1` is the reauth opt-in, not a new identity: the page keeps the UTS entry.
+    mockRedirect.mockClear();
+    await expect(SignInPage({ searchParams: Promise.resolve({ uts: '1' }) })).rejects.toThrow(
+      `redirect:${START_PATH}`
+    );
+    // A retired NextAuth cookie names no UTS session, so the page does not read one.
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=retired' }));
+    mockBrowserState.mockClear();
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      `redirect:${START_PATH}`
+    );
+    expect(mockBrowserState).not.toHaveBeenCalled();
   });
 
   it('keeps attribution in the sign-up callback', async () => {

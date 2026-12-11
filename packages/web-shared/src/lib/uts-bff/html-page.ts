@@ -60,7 +60,6 @@ export type UtsHtmlPageSpec = {
   secondaryAction?: { label: string; href: string };
   /** Origin named beside `'self'` in `form-action` (the POST form's target after redirects). */
   appOrigin?: string | null;
-  formActionOrigin?: string | null;
   /**
    * Extra origins `form-action` must name (normalized to their origin and deduplicated):
    * a form submission's redirect target is governed by `form-action` too, so the Continue
@@ -235,16 +234,12 @@ export function utsHtmlContentSecurityPolicy(
 }
 
 export function utsHtmlSecurityHeaders(
-  spec?: Pick<
-    UtsHtmlPageSpec,
-    'appOrigin' | 'formActionOrigin' | 'formActionOrigins' | 'referrerPolicy'
-  >
+  spec?: Pick<UtsHtmlPageSpec, 'appOrigin' | 'formActionOrigins' | 'referrerPolicy'>
 ): Record<string, string> {
   return {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'Content-Security-Policy': utsHtmlContentSecurityPolicy(null, [
-      spec?.formActionOrigin ?? '',
       spec?.appOrigin ?? '',
       ...(spec?.formActionOrigins ?? []),
     ]),

@@ -2,7 +2,8 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { hasUtsBrowserCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
@@ -28,12 +29,14 @@ export default async function SignUpPage({
 }) {
   const params = await searchParams;
   const headersList = await headers();
-  const entry = await utsSignInEntry(headersList.get('cookie'), params.uts === '1');
-  if (entry.surface === 'nextauth') {
+  const cookieHeader = headersList.get('cookie');
+  if (!servesUtsBrowserSignIn()) {
     return NextAuthSignInPage({ searchParams: Promise.resolve({ ...params, signup: 'true' }) });
   }
 
-  if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
+  // Only a browser that carries a UTS cookie can name a session, so only it pays for the read. A
+  // live session returns to the app; an explicit reauth or the `?uts=1` opt-in skips the redirect.
+  if (hasUtsBrowserCookie(cookieHeader) && params.reauth === undefined && params.uts !== '1') {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') redirect(getSignInCallbackUrl({ ...params, signup: 'true' }));
   }

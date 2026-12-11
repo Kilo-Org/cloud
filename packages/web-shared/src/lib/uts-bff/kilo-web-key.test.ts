@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import { decodeProtectedHeader, jwtVerify } from 'jose';
 import { generateKiloWebTestKey } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import {
@@ -94,5 +94,116 @@ describe('kiloWebSigningKeyProvider', () => {
       Promise.resolve(key.privateJwk)
     );
     expect((await ready()).status).toBe('ready');
+  });
+
+  test('reuses one import for an unchanged secret and re-imports a rotated one', async () => {
+    const first = await generateKiloWebTestKey();
+    const rotated = await generateKiloWebTestKey();
+    let current = first.privateJwk;
+    let reads = 0;
+    const provider = kiloWebSigningKeyProvider('production', {}, () => {
+      reads += 1;
+      return Promise.resolve(current);
+    });
+    const importKey = jest.spyOn(crypto.subtle, 'importKey');
+    try {
+      const one = await provider();
+      const two = await provider();
+      if (one.status !== 'ready' || two.status !== 'ready') throw new Error('expected ready');
+      expect(reads).toBe(2);
+      // One import is exactly two `importKey` calls (private + public); the second call reuses it.
+      expect(importKey).toHaveBeenCalledTimes(2);
+      expect(two.key.kid).toBe(first.kid);
+
+      current = rotated.privateJwk;
+      const three = await provider();
+      if (three.status !== 'ready') throw new Error('expected ready');
+      expect(reads).toBe(3);
+      expect(importKey).toHaveBeenCalledTimes(4);
+      expect(three.key.kid).toBe(rotated.kid);
+    } finally {
+      importKey.mockRestore();
+    }
+  });
+
+  test('a failed read is never cached, so the next call can succeed', async () => {
+    const key = await generateKiloWebTestKey();
+    let fail = true;
+    const provider = kiloWebSigningKeyProvider('production', {}, () =>
+      fail ? Promise.reject(new ClientError('unavailable')) : Promise.resolve(key.privateJwk)
+    );
+    expect(await provider()).toEqual({ status: 'unavailable' });
+    fail = false;
+    expect((await provider()).status).toBe('ready');
+  });
+
+  test('a non-ready import of a valid secret is retried instead of staying cached', async () => {
+    const key = await generateKiloWebTestKey();
+    const original = crypto.subtle.importKey;
+    const importKey = jest
+      .spyOn(crypto.subtle, 'importKey')
+      .mockImplementationOnce(async () => {
+        throw new Error('transient import failure');
+      })
+      .mockImplementation((...args: Parameters<typeof original>) =>
+        Reflect.apply(original, crypto.subtle, args)
+      );
+    try {
+      const provider = kiloWebSigningKeyProvider('production', {}, () =>
+        Promise.resolve(key.privateJwk)
+      );
+      expect(await provider()).toEqual({ status: 'invalid' });
+      const retried = await provider();
+      expect(retried.status).toBe('ready');
+      // The failed attempt, then the retry's own private and public imports.
+      expect(importKey).toHaveBeenCalledTimes(3);
+    } finally {
+      importKey.mockRestore();
+    }
+  });
+
+  test('an older import settling after a rotation leaves the rotated key cached', async () => {
+    const first = await generateKiloWebTestKey();
+    const rotated = await generateKiloWebTestKey();
+    const original = crypto.subtle.importKey;
+    const retired = Promise.withResolvers<void>();
+    const retiredImportStarted = Promise.withResolvers<void>();
+    let stallNextImport = true;
+    let current = first.privateJwk;
+    const importKey = jest
+      .spyOn(crypto.subtle, 'importKey')
+      .mockImplementation((...args: Parameters<typeof original>) => {
+        // The first import this test triggers belongs to the key it retires before settling.
+        if (stallNextImport) {
+          stallNextImport = false;
+          retiredImportStarted.resolve();
+          return retired.promise.then(() => {
+            throw new Error('the retired key failed to import');
+          });
+        }
+        return Reflect.apply(original, crypto.subtle, args);
+      });
+    try {
+      const provider = kiloWebSigningKeyProvider('production', {}, () => Promise.resolve(current));
+      const olderMint = provider();
+      await retiredImportStarted.promise;
+
+      current = rotated.privateJwk;
+      const minted = await provider();
+      if (minted.status !== 'ready') throw new Error('expected ready');
+      expect(minted.key.kid).toBe(rotated.kid);
+      const importsBefore = importKey.mock.calls.length;
+
+      // The retired key's import settles now; it must not evict the entry it no longer owns.
+      retired.resolve();
+      await expect(olderMint).resolves.toEqual({ status: 'invalid' });
+      const reused = await provider();
+      if (reused.status !== 'ready') throw new Error('expected ready');
+      expect(reused.key.kid).toBe(rotated.kid);
+      expect(importKey.mock.calls.length).toBe(importsBefore);
+    } finally {
+      retired.resolve();
+      importKey.mockRestore();
+    }
   });
 });

@@ -28,7 +28,7 @@ import {
   resourceOriginOf,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
@@ -75,8 +75,7 @@ export type OrgResourceScope =
  * The route advertises attribution scopes only when the receiver's origin is registered.
  */
 export function orgResourceScopes(
-  environment: UtsEnvironment | null = browserSessionSetup(undefined, undefined, 'existing')
-    ?.environment ?? null
+  environment: UtsEnvironment | null = existingBrowserSessionSetup()?.environment ?? null
 ): readonly OrgResourceScope[] {
   const attribution = bffAttributionResourceScopes(
     environment !== null && resourceOriginOf(environment, 'ai-attribution') !== null

@@ -149,7 +149,9 @@ async function callbackThroughUts(
 async function signInThroughUts(user: User, signIn?: FakeSignIn): Promise<string> {
   const outcome = await callbackThroughUts(user.id, signIn);
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
-  return outcome.setCookies[0].split(';')[0];
+  const setup = browserSessionSetup();
+  if (setup === null) throw new Error('expected a development setup');
+  return `${setup.cookies.session}=${outcome.credential}`;
 }
 
 function requestWith(cookie: string) {

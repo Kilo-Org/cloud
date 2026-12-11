@@ -13,7 +13,6 @@ import {
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  cleanupExpiredBrowserAuthorityRows,
   consumeBrowserContinuation,
   deleteUserBrowserAuthorities,
   deletedBrowserCookies,
@@ -59,7 +58,14 @@ beforeEach(() => {
   // Bind the stubs to the actual drizzle port the authority module imports. Spying after the
   // real module is loaded avoids any jest.mock hoisting/load-order dependency; no query reaches
   // the driver.
-  jest.spyOn(db, 'insert').mockImplementation((() => ({ values: mockInsert })) as never);
+  jest.spyOn(db, 'insert').mockImplementation((() => ({
+    values: (row: InitialInsert) => ({
+      returning: async () => {
+        await mockInsert(row);
+        return [row];
+      },
+    }),
+  })) as never);
   jest
     .spyOn(db, 'select')
     .mockImplementation((() => ({ from: () => ({ where: mockSelectWhere }) })) as never);
@@ -576,42 +582,6 @@ test('a signed-out NextAuth generation ends only through its own live NextAuth r
   );
 });
 
-test.each(['absent', 'present', 'probe failure'])(
-  'cleanup and deletion use the owning connection: %s',
-  async stage => {
-    const predicate = jest.fn();
-    const transaction = {
-      execute: jest.fn(async () => {
-        if (stage === 'probe failure') throw new Error('synthetic catalog outage');
-        return { rows: [{ absent: stage === 'absent' }] };
-      }),
-      delete: jest.fn(() => ({ where: predicate })),
-      update: jest.fn(() => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) })),
-    };
-    jest
-      .spyOn(db, 'transaction')
-      .mockImplementation((async (run: (tx: typeof transaction) => Promise<unknown>) =>
-        run(transaction)) as never);
-    const globalExecute = jest.spyOn(db, 'execute').mockImplementation((() => {
-      throw new Error('Must use the owning transaction');
-    }) as never);
-    const expire = cleanupExpiredBrowserAuthorityRows(new Date(now));
-    const remove = deleteUserBrowserAuthorities(transaction as never, 'synthetic-user');
-    if (stage === 'probe failure') {
-      await Promise.all([
-        expect(expire).rejects.toThrow('synthetic catalog outage'),
-        expect(remove).rejects.toThrow('synthetic catalog outage'),
-      ]);
-    } else {
-      await Promise.all([expire, remove]);
-    }
-    expect(globalExecute).not.toHaveBeenCalled();
-    expect(transaction.execute).toHaveBeenCalledTimes(2);
-    expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 3 : 0);
-    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 1 : 0);
-  }
-);
-
 test.each(['publication first', 'deletion first', 'deletion in progress'] as const)(
   'user-row fencing protects the binding tombstone in %s',
   async order => {
@@ -628,7 +598,6 @@ test.each(['publication first', 'deletion first', 'deletion in progress'] as con
     const ownerCanCommit = Promise.withResolvers<void>();
     const dialect = new PgDialect();
     const tx = {
-      execute: async () => ({ rows: [{ absent: false }] }),
       select: () => ({
         from: (table: unknown) => ({
           where: (predicate: SQL) => ({

@@ -19,7 +19,7 @@ import {
   stsServiceTokenFrom,
   stsServiceTokenWithin,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
 const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
@@ -63,7 +63,7 @@ async function mintUtsStaffToken(): Promise<string> {
   const auth = await getUserFromAuth({ adminOnly: true });
   const handle = auth.utsBrowserSession?.handle;
   if (handle === undefined) throw new InternalReadProxyStepUpRequiredError();
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) {
     throw new InternalReadProxyClientError(
       503,

@@ -93,17 +93,6 @@ function armHardTransportDeadline(client: pg.Client, budgetMs: number): HardDead
     disarm: () => clearTimeout(timer),
   };
 }
-export type QueryExecutionOutput = {
-  result: InternalReadProxyDbQueryResult;
-  bytesOut: number;
-  encodedBody?: Uint8Array;
-};
-
-export type ExplainExecutionOutput = {
-  result: InternalReadProxyDbExplainResult;
-  bytesOut: number;
-  encodedBody?: Uint8Array;
-};
 
 function mapPgError(error: unknown): {
   status: 'timeout' | 'query_error' | 'response_too_large' | 'unavailable';
@@ -167,6 +156,85 @@ function mapPgError(error: unknown): {
   };
 }
 
+type PgErrorFlags = {
+  hardDeadlineFired: boolean;
+  wireTripped: boolean;
+};
+
+type DbErrorResult =
+  | { status: 'timeout' }
+  | { status: 'response_too_large' }
+  | { status: 'unavailable'; retryAfterSeconds: 10 }
+  | { status: 'query_error'; code: string; message: string };
+
+/** Maps a thrown `pg` failure to the caller's result for the query and explain routes. */
+function pgErrorResult(error: unknown, flags: PgErrorFlags): DbErrorResult {
+  if (flags.hardDeadlineFired) return { status: 'timeout' };
+  if (flags.wireTripped) return { status: 'response_too_large' };
+  const mapped = mapPgError(error);
+  if (mapped.status === 'timeout') return { status: 'timeout' };
+  if (mapped.status === 'response_too_large') return { status: 'response_too_large' };
+  if (mapped.status === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
+  return { status: 'query_error', code: mapped.code, message: mapped.message };
+}
+
+type ReadOnlyClientContext = {
+  client: pg.Client;
+  wireLimit: WireByteLimitHandle;
+  remainingMs: () => number | null;
+};
+
+/**
+ * Connects one `pg.Client`, opens the read-only transaction preamble, runs `run`, and always
+ * rolls back and closes the client. Enforces the elapsed query budget before both the preamble
+ * and `run`, and maps thrown errors via `pgErrorResult`.
+ */
+async function withReadOnlyClient<R>(options: {
+  connectionString: string;
+  startedAt: number;
+  timeoutMs: number;
+  hardBudgetMs: number;
+  maxWireBytes: number;
+  run: (context: ReadOnlyClientContext) => Promise<R>;
+}): Promise<R | DbErrorResult> {
+  const client = new pg.Client({
+    connectionString: options.connectionString,
+    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, options.hardBudgetMs),
+    query_timeout: options.timeoutMs + 2_000,
+  });
+  let wireLimit: WireByteLimitHandle | null = null;
+  const hardDeadline = armHardTransportDeadline(client, options.hardBudgetMs);
+  const deadlineMs = options.startedAt + options.timeoutMs;
+  const remainingMs = (): number | null => {
+    const remaining = deadlineMs - Date.now();
+    return remaining > 0 ? remaining : null;
+  };
+  try {
+    await client.connect();
+    const afterConnectMs = remainingMs();
+    if (afterConnectMs === null) return { status: 'timeout' };
+    wireLimit = attachWireByteLimit(client, options.maxWireBytes);
+    // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
+    await client.query(
+      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
+    );
+    if (remainingMs() === null) return { status: 'timeout' };
+    return await options.run({ client, wireLimit, remainingMs });
+  } catch (error) {
+    return pgErrorResult(error, {
+      hardDeadlineFired: hardDeadline.fired(),
+      wireTripped: wireLimit?.tripped() ?? false,
+    });
+  } finally {
+    // Skip ROLLBACK round-trip if past query timeout; closing the socket aborts the RO tx immediately.
+    if (!hardDeadline.fired() && Date.now() - options.startedAt < options.timeoutMs) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+    await client.end().catch(() => undefined);
+    hardDeadline.disarm();
+  }
+}
+
 function serializeCell(value: unknown): unknown {
   if (value === null || value === undefined) return null;
   if (typeof value === 'bigint') return value.toString();
@@ -195,14 +263,13 @@ export async function executeReadOnlyQuery(
   connectionString: string,
   input: InternalReadProxyDbQueryRequest,
   options: { hardDeadlineMs?: number } = {}
-): Promise<QueryExecutionOutput> {
+): Promise<InternalReadProxyDbQueryResult> {
   const normalized = normalizeSingleStatementSql(input.sql);
   if (!normalized.ok) {
-    const res: InternalReadProxyDbQueryResult = {
+    return {
       status: 'invalid_request',
       message: normalized.message,
     };
-    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   }
 
   const requestedTimeoutMs = Math.min(
@@ -224,201 +291,127 @@ export async function executeReadOnlyQuery(
       ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
       : defaultHardBudgetMs;
   if (hardBudgetMs <= 1_000) {
-    const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    return { status: 'timeout' };
   }
   const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
 
-  const client = new pg.Client({
+  return await withReadOnlyClient<InternalReadProxyDbQueryResult>({
     connectionString,
-    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, hardBudgetMs),
-    query_timeout: timeoutMs + 2_000,
-  });
+    startedAt,
+    timeoutMs,
+    hardBudgetMs,
+    maxWireBytes: MAX_SINGLE_FETCH_WIRE_BYTES,
+    run: async ({ client, wireLimit, remainingMs }) => {
+      // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
+      // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
+      // measure serialized wire text length (`octet_length(alias::text)` covers bytea hex expansion).
+      const randBytes = new Uint8Array(8);
+      crypto.getRandomValues(randBytes);
+      const alias = `_irp_${[...randBytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+      const guardedSql = `SELECT ${alias}.* FROM (\n${normalized.sql}\n) AS ${alias} WHERE CAST((CASE WHEN pg_catalog.octet_length(${alias}::text) > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN 'IRP_ROW_TOO_LARGE' ELSE '1' END) AS integer) = 1`;
 
-  let wireLimit: WireByteLimitHandle | null = null;
-  const hardDeadline = armHardTransportDeadline(client, hardBudgetMs);
-  const deadlineMs = startedAt + timeoutMs;
-  const remainingOrTimeout = (): number | null => {
-    const rem = deadlineMs - Date.now();
-    return rem > 0 ? rem : null;
-  };
-  try {
-    await client.connect();
-    const afterConnectMs = remainingOrTimeout();
-    if (afterConnectMs === null) {
-      const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    wireLimit = attachWireByteLimit(client, MAX_SINGLE_FETCH_WIRE_BYTES);
-    // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
-    await client.query(
-      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
-    );
+      await client.query({
+        name: 'irp_declare_cursor',
+        text: `DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${guardedSql}`,
+        values: [...(input.params ?? [])],
+      });
 
-    // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
-    // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
-    // measure serialized wire text length (`octet_length(alias::text)` covers bytea hex expansion).
-    const randBytes = new Uint8Array(8);
-    crypto.getRandomValues(randBytes);
-    const alias = `_irp_${[...randBytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
-    const guardedSql = `SELECT ${alias}.* FROM (\n${normalized.sql}\n) AS ${alias} WHERE CAST((CASE WHEN pg_catalog.octet_length(${alias}::text) > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN 'IRP_ROW_TOO_LARGE' ELSE '1' END) AS integer) = 1`;
+      let columns: Array<{ name: string; dataTypeId: number }> | null = null;
+      const rows: unknown[][] = [];
+      let truncated = false;
+      let approxBytes = 0;
 
-    const beforeDeclareMs = remainingOrTimeout();
-    if (beforeDeclareMs === null) {
-      const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    await client.query(`SET LOCAL statement_timeout = '${Math.max(1, beforeDeclareMs)}ms'`);
-    await client.query({
-      name: 'irp_declare_cursor',
-      text: `DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${guardedSql}`,
-      values: [...(input.params ?? [])],
-    });
-
-    let columns: Array<{ name: string; dataTypeId: number }> | null = null;
-    const rows: unknown[][] = [];
-    let truncated = false;
-    let approxBytes = 0;
-
-    while (rows.length <= maxRows) {
-      const remainingBeforeSetMs = remainingOrTimeout();
-      if (remainingBeforeSetMs === null) {
-        const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-        return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-      }
-      // When we already collected `maxRows`, fetch 1 lookahead row separately so an oversized
-      // lookahead row sets `truncated: true` instead of aborting the valid prefix with 413.
-      const isLookaheadOnly = rows.length === maxRows;
-      const batchSize = isLookaheadOnly ? 1 : Math.min(FETCH_BATCH_ROWS, maxRows - rows.length);
-      // Reset the per-FETCH wire byte counter before each batch so multi-batch queries smoothly
-      // reach the 2 MiB JSON cap and return `ok` + `truncated: true` without aborting the prefix.
-      wireLimit.reset();
-
-      let fetched: pg.QueryArrayResult;
-      try {
-        // One exchange for SET LOCAL + FETCH (was two): halves round-trips per batch while the
-        // fresh remaining-time SET still bounds this FETCH, and the post-fetch deadline check
-        // below plus the wire cap keep exact timeout/size semantics.
-        const queryResult: unknown = await client.query({
-          text: `SET LOCAL statement_timeout = '${Math.max(1, remainingBeforeSetMs)}ms'; FETCH ${batchSize} FROM ${CURSOR_NAME}`,
-          rowMode: 'array',
-        });
-        // `pg` returns an array of results for multi-statement strings; the FETCH result is last.
-        fetched = (
-          Array.isArray(queryResult) ? queryResult[queryResult.length - 1] : queryResult
-        ) as pg.QueryArrayResult;
-      } catch (fetchErr) {
-        if (
-          isLookaheadOnly &&
-          (wireLimit.tripped() || mapPgError(fetchErr).status === 'response_too_large')
-        ) {
-          truncated = true;
-          break;
+      while (rows.length <= maxRows) {
+        const remainingBeforeSetMs = remainingMs();
+        if (remainingBeforeSetMs === null) {
+          return { status: 'timeout' };
         }
-        throw fetchErr;
-      }
+        // When we already collected `maxRows`, fetch 1 lookahead row separately so an oversized
+        // lookahead row sets `truncated: true` instead of aborting the valid prefix with 413.
+        const isLookaheadOnly = rows.length === maxRows;
+        const batchSize = isLookaheadOnly ? 1 : Math.min(FETCH_BATCH_ROWS, maxRows - rows.length);
+        // Reset the per-FETCH wire byte counter before each batch so multi-batch queries smoothly
+        // reach the 2 MiB JSON cap and return `ok` + `truncated: true` without aborting the prefix.
+        wireLimit.reset();
 
-      if (Date.now() > deadlineMs) {
-        const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-        return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-      }
-
-      if (columns === null) {
-        if (fetched.fields.length > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
-          const res: InternalReadProxyDbQueryResult = {
-            status: 'query_error',
-            code: 'TOO_MANY_COLUMNS',
-            message: `Query returned ${fetched.fields.length} columns (max ${INTERNAL_READ_PROXY_DB_MAX_COLUMNS})`,
-          };
-          return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+        let fetched: pg.QueryArrayResult;
+        try {
+          // One exchange for SET LOCAL + FETCH (was two): halves round-trips per batch while the
+          // fresh remaining-time SET still bounds this FETCH, and the post-fetch deadline check
+          // below plus the wire cap keep exact timeout/size semantics.
+          const queryResult: unknown = await client.query({
+            text: `SET LOCAL statement_timeout = '${Math.max(1, remainingBeforeSetMs)}ms'; FETCH ${batchSize} FROM ${CURSOR_NAME}`,
+            rowMode: 'array',
+          });
+          // `pg` returns an array of results for multi-statement strings; the FETCH result is last.
+          fetched = (
+            Array.isArray(queryResult) ? queryResult[queryResult.length - 1] : queryResult
+          ) as pg.QueryArrayResult;
+        } catch (fetchErr) {
+          if (
+            isLookaheadOnly &&
+            (wireLimit.tripped() || mapPgError(fetchErr).status === 'response_too_large')
+          ) {
+            truncated = true;
+            break;
+          }
+          throw fetchErr;
         }
-        columns = fetched.fields.map((field: pg.FieldDef) => ({
-          name: field.name,
-          dataTypeId: field.dataTypeID,
-        }));
-        approxBytes = ENCODER.encode(JSON.stringify({ status: 'ok', columns })).byteLength + 128;
-      }
 
-      if (fetched.rows.length === 0) break;
-      if (isLookaheadOnly) {
-        truncated = true;
-        break;
-      }
+        if (remainingMs() === null) {
+          return { status: 'timeout' };
+        }
 
-      let hitCap = false;
-      for (const rawRow of fetched.rows) {
-        const serializedRow = (rawRow as unknown[]).map(serializeCell);
-        const rowBytes = ENCODER.encode(JSON.stringify(serializedRow)).byteLength + 1;
-        if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
-          if (rows.length === 0) {
-            const tooLarge: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
+        if (columns === null) {
+          if (fetched.fields.length > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
             return {
-              result: tooLarge,
-              bytesOut: ENCODER.encode(JSON.stringify(tooLarge)).byteLength,
+              status: 'query_error',
+              code: 'TOO_MANY_COLUMNS',
+              message: `Query returned ${fetched.fields.length} columns (max ${INTERNAL_READ_PROXY_DB_MAX_COLUMNS})`,
             };
           }
+          columns = fetched.fields.map((field: pg.FieldDef) => ({
+            name: field.name,
+            dataTypeId: field.dataTypeID,
+          }));
+          approxBytes = ENCODER.encode(JSON.stringify({ status: 'ok', columns })).byteLength + 128;
+        }
+
+        if (fetched.rows.length === 0) break;
+        if (isLookaheadOnly) {
           truncated = true;
-          hitCap = true;
           break;
         }
-        rows.push(serializedRow);
-        approxBytes += rowBytes;
+
+        let hitCap = false;
+        for (const rawRow of fetched.rows) {
+          const serializedRow = (rawRow as unknown[]).map(serializeCell);
+          const rowBytes = ENCODER.encode(JSON.stringify(serializedRow)).byteLength + 1;
+          if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+            if (rows.length === 0) {
+              return { status: 'response_too_large' };
+            }
+            truncated = true;
+            hitCap = true;
+            break;
+          }
+          rows.push(serializedRow);
+          approxBytes += rowBytes;
+        }
+
+        if (hitCap || fetched.rows.length < batchSize) break;
       }
 
-      if (hitCap || fetched.rows.length < batchSize) break;
-    }
-
-    const result: InternalReadProxyDbQueryResult = {
-      status: 'ok',
-      columns: columns ?? [],
-      rows,
-      rowCount: rows.length,
-      truncated,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-    const encoded = ENCODER.encode(JSON.stringify(result));
-    const bytesOut = encoded.byteLength;
-    if (bytesOut > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
-      const tooLarge: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
-      return { result: tooLarge, bytesOut: ENCODER.encode(JSON.stringify(tooLarge)).byteLength };
-    }
-    return { result, bytesOut, encodedBody: encoded };
-  } catch (error) {
-    if (hardDeadline.fired()) {
-      const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    if (wireLimit?.tripped()) {
-      const res: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    const mapped = mapPgError(error);
-    if (mapped.status === 'timeout') {
-      const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    if (mapped.status === 'response_too_large') {
-      const res: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    if (mapped.status === 'unavailable') {
-      const res: InternalReadProxyDbQueryResult = { status: 'unavailable', retryAfterSeconds: 10 };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    const res: InternalReadProxyDbQueryResult = {
-      status: 'query_error',
-      code: mapped.code,
-      message: mapped.message,
-    };
-    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-  } finally {
-    // Skip ROLLBACK round-trip if past query timeout; closing the socket aborts the RO tx immediately.
-    if (!hardDeadline.fired() && Date.now() - startedAt < timeoutMs) {
-      await client.query('ROLLBACK').catch(() => undefined);
-    }
-    await client.end().catch(() => undefined);
-    hardDeadline.disarm();
-  }
+      return {
+        status: 'ok',
+        columns: columns ?? [],
+        rows,
+        rowCount: rows.length,
+        truncated,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      };
+    },
+  });
 }
 
 /**
@@ -429,14 +422,13 @@ export async function executeReadOnlyExplain(
   connectionString: string,
   input: InternalReadProxyDbExplainRequest,
   options: { hardDeadlineMs?: number } = {}
-): Promise<ExplainExecutionOutput> {
+): Promise<InternalReadProxyDbExplainResult> {
   const normalized = normalizeSingleStatementSql(input.sql);
   if (!normalized.ok) {
-    const res: InternalReadProxyDbExplainResult = {
+    return {
       status: 'invalid_request',
       message: normalized.message,
     };
-    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   }
 
   const requestedTimeoutMs = Math.min(
@@ -453,81 +445,30 @@ export async function executeReadOnlyExplain(
       ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
       : defaultHardBudgetMs;
   if (hardBudgetMs <= 1_000) {
-    const res: InternalReadProxyDbExplainResult = { status: 'timeout' };
-    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    return { status: 'timeout' };
   }
   const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
 
-  const client = new pg.Client({
+  return await withReadOnlyClient<InternalReadProxyDbExplainResult>({
     connectionString,
-    connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, hardBudgetMs),
-    query_timeout: timeoutMs + 2_000,
-  });
-
-  let wireLimit: WireByteLimitHandle | null = null;
-  const hardDeadline = armHardTransportDeadline(client, hardBudgetMs);
-  try {
-    await client.connect();
-    wireLimit = attachWireByteLimit(client, MAX_EXPLAIN_WIRE_BYTES_IN);
-    await client.query(
-      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${timeoutMs}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
-    );
-
-    const explained = await client.query<Record<string, unknown>>({
-      name: 'irp_explain_stmt',
-      text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
-      values: [...(input.params ?? [])],
-    });
-    const firstRow = explained.rows[0];
-    const plan: unknown = firstRow === undefined ? null : (firstRow['QUERY PLAN'] ?? null);
-    const result: InternalReadProxyDbExplainResult = {
-      status: 'ok',
-      plan,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-    const encoded = ENCODER.encode(JSON.stringify(result));
-    const bytesOut = encoded.byteLength;
-    if (bytesOut > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
-      const tooLarge: InternalReadProxyDbExplainResult = { status: 'response_too_large' };
-      return { result: tooLarge, bytesOut: ENCODER.encode(JSON.stringify(tooLarge)).byteLength };
-    }
-    return { result, bytesOut, encodedBody: encoded };
-  } catch (error) {
-    if (hardDeadline.fired()) {
-      const res: InternalReadProxyDbExplainResult = { status: 'timeout' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    if (wireLimit?.tripped()) {
-      const res: InternalReadProxyDbExplainResult = { status: 'response_too_large' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    const mapped = mapPgError(error);
-    if (mapped.status === 'timeout') {
-      const res: InternalReadProxyDbExplainResult = { status: 'timeout' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    if (mapped.status === 'response_too_large') {
-      const res: InternalReadProxyDbExplainResult = { status: 'response_too_large' };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    if (mapped.status === 'unavailable') {
-      const res: InternalReadProxyDbExplainResult = {
-        status: 'unavailable',
-        retryAfterSeconds: 10,
+    startedAt,
+    timeoutMs,
+    hardBudgetMs,
+    maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
+    run: async ({ client, remainingMs }) => {
+      const explained = await client.query<Record<string, unknown>>({
+        name: 'irp_explain_stmt',
+        text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
+        values: [...(input.params ?? [])],
+      });
+      if (remainingMs() === null) return { status: 'timeout' };
+      const firstRow = explained.rows[0];
+      const plan: unknown = firstRow === undefined ? null : (firstRow['QUERY PLAN'] ?? null);
+      return {
+        status: 'ok',
+        plan,
+        durationMs: Math.max(0, Date.now() - startedAt),
       };
-      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-    }
-    const res: InternalReadProxyDbExplainResult = {
-      status: 'query_error',
-      code: mapped.code,
-      message: mapped.message,
-    };
-    return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-  } finally {
-    if (!hardDeadline.fired() && Date.now() - startedAt < timeoutMs) {
-      await client.query('ROLLBACK').catch(() => undefined);
-    }
-    await client.end().catch(() => undefined);
-    hardDeadline.disarm();
-  }
+    },
+  });
 }

@@ -2,14 +2,17 @@
 
 import { useEffect, useState } from 'react';
 import {
+  INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_SERVICE_LABELS,
   INTERNAL_READ_PROXY_SERVICES,
+  INTERNAL_READ_PROXY_TTL_DAYS,
   InternalReadProxyR2BucketSchema,
   InternalReadProxyServiceSchema,
   type InternalReadProxyR2Bucket,
   type InternalReadProxyService,
+  type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
@@ -50,7 +53,6 @@ import {
   TableRow,
 } from '@/components/ui/table';
 
-type TtlDays = 1 | 7 | 30;
 type RevealedToken = {
   token: string;
   service: InternalReadProxyService;
@@ -81,7 +83,9 @@ export default function AdminReadProxyPage() {
 
   const [mintOpen, setMintOpen] = useState(false);
   const [label, setLabel] = useState('');
-  const [ttlDays, setTtlDays] = useState<TtlDays>(7);
+  const [ttlDays, setTtlDays] = useState<InternalReadProxyTtlDays>(
+    INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS
+  );
   const [service, setService] = useState<InternalReadProxyService>('db');
   const [allowedBuckets, setAllowedBuckets] = useState<InternalReadProxyR2Bucket[]>([]);
   const [revealed, setRevealed] = useState<RevealedToken | null>(null);
@@ -112,6 +116,17 @@ export default function AdminReadProxyPage() {
     });
   };
 
+  const handleMutationError = (err: { message: string }) => {
+    if (err.message === 'uts_step_up_required') {
+      setMutationStepUpRequired(true);
+      toast.error(
+        'Fresh passkey verification required (within 10 minutes). Click Verify with passkey to continue.'
+      );
+      return;
+    }
+    toast.error(err.message);
+  };
+
   const mintMutation = useMutation(
     trpc.admin.readProxy.mintToken.mutationOptions({
       onSuccess: (result, variables) => {
@@ -119,7 +134,7 @@ export default function AdminReadProxyPage() {
         invalidate();
         setMintOpen(false);
         setLabel('');
-        setTtlDays(7);
+        setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
         setAllowedBuckets([]);
         const [firstBucket] = result.summary.allowedBuckets ?? [];
         setRevealed({
@@ -134,14 +149,9 @@ export default function AdminReadProxyPage() {
       },
       onError: err => {
         if (err.message === 'uts_step_up_required') {
-          setMutationStepUpRequired(true);
           setMintOpen(false);
         }
-        toast.error(
-          err.message === 'uts_step_up_required'
-            ? 'Fresh UTS passkey verification required (within 10 minutes). Sign in again to continue.'
-            : err.message
-        );
+        handleMutationError(err);
       },
     })
   );
@@ -153,16 +163,7 @@ export default function AdminReadProxyPage() {
         invalidate();
         toast.success('Token revoked immediately.');
       },
-      onError: err => {
-        if (err.message === 'uts_step_up_required') {
-          setMutationStepUpRequired(true);
-        }
-        toast.error(
-          err.message === 'uts_step_up_required'
-            ? 'Fresh UTS passkey verification required (within 10 minutes). Sign in again to continue.'
-            : err.message
-        );
-      },
+      onError: handleMutationError,
     })
   );
 
@@ -214,9 +215,14 @@ export default function AdminReadProxyPage() {
   const everyServiceAtCap = INTERNAL_READ_PROXY_SERVICES.every(
     target => activeCountFor(target) >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE
   );
-  const mintCountLabel = isSuccess
-    ? `${service} ${activeCountFor(service)}/${INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE}`
-    : '…';
+  const openMintDialog = () => {
+    setService(
+      INTERNAL_READ_PROXY_SERVICES.find(
+        target => activeCountFor(target) < INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE
+      ) ?? 'db'
+    );
+    setMintOpen(true);
+  };
   const cliSnippet =
     revealed === null
       ? ''
@@ -247,11 +253,11 @@ export default function AdminReadProxyPage() {
           </Button>
           <Button
             size="sm"
-            onClick={() => setMintOpen(true)}
+            onClick={openMintDialog}
             disabled={!isSuccess || isStepUpError || everyServiceAtCap}
           >
             <Plus className="h-4 w-4 mr-2" />
-            Mint Token ({mintCountLabel})
+            Mint Token
           </Button>
         </div>
       </div>
@@ -317,7 +323,7 @@ export default function AdminReadProxyPage() {
                 No tokens minted yet. Mint a 7-day token to start querying via{' '}
                 <code>scripts/kilo-read.mjs</code>.
               </p>
-              <Button size="sm" onClick={() => setMintOpen(true)} disabled={isStepUpError}>
+              <Button size="sm" onClick={openMintDialog} disabled={isStepUpError}>
                 <Plus className="h-4 w-4 mr-2" />
                 Mint Your First Token
               </Button>
@@ -378,13 +384,10 @@ export default function AdminReadProxyPage() {
                             size="sm"
                             disabled={revokeMutation.isPending}
                             onClick={() =>
-                              // A `db` revoke omits `service`, so it stays valid for a Worker
-                              // that predates the optional field during rollout.
-                              revokeMutation.mutate(
-                                token.service === 'db'
-                                  ? { tokenId: token.tokenId }
-                                  : { tokenId: token.tokenId, service: token.service }
-                              )
+                              revokeMutation.mutate({
+                                tokenId: token.tokenId,
+                                service: token.service,
+                              })
                             }
                           >
                             <Trash2 className="h-3.5 w-3.5 mr-1" />
@@ -421,7 +424,6 @@ export default function AdminReadProxyPage() {
                     setAllowedBuckets([]);
                   }
                 }}
-                disabled={INTERNAL_READ_PROXY_SERVICES.length <= 1}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -429,7 +431,8 @@ export default function AdminReadProxyPage() {
                 <SelectContent>
                   {INTERNAL_READ_PROXY_SERVICES.map(option => (
                     <SelectItem key={option} value={option}>
-                      {option} — {INTERNAL_READ_PROXY_SERVICE_LABELS[option]}
+                      {option} — {INTERNAL_READ_PROXY_SERVICE_LABELS[option]} (
+                      {activeCountFor(option)}/{INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -497,21 +500,34 @@ export default function AdminReadProxyPage() {
               <Input
                 id="token-label"
                 placeholder="e.g. Local agent debugging"
-                maxLength={80}
+                maxLength={100}
                 value={label}
                 onChange={e => setLabel(e.target.value)}
               />
             </div>
             <div className="space-y-1.5">
               <Label>Expiry</Label>
-              <Select value={String(ttlDays)} onValueChange={v => setTtlDays(Number(v) as TtlDays)}>
+              <Select
+                value={String(ttlDays)}
+                onValueChange={v => {
+                  const next = INTERNAL_READ_PROXY_TTL_DAYS.find(days => String(days) === v);
+                  if (next !== undefined) setTtlDays(next);
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="1">1 day</SelectItem>
-                  <SelectItem value="7">7 days (default)</SelectItem>
-                  <SelectItem value="30">30 days (maximum)</SelectItem>
+                  {INTERNAL_READ_PROXY_TTL_DAYS.map(days => (
+                    <SelectItem key={days} value={String(days)}>
+                      {days} {days === 1 ? 'day' : 'days'}
+                      {days === INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS
+                        ? ' (default)'
+                        : days === Math.max(...INTERNAL_READ_PROXY_TTL_DAYS)
+                          ? ' (maximum)'
+                          : ''}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -565,20 +581,10 @@ export default function AdminReadProxyPage() {
                 <p className="text-xs text-destructive font-medium">{clipboardError}</p>
               )}
               <div className="space-y-1.5">
-                <Label>Bearer Token</Label>
-                <div className="flex gap-2">
-                  <Input readOnly value={revealed.token} className="font-mono text-xs" />
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void copyToClipboard(revealed.token, 'token')}
-                  >
-                    {copiedToken ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                  </Button>
-                </div>
-              </div>
-              <div className="space-y-1.5">
-                <Label>Quickstart Command (prompts for token with hidden input)</Label>
+                <Label>Step 1: Run quickstart / login command</Label>
+                <p className="text-xs text-muted-foreground">
+                  Prompts for the token with hidden input, so nothing lands in shell history.
+                </p>
                 <div className="flex gap-2">
                   <Input readOnly value={cliSnippet} className="font-mono text-xs" />
                   <Button
@@ -587,6 +593,22 @@ export default function AdminReadProxyPage() {
                     onClick={() => void copyToClipboard(cliSnippet, 'cmd')}
                   >
                     {copiedCmd ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  </Button>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Step 2: Copy Bearer Token</Label>
+                <p className="text-xs text-muted-foreground">
+                  Paste into the hidden prompt from Step 1.
+                </p>
+                <div className="flex gap-2">
+                  <Input readOnly value={revealed.token} className="font-mono text-xs" />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void copyToClipboard(revealed.token, 'token')}
+                  >
+                    {copiedToken ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>
                 </div>
               </div>

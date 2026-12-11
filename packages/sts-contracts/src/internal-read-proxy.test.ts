@@ -11,6 +11,7 @@ import {
   InternalReadProxyDbQueryResultSchema,
   InternalReadProxyMintRequestSchema,
   InternalReadProxyServiceErrorSchema,
+  InternalReadProxyTokenNameSchema,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
@@ -107,6 +108,43 @@ describe('internal-read-proxy contracts', () => {
         permissionGeneration: 1,
       }).success
     ).toBe(false);
+  });
+
+  it('validates InternalReadProxyTokenNameSchema bounds and control characters', () => {
+    expect(InternalReadProxyTokenNameSchema.parse('Axiom laptop')).toBe('Axiom laptop');
+    expect(InternalReadProxyTokenNameSchema.parse('a'.repeat(100))).toBe('a'.repeat(100));
+    expect(InternalReadProxyTokenNameSchema.parse('  trimmed name  ')).toBe('trimmed name');
+    for (const name of [
+      '',
+      '   ',
+      'a'.repeat(101),
+      'bad\nname',
+      'bad\u001fname',
+      'bad\u007fname',
+    ]) {
+      expect(InternalReadProxyTokenNameSchema.safeParse(name).success).toBe(false);
+    }
+  });
+
+  it('keeps caller_all token.revoked audit events valid', () => {
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.token.revoked', {
+          service: 'db',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          revokedCount: 3,
+          reason: 'caller_all',
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.token.revoked', {
+          service: 'db',
+          reason: 'caller_all',
+        })
+      )
+    ).toBe(true);
   });
 
   it('bounds DB query timeout and row limits', () => {

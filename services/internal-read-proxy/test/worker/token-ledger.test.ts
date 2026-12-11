@@ -1,4 +1,10 @@
-import { INTERNAL_READ_PROXY_TOKEN_PATTERN } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_TOKEN_PATTERN,
+  OCSF_API_ACTIVITY,
+  OCSF_CLASS,
+  AuditEventSchema,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../src/token-ledger';
@@ -279,7 +285,7 @@ describe('TokenLedgerDO', () => {
     const m3 = await stub.mint({
       subject: 'user-wm-all',
       service: 'db',
-      name: 'RevokeAll WM',
+      name: 'Revoke WM',
       ttlDays: 7,
       permissionGeneration: 1,
       nowMs: now,
@@ -292,7 +298,12 @@ describe('TokenLedgerDO', () => {
       nowMs: now + 1000,
     });
     expect(
-      await stub.revokeAll({ subject: 'user-wm-all', service: 'db', nowMs: now + 2000 })
+      await stub.revoke({
+        subject: 'user-wm-all',
+        tokenId: m3.summary.tokenId,
+        service: 'db',
+        nowMs: now + 2000,
+      })
     ).toEqual({ status: 'revoked', revokedCount: 1 });
     expect(
       await runInDurableObject(stub, (_inst, state) =>
@@ -479,5 +490,148 @@ describe('TokenLedgerDO', () => {
         nowMs: gapMs,
       })
     ).toEqual({ status: 'unauthorized' });
+  });
+
+  it('confirmDispatch commits the admitted event atomically and fails closed on an invalid event', async () => {
+    const stub = ledgerStub('test-ledger-confirm');
+    const now = Date.UTC(2026, 11, 10, 14, 0, 0);
+    const admittedFor = (subject: string, tokenId: string, atMs: number): AuditEvent => ({
+      specversion: '1.0',
+      id: crypto.randomUUID(),
+      source: 'kilo:internal-read-proxy:development',
+      type: 'ai.kilo.internal_read_proxy.query.admitted',
+      time: new Date(atMs).toISOString(),
+      datacontenttype: 'application/json',
+      data: {
+        classUid: OCSF_CLASS.apiActivity,
+        activityId: OCSF_API_ACTIVITY.read,
+        outcome: 'success',
+        actor: { kind: 'user', id: subject },
+        attributes: {
+          service: 'db',
+          tokenId,
+          operation: 'query',
+          sqlSha256: 'a'.repeat(64),
+          sqlLength: 10,
+          sqlPreview: 'SELECT 1',
+        },
+      },
+    });
+    const admittedRows = async (tokenId: string): Promise<AuditEvent[]> => {
+      const rows = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+      );
+      return rows
+        .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+        .filter(
+          event =>
+            event.type === 'ai.kilo.internal_read_proxy.query.admitted' &&
+            event.data.attributes.tokenId === tokenId
+        );
+    };
+
+    const minted = await stub.mint({
+      subject: 'user-confirm',
+      service: 'db',
+      name: 'Confirm',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const tokenId = minted.summary.tokenId;
+    const admission = await stub.admitExecution({
+      tokenId,
+      subject: 'user-confirm',
+      service: 'db',
+      verifiedPermissionGeneration: 1,
+      verifiedAtMs: now + 1000,
+      nowMs: now + 1000,
+    });
+    if (admission.status !== 'acquired') throw new Error('expected acquired');
+    const base = {
+      tokenId,
+      subject: 'user-confirm',
+      service: 'db' as const,
+      leaseId: admission.leaseId,
+      permissionGeneration: 1,
+    };
+
+    // A valid admitted event commits with the confirmation and signals persistence.
+    expect(
+      await stub.confirmDispatch({
+        ...base,
+        nowMs: now + 2000,
+        admittedEvent: admittedFor('user-confirm', tokenId, now + 2000),
+      })
+    ).toEqual({ status: 'ok', admittedRecorded: true });
+    expect(await admittedRows(tokenId)).toHaveLength(1);
+
+    // Zero-downtime compatibility: no admitted event confirms without writing one.
+    expect(await stub.confirmDispatch({ ...base, nowMs: now + 2100 })).toEqual({ status: 'ok' });
+    expect(await admittedRows(tokenId)).toHaveLength(1);
+
+    // An invalid admitted event fails closed: the call rejects and nothing new is written.
+    const invalid = admittedFor('user-confirm', tokenId, now + 2200);
+    delete invalid.data.attributes.sqlSha256;
+    let invalidError: unknown;
+    try {
+      await stub.confirmDispatch({ ...base, nowMs: now + 2200, admittedEvent: invalid });
+    } catch (error) {
+      invalidError = error;
+    }
+    expect(invalidError).toBeInstanceOf(Error);
+    expect(String(invalidError)).toMatch(/audit event failed/);
+    expect(await admittedRows(tokenId)).toHaveLength(1);
+    // The token itself is untouched by the failed confirmation.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash: await sha256Hex(minted.token),
+          service: 'db',
+          nowMs: now + 2300,
+        })
+      ).status
+    ).toBe('ok');
+
+    // A revoked token confirms unauthorized and writes no admitted event.
+    const minted2 = await stub.mint({
+      subject: 'user-confirm-revoked',
+      service: 'db',
+      name: 'Confirm Revoked',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted2.status !== 'minted') throw new Error('expected minted');
+    const admission2 = await stub.admitExecution({
+      tokenId: minted2.summary.tokenId,
+      subject: 'user-confirm-revoked',
+      service: 'db',
+      verifiedPermissionGeneration: 1,
+      verifiedAtMs: now + 1000,
+      nowMs: now + 1000,
+    });
+    if (admission2.status !== 'acquired') throw new Error('expected acquired');
+    await stub.revoke({
+      subject: 'user-confirm-revoked',
+      tokenId: minted2.summary.tokenId,
+      service: 'db',
+      nowMs: now + 3000,
+    });
+    expect(
+      await stub.confirmDispatch({
+        tokenId: minted2.summary.tokenId,
+        subject: 'user-confirm-revoked',
+        service: 'db',
+        leaseId: admission2.leaseId,
+        permissionGeneration: 1,
+        nowMs: now + 3100,
+        admittedEvent: admittedFor('user-confirm-revoked', minted2.summary.tokenId, now + 3100),
+      })
+    ).toEqual({ status: 'unauthorized' });
+    expect(await admittedRows(minted2.summary.tokenId)).toEqual([]);
   });
 });

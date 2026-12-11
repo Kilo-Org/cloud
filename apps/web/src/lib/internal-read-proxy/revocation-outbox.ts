@@ -19,6 +19,82 @@ function toRevocationReason(raw: string): ReadProxyRevocationReason {
   }
 }
 
+/** Records one delivery attempt for a pending revocation row. */
+async function recordAttempt(
+  id: string,
+  fields: { deliveredAt?: string; lastError: string | null }
+): Promise<void> {
+  await db
+    .update(internal_read_proxy_revocations)
+    .set({
+      ...(fields.deliveredAt === undefined ? {} : { delivered_at: fields.deliveredAt }),
+      attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
+      last_error: fields.lastError,
+    })
+    .where(
+      and(
+        eq(internal_read_proxy_revocations.id, id),
+        isNull(internal_read_proxy_revocations.delivered_at)
+      )
+    );
+}
+
+/**
+ * Delivers one revocation row to the proxy and records the outcome.
+ * A successful proxy call whose `delivered_at` update fails reports
+ * `'failed'` so the caller retries instead of believing delivery persisted;
+ * a row concurrently delivered by another drain (0 rows matched) still
+ * reports `'delivered'`.
+ */
+export async function deliverReadProxyRevocationRow(
+  row: { id: string; user_id: string; target_generation: number; reason: string },
+  options: { deadlineMs?: number } = {}
+): Promise<'delivered' | 'failed' | 'deadline_exceeded'> {
+  if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+    return 'deadline_exceeded';
+  }
+  let result;
+  try {
+    result = await revokeInternalReadProxySubject(
+      {
+        operationId: row.id,
+        subject: row.user_id,
+        maxGeneration: Math.max(0, row.target_generation - 1),
+        reason: toRevocationReason(row.reason),
+      },
+      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : undefined
+    );
+  } catch (error) {
+    if (error instanceof InternalReadProxyDeadlineExceededError) {
+      return 'deadline_exceeded';
+    }
+    const msg = error instanceof Error ? error.message.slice(0, 240) : 'unknown_error';
+    try {
+      await recordAttempt(row.id, { lastError: msg });
+    } catch {
+      // The delivery already failed; a failed attempt record does not change that.
+    }
+    return 'failed';
+  }
+  if (result.status === 'revoked') {
+    try {
+      await recordAttempt(row.id, {
+        deliveredAt: new Date().toISOString(),
+        lastError: null,
+      });
+    } catch {
+      return 'failed';
+    }
+    return 'delivered';
+  }
+  try {
+    await recordAttempt(row.id, { lastError: result.status });
+  } catch {
+    // The delivery already failed; a failed attempt record does not change that.
+  }
+  return 'failed';
+}
+
 /**
  * Best-effort outbox drainer for `internal_read_proxy_revocations`.
  * Each demotion / permission-revocation / block / deletion writes a row in the same DB transaction
@@ -28,103 +104,48 @@ function toRevocationReason(raw: string): ReadProxyRevocationReason {
  */
 export async function drainPendingReadProxyRevocations(
   limit = 20,
-  options: { deadlineMs?: number; targetOperationId?: string } = {}
+  options: { deadlineMs?: number } = {}
 ): Promise<{
   attempted: number;
   delivered: number;
   failed: number;
-  deliveredOperationIds: string[];
 }> {
-  const orderClauses = [
-    ...(options.targetOperationId
-      ? [
-          sql`CASE WHEN ${internal_read_proxy_revocations.id} = ${options.targetOperationId} THEN 0 ELSE 1 END`,
-        ]
-      : []),
-    asc(internal_read_proxy_revocations.attempt_count),
-    asc(internal_read_proxy_revocations.created_at),
-  ];
   const pending = await db
     .select()
     .from(internal_read_proxy_revocations)
     .where(isNull(internal_read_proxy_revocations.delivered_at))
-    .orderBy(...orderClauses)
+    .orderBy(
+      asc(internal_read_proxy_revocations.attempt_count),
+      asc(internal_read_proxy_revocations.created_at)
+    )
     .limit(limit);
   let attempted = 0;
   let delivered = 0;
   let failed = 0;
-  const deliveredOperationIds: string[] = [];
 
   for (const row of pending) {
     if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
       break;
     }
+    const outcome = await deliverReadProxyRevocationRow(
+      {
+        id: row.id,
+        user_id: row.user_id,
+        target_generation: row.target_generation,
+        reason: row.reason,
+      },
+      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : undefined
+    );
+    if (outcome === 'deadline_exceeded') {
+      // Leave the interrupted row untouched/pending for the next cron tick.
+      break;
+    }
     attempted += 1;
-    try {
-      const result = await revokeInternalReadProxySubject(
-        {
-          operationId: row.id,
-          subject: row.user_id,
-          maxGeneration: Math.max(0, row.target_generation - 1),
-          reason: toRevocationReason(row.reason),
-        },
-        options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : undefined
-      );
-      if (result.status === 'revoked') {
-        await db
-          .update(internal_read_proxy_revocations)
-          .set({
-            delivered_at: new Date().toISOString(),
-            attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
-            last_error: null,
-          })
-          .where(
-            and(
-              eq(internal_read_proxy_revocations.id, row.id),
-              isNull(internal_read_proxy_revocations.delivered_at)
-            )
-          )
-          .catch(() => undefined);
-        delivered += 1;
-        deliveredOperationIds.push(row.id);
-      } else {
-        await db
-          .update(internal_read_proxy_revocations)
-          .set({
-            attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
-            last_error: result.status,
-          })
-          .where(
-            and(
-              eq(internal_read_proxy_revocations.id, row.id),
-              isNull(internal_read_proxy_revocations.delivered_at)
-            )
-          )
-          .catch(() => undefined);
-        failed += 1;
-      }
-    } catch (error) {
-      if (error instanceof InternalReadProxyDeadlineExceededError) {
-        // Leave the interrupted row untouched/pending for the next cron tick.
-        attempted -= 1;
-        break;
-      }
-      const msg = error instanceof Error ? error.message.slice(0, 240) : 'unknown_error';
-      await db
-        .update(internal_read_proxy_revocations)
-        .set({
-          attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
-          last_error: msg,
-        })
-        .where(
-          and(
-            eq(internal_read_proxy_revocations.id, row.id),
-            isNull(internal_read_proxy_revocations.delivered_at)
-          )
-        )
-        .catch(() => undefined);
+    if (outcome === 'delivered') {
+      delivered += 1;
+    } else {
       failed += 1;
     }
   }
-  return { attempted, delivered, failed, deliveredOperationIds };
+  return { attempted, delivered, failed };
 }

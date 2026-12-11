@@ -67,6 +67,7 @@ test('all Sentry operations send only the Sentry token and their own parsed payl
     [['issue', '00032'], 'issues/get', { issueId: '00032' }],
     [['issue', 'WEB-1'], 'issues/get', { shortId: 'WEB-1' }],
     [['issue', '-WEB-1'], 'issues/get', { shortId: '-WEB-1' }],
+    [['issues', '--query', '-is:resolved'], 'issues/list', { query: '-is:resolved' }],
     [
       ['events', '32', '--cursor', '0:7:0', '--limit', '2'],
       'issues/events',
@@ -106,7 +107,7 @@ test('Sentry table output sanitizes project names and shows a next-page cursor w
   setEnv(t, 'XDG_CONFIG_HOME', directory);
   setEnv(t, 'KILO_READ_SENTRY_TOKEN', undefined);
   assert.equal(
-    saveToken(TOKEN, { service: 'sentry' }),
+    saveToken(TOKEN, { service: 'sentry' }).file,
     join(directory, 'kilo-read', 'token-sentry')
   );
   const cli = proxy({
@@ -137,15 +138,26 @@ test('Sentry refuses missing IDs, mismatched flags, and unsafe service overrides
   await assert.rejects(cli.run('events'), /requires exactly one/);
   await assert.rejects(cli.run('issues', '--limit', '1.5'), /integer from 1 to 100/);
   await assert.rejects(cli.run('projects', '--query', 'x'), /Unknown option/);
+  await assert.rejects(
+    cli.run('issues', '--project', 'web', '--project', 'api'),
+    /Duplicate option: --project/
+  );
   await assert.rejects(cli.run('projects', '--cursor'), /requires a value/);
   await assert.rejects(cli.run('projects', '--service', 'db'), /queries the "sentry" service/);
   for (const flag of ['--file', '-f', '--max-rows', '--timeout-ms', '--param', '-p']) {
-    await assert.rejects(
-      cli.run('issues', flag, 'filters.txt'),
-      /Unknown option for sentry issues/
-    );
+    await assert.rejects(cli.run('issues', flag, 'filters.txt'), /Unknown option/);
   }
   assert.equal(cli.requests.length, 0);
+});
+
+test('Sentry accepts a negative short ID followed by --json', async t => {
+  setEnv(t, 'KILO_READ_SENTRY_TOKEN', TOKEN);
+  const cli = proxy({ status: 'ok' });
+  await cli.run('issue', '-WEB-1', '--json');
+  assert.deepEqual(
+    cli.requests.map(request => request.payload),
+    [{ shortId: '-WEB-1' }]
+  );
 });
 
 test('Sentry --file exits nonzero without fetching', () => {
@@ -167,5 +179,5 @@ test('Sentry --file exits nonzero without fetching', () => {
     { encoding: 'utf8', env: { ...process.env, KILO_READ_SENTRY_TOKEN: TOKEN } }
   );
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Unknown option for sentry issues: --file/);
+  assert.match(result.stderr, /Unknown option: --file/);
 });

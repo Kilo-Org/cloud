@@ -114,7 +114,6 @@ export const INTERNAL_READ_PROXY_PATHS = {
   tokensMint: '/v1/internal/tokens/mint',
   tokensList: '/v1/internal/tokens/list',
   tokensRevoke: '/v1/internal/tokens/revoke',
-  tokensRevokeAll: '/v1/internal/tokens/revoke-all',
   subjectsRevoke: '/v1/internal/revoke-subject',
   dbQuery: '/v1/db/query',
   dbExplain: '/v1/db/explain',
@@ -132,7 +131,7 @@ export const INTERNAL_READ_PROXY_PATHS = {
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';
 
-const TokenNameSchema = z
+export const InternalReadProxyTokenNameSchema = z
   .string()
   .trim()
   .min(1)
@@ -147,7 +146,7 @@ export const InternalReadProxyGenerationSchema = z.number().int().nonnegative();
 export const InternalReadProxyMintRequestSchema = z
   .strictObject({
     service: InternalReadProxyKnownServiceSchema,
-    name: TokenNameSchema,
+    name: InternalReadProxyTokenNameSchema,
     ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
     permissionGeneration: InternalReadProxyGenerationSchema,
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
@@ -168,14 +167,6 @@ export const InternalReadProxyRevokeRequestSchema = z.strictObject({
 });
 export type InternalReadProxyRevokeRequest = z.infer<typeof InternalReadProxyRevokeRequestSchema>;
 
-/** Omitting `service` revokes the caller's tokens across every known service. */
-export const InternalReadProxyRevokeAllRequestSchema = z.strictObject({
-  service: InternalReadProxyKnownServiceSchema.optional(),
-});
-export type InternalReadProxyRevokeAllRequest = z.infer<
-  typeof InternalReadProxyRevokeAllRequestSchema
->;
-
 export const InternalReadProxyRevokeSubjectRequestSchema = z.strictObject({
   operationId: z.uuid(),
   subject: z.string().min(1).max(256),
@@ -190,7 +181,7 @@ export const InternalReadProxyTokenSummarySchema = z
   .strictObject({
     tokenId: InternalReadProxyTokenIdSchema,
     service: InternalReadProxyKnownServiceSchema,
-    name: TokenNameSchema,
+    name: InternalReadProxyTokenNameSchema,
     lastFour: z.string().length(4),
     createdAt: z.iso.datetime(),
     expiresAt: z.iso.datetime(),

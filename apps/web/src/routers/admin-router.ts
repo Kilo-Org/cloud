@@ -11,6 +11,7 @@ import { adminUtsSigningKeysRouter } from './admin/uts-signing-keys-router';
 import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -31,7 +32,6 @@ import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '
 import {
   user_admin_notes,
   kilocode_users,
-  internal_read_proxy_revocations,
   stytch_fingerprints,
   enrichment_data,
   user_auth_provider,
@@ -605,37 +605,6 @@ function adminRoleSnapshot(user: User) {
   };
 }
 
-/**
- * Bumps the user's internal read proxy generation and enqueues the revocation in the caller's
- * transaction, so proxy tokens minted under an earlier generation stop working.
- */
-async function revokeInternalReadProxyAccess(
-  tx: DrizzleTransaction,
-  userId: string,
-  reason: 'admin_demoted' | 'permission_revoked' | 'account_blocked' | 'account_deleted'
-) {
-  const [bumped] = await tx
-    .update(kilocode_users)
-    .set({
-      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
-    })
-    .where(eq(kilocode_users.id, userId))
-    .returning({ generation: kilocode_users.internal_read_proxy_generation });
-
-  if (!bumped) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Failed to revoke internal read proxy access',
-    });
-  }
-
-  await tx.insert(internal_read_proxy_revocations).values({
-    user_id: userId,
-    target_generation: bumped.generation,
-    reason,
-  });
-}
-
 // A reason is operator-typed text that every platform admin can read in the
 // audit table. NUL, C0 controls and lone surrogates break a text round trip and
 // have no place in it; an email address is redacted before the value is stored.
@@ -733,21 +702,13 @@ async function recordSessionContentView(
 }
 
 export const adminRouter = createTRPCRouter({
-  getPermissions: adminProcedure.query(async ({ ctx }) => {
-    const currentUser = await db.query.kilocode_users.findFirst({
-      where: eq(kilocode_users.id, ctx.user.id),
-    });
-
-    if (!currentUser || isBlockedAccount(currentUser) || !currentUser.is_admin) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin access required' });
-    }
-
+  getPermissions: adminProcedure.query(({ ctx }) => {
     return {
-      isSuperadmin: userIsSuperadmin(currentUser),
-      canViewSessions: userCanViewSessions(currentUser),
-      canManageCredits: userCanManageCredits(currentUser),
-      canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
-      canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
+      isSuperadmin: userIsSuperadmin(ctx.user),
+      canViewSessions: userCanViewSessions(ctx.user),
+      canManageCredits: userCanManageCredits(ctx.user),
+      canExportApiRequestLogs: userCanExportApiRequestLogs(ctx.user),
+      canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
     };
   }),
   utsAccount: adminUtsAccountRouter,
@@ -2500,7 +2461,9 @@ export const adminRouter = createTRPCRouter({
                 reason: 'platform admin access revoked',
                 performedByKiloUserId: actor.id,
               });
-              await revokeInternalReadProxyAccess(tx, target.id, 'admin_demoted');
+              await revokeInternalReadProxyForSubjects(tx, [target.id], 'admin_demoted', {
+                unconditional: true,
+              });
               revokedReadProxy = true;
             }
             // The session pepper and API pepper rotated above, so every step-up
@@ -2548,7 +2511,9 @@ export const adminRouter = createTRPCRouter({
         if (attempt.result.changed && 'revokedReadProxy' in attempt && attempt.revokedReadProxy) {
           try {
             after(async () => {
-              await drainPendingReadProxyRevocations(20).catch(() => undefined);
+              await drainPendingReadProxyRevocations(20, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
             });
           } catch {
             // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
@@ -2668,7 +2633,9 @@ export const adminRouter = createTRPCRouter({
           }
 
           if (changes.can_use_internal_read_proxy === false) {
-            await revokeInternalReadProxyAccess(tx, target.id, 'permission_revoked');
+            await revokeInternalReadProxyForSubjects(tx, [target.id], 'permission_revoked', {
+              unconditional: true,
+            });
           }
           // An emergency grant is self-issued super-admin authority, so it ends with the role.
           if (changes.is_super_admin === false) {
@@ -2735,7 +2702,9 @@ export const adminRouter = createTRPCRouter({
         ) {
           try {
             after(async () => {
-              await drainPendingReadProxyRevocations(20).catch(() => undefined);
+              await drainPendingReadProxyRevocations(20, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
             });
           } catch {
             // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.

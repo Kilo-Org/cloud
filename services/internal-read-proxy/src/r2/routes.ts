@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import {
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
@@ -8,9 +7,16 @@ import {
   type InternalReadProxyR2Bucket,
   type InternalReadProxyOperation,
 } from '@kilocode/sts-contracts';
-import type { ProxyRoute, ProxyRouteDefinition, RouteResult } from '../routes';
+import {
+  encodeRouteOutput,
+  type ProxyRoute,
+  type ProxyRouteDefinition,
+  type RouteResult,
+} from '../routes';
 import { sha256Hex } from '../token-ledger';
 import { DEFAULT_R2_LIST_LIMIT, MAX_R2_LIST_BYTES, connectR2, type R2Client } from './client';
+
+const encoder = new TextEncoder();
 
 function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
   operation: InternalReadProxyOperation<'r2'>,
@@ -32,7 +38,7 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
       const serialized = JSON.stringify({ operation, bucket, ...fields });
       return {
         requestSha256: await sha256Hex(serialized),
-        requestLength: Buffer.byteLength(serialized),
+        requestLength: encoder.encode(serialized).byteLength,
         requestPreview: `r2.${operation} bucket=${bucket}${preview ?? ''}`,
         target: bucket,
       };
@@ -46,15 +52,11 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
         { waitUntil }
       );
       if ('status' in client) return client;
-      return async ({ hardDeadlineMs }) => {
-        const result = await execute(client, body, hardDeadlineMs);
-        const bytesOut = Buffer.byteLength(JSON.stringify(result));
-        if (operation === 'list' && bytesOut > MAX_R2_LIST_BYTES) {
-          const error = { status: 'response_too_large' } as const;
-          return { result: error, bytesOut: Buffer.byteLength(JSON.stringify(error)) };
-        }
-        return { result, bytesOut };
-      };
+      return async ({ hardDeadlineMs }) =>
+        encodeRouteOutput(
+          await execute(client, body, hardDeadlineMs),
+          operation === 'list' ? MAX_R2_LIST_BYTES : undefined
+        );
     },
   };
 }

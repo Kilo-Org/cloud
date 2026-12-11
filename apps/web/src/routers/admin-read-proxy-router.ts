@@ -1,16 +1,18 @@
 import {
+  INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
   InternalReadProxyKnownServiceSchema,
   InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyServiceSchema,
   InternalReadProxyTokenIdSchema,
+  InternalReadProxyTokenNameSchema,
+  InternalReadProxyTtlDaysSchema,
   requireInternalReadProxyR2BucketBinding,
 } from '@kilocode/sts-contracts';
-import { internal_read_proxy_revocations, kilocode_users } from '@kilocode/db/schema';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { revokeInternalReadProxyForSubjects } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { TRPCError } from '@trpc/server';
-import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   InternalReadProxyClientError,
@@ -19,10 +21,8 @@ import {
   mintInternalReadProxyToken,
   revokeInternalReadProxyToken,
 } from '@/lib/internal-read-proxy/client';
-import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
+import { deliverReadProxyRevocationRow } from '@/lib/internal-read-proxy/revocation-outbox';
 import { internalReadProxyProcedure, superadminProcedure } from '@/lib/trpc/admin-procedures';
-
-const TtlDaysSchema = z.union([z.literal(1), z.literal(7), z.literal(30)]);
 
 function toTrpcError(error: unknown): never {
   if (error instanceof InternalReadProxyStepUpRequiredError) {
@@ -48,9 +48,10 @@ export const adminReadProxyRouter = createTRPCRouter({
     // Omitting `service` lists the caller's tokens across every service, disabled ones included,
     // so a token minted before a service was disabled stays visible and revocable.
     .input(z.object({ service: InternalReadProxyKnownServiceSchema.optional() }).optional())
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       try {
         const result = await listInternalReadProxyTokens(
+          ctx.utsBrowserSession,
           input?.service === undefined ? {} : { service: input.service }
         );
         if (result.status !== 'listed') {
@@ -69,31 +70,21 @@ export const adminReadProxyRouter = createTRPCRouter({
       z
         .object({
           service: InternalReadProxyServiceSchema.default('db'),
-          name: z.string().trim().min(1).max(80),
-          ttlDays: TtlDaysSchema.default(7),
+          name: InternalReadProxyTokenNameSchema,
+          ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
           allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
         })
         .superRefine(requireInternalReadProxyR2BucketBinding)
     )
     .mutation(async ({ ctx, input }) => {
-      const actorId = ctx.user.id;
-      const liveUser = await db.query.kilocode_users.findFirst({
-        where: eq(kilocode_users.id, actorId),
-        columns: {
-          internal_read_proxy_generation: true,
-        },
-      });
-      if (!liveUser) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'user_not_found' });
-      }
       let minted;
       try {
-        minted = await mintInternalReadProxyToken({
+        minted = await mintInternalReadProxyToken(ctx.utsBrowserSession, {
           service: input.service,
           name: input.name,
           ttlDays: input.ttlDays,
           ...(input.allowedBuckets === undefined ? {} : { allowedBuckets: input.allowedBuckets }),
-          permissionGeneration: liveUser.internal_read_proxy_generation,
+          permissionGeneration: ctx.user.internal_read_proxy_generation,
         });
       } catch (error) {
         toTrpcError(error);
@@ -122,7 +113,7 @@ export const adminReadProxyRouter = createTRPCRouter({
           ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
           lastFour: minted.summary.lastFour,
           ttlDays: input.ttlDays,
-          permissionGeneration: liveUser.internal_read_proxy_generation,
+          permissionGeneration: ctx.user.internal_read_proxy_generation,
         },
       });
 
@@ -145,6 +136,7 @@ export const adminReadProxyRouter = createTRPCRouter({
       let revoked;
       try {
         revoked = await revokeInternalReadProxyToken(
+          ctx.utsBrowserSession,
           input.service === undefined
             ? { tokenId: input.tokenId }
             : { tokenId: input.tokenId, service: input.service }
@@ -181,40 +173,25 @@ export const adminReadProxyRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const updated = await db.transaction(async tx => {
-        const rows = await tx
-          .update(kilocode_users)
-          .set({
-            internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
-          })
-          .where(eq(kilocode_users.id, input.targetUserId))
-          .returning({ generation: kilocode_users.internal_read_proxy_generation });
-        const row = rows[0];
-        if (!row) return null;
-        const [inserted] = await tx
-          .insert(internal_read_proxy_revocations)
-          .values({
-            user_id: input.targetUserId,
-            target_generation: row.generation,
-            reason: input.reason,
-          })
-          .returning({ id: internal_read_proxy_revocations.id });
-        return { generation: row.generation, operationId: inserted?.id ?? null };
-      });
+      const rows = await db.transaction(async tx =>
+        revokeInternalReadProxyForSubjects(tx, [input.targetUserId], input.reason, {
+          unconditional: true,
+        })
+      );
+      const updated = rows[0];
       if (!updated) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'user_not_found' });
       }
-      const drain = await drainPendingReadProxyRevocations(20, {
-        ...(updated.operationId !== null ? { targetOperationId: updated.operationId } : {}),
-        deadlineMs: Date.now() + 8_000,
-      }).catch(() => ({
-        attempted: 0,
-        delivered: 0,
-        failed: 0,
-        deliveredOperationIds: [] as string[],
-      }));
-      const deliveredThisRow =
-        updated.operationId !== null && drain.deliveredOperationIds.includes(updated.operationId);
+      const outcome = await deliverReadProxyRevocationRow(
+        {
+          id: updated.operationId,
+          user_id: updated.userId,
+          target_generation: updated.generation,
+          reason: input.reason,
+        },
+        { deadlineMs: Date.now() + 8_000 }
+      ).catch((): 'failed' => 'failed');
+      const deliveredThisRow = outcome === 'delivered';
       await recordAdminAction(ctx, {
         action: 'internal_read_proxy.subject.revoked',
         target: { type: 'user', id: input.targetUserId },
@@ -224,7 +201,6 @@ export const adminReadProxyRouter = createTRPCRouter({
           operationId: updated.operationId,
           reason: input.reason,
           delivered: deliveredThisRow,
-          batchDelivered: drain.delivered,
         },
       });
       return {

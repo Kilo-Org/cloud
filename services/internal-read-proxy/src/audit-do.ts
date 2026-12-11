@@ -1,9 +1,4 @@
-import {
-  AuditEventSchema,
-  INTERNAL_READ_PROXY_AUDIT_STREAMS,
-  isInternalReadProxyAuditEvent,
-  type AuditEvent,
-} from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_AUDIT_STREAMS, type AuditEvent } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -35,11 +30,6 @@ export class AuditDO extends DurableObject<Env> {
   }
 
   async record(shard: 0 | 1 | 2 | 3, rawEvent: AuditEvent): Promise<{ ok: true }> {
-    const event = AuditEventSchema.parse(rawEvent);
-    if (!isInternalReadProxyAuditEvent(event)) {
-      throw new Error('invalid internal-read-proxy audit event');
-    }
-    const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
     // Check-and-pin shard synchronously via SQLite KV (zero await gap between read and write).
     const existingShard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
     if (existingShard !== undefined && existingShard !== shard) {
@@ -48,15 +38,13 @@ export class AuditDO extends DurableObject<Env> {
     if (existingShard === undefined) {
       this.ctx.storage.kv.put(SHARD_KEY, shard);
     }
-    await this.#outbox.append(stream, event);
+    this.#outbox.appendSync(rawEvent);
     await scheduleAlarmAt(this.ctx.storage, Date.now() + AUDIT_RELAY_DELAY_MS);
     return { ok: true };
   }
 
   override async alarm(): Promise<void> {
-    const shard =
-      this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY) ??
-      (await this.ctx.storage.get<0 | 1 | 2 | 3>(SHARD_KEY));
+    const shard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
     if (shard === undefined) return;
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
     let failed = false;

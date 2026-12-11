@@ -16,10 +16,16 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  formatOption,
+  integerOption,
+  parseCommandArgs,
+  parseQueryArgs,
+} from './kilo-read/args.mjs';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
 import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
 import { R2_COMMANDS } from './kilo-read/r2.mjs';
-import { sentryCommands } from './kilo-read/sentry.mjs';
+import { SENTRY_COMMANDS } from './kilo-read/sentry.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
@@ -56,7 +62,7 @@ function assertTokenForService(token, service, source) {
   const other = SUPPORTED_SERVICES.find(candidate => token.startsWith(`kilo_irp_${candidate}_`));
   if (other !== undefined && other !== service) {
     throw new Error(
-      `${source} holds a "${other}" token, but this command needs a "${service}" token. Run "kilo-read login --service ${service}".`
+      `${source} holds a "${other}" token, but this command needs a "${service}" token. Run "node scripts/kilo-read.mjs login --service ${service}".`
     );
   }
   throw new Error(`${source} does not hold a valid kilo_irp_${service}_<token> token.`);
@@ -163,10 +169,22 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
   return '';
 }
 
-export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {}) {
-  const safeService = validateService(service);
+export function saveToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
+  const trimmedToken = token.trim();
+  let safeService = service;
+  if (safeService === undefined) {
+    const matched = TOKEN_PATTERN.exec(trimmedToken);
+    if (!matched) {
+      throw new Error(
+        'The pasted token does not match the expected kilo_irp_<service>_... format.'
+      );
+    }
+    safeService = matched[1];
+  } else {
+    safeService = validateService(safeService);
+  }
   const { scope } = validateOrigin(origin);
-  const trimmed = assertTokenForService(token.trim(), safeService, 'The pasted token');
+  const trimmed = assertTokenForService(trimmedToken, safeService, 'The pasted token');
   const file = configPath(safeService, scope);
   const dir = dirname(file);
   const parent = dirname(dir);
@@ -199,8 +217,27 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
   }
   closeSync(fd);
   renameSync(tmpFile, file);
-  return file;
+  return { file, service: safeService };
 }
+/**
+ * Warns that a set environment variable currently overrides the saved token file.
+ * Names only the variable, never its value.
+ */
+export function warnTokenEnvShadow(
+  service,
+  scope = 'prod',
+  env = process.env,
+  stderr = process.stderr
+) {
+  for (const envVar of tokenEnvVars(service, scope)) {
+    if ((env[envVar] || '').trim()) {
+      stderr.write(
+        `Note: ${envVar} is set and currently overrides the saved token file until unset.\n`
+      );
+    }
+  }
+}
+
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 const C0_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}`;
@@ -266,17 +303,33 @@ export function formatTable(columns, rows) {
   return lines.join('\n');
 }
 
-export function parseCliArgs(argv) {
-  const args = [...argv];
-  const command = args.shift();
-  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
-  const parse = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].parseArgs : undefined;
-  if (parse !== undefined) return { command, opts: parse(args, origin) };
-  const valueFlags = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].valueFlags : undefined;
-  const acceptsQueryFlags = !valueFlags;
-  const opts = {
-    // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
-    service: undefined,
+/**
+ * Writes a tabular query body as JSON, CSV, or a table and reports a result truncated at a
+ * validated row count on stderr. CSV cells are sanitized only for a TTY, where terminal escapes
+ * can act; piped output stays exact.
+ */
+export function writeTabularResult(body, opts, stdout) {
+  if (opts.format === 'json') {
+    stdout.write(`${JSON.stringify(body, null, 2)}\n`);
+  } else if (opts.format === 'csv') {
+    stdout.write(`${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`);
+  } else {
+    stdout.write(`${formatTable(body.columns, body.rows)}\n`);
+  }
+  if (
+    body.truncated === true &&
+    Number.isSafeInteger(body.rowCount) &&
+    Number.isSafeInteger(body.durationMs)
+  ) {
+    process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
+  }
+}
+
+function baseOpts(origin, values) {
+  return {
+    // Unset unless `--service` is given: `login` infers from the token, data commands use
+    // their own service, and `main` rejects a mismatched `--service`.
+    service: values.service,
     format: 'table',
     origin,
     params: [],
@@ -285,32 +338,71 @@ export function parseCliArgs(argv) {
     file: undefined,
     positional: [],
   };
-  while (args.length > 0) {
-    const arg = args.shift();
-    if (valueFlags && arg === '--') {
-      opts.positional.push(arg, ...args);
-      break;
-    }
-    if (valueFlags?.has(arg)) {
-      opts.positional.push(arg);
-      if (args.length > 0) opts.positional.push(args.shift());
-    } else if (arg === '--service') opts.service = args.shift();
-    else if (arg === '--json') opts.format = 'json';
-    else if (arg === '--csv') opts.format = 'csv';
-    else if (arg === '--table') opts.format = 'table';
-    else if (arg === '--origin') opts.origin = (args.shift() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
-    else if (acceptsQueryFlags && (arg === '--param' || arg === '-p'))
-      opts.params.push(args.shift() ?? '');
-    else if (acceptsQueryFlags && arg === '--max-rows') opts.maxRows = Number(args.shift());
-    else if (acceptsQueryFlags && arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
-    else if (command === 'apl' && (arg === '--since' || arg === '--start' || arg === '--end')) {
-      const value = args.shift();
-      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value.`);
-      opts[arg.slice(2)] = value;
-    } else if (acceptsQueryFlags && (arg === '-f' || arg === '--file')) opts.file = args.shift();
-    else opts.positional.push(arg);
+}
+
+function parseLoginArgs(args, defaultOrigin) {
+  const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
+    options: { service: { type: 'string' }, origin: { type: 'string' } },
+  });
+  if (positionals.length > 0) throw new Error('login takes no positional arguments.');
+  return baseOpts(origin, values);
+}
+
+const PARAM_OPTION = { param: { type: 'string', short: 'p', multiple: true } };
+
+function parseSqlArgs(args, defaultOrigin) {
+  const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
+    options: PARAM_OPTION,
+  });
+  return {
+    ...baseOpts(origin, values),
+    format: formatOption(values),
+    params: values.param ?? [],
+    maxRows:
+      values['max-rows'] === undefined
+        ? undefined
+        : integerOption(values['max-rows'], 'max-rows', { min: 1, max: 1000 }),
+    timeoutMs:
+      values['timeout-ms'] === undefined
+        ? undefined
+        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+    file: values.file,
+    positional: positionals,
+  };
+}
+
+function parseExplainArgs(args, defaultOrigin) {
+  const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
+    options: PARAM_OPTION,
+    omit: ['csv', 'table', 'max-rows'],
+  });
+  return {
+    ...baseOpts(origin, values),
+    format: formatOption(values),
+    params: values.param ?? [],
+    timeoutMs:
+      values['timeout-ms'] === undefined
+        ? undefined
+        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+    file: values.file,
+    positional: positionals,
+  };
+}
+
+export function parseCliArgs(argv) {
+  const args = [...argv];
+  const command = args.shift();
+  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
+  const parse =
+    command === 'login'
+      ? parseLoginArgs
+      : command !== undefined && Object.hasOwn(COMMANDS, command)
+        ? COMMANDS[command].parseArgs
+        : undefined;
+  if (parse !== undefined) {
+    return { command, opts: parse(args, origin) };
   }
-  return { command, opts };
+  return { command, opts: baseOpts(origin, {}) };
 }
 
 async function readStdin() {
@@ -369,16 +461,21 @@ async function readHiddenTty(promptText) {
 }
 
 async function runLogin(opts) {
-  const { origin } = validateOrigin(opts.origin);
-  const service = validateService(opts.service ?? 'db');
+  const { origin, scope } = validateOrigin(opts.origin);
+  if (opts.service !== undefined) validateService(opts.service);
   let token = '';
   if (!process.stdin.isTTY) {
     token = (await readStdin()).trim();
   } else {
-    token = await readHiddenTty(`Paste internal-read-proxy token (${service}, hidden): `);
+    token = await readHiddenTty(
+      opts.service === undefined
+        ? 'Paste internal-read-proxy token (hidden): '
+        : `Paste internal-read-proxy token (${opts.service}, hidden): `
+    );
   }
-  const saved = saveToken(token, { service, origin });
-  process.stderr.write(`Saved ${service} token for ${origin} to ${saved} (mode 0600).\n`);
+  const { file, service } = saveToken(token, { service: opts.service, origin });
+  process.stderr.write(`Saved ${service} token for ${origin} to ${file} (mode 0600).\n`);
+  warnTokenEnvShadow(service, scope);
 }
 
 /** The query text from positional arguments, `--file`, or piped stdin. */
@@ -445,31 +542,18 @@ const DB_COMMANDS = {
       'kilo-read sql -f query.sql [--json|--csv]',
     ],
     clientTimeoutMs: dbClientTimeoutMs,
-    async run(opts, client, stdout) {
+    parseArgs: parseSqlArgs,
+    async run(opts, client, stdout, { writeTabularResult: writeResult }) {
       const sql = await readQueryText(opts, 'kilo-read sql "SELECT 1"');
       const body = await client.post('/v1/db/query', dbPayload('sql', sql, opts));
-      if (opts.format === 'json') {
-        stdout.write(`${JSON.stringify(body, null, 2)}\n`);
-      } else if (opts.format === 'csv') {
-        stdout.write(
-          `${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`
-        );
-      } else {
-        stdout.write(`${formatTable(body.columns, body.rows)}\n`);
-      }
-      if (
-        body.truncated === true &&
-        Number.isSafeInteger(body.rowCount) &&
-        Number.isSafeInteger(body.durationMs)
-      ) {
-        process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
-      }
+      writeResult(body, opts, stdout);
     },
   },
   explain: {
     service: 'db',
-    usage: ['kilo-read explain "SELECT ..." [--param v ...]'],
+    usage: ['kilo-read explain "SELECT ..." [--param v ...] [--json]'],
     clientTimeoutMs: dbClientTimeoutMs,
+    parseArgs: parseExplainArgs,
     async run(opts, client, stdout) {
       const sql = await readQueryText(opts, 'kilo-read explain "SELECT 1"');
       const body = await client.post('/v1/db/explain', dbPayload('explain', sql, opts));
@@ -488,7 +572,7 @@ export const COMMANDS = {
   ...DB_COMMANDS,
   ...AXIOM_COMMANDS,
   ...R2_COMMANDS,
-  ...sentryCommands(formatTable),
+  ...SENTRY_COMMANDS,
 };
 
 export async function main(
@@ -524,7 +608,7 @@ export async function main(
   const token = resolveToken({ service: entry.service, origin });
   if (!token) {
     throw new Error(
-      `No token found for service "${entry.service}" at ${origin}. Run "kilo-read login --service ${entry.service}" or set ${tokenEnvVars(entry.service, scope)[0]}.`
+      `No token found for service "${entry.service}" at ${origin}. Run "node scripts/kilo-read.mjs login --service ${entry.service}" or set ${tokenEnvVars(entry.service, scope)[0]}.`
     );
   }
   const client = createProxyClient({
@@ -533,7 +617,11 @@ export async function main(
     timeoutMs: entry.clientTimeoutMs(opts),
     fetchImpl,
   });
-  await entry.run(opts, client, stdout, { formatCsv, formatTable, readQueryText });
+  await entry.run(opts, client, stdout, {
+    formatTable,
+    readQueryText,
+    writeTabularResult,
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

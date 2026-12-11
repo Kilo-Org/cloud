@@ -3,15 +3,15 @@ import {
   InternalReadProxyAeColumnSchema,
   InternalReadProxyAeSqlRequestSchema,
   type InternalReadProxyAeSqlResult,
-  type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import type { ProxyRouteDefinition, RouteExecutionOutput } from '../routes';
+import { encodeRouteOutput, type ProxyRouteDefinition, type RouteExecutionOutput } from '../routes';
 import { sha256Hex } from '../token-ledger';
 import {
+  UPSTREAM_UNAVAILABLE,
   mapUpstreamStatus,
   readBoundedResponse,
-  readProxySecret,
+  readRequiredProxySecret,
   redactLiteralPreview,
   redactSensitive,
 } from '../upstream';
@@ -21,7 +21,6 @@ const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 const AE_SQL_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
-const UNAVAILABLE: InternalReadProxyServiceError = { status: 'unavailable', retryAfterSeconds: 10 };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
@@ -52,10 +51,6 @@ type GuardedRequest = z.infer<typeof GuardedRequestSchema>;
 
 function bytesOf(value: InternalReadProxyAeSqlResult | unknown[]): number {
   return encoder.encode(JSON.stringify(value)).byteLength;
-}
-
-function failure(result: InternalReadProxyServiceError): RouteExecutionOutput {
-  return { result, bytesOut: bytesOf(result) };
 }
 
 function redactAeText(text: string): string {
@@ -94,7 +89,7 @@ async function executeQuery(
 ): Promise<RouteExecutionOutput> {
   const startedAt = Date.now();
   const timeoutMs = Math.min(body.timeoutMs ?? DEFAULT_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
-  if (timeoutMs <= 0) return failure({ status: 'timeout' });
+  if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' });
   const deadlineMs = startedAt + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   try {
@@ -111,21 +106,26 @@ async function executeQuery(
     });
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      return failure(mapUpstreamStatus(response.status, response.headers.get('retry-after')));
+      return encodeRouteOutput(
+        mapUpstreamStatus(response.status, response.headers.get('retry-after'))
+      );
     }
     const bounded = await readBoundedResponse(response, MAX_RESPONSE_BYTES, deadlineMs);
-    if (signal.aborted || Date.now() >= deadlineMs) return failure({ status: 'timeout' });
+    if (signal.aborted || Date.now() >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
     if (!bounded.ok) {
-      return failure(bounded.kind === 'unavailable' ? UNAVAILABLE : { status: bounded.kind });
+      return encodeRouteOutput(
+        bounded.kind === 'unavailable' ? UPSTREAM_UNAVAILABLE : { status: bounded.kind }
+      );
     }
     const raw: unknown = JSON.parse(decoder.decode(bounded.bytes));
     const parsed = UpstreamResultSchema.safeParse(raw);
-    if (!parsed.success) return failure(UNAVAILABLE);
+    if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     const { meta, data } = parsed.data;
-    if (new Set(meta.map(column => column.name)).size !== meta.length) return failure(UNAVAILABLE);
+    if (new Set(meta.map(column => column.name)).size !== meta.length)
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     const catalogColumn = body.query.kind === 'catalog' ? meta[0] : undefined;
     if (body.query.kind === 'catalog' && (meta.length !== 1 || catalogColumn === undefined)) {
-      return failure(UNAVAILABLE);
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
     const maxRows = body.maxRows ?? 1_000;
@@ -135,10 +135,11 @@ async function executeQuery(
     for (const record of data) {
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
-      if (!meta.every(column => Object.hasOwn(record, column.name))) return failure(UNAVAILABLE);
+      if (!meta.every(column => Object.hasOwn(record, column.name)))
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
       const row = meta.map(({ name }) => redactAeField(name, record[name]));
       rowBytes += bytesOf(row);
-      if (rowBytes > MAX_RESPONSE_BYTES) return failure({ status: 'response_too_large' });
+      if (rowBytes > MAX_RESPONSE_BYTES) return encodeRouteOutput({ status: 'response_too_large' });
       rows.push(row);
     }
     const columns = meta.map(({ name, type }) => ({
@@ -146,7 +147,7 @@ async function executeQuery(
       type: redactAeText(type),
     }));
     const endedAt = Date.now();
-    if (endedAt >= deadlineMs) return failure({ status: 'timeout' });
+    if (endedAt >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
     const result = {
       status: 'ok',
       columns,
@@ -155,12 +156,15 @@ async function executeQuery(
       truncated: visibleRows > maxRows,
       durationMs: Math.max(0, endedAt - startedAt),
     } satisfies InternalReadProxyAeSqlResult;
-    const bytesOut = bytesOf({ ...result, rows: [] }) + rowBytes + Math.max(0, rows.length - 1);
-    if (bytesOut > MAX_RESPONSE_BYTES) return failure({ status: 'response_too_large' });
-    return { result, bytesOut };
+    const estimatedBytes =
+      bytesOf({ ...result, rows: [] }) + rowBytes + Math.max(0, rows.length - 1);
+    if (estimatedBytes > MAX_RESPONSE_BYTES) {
+      return encodeRouteOutput({ status: 'response_too_large' });
+    }
+    return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
   } catch {
-    return failure(
-      signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UNAVAILABLE
+    return encodeRouteOutput(
+      signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE
     );
   }
 }
@@ -179,14 +183,9 @@ export const analyticsEngineRoute: ProxyRouteDefinition<'analytics-engine', Guar
     };
   },
   async connect(env, deps, body, waitUntil) {
-    let token: string | null;
-    try {
-      token = await readProxySecret(env, 'IRP_CF_AE_READ_TOKEN', { waitUntil });
-    } catch {
-      return UNAVAILABLE;
-    }
-    if (token === null) return { status: 'not_configured' };
+    const secret = await readRequiredProxySecret(env, 'IRP_CF_AE_READ_TOKEN', { waitUntil });
+    if (!secret.ok) return secret.refusal;
     const fetchImpl = deps.fetch ?? fetch;
-    return ({ hardDeadlineMs }) => executeQuery(body, token, fetchImpl, hardDeadlineMs);
+    return ({ hardDeadlineMs }) => executeQuery(body, secret.value, fetchImpl, hardDeadlineMs);
   },
 };

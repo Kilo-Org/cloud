@@ -27,15 +27,12 @@ describe('internal-read-proxy HTTP handler', () => {
   it('mints, queries with live feed+eligibility checks, blocks stale generation/revoked account, and revokes', async () => {
     const authDeps = fakeAuthDeps();
     const executeQuery = vi.fn(async () => ({
-      result: {
-        status: 'ok' as const,
-        columns: [{ name: 'n', dataTypeId: 23 }],
-        rows: [[1]],
-        rowCount: 1,
-        truncated: false,
-        durationMs: 4,
-      },
-      bytesOut: 90,
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 4,
     }));
     const testEnv = {
       ...env,
@@ -349,15 +346,12 @@ describe('internal-read-proxy HTTP handler', () => {
       } as Hyperdrive,
     };
     const executeQuery = vi.fn(async () => ({
-      result: {
-        status: 'ok' as const,
-        columns: [{ name: 'n', dataTypeId: 23 }],
-        rows: [[1]],
-        rowCount: 1,
-        truncated: false,
-        durationMs: 2,
-      },
-      bytesOut: 64,
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 2,
     }));
 
     // Mint token
@@ -565,27 +559,21 @@ describe('internal-read-proxy HTTP handler', () => {
     const slowExecute = vi.fn(
       () =>
         new Promise<{
-          result: {
-            status: 'ok';
-            columns: Array<{ name: string; dataTypeId: number }>;
-            rows: unknown[][];
-            rowCount: number;
-            truncated: boolean;
-            durationMs: number;
-          };
-          bytesOut: number;
+          status: 'ok';
+          columns: Array<{ name: string; dataTypeId: number }>;
+          rows: unknown[][];
+          rowCount: number;
+          truncated: boolean;
+          durationMs: number;
         }>(resolve => {
           resolvers.push(() =>
             resolve({
-              result: {
-                status: 'ok',
-                columns: [{ name: 'n', dataTypeId: 23 }],
-                rows: [[1]],
-                rowCount: 1,
-                truncated: false,
-                durationMs: 5,
-              },
-              bytesOut: 64,
+              status: 'ok',
+              columns: [{ name: 'n', dataTypeId: 23 }],
+              rows: [[1]],
+              rowCount: 1,
+              truncated: false,
+              durationMs: 5,
             })
           );
           const pending = waiters.splice(0);
@@ -633,15 +621,12 @@ describe('internal-read-proxy HTTP handler', () => {
 
   it('permanently revokes active tokens during UTS feed sweep so tokens cannot resurrect after feed expiry', async () => {
     const executeQuery = vi.fn(async () => ({
-      result: {
-        status: 'ok' as const,
-        columns: [{ name: 'n', dataTypeId: 23 }],
-        rows: [[1]],
-        rowCount: 1,
-        truncated: false,
-        durationMs: 2,
-      },
-      bytesOut: 64,
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 2,
     }));
     const testEnv = {
       ...env,
@@ -723,15 +708,12 @@ describe('internal-read-proxy HTTP handler', () => {
 
   it('fails closed after a >60m feed coverage gap so aged-out UTS cutoffs cannot resurrect dormant tokens, while keeping swept tokens alive and ignoring stale account_blocked in sweep', async () => {
     const executeQuery = vi.fn(async () => ({
-      result: {
-        status: 'ok' as const,
-        columns: [{ name: 'n', dataTypeId: 23 }],
-        rows: [[1]],
-        rowCount: 1,
-        truncated: false,
-        durationMs: 2,
-      },
-      bytesOut: 64,
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 2,
     }));
     const testEnv = {
       ...env,
@@ -853,15 +835,12 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
     });
     const executeQuery = vi.fn(async () => ({
-      result: {
-        status: 'ok' as const,
-        columns: [{ name: 'n', dataTypeId: 23 }],
-        rows: [[1]],
-        rowCount: 1,
-        truncated: false,
-        durationMs: 4,
-      },
-      bytesOut: 90,
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 4,
     }));
     const testEnv = {
       ...env,
@@ -936,20 +915,15 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(executeQuery).toHaveBeenCalledTimes(1);
   });
 
-  it('returns encodedBody verbatim without re-stringifying the result', async () => {
+  it('encodes the DB result once and emits the encoded body directly', async () => {
     const authDeps = fakeAuthDeps({}, 'admin-attempt');
-    const rawBody = '{"status":"ok",  "raw":true}';
     const executeQuery = vi.fn(async () => ({
-      result: {
-        status: 'ok' as const,
-        columns: [{ name: 'n', dataTypeId: 23 }],
-        rows: [[1]],
-        rowCount: 1,
-        truncated: false,
-        durationMs: 4,
-      },
-      bytesOut: new TextEncoder().encode(rawBody).byteLength,
-      encodedBody: new TextEncoder().encode(rawBody),
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 4,
     }));
     const testEnv = {
       ...env,
@@ -993,8 +967,17 @@ describe('internal-read-proxy HTTP handler', () => {
     );
     await waitOnExecutionContext(ctx);
     expect(res.status).toBe(200);
-    // Verbatim encodedBody wins over re-stringifying the result object.
-    expect(await res.text()).toBe(rawBody);
+    // The route encodes the result exactly once; the handler emits those bytes unchanged.
+    expect(await res.text()).toBe(
+      JSON.stringify({
+        status: 'ok',
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 4,
+      })
+    );
   });
 
   it('verifyQueryAuthority overlaps feed and eligibility, aborts eligibility on feed denial, and keeps feed precedence', async () => {
@@ -1369,43 +1352,29 @@ describe('internal-read-proxy HTTP handler', () => {
       }),
       {
         ...testEnv,
-        AUDIT_DO: {
-          ...testEnv.AUDIT_DO,
-          idFromName: testEnv.AUDIT_DO.idFromName.bind(testEnv.AUDIT_DO),
+        TOKEN_LEDGER_DO: {
+          ...testEnv.TOKEN_LEDGER_DO,
+          idFromName: testEnv.TOKEN_LEDGER_DO.idFromName.bind(testEnv.TOKEN_LEDGER_DO),
           get: (id: DurableObjectId) => {
-            const real = testEnv.AUDIT_DO.get(id);
+            const real = testEnv.TOKEN_LEDGER_DO.get(id);
             return new Proxy(real, {
               get(target, prop, receiver) {
-                if (prop === 'record') {
-                  return async (shard: 0 | 1 | 2 | 3, event: Parameters<typeof real.record>[1]) => {
-                    const out = await target.record(shard, event);
-                    const revokeCtx = createExecutionContext();
-                    await handleRequest(
-                      new Request(
-                        `https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensRevoke}`,
-                        {
-                          method: 'POST',
-                          headers: {
-                            authorization: 'Bearer fake-sts',
-                            [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
-                            'content-type': 'application/json',
-                          },
-                          body: JSON.stringify({ tokenId: minted.summary.tokenId, service: 'db' }),
-                        }
-                      ),
-                      testEnv,
-                      revokeCtx,
-                      { authDeps: () => authDeps }
-                    );
-                    await waitOnExecutionContext(revokeCtx);
-                    return out;
+                if (prop === 'confirmDispatch') {
+                  return async (input: Parameters<typeof real.confirmDispatch>[0]) => {
+                    // Revoke after admission but before dispatch confirmation reads liveness.
+                    await target.revoke({
+                      subject: 'admin-dispatch-revoke',
+                      tokenId: minted.summary.tokenId,
+                      service: 'db',
+                    });
+                    return await target.confirmDispatch(input);
                   };
                 }
                 return Reflect.get(target, prop, receiver);
               },
             });
           },
-        } as typeof testEnv.AUDIT_DO,
+        } as typeof testEnv.TOKEN_LEDGER_DO,
       },
       ctx2,
       { authDeps: () => authDeps, executeQuery }
@@ -1413,6 +1382,20 @@ describe('internal-read-proxy HTTP handler', () => {
     await waitOnExecutionContext(ctx2);
     expect(qRes.status).toBe(401);
     expect(executeQuery).not.toHaveBeenCalled();
+    // The admitted event commits only with a successful confirmation, so none was written.
+    const ledgerRows = await runInDurableObject(
+      tokenLedgerStub(env, readConfig(env), 'db'),
+      (_inst, state) =>
+        state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+    );
+    const admitted = ledgerRows
+      .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+      .filter(
+        event =>
+          event.type === 'ai.kilo.internal_read_proxy.query.admitted' &&
+          event.data.attributes.tokenId === minted.summary.tokenId
+      );
+    expect(admitted).toEqual([]);
   });
 
   it('records a schema-valid query.failed event when confirmDispatch throws', async () => {
@@ -1445,19 +1428,20 @@ describe('internal-read-proxy HTTP handler', () => {
     );
     await waitOnExecutionContext(ctx1);
     expect(mintRes.status).toBe(201);
-    const minted = (await mintRes.json()) as { status: 'minted'; token: string };
+    const minted = (await mintRes.json()) as {
+      status: 'minted';
+      token: string;
+      summary: { tokenId: string };
+    };
 
     const recordedTypes: string[] = [];
     const executeQuery = vi.fn(async () => ({
-      result: {
-        status: 'ok' as const,
-        columns: [{ name: 'x', dataTypeId: 23 }],
-        rows: [[1]],
-        rowCount: 1,
-        truncated: false,
-        durationMs: 1,
-      },
-      bytesOut: 10,
+      status: 'ok' as const,
+      columns: [{ name: 'x', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
     }));
     const ctx2 = createExecutionContext();
     const qRes = await handleRequest(
@@ -1514,10 +1498,184 @@ describe('internal-read-proxy HTTP handler', () => {
     await waitOnExecutionContext(ctx2);
     expect(qRes.status).toBe(503);
     expect(executeQuery).not.toHaveBeenCalled();
-    expect(recordedTypes).toEqual([
+    // Fail-closed: the admitted event never committed (it writes atomically inside
+    // confirmDispatch), so only the failure event reaches the audit DO.
+    expect(recordedTypes).toEqual(['ai.kilo.internal_read_proxy.query.failed']);
+    const ledgerRows = await runInDurableObject(
+      tokenLedgerStub(env, readConfig(env), 'db'),
+      (_inst, state) =>
+        state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+    );
+    const admitted = ledgerRows
+      .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+      .filter(
+        event =>
+          event.type === 'ai.kilo.internal_read_proxy.query.admitted' &&
+          event.data.attributes.tokenId === minted.summary.tokenId
+      );
+    expect(admitted).toEqual([]);
+  });
+
+  it('falls back fail-closed to AuditDO when an older TokenLedgerDO omits admittedRecorded during a rolling deploy', async () => {
+    const authDeps = fakeAuthDeps({}, 'admin-rolling-admit');
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const ctxMint = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name: 'RollingAdmit',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      testEnv,
+      ctxMint,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(ctxMint);
+    expect(mintRes.status).toBe(201);
+    const minted = (await mintRes.json()) as { status: 'minted'; token: string };
+
+    const wrapOldLedger = (mode: 'ok' | 'fail_audit' | 'revoke_after_fallback') => {
+      const recordedTypes: string[] = [];
+      let confirmCalls = 0;
+      const wrappedEnv = {
+        ...testEnv,
+        AUDIT_DO: {
+          ...testEnv.AUDIT_DO,
+          idFromName: (name: string) => testEnv.AUDIT_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = testEnv.AUDIT_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'record') {
+                  return async (shard: 0 | 1 | 2 | 3, event: Parameters<typeof real.record>[1]) => {
+                    if (
+                      mode === 'fail_audit' &&
+                      event.type === 'ai.kilo.internal_read_proxy.query.admitted'
+                    ) {
+                      throw new Error('audit shard unavailable');
+                    }
+                    const out = await target.record(shard, event);
+                    recordedTypes.push(event.type);
+                    return out;
+                  };
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof testEnv.AUDIT_DO,
+        TOKEN_LEDGER_DO: {
+          ...testEnv.TOKEN_LEDGER_DO,
+          idFromName: (name: string) => testEnv.TOKEN_LEDGER_DO.idFromName(name),
+          get: (id: DurableObjectId) => {
+            const real = testEnv.TOKEN_LEDGER_DO.get(id);
+            return new Proxy(real, {
+              get(target, prop, receiver) {
+                if (prop === 'confirmDispatch') {
+                  // Simulate an older DO build that ignores `admittedEvent` and omits `admittedRecorded`.
+                  return async () => {
+                    confirmCalls += 1;
+                    if (mode === 'revoke_after_fallback' && confirmCalls > 1) {
+                      return { status: 'unauthorized' as const };
+                    }
+                    return { status: 'ok' as const };
+                  };
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          },
+        } as typeof testEnv.TOKEN_LEDGER_DO,
+      };
+      return { wrappedEnv, recordedTypes };
+    };
+
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'x', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+
+    // 1. Old ledger + healthy AuditDO: falls back to AuditDO for `query.admitted`, reconfirms, then executes.
+    const okCase = wrapOldLedger('ok');
+    const ctxOk = createExecutionContext();
+    const resOk = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1', maxRows: 10, timeoutMs: 5_000 }),
+      }),
+      okCase.wrappedEnv,
+      ctxOk,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxOk);
+    expect(resOk.status).toBe(200);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+    expect(okCase.recordedTypes).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
-      'ai.kilo.internal_read_proxy.query.failed',
+      'ai.kilo.internal_read_proxy.query.executed',
     ]);
+
+    // 2. Old ledger + failing AuditDO: fails closed with 503 without executing the query.
+    const failCase = wrapOldLedger('fail_audit');
+    const ctxFail = createExecutionContext();
+    const resFail = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1', maxRows: 10, timeoutMs: 5_000 }),
+      }),
+      failCase.wrappedEnv,
+      ctxFail,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxFail);
+    expect(resFail.status).toBe(503);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+
+    // 3. Old ledger + revocation landing during fallback AuditDO write: aborts with 401 before execution.
+    const revokedCase = wrapOldLedger('revoke_after_fallback');
+    const ctxRevoked = createExecutionContext();
+    const resRevoked = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1', maxRows: 10, timeoutMs: 5_000 }),
+      }),
+      revokedCase.wrappedEnv,
+      ctxRevoked,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxRevoked);
+    expect(resRevoked.status).toBe(401);
+    expect(executeQuery).toHaveBeenCalledTimes(1);
   });
 
   it('createProxyVerifier fetches STS JWKS from <stsIssuer>/.well-known/jwks.json without doubling JWKS_PATH', async () => {

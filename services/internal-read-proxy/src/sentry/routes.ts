@@ -1,5 +1,6 @@
 import {
   INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyAuditTargetSchema,
   SentryEventsGetRequestSchema,
   SentryIssuesEventsRequestSchema,
   SentryIssuesGetRequestSchema,
@@ -19,7 +20,8 @@ const ORGANIZATION = ['organizations', SENTRY_ORG];
 const Projects = z.array(Project);
 const Events = z.array(Event);
 const ShortIdLookup = z.object({ group: Issue }).transform(body => body.group);
-const InternalReadProxyAuditTargetSchema = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/);
+// Sentry project slugs also require a leading alphanumeric so `_foo`/`-foo` fall back to `org`.
+const SentryAuditTargetSchema = InternalReadProxyAuditTargetSchema.regex(/^[a-z0-9]/);
 
 // Even a syntactically valid slug or short ID can start with a credential prefix.
 function auditId(value: string): string {
@@ -60,9 +62,7 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     hasQuery: Boolean(query),
   });
   const target =
-    project === undefined
-      ? undefined
-      : InternalReadProxyAuditTargetSchema.safeParse(auditId(project)).data;
+    project === undefined ? undefined : SentryAuditTargetSchema.safeParse(auditId(project)).data;
   return {
     requestSha256: await sha256Hex(request),
     requestLength: new TextEncoder().encode(request).byteLength,

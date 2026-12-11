@@ -1,4 +1,4 @@
-import { formatCsv, formatTable, readQueryText } from '../kilo-read.mjs';
+import { formatOption, integerOption, parseQueryArgs } from './args.mjs';
 
 const HOUR_MS = 60 * 60 * 1000;
 const SINCE_MS = { '1h': HOUR_MS, '24h': 24 * HOUR_MS, '7d': 168 * HOUR_MS };
@@ -39,36 +39,57 @@ export const AXIOM_COMMANDS = {
   apl: {
     service: 'axiom',
     usage: [USAGE],
-    clientTimeoutMs({ timeoutMs = 15_000 }) {
-      if (!Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 30_000) {
-        throw new Error('--timeout-ms must be an integer from 1000 through 30000.');
-      }
-      return timeoutMs + 30_000;
+    clientTimeoutMs({ timeoutMs }) {
+      return (timeoutMs ?? 15_000) + 30_000;
     },
-    async run(opts, client, stdout) {
-      const { maxRows, timeoutMs } = opts;
-      if (maxRows !== undefined && (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 1_000)) {
-        throw new Error('--max-rows must be an integer from 1 through 1000.');
-      }
-      const range = timeRange(opts);
+    parseArgs(args, defaultOrigin) {
+      const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
+        options: {
+          since: { type: 'string' },
+          start: { type: 'string' },
+          end: { type: 'string' },
+        },
+      });
+      const opts = {
+        service: values.service,
+        format: formatOption(values),
+        origin,
+        params: [],
+        maxRows:
+          values['max-rows'] === undefined
+            ? undefined
+            : integerOption(values['max-rows'], 'max-rows', { min: 1, max: 1000 }),
+        timeoutMs:
+          values['timeout-ms'] === undefined
+            ? undefined
+            : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+        file: values.file,
+        positional: positionals,
+        since: values.since,
+        start: values.start,
+        end: values.end,
+      };
+      // Validate the time window at parse time, before any token lookup or dispatch,
+      // and carry it into `run` so it is computed exactly once.
+      Object.assign(opts, timeRange(opts));
+      return opts;
+    },
+    async run(opts, client, stdout, { readQueryText, writeTabularResult }) {
+      const { maxRows, timeoutMs, startTime, endTime } = opts;
       const apl = await readQueryText(opts, USAGE);
-      const body = await client.post('/v1/axiom/apl', { apl, ...range, maxRows, timeoutMs });
-      if (opts.format === 'json') {
-        stdout.write(`${JSON.stringify(body, null, 2)}\n`);
-      } else if (opts.format === 'csv') {
-        stdout.write(
-          `${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`
-        );
-      } else {
-        stdout.write(`${formatTable(body.columns, body.rows)}\n`);
-      }
-      if (body.truncated === true) {
-        const { rowCount, durationMs } = body;
-        if (Number.isSafeInteger(rowCount) && Number.isSafeInteger(durationMs)) {
-          process.stderr.write(`(truncated at ${rowCount} rows; ${durationMs}ms)\n`);
-        } else {
-          process.stderr.write('(Axiom returned truncated results)\n');
-        }
+      const body = await client.post('/v1/axiom/apl', {
+        apl,
+        startTime,
+        endTime,
+        maxRows,
+        timeoutMs,
+      });
+      writeTabularResult(body, opts, stdout);
+      if (
+        body.truncated === true &&
+        !(Number.isSafeInteger(body.rowCount) && Number.isSafeInteger(body.durationMs))
+      ) {
+        process.stderr.write('(Axiom returned truncated results)\n');
       }
       if (body.isPartial === true) process.stderr.write('(Axiom returned partial results)\n');
       if (body.isEstimate === true) process.stderr.write('(Axiom returned estimated results)\n');

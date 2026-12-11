@@ -22,7 +22,7 @@ export type InternalReadProxySecretName =
  * value (no binding, ungranted, unpublished, or empty): the route answers `not_configured`.
  * Transport and policy failures throw, so the caller answers `unavailable` instead.
  */
-export async function readProxySecret(
+async function readProxySecret(
   env: Env,
   name: InternalReadProxySecretName,
   ctx?: SecretsExecutionContext
@@ -40,6 +40,32 @@ export async function readProxySecret(
     }
     throw error;
   }
+}
+
+/** The retryable refusal every upstream-backed route answers when a credential read fails. */
+export const UPSTREAM_UNAVAILABLE: InternalReadProxyServiceError = {
+  status: 'unavailable',
+  retryAfterSeconds: 10,
+};
+
+/**
+ * Resolves one required upstream credential: the value when present, `not_configured` when the
+ * Worker holds no usable value, and `UPSTREAM_UNAVAILABLE` when the bundle read fails.
+ */
+export async function readRequiredProxySecret(
+  env: Env,
+  name: InternalReadProxySecretName,
+  ctx?: SecretsExecutionContext
+): Promise<{ ok: true; value: string } | { ok: false; refusal: InternalReadProxyServiceError }> {
+  let value: string | null;
+  try {
+    value = await readProxySecret(env, name, ctx);
+  } catch {
+    return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
+  }
+  return value === null
+    ? { ok: false, refusal: { status: 'not_configured' } }
+    : { ok: true, value };
 }
 
 export type BoundedRead =

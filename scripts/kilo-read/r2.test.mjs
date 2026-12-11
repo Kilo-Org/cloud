@@ -57,6 +57,25 @@ test('r2 ls sends only the local R2 token and preserves opaque prefix and cursor
   assert.equal(JSON.parse(writes.join('')).nextCursor, 'new+==');
 });
 
+test('r2 consumes a dash-prefixed --prefix value verbatim and rejects duplicate flags', async t => {
+  const { run, calls } = fixture(t);
+  await run('ls', bucket, '--prefix', '-foo');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { bucket, prefix: '-foo' });
+  await assert.rejects(
+    run('ls', bucket, '--prefix', 'a', '--prefix', 'b'),
+    /Duplicate option: --prefix/
+  );
+  assert.equal(calls.length, 1);
+});
+
+test('r2 accepts --json and still emits JSON', async t => {
+  const { run, calls, writes } = fixture(t, { status: 'ok', nextCursor: 'new+==' });
+  await run('ls', bucket, '--json');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${origin}/v1/r2/list`);
+  assert.equal(JSON.parse(writes.join('')).nextCursor, 'new+==');
+});
+
 test('r2 head preserves a key with spaces and rejects wrong-operation flags without a request', async t => {
   const { run, calls } = fixture(t);
   await run('head', bucket, 'folder/a b');

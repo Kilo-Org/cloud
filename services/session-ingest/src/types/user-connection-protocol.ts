@@ -1,4 +1,9 @@
 import { MAX_GIT_BRANCH_LENGTH, gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudBackgroundActivityChangedEventSchema,
+  cloudSandboxStatusEventSchema,
+  cloudWakeupUpdatedEventSchema,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
@@ -331,6 +336,12 @@ export const SessionEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.status.updated'), data: SessionStatusUpdatedPayloadSchema }),
   z.object({ type: z.literal('session.deleted'), data: SessionDeletedPayloadSchema }),
   z.object({ type: z.literal('workspace.updated'), data: z.object({ worktreeId: z.string() }) }),
+  z.object({ type: z.literal('cloud.wakeup.updated'), data: cloudWakeupUpdatedEventSchema }),
+  z.object({
+    type: z.literal('cloud.background.activity.changed'),
+    data: cloudBackgroundActivityChangedEventSchema,
+  }),
+  z.object({ type: z.literal('cloud.sandbox.status'), data: cloudSandboxStatusEventSchema }),
 ]);
 
 // -- DO → Web UI (WebInbound) -------------------------------------------------

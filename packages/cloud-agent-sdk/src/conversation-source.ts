@@ -109,12 +109,6 @@ export function createConversationSourceReader() {
     if (!parsed.success) return [];
     const event = parsed.data.event;
     if (event.type === 'rpc.kilocode.board.changed') return [{ type: 'agent-board.invalidated' }];
-    if (
-      /^session\.(shell\.|synthetic$|execution\.|tool\.(called|started|ended|success|failed)$)|^(form\.|permission\.)/.test(
-        event.type
-      )
-    )
-      return [{ type: 'background.invalidated' }];
     const kind = event.type.startsWith('session.text.')
       ? 'text'
       : event.type.startsWith('session.reasoning.')

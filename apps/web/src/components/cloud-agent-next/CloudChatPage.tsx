@@ -132,6 +132,7 @@ import {
 } from './workspace-tabs';
 import { getWorkspaceTabsStorageKey } from './workspace-tabs-storage';
 import { usePersistedWorkspaceTabs } from './hooks/usePersistedWorkspaceTabs';
+import { useLiveSessionPush } from './hooks/useLiveSessionPush';
 import { PreviewLinksContext } from './use-preview';
 import { ToolDetailScopeProvider } from './ToolPartDetail';
 import { usePreviewController } from './use-preview-controller';
@@ -198,6 +199,7 @@ function TerminalPaneSlot({
   sessionId,
   ptyId,
   organizationId,
+  sandboxScopeId,
   onStatusChange,
   onPtyIdChange,
 }: {
@@ -206,6 +208,7 @@ function TerminalPaneSlot({
   sessionId: string | null | undefined;
   ptyId: string | undefined;
   organizationId?: string;
+  sandboxScopeId?: string | null;
   onStatusChange: (terminalId: string, status: TerminalStatusSummary) => void;
   onPtyIdChange: (terminalId: string, ptyId: string | null) => void;
 }) {
@@ -223,6 +226,7 @@ function TerminalPaneSlot({
       {sessionId && (
         <CloudAgentTerminalPane
           cloudAgentSessionId={sessionId}
+          sandboxScopeId={sandboxScopeId}
           organizationId={organizationId}
           active={active}
           restoredPtyId={ptyId}
@@ -494,6 +498,17 @@ export default function CloudChatPage({
     deletingSessionIds,
   });
   const workspaceCloudSessionId = workspaceControlSession?.cloudAgentSessionId ?? sessionId;
+  // Chats of one worktree share its sandbox; the page scope is the worktree when
+  // known (the URL's, the tab's, or the loaded session's), else the workspace
+  // control session, else the open chat.
+  const sandboxScopeId =
+    selectedWorktreeId ?? fetchedSessionData?.worktreeId ?? workspaceCloudSessionId ?? null;
+  useLiveSessionPush({
+    cloudAgentSessionId: sessionId,
+    sandboxSessionId: workspaceCloudSessionId ?? null,
+    sandboxScopeId,
+    organizationId,
+  });
   const workspaceSnapshotRecovery = useQuery({
     ...(organizationId
       ? trpc.organizations.cloudAgentNext.getWorkspaceSnapshotRecovery.queryOptions({
@@ -1253,6 +1268,7 @@ export default function CloudChatPage({
         sessionId={tab.cloudAgentSessionId}
         ptyId={tab.ptyId}
         organizationId={organizationId}
+        sandboxScopeId={sandboxScopeId}
         onStatusChange={handleTerminalStatusChange}
         onPtyIdChange={handleTerminalPtyIdChange}
       />
@@ -1669,7 +1685,7 @@ export default function CloudChatPage({
       cloudAgentSessionId={workspaceCloudSessionId ?? 'Starting session…'}
       changesCloudAgentSessionId={changesCloudSessionId ?? undefined}
       worktreeId={selectedWorktreeId ?? undefined}
-      sandboxScopeId={selectedWorktreeId ?? workspaceCloudSessionId ?? 'Starting session…'}
+      sandboxScopeId={sandboxScopeId ?? 'Starting session…'}
       kiloSessionId={
         sessionIdFromParams
           ? fetchedSessionData?.kiloSessionId === sessionIdFromParams
@@ -2046,6 +2062,7 @@ export default function CloudChatPage({
                               fetchedSessionData?.cloudAgentSessionId && (
                                 <ChatWakeup
                                   sessionId={fetchedSessionData.cloudAgentSessionId}
+                                  sandboxScopeId={sandboxScopeId}
                                   organizationId={organizationId}
                                   readOnly={isReadOnly}
                                 />
@@ -2410,6 +2427,7 @@ export default function CloudChatPage({
                   key={`workspace-artifacts:${fileScope}`}
                   userId={currentUserId}
                   cloudAgentSessionId={changesCloudSessionId}
+                  sandboxScopeId={sandboxScopeId}
                   organizationId={organizationId}
                   open={artifactsViewOpen}
                   readOnly={isReadOnly}

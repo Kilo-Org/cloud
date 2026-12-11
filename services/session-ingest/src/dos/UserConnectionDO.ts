@@ -3104,7 +3104,20 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
 
-    return this.broadcastWebMessages([msg, ...rootStatusEvents]);
+    // An organization's live state follows the authority of the read it
+    // replaces; a subscription-only viewer socket cannot make that read.
+    const liveStateOrganizationId =
+      parsed.type === 'cloud.wakeup.updated' ||
+      parsed.type === 'cloud.background.activity.changed' ||
+      parsed.type === 'cloud.sandbox.status'
+        ? parsed.data.organizationId
+        : null;
+    return this.broadcastWebMessages(
+      [msg, ...rootStatusEvents],
+      liveStateOrganizationId === null
+        ? undefined
+        : attachment => attachment.replaced !== 'subscription'
+    );
   }
 
   async notifyWorkspaceUpdates(worktreeIds: readonly string[]): Promise<{ delivered: number }> {
@@ -3120,10 +3133,17 @@ export class UserConnectionDO extends DurableObject<Env> {
     );
   }
 
-  private broadcastWebMessages(events: readonly WebInboundMessage[]): { delivered: number } {
+  private broadcastWebMessages(
+    events: readonly WebInboundMessage[],
+    accept?: (attachment: WebAttachment) => boolean
+  ): { delivered: number } {
     let delivered = 0;
     const messages = events.map(message => JSON.stringify(message));
     for (const ws of this.activeWebSockets()) {
+      if (accept !== undefined) {
+        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        if (attachment?.role !== 'web' || !accept(attachment)) continue;
+      }
       try {
         for (const json of messages) ws.send(json);
         delivered++;

@@ -86,6 +86,8 @@ import {
   TRANSCRIPT_EVENT_TYPES,
 } from './list-status.js';
 import { createNativeLiveSummary, type NativeLiveSummary } from './native-live-summary.js';
+import { createSessionLiveStatePublisher, isBackgroundActivityEvent } from './live-state.js';
+import { hasBrowserTerminalSocket } from '../../sandbox-session/terminal-bridge.js';
 import { createRuntimeHarnessRecorder } from './runtime-harness-record.js';
 import { readConversationSource } from './conversation-history.js';
 import {
@@ -318,7 +320,10 @@ import {
 const WORKTREE_GIT_PREPARE_TIMEOUT_MS = 90_000;
 const WORKTREE_GIT_PREPARE_POLL_MS = 500;
 import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
-import type { SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
+import {
+  SandboxStatusSnapshotSchema,
+  type SandboxStatusSnapshot,
+} from '../../shared/sandbox-status.js';
 import type {
   WorkspaceBillingProjection,
   WorkspaceRuntimeStatus,
@@ -554,6 +559,10 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
  * Receipts outlive the deadline so a late attempt still applies once and its retry cannot repeat it.
  */
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
+/** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
+const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
+/** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
+const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -1116,6 +1125,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /** Report obligations for terminal messages (plan B5); repair is best effort. */
   private readonly reportOutbox: ReportOutbox;
   private readonly listStatusOutbox: ReturnType<typeof createSessionListStatusOutbox>;
+  /** Wakeup, activity and sandbox-status pushes for the browser's user socket. */
+  private readonly liveState: ReturnType<typeof createSessionLiveStatePublisher>;
+  /** The open sandbox status stream this object proxies to the user socket. */
+  private sandboxStatusSubscription: WebSocket | null = null;
+  private sandboxStatusSubscriptionOpening = false;
+  private sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Settles the reopen task when its timer is cancelled; `false` skips the reopen. */
+  private sandboxStatusRetryResolve: ((fire: boolean) => void) | null = null;
+  private sandboxStatusReopenAttempted = false;
   /** The Kilo v2 root's session card summary, published with the list status. */
   private readonly nativeLiveSummary: NativeLiveSummary;
   private readonly runtimeHarnessRecorder: ReturnType<typeof createRuntimeHarnessRecorder>;
@@ -1210,6 +1228,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: ctx.storage,
       publish: update => this.env.SESSION_INGEST.publishCloudAgentSessionStatus(update),
       publishMetadata: update => this.mirrorHostedMetadata(update),
+    });
+    this.liveState = createSessionLiveStatePublisher({
+      storage: ctx.storage,
+      cloudAgentSessionId: this.sessionId,
+      publish: update => {
+        // The registration carries the owner even before metadata is hydrated.
+        const kiloUserId = this.metadata?.identity.userId ?? this.registration?.credentials.userId;
+        if (kiloUserId === undefined)
+          throw new Error('Live-state publication requires a registered session owner');
+        return this.env.SESSION_INGEST.publishCloudAgentSessionLiveState({ kiloUserId, update });
+      },
+      schedule: task => this.ctx.waitUntil(task),
     });
     this.nativeLiveSummary = createNativeLiveSummary(ctx.storage);
     this.runtimeHarnessRecorder = createRuntimeHarnessRecorder({
@@ -3583,9 +3613,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (result.ok) {
         await this.armAlarm();
         if (result.wakeup.state === 'cancelled') this.publishWakeupEnd(result.wakeup.id);
+        this.publishWakeupState();
       }
       return result;
     });
+  }
+
+  /**
+   * A wakeup read trigger for the browser: the authorized `getWakeup` returns
+   * the current wakeup or a null bar, including a prompt the frame never has.
+   */
+  private publishWakeupState(): void {
+    if (this.registration === null) return;
+    this.liveState.publishWakeup();
   }
 
   private async wakeupAuthorizationExpiry(): Promise<number | null> {
@@ -4490,6 +4530,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               .int()
               .nonnegative()
               .parse(this.ctx.storage.kv.get(receiptKey) ?? 0);
+      let recordedActivityChange = false;
       for (const [index, event] of parsed.events.entries()) {
         if (index < nextEvent) continue;
         if (event.type === 'commands.available') {
@@ -4520,6 +4561,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.pendingInteractions = next;
           await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
           if (notify) await this.armAlarm();
+        }
+        if (isBackgroundActivityEvent(event)) {
+          this.liveState.recordActivityChange();
+          recordedActivityChange = true;
         }
         await this.recordRootStatus(event);
         const rootRename = this.nativeRootRename(event);
@@ -4554,6 +4599,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
         this.worktreeChanges.onEvent(event.type, event.properties);
       }
+      // A coalesced activity change is delivered by the alarm at the window
+      // deadline; arm it here as well so the trailing edge cannot depend on the
+      // caller's finalization path.
+      if (recordedActivityChange) await this.armAlarm();
     });
   }
 
@@ -4712,6 +4761,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
           this.repairOutboxes()
         );
+        // The trailing half of the background-activity coalescing window.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.backgroundActivity, async () =>
+          this.liveState.publishActivityIfDue()
+        );
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.retireSandboxGrants, async () => {
           if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
             await this.retireSandboxGrantsNow(false);
@@ -4771,6 +4824,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
                 reason: 'organization_disabled',
               });
               this.publishWakeupEnd(pending.id);
+              this.publishWakeupState();
             }
           });
         }
@@ -4807,7 +4861,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
                 );
               },
             });
-            if (wakeup) this.publishWakeupEnd(wakeup.id);
+            if (wakeup) {
+              this.publishWakeupEnd(wakeup.id);
+              this.publishWakeupState();
+            }
           });
         }
       } finally {
@@ -4999,6 +5056,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.cloudWakeups],
         at: this.wakeups.nextAt(),
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.backgroundActivity],
+        // Without a registration the alarm returns before publishing the due
+        // window; a candidate here would re-arm its past deadline forever.
+        at: this.registration === null ? null : this.liveState.activityPublishDueAt(),
       },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
@@ -5310,6 +5373,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const sandboxId = this.registration?.sandboxId;
     const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
     if (peer === null) return unavailableStatusSnapshot();
+    // A bootstrap read is also the self-healing point for the pushed snapshot:
+    // if the object was evicted, the status proxy is gone and this restores it.
+    this.ctx.waitUntil(this.openSandboxStatusSubscription());
     try {
       return await peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration));
     } catch {
@@ -5603,6 +5669,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       closed++;
     }
     closed += this.terminals.closeBrowserSockets(1000, 'session access revoked');
+    // A server-initiated close delivers no webSocketClose event; release the
+    // outbound status proxy here when this was the last attending socket.
+    this.closeSandboxStatusSubscriptionIfIdle();
     const peer = this.sandboxPeer();
     if (peer !== null) {
       // No route (an unregistered or already released sandbox) makes this a
@@ -5921,7 +5990,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (wakeup?.state === 'pending') {
       this.wakeups.cancel(wakeup.id);
       this.publishWakeupEnd(wakeup.id);
+      this.publishWakeupState();
     }
+    this.cancelSandboxStatusReopen();
+    this.sandboxStatusSubscription?.close(1001, 'Session deleted');
+    this.sandboxStatusSubscription = null;
     for (const socket of this.ctx.getWebSockets())
       closeWebSocketQuietly(socket, 1001, 'Session deleted');
     // A late capture after this must not write the deleted worktree's diff.
@@ -6141,7 +6214,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async terminalClose(input: { ptyId: string }): Promise<OperationResult<{ success: boolean }>> {
     await this.initialized;
-    return this.terminals.close(input);
+    const result = await this.terminals.close(input);
+    // Closing the PTY also closes its browser socket without a webSocketClose
+    // event; release the status proxy if that was the last attending socket.
+    this.closeSandboxStatusSubscriptionIfIdle();
+    return result;
   }
 
   /**
@@ -6187,7 +6264,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const url = new URL(request.url);
     const pathname = url.pathname;
     if (pathname === '/terminal/browser') {
-      return this.terminals.handleBrowserUpgrade(request);
+      const response = await this.terminals.handleBrowserUpgrade(request);
+      if (response.status === 101) this.ctx.waitUntil(this.openSandboxStatusSubscription());
+      return response;
     }
     if (pathname === '/terminal/wrapper') {
       return this.terminals.handleWrapperUpgrade(request);
@@ -6204,23 +6283,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
         return new Response('Expected WebSocket upgrade', { status: 426 });
       const sandboxId = this.registration.sandboxId;
-      if (this.metadata === null) return new Response('Sandbox unavailable', { status: 503 });
-      const url = new URL('https://sandbox.internal/status-stream');
-      url.searchParams.set('sessionId', this.sessionId);
-      url.searchParams.set('ownerId', this.metadata.identity.userId);
-      const identity = statusWorkspaceIdentity(this.registration);
-      if (identity !== null) {
-        url.searchParams.set('workspaceId', identity.workspaceId);
-        url.searchParams.set('directory', identity.directory);
-        if (identity.orgId !== undefined) url.searchParams.set('orgId', identity.orgId);
-      }
+      const statusRequest = this.sandboxStatusStreamRequest(this.registration);
+      if (statusRequest === null) return new Response('Sandbox unavailable', { status: 503 });
       try {
         const sandboxPeer = this.sandboxPeerFor(sandboxId);
         if (sandboxPeer === null) throw new Error('Sandbox unavailable');
-        const headers = new Headers({ Upgrade: 'websocket' });
+        const headers = new Headers(statusRequest.headers);
         const utsSocket = utsSocketRecordFromHeaders(request.headers);
         if (utsSocket !== null) setUtsSocketHeaders(headers, utsSocket);
-        return await sandboxPeer.fetch(new Request(url, { headers }));
+        return await sandboxPeer.fetch(new Request(statusRequest, { headers }));
       } catch {
         return new Response('Sandbox unavailable', { status: 503 });
       }
@@ -6237,7 +6308,220 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return new Response('Session not found', { status: 404 });
     // Replay sends the stored part row; later deltas must extend all text sent before it.
     this.partText.flush();
-    return this.streamHandler().handleStreamRequest(request);
+    const response = this.streamHandler().handleStreamRequest(request);
+    if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket')
+      this.ctx.waitUntil(this.openSandboxStatusSubscription());
+    return response;
+  }
+
+  /** The sandbox DO status-stream upgrade for this session, or null when unavailable. */
+  private sandboxStatusStreamRequest(
+    registration: ControlPlaneSessionRegistration
+  ): Request | null {
+    // The registration carries the owner even before metadata hydration, as the
+    // live-state publication path does.
+    const ownerId = this.metadata?.identity.userId ?? registration.credentials.userId;
+    const url = new URL('https://sandbox.internal/status-stream');
+    url.searchParams.set('sessionId', this.sessionId);
+    url.searchParams.set('ownerId', ownerId);
+    const identity = statusWorkspaceIdentity(registration);
+    if (identity !== null) {
+      url.searchParams.set('workspaceId', identity.workspaceId);
+      url.searchParams.set('directory', identity.directory);
+      if (identity.orgId !== undefined) url.searchParams.set('orgId', identity.orgId);
+    }
+    return new Request(url, { headers: { Upgrade: 'websocket' } });
+  }
+
+  /**
+   * Keeps one status stream open while a browser chat socket exists and
+   * republishes every frame on the user socket. An outbound WebSocket is not
+   * hibernatable, so this exists only while a chat is open: it is closed when
+   * the last stream socket closes and on teardown.
+   */
+  /**
+   * A chat stream socket is the only reason to hold the outbound status proxy:
+   * an outbound WebSocket is not hibernatable, so opening one for a bare
+   * bootstrap read would keep this object active after the user left.
+   */
+  private hasAttendingSandboxSocket(): boolean {
+    return (
+      this.ctx.getWebSockets('stream').some(socket => socket.readyState === WebSocket.OPEN) ||
+      hasBrowserTerminalSocket(this.ctx)
+    );
+  }
+
+  private async openSandboxStatusSubscription(options: { reopen?: boolean } = {}): Promise<void> {
+    if (!this.hasAttendingSandboxSocket()) return;
+    if (this.sandboxStatusSubscription !== null || this.sandboxStatusSubscriptionOpening) return;
+    if (!options.reopen) this.sandboxStatusReopenAttempted = false;
+    const registration = this.registration;
+    if (registration === null) return;
+    const peer = this.sandboxPeerFor(registration.sandboxId);
+    const statusRequest = this.sandboxStatusStreamRequest(registration);
+    if (peer === null || statusRequest === null) return;
+    const controller = new AbortController();
+    const attempt = peer.fetch(new Request(statusRequest, { signal: controller.signal }));
+    this.sandboxStatusSubscriptionOpening = true;
+    try {
+      const response = await withTimeout(
+        attempt,
+        SANDBOX_STATUS_OPEN_DEADLINE_MS,
+        'Sandbox status stream open timed out'
+      );
+      const socket = response.webSocket;
+      if (!socket) {
+        logger
+          .withFields({
+            event: 'cloud_sandbox_status_proxy',
+            outcome: 'unavailable',
+            sessionId: this.sessionId,
+            status: response.status,
+          })
+          .warn('Sandbox status stream unavailable');
+        return;
+      }
+      socket.accept();
+      // The last chat socket can close while the upgrade is in flight; a proxy
+      // that opens after that must not outlive its reason.
+      if (!this.hasAttendingSandboxSocket()) {
+        socket.close(1000, 'No attending workspace client');
+        return;
+      }
+      this.sandboxStatusSubscription = socket;
+      const onMessage = (event: MessageEvent) => this.onSandboxStatusFrame(event.data);
+      const forget = (reason: string) => {
+        socket.removeEventListener('message', onMessage);
+        socket.removeEventListener('close', onClose);
+        socket.removeEventListener('error', onError);
+        const wasCurrent = this.sandboxStatusSubscription === socket;
+        if (wasCurrent) this.sandboxStatusSubscription = null;
+        try {
+          socket.close(1001, reason);
+        } catch {
+          // The peer may already have closed it.
+        }
+        if (wasCurrent) this.scheduleSandboxStatusReopen();
+      };
+      const onClose = () => forget('Status stream closed');
+      const onError = () => forget('Status stream error');
+      socket.addEventListener('message', onMessage);
+      socket.addEventListener('close', onClose);
+      socket.addEventListener('error', onError);
+    } catch {
+      // A timed-out upgrade can still resolve later. Its socket would otherwise
+      // stay open at the Sandbox DO with nobody to accept or close it.
+      controller.abort();
+      void attempt
+        .then(late => {
+          const socket = late.webSocket;
+          if (!socket) return;
+          try {
+            socket.accept();
+          } catch {
+            // The peer may already have closed it.
+          }
+          try {
+            socket.close(1000, 'Status stream open timed out');
+          } catch {
+            // Already closed by the peer.
+          }
+        })
+        .catch(() => undefined);
+      logger
+        .withFields({
+          event: 'cloud_sandbox_status_proxy',
+          outcome: 'open_failed',
+          sessionId: this.sessionId,
+        })
+        .warn('Sandbox status stream open failed');
+    } finally {
+      this.sandboxStatusSubscriptionOpening = false;
+    }
+  }
+
+  /**
+   * One reopen attempt per attendance episode after the proxy closes. A proxy
+   * that keeps closing must not refetch every window; the bootstrap read on
+   * focus, user-socket reconnect or mount converges it after this attempt.
+   */
+  private scheduleSandboxStatusReopen(): void {
+    if (this.sandboxStatusReopenAttempted) return;
+    if (this.sandboxStatusRetryTimer !== null) return;
+    if (!this.hasAttendingSandboxSocket()) return;
+    this.sandboxStatusReopenAttempted = true;
+    const retry = new Promise<boolean>(resolve => {
+      this.sandboxStatusRetryResolve = resolve;
+      this.sandboxStatusRetryTimer = setTimeout(() => {
+        this.sandboxStatusRetryTimer = null;
+        this.sandboxStatusRetryResolve = null;
+        resolve(true);
+      }, SANDBOX_STATUS_REOPEN_DELAY_MS);
+    });
+    this.ctx.waitUntil(
+      retry.then(fire => (fire ? this.openSandboxStatusSubscription({ reopen: true }) : undefined))
+    );
+  }
+
+  /**
+   * Cancels the pending reopen and settles its waitUntil task. The timer is the
+   * only other resolver, so a cleared timer would leave that task pending.
+   */
+  private cancelSandboxStatusReopen(): void {
+    if (this.sandboxStatusRetryTimer === null) return;
+    clearTimeout(this.sandboxStatusRetryTimer);
+    this.sandboxStatusRetryTimer = null;
+    const resolve = this.sandboxStatusRetryResolve;
+    this.sandboxStatusRetryResolve = null;
+    resolve?.(false);
+  }
+
+  private onSandboxStatusFrame(data: unknown): void {
+    if (typeof data !== 'string') return;
+    let frame: unknown;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      logger
+        .withFields({
+          event: 'cloud_sandbox_status_proxy',
+          outcome: 'invalid_frame',
+          sessionId: this.sessionId,
+        })
+        .warn('Sandbox status frame was not JSON');
+      return;
+    }
+    if (
+      typeof frame !== 'object' ||
+      frame === null ||
+      !('streamEventType' in frame) ||
+      frame.streamEventType !== 'cloud.sandbox.status' ||
+      !('data' in frame)
+    )
+      return;
+    const parsed = SandboxStatusSnapshotSchema.safeParse(frame.data);
+    if (!parsed.success) {
+      logger
+        .withFields({
+          event: 'cloud_sandbox_status_proxy',
+          outcome: 'invalid_frame',
+          sessionId: this.sessionId,
+        })
+        .warn('Sandbox status frame failed validation');
+      return;
+    }
+    this.liveState.publishSandboxStatus(
+      parsed.data,
+      statusWorkspaceIdentity(this.registration)?.workspaceId ?? null
+    );
+  }
+
+  private closeSandboxStatusSubscriptionIfIdle(): void {
+    if (this.hasAttendingSandboxSocket()) return;
+    this.cancelSandboxStatusReopen();
+    const socket = this.sandboxStatusSubscription;
+    this.sandboxStatusSubscription = null;
+    socket?.close(1000, 'No attending workspace client');
   }
 
   /**
@@ -6259,11 +6543,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<void> {
     await this.initialized;
     await this.terminals.handleClose(ws, code, reason, wasClean);
+    this.closeSandboxStatusSubscriptionIfIdle();
   }
 
   async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
     await this.initialized;
     await this.terminals.handleError(ws, error);
+    this.closeSandboxStatusSubscriptionIfIdle();
   }
 
   private utsSocketAlarmAt(): number | null {

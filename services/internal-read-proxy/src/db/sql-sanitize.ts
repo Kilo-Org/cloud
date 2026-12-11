@@ -85,12 +85,24 @@ function matchDollarQuoteTag(sql: string, pos: number): string | null {
  * Follows PostgreSQL `standard_conforming_strings = on`: backslash escapes are honored ONLY inside
  * `E'...'` / `e'...'` escape strings (where `E`/`e` is not preceded by an identifier character).
  */
+function hasDisallowedControlChar(sql: string): boolean {
+  for (let i = 0; i < sql.length; i += 1) {
+    const code = sql.charCodeAt(i);
+    if (code <= 0x08 || code === 0x0b || (code >= 0x0e && code <= 0x1f) || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function lexPostgresSql(
   sql: string
 ): { ok: true; tokens: SqlToken[] } | { ok: false; message: string } {
+  if (hasDisallowedControlChar(sql)) {
+    return { ok: false, message: 'Control characters are not allowed in SQL' };
+  }
   const tokens: SqlToken[] = [];
   let i = 0;
-
   while (i < sql.length) {
     const ch = sql[i];
     const next = i + 1 < sql.length ? sql[i + 1] : '';
@@ -177,24 +189,6 @@ function lexPostgresSql(
           } else if (c === '-' && n === '-') {
             j += 2;
             while (j < sql.length && sql[j] !== '\n' && sql[j] !== '\r') j += 1;
-          } else if (c === '/' && n === '*') {
-            let depth = 1;
-            j += 2;
-            while (j < sql.length && depth > 0) {
-              if (sql[j] === '/' && sql[j + 1] === '*') {
-                depth += 1;
-                j += 2;
-              } else if (sql[j] === '*' && sql[j + 1] === '/') {
-                depth -= 1;
-                j += 2;
-              } else {
-                if (sql[j] === '\n' || sql[j] === '\r') sawNewline = true;
-                j += 1;
-              }
-            }
-            if (depth > 0) {
-              return { ok: false, message: 'Unterminated string literal or comment in SQL' };
-            }
           } else {
             break;
           }
@@ -405,9 +399,9 @@ export function normalizeSingleStatementSql(
     ) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
     }
-    // Schema-qualified catalog calls (`pg_catalog.…`, `information_schema.…`) reach the same
-    // backing metadata the unqualified names above block; reject the qualifier itself.
-    if (name === 'pg_catalog' || name === 'information_schema') {
+    // Schema-qualified catalog calls (`pg_catalog.…`, `information_schema.…`, `pgsodium.…`) reach
+    // backing metadata or extension routines the proxy must never invoke; reject the qualifier itself.
+    if (name === 'pg_catalog' || name === 'information_schema' || name === 'pgsodium') {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
     }
     if (idx === 0 && effectiveTokens[idx].kind === 'word' && name === 'explain') {
@@ -674,14 +668,22 @@ export function redactSqlPreview(sql: string): string {
     }
   }
 
-  const collapsed = parts
-    .join(' ')
-    .replace(/\s*([(),.;])\s*/g, '$1')
-    .replace(/,/g, ', ')
-    .replace(FULL_TOKEN_OR_DSN, '[redacted]')
-    .replace(/\s+/g, ' ')
-    .trim();
-
+  const noSpaceBefore: Record<string, true> = { ')': true, ',': true, '.': true, ';': true };
+  const noSpaceAfter: Record<string, true> = { '(': true, '.': true };
+  let joined = '';
+  for (let idx = 0; idx < parts.length; idx += 1) {
+    const cur = parts[idx];
+    if (idx > 0) {
+      const prev = parts[idx - 1];
+      if (prev === ',') {
+        if (!Object.hasOwn(noSpaceBefore, cur)) joined += ' ';
+      } else if (!Object.hasOwn(noSpaceAfter, prev) && !Object.hasOwn(noSpaceBefore, cur)) {
+        joined += ' ';
+      }
+    }
+    joined += cur;
+  }
+  const collapsed = joined.replace(FULL_TOKEN_OR_DSN, '[redacted]').replace(/\s+/g, ' ').trim();
   if (collapsed.length <= INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS) return collapsed;
 
   const rels = extractReferencedRelations(lexed.tokens);

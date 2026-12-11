@@ -56,6 +56,7 @@ async function setup(fetchUpstream: typeof fetch, configured = true) {
   const getBundle = vi.fn(async () => bundle);
   const testEnv: Env = {
     ...env,
+    IRP_STAFF_ACCOUNT_IDS: subject,
     STS: {
       getBundle,
       async mintTokens() {
@@ -194,7 +195,7 @@ describe('Sentry internal read proxy', () => {
       Response.json([ISSUE])
     );
     const proxy = await setup(fetchUpstream);
-    const query = `message:"${UPSTREAM_TOKEN}"&limit=1#private`;
+    const query = `release:"${UPSTREAM_TOKEN}&limit=1#private"`;
     const body = { project: 'web', query, statsPeriod: '24h', cursor: '0:8:0', limit: 25 };
     const result = await proxy.post(PATHS.sentryIssuesList, body);
     expect(result.status).toBe(200);
@@ -221,7 +222,7 @@ describe('Sentry internal read proxy', () => {
       statsPeriod: body.statsPeriod,
       cursor: body.cursor,
       limit: body.limit,
-      query: '<redacted>',
+      query,
       hasQuery: true,
     });
     const metadata = {
@@ -241,7 +242,21 @@ describe('Sentry internal read proxy', () => {
       rowCount: 1,
       bytesOut: new TextEncoder().encode(result.text).byteLength,
     });
-    expect(events[2]?.data.attributes).toEqual(metadata);
+    const secondCanonical = JSON.stringify({
+      operation: 'issues.list',
+      project: body.project,
+      statsPeriod: body.statsPeriod,
+      cursor: body.cursor,
+      limit: body.limit,
+      query: 'second term',
+      hasQuery: true,
+    });
+    expect(events[2]?.data.attributes).toEqual({
+      ...metadata,
+      requestSha256: await sha256Hex(secondCanonical),
+      requestLength: new TextEncoder().encode(secondCanonical).byteLength,
+    });
+    expect(events[2]?.data.attributes?.requestSha256).not.toBe(metadata.requestSha256);
     expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
     expect(JSON.stringify(events)).not.toContain(UPSTREAM_TOKEN);
   });
@@ -680,5 +695,34 @@ describe('Sentry internal read proxy', () => {
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ status: 'not_found' });
     expect(fetchUpstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects PII-bearing Sentry search filter keys (including quote-adjacency/unterminated-quote bypasses) and hashes raw query text', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json([]));
+    const proxy = await setup(fetchUpstream);
+    for (const badQuery of [
+      'user.email:alice@example.com',
+      'has:user.ip',
+      'release:"x"user.email:alice@example.com',
+      'release:1.0" user.email:alice@example.com',
+      'release:"a\\" user.email:alice@example.com',
+      'release:"a\\\\" " user.email:alice@example.com "',
+    ]) {
+      const rejected = await proxy.post(PATHS.sentryIssuesList, { query: badQuery });
+      expect(rejected.status, badQuery).toBe(400);
+    }
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    const first = await proxy.post(PATHS.sentryIssuesList, { query: 'is:unresolved level:error' });
+    const second = await proxy.post(PATHS.sentryIssuesList, { query: 'is:resolved level:warning' });
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    const events = (await queryAudit(proxy.tokenId)).filter(
+      e => e.type === 'ai.kilo.internal_read_proxy.query.admitted'
+    );
+    expect(events.length).toBeGreaterThanOrEqual(2);
+    expect(events[0]?.data.attributes?.requestSha256).not.toBe(
+      events[1]?.data.attributes?.requestSha256
+    );
+    expect(events[0]?.data.attributes?.requestPreview).toContain('query=?');
   });
 });

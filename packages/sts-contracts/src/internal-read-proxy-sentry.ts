@@ -10,10 +10,128 @@ export const SentryEventIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 const Cursor = { cursor: SentryCursorSchema.optional() };
 const Limit = { limit: z.number().int().min(1).max(100).optional() };
 
+const SENTRY_ALLOWED_QUERY_KEYS: Readonly<Record<string, true>> = {
+  is: true,
+  level: true,
+  environment: true,
+  release: true,
+  firstseen: true,
+  lastseen: true,
+  age: true,
+  times_seen: true,
+  'error.type': true,
+  'error.handled': true,
+  transaction: true,
+  browser: true,
+  'browser.name': true,
+  os: true,
+  'os.name': true,
+  runtime: true,
+  'runtime.name': true,
+  handled: true,
+  mechanism: true,
+};
+
+function parseSentryQueryTerms(query: string): string[] | null {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < query.length) {
+    while (i < query.length && (/\s/.test(query[i]) || query[i] === '(' || query[i] === ')')) {
+      i += 1;
+    }
+    if (i >= query.length) break;
+    if (query[i] === '"') {
+      let token = '"';
+      i += 1;
+      let closed = false;
+      while (i < query.length) {
+        const ch = query[i];
+        token += ch;
+        if (ch === '\\' && i + 1 < query.length) {
+          i += 1;
+          token += query[i];
+        } else if (ch === '"') {
+          closed = true;
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) return null;
+      // Closing quote must end the term (whitespace, ')', or EOF) so adjacent filters cannot hide.
+      if (i < query.length && !/\s/.test(query[i]) && query[i] !== ')') return null;
+      tokens.push(token);
+      continue;
+    }
+    let token = '';
+    let seenColon = false;
+    while (i < query.length) {
+      const ch = query[i];
+      if (/\s/.test(ch) || ch === '(' || ch === ')') break;
+      if (ch === '"') {
+        // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
+        if (!seenColon || !token.endsWith(':')) return null;
+        token += ch;
+        i += 1;
+        let closed = false;
+        while (i < query.length) {
+          const qch = query[i];
+          token += qch;
+          if (qch === '\\' && i + 1 < query.length) {
+            i += 1;
+            token += query[i];
+          } else if (qch === '"') {
+            closed = true;
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        if (!closed) return null;
+        if (i < query.length && !/\s/.test(query[i]) && query[i] !== ')') return null;
+        break;
+      }
+      if (ch === ':') seenColon = true;
+      token += ch;
+      i += 1;
+    }
+    if (token.length > 0) tokens.push(token);
+  }
+  return tokens;
+}
+
+export function isAllowedSentryQuery(query: string): boolean {
+  // Reject backslashes outright so no escape-grammar differential with Sentry's parser can hide a key.
+  if (query.includes('\\')) return false;
+  const tokens = parseSentryQueryTerms(query);
+  if (tokens === null) return false;
+  for (const raw of tokens) {
+    if (raw.startsWith('"')) continue;
+    const stripped = raw.replace(/^[!+-]+/, '');
+    const colon = stripped.indexOf(':');
+    if (colon === -1) continue;
+    const key = stripped.slice(0, colon).toLowerCase();
+    if (key.length === 0) return false;
+    if (key === 'has') {
+      const target = stripped
+        .slice(colon + 1)
+        .replace(/^"|"$/g, '')
+        .toLowerCase();
+      if (!Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, target)) return false;
+      continue;
+    }
+    if (!Object.hasOwn(SENTRY_ALLOWED_QUERY_KEYS, key)) return false;
+  }
+  return true;
+}
 export const SentryProjectsListRequestSchema = z.strictObject(Cursor);
 export const SentryIssuesListRequestSchema = z.strictObject({
   project: SentryProjectSlugSchema.optional(),
-  query: z.string().max(512).optional(),
+  query: z
+    .string()
+    .max(512)
+    .refine(isAllowedSentryQuery, 'Sentry query uses a disallowed filter key')
+    .optional(),
   statsPeriod: z.enum(['1h', '24h', '7d', '14d', '30d', '90d']).optional(),
   ...Cursor,
   ...Limit,

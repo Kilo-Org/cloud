@@ -161,6 +161,7 @@ export async function verifyManageRequest(
   request: Request,
   verifier: Verifier<false>,
   waitUntil: WaitUntil,
+  staffAccountIds: ReadonlySet<string>,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): Promise<ManageAuthResult> {
   const workload = await verifyWebWorkloadToken(
@@ -198,6 +199,9 @@ export async function verifyManageRequest(
   }
   const parsed = StaffClaimsSchema.safeParse(staffResult.claims);
   if (!parsed.success) return { ok: false, kind: 'identity_rejected' };
+  if (!staffAccountIds.has(parsed.data.sub)) {
+    return { ok: false, kind: 'identity_rejected' };
+  }
 
   const passkey = parsed.data.amr.some(m => Object.hasOwn(PASSKEY_AMR, m));
   const fresh =
@@ -206,7 +210,6 @@ export async function verifyManageRequest(
   if (!passkey || !fresh) {
     return { ok: false, kind: 'step_up_required' };
   }
-
   return {
     ok: true,
     staff: {

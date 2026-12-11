@@ -123,6 +123,13 @@ test('Sentry table output sanitizes project names and shows a next-page cursor w
   assert.equal(cli.output.join('').includes('\u001b'), false);
 });
 
+test('Sentry suppresses oversized cursor components in table output', async t => {
+  setEnv(t, 'KILO_READ_SENTRY_TOKEN', TOKEN);
+  const cli = proxy({ status: 'ok', nextCursor: `0:${'9'.repeat(21)}:0`, projects: [] });
+  await cli.run('projects', '--table');
+  assert.doesNotMatch(cli.output.join(''), /--cursor/);
+});
+
 test('Sentry refuses missing IDs, mismatched flags, and unsafe service overrides before fetching', async t => {
   setEnv(t, 'KILO_READ_SENTRY_TOKEN', TOKEN);
   const cli = proxy({ status: 'ok' });

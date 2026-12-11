@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
 
-export const SentryCursorSchema = z.string().regex(/^\d+:\d+:[01]$/);
-export const SentryProjectSlugSchema = z.string().regex(/^(?!-1$)(?!\d+$)[a-z0-9_-]{1,100}$/);
+export const SentryCursorSchema = z.string().regex(/^\d{1,20}:\d{1,20}:[01]$/);
+export const SentryProjectSlugSchema = z.string().regex(/^(?![+-]?\d+$)[a-z0-9_-]{1,100}$/);
 export const SentryIssueIdSchema = z.string().regex(/^\d{1,20}$/);
 export const SentryShortIdSchema = z.string().regex(/^[A-Z0-9_-]{1,100}-[A-Z0-9]{1,24}$/);
 export const SentryEventIdSchema = z.string().regex(/^[0-9a-f]{32}$/);

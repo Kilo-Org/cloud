@@ -122,6 +122,7 @@ export function sentryRoutes(
           env,
           deps,
           waitUntil,
+          // Organization issue search accepts project slugs and uses `limit`, not `per_page`.
           { segments: [...ORGANIZATION, 'issues'], query: body },
           projectIssues(body.project),
           (issues, metadata) => ({ ...pageMetadata(metadata, issues.length), issues })

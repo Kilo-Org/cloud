@@ -14,6 +14,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { Event } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -167,6 +168,7 @@ describe('Sentry internal read proxy', () => {
   it.each([
     '<https://ignored.test/>; rel="next"; results="true"; cursor="0:20:2"',
     '<https://ignored.test/>; rel="next"; results="false"; cursor="0:20:0"',
+    `<https://ignored.test/>; rel="next"; results="true"; cursor="${'9'.repeat(21)}:0:0"`,
     '<https://ignored.test/>; rel="previous"; results="true"; cursor="0:20:0"',
   ])('does not expose a cursor from an unusable Link entry', async link => {
     const proxy = await setup(stubFetch(Response.json([], { headers: { Link: link } })));
@@ -243,6 +245,68 @@ describe('Sentry internal read proxy', () => {
     expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
     expect(JSON.stringify(events)).not.toContain(UPSTREAM_TOKEN);
   });
+
+  it.each([
+    [PATHS.sentryProjectsList, {}, [], 'projects.list', 'org', 0],
+    [
+      PATHS.sentryIssuesList,
+      { project: 'web_app', query: '', limit: 100 },
+      [],
+      'issues.list project=web_app query=?',
+      'web_app',
+      0,
+    ],
+    [PATHS.sentryIssuesGet, { issueId: '32' }, ISSUE, 'issue.get issueId=32', 'org', undefined],
+    [PATHS.sentryIssuesEvents, { issueId: '32' }, [], 'issue.events issueId=32', 'org', 0],
+    [
+      PATHS.sentryEventsGet,
+      { project: 'web', eventId: EVENT_ID },
+      { eventID: EVENT_ID },
+      `event.get project=web eventId=${EVENT_ID}`,
+      'web',
+      undefined,
+    ],
+  ] as const)(
+    'audits the complete request and outcome metadata for %s',
+    async (path, body, payload, requestPreview, target, rowCount) => {
+      const fetchUpstream = stubFetch(Response.json(payload));
+      const proxy = await setup(fetchUpstream);
+      const result = await proxy.post(path, body);
+      expect(result.status).toBe(200);
+      if (path === PATHS.sentryIssuesList) {
+        const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
+        expect(Object.fromEntries(url.searchParams)).toEqual({
+          project: 'web_app',
+          query: '',
+          limit: '100',
+        });
+      }
+
+      const events = await queryAudit(proxy.tokenId);
+      expect(events.map(event => event.type)).toEqual([
+        'ai.kilo.internal_read_proxy.query.admitted',
+        'ai.kilo.internal_read_proxy.query.executed',
+      ]);
+      const metadata = {
+        tokenId: proxy.tokenId,
+        service: 'sentry',
+        operation: requestPreview.split(' ')[0],
+        requestSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        requestLength: expect.any(Number),
+        requestPreview,
+        target,
+      };
+      expect(events[0]?.data.attributes).toEqual(metadata);
+      expect(events[1]?.data.attributes).toEqual({
+        ...metadata,
+        durationMs: expect.any(Number),
+        resultStatus: 'ok',
+        bytesOut: new TextEncoder().encode(result.text).byteLength,
+        ...(rowCount === undefined ? {} : { rowCount }),
+      });
+      expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
+    }
+  );
 
   it('discards direct event-ID hits from other projects and issues with unknown project scope', async () => {
     const crossProject = { ...ISSUE, project: { ...ISSUE.project, slug: 'other' } };
@@ -452,6 +516,68 @@ describe('Sentry internal read proxy', () => {
     );
   });
 
+  it('scrubs header pairs, Python dictionaries, arrays, and malformed quoted values', () => {
+    const marker = 'opaque-fixture';
+    const message = [
+      JSON.stringify(['cookie', marker]),
+      `{'Cookie': 'session=${marker}'}`,
+      JSON.stringify({ 'Set-Cookie': ['a=1', ['b=2', marker]] }),
+      `Authorization: Token ${marker}`,
+      `"token":"${marker}`,
+      'after malformed line',
+    ].join('\n');
+    expect(Event.parse({ eventID: EVENT_ID, message }).message).toBe(
+      [
+        '["[redacted-header]","[secret]"]',
+        '{"[redacted-header]":"[secret]"}',
+        '{"[redacted-header]":"[secret]"}',
+        'Authorization: [secret]',
+        '"[redacted-header]":"[secret]"',
+        'after malformed line',
+      ].join('\n')
+    );
+    const secretFields = [
+      'api_key',
+      'access_token',
+      'refresh_token',
+      'client_secret',
+      'password',
+      'passwd',
+      'private_key',
+      'secret',
+      'token',
+      'cookie',
+      'set-cookie',
+      'authorization',
+      'x-api-key',
+      'x-auth-token',
+    ];
+    for (const field of secretFields) {
+      const title = JSON.stringify({ [field]: marker, status: 'failed' });
+      expect(Event.parse({ eventID: EVENT_ID, title }).title).toBe(
+        '{"[redacted-header]":"[secret]","status":"failed"}'
+      );
+    }
+  });
+
+  it('redacts encoded and internationalized email addresses but preserves numeric release versions', () => {
+    const emails = 'élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local';
+    expect(Event.parse({ eventID: EVENT_ID, message: emails, release: 'app@1.2.3' })).toMatchObject({
+      message: '[email] [email] [email] [email]',
+      release: 'app@1.2.3',
+    });
+  });
+
+  it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
+    const message = `"cookie":[${'"a'.repeat(25_000)}`;
+    const started = performance.now();
+    const result = Event.parse({ eventID: EVENT_ID, message });
+    // Workerd updates its clock after yielding.
+    await scheduler.wait(0);
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(result.message).toBe('"[redacted-header]":"[secret]"');
+  });
+
   it('rejects invalid cursors, IDs and unknown keys before reading the secret', async () => {
     const fetchUpstream = stubFetch();
     const proxy = await setup(fetchUpstream);
@@ -500,6 +626,35 @@ describe('Sentry internal read proxy', () => {
     expect(result.body).toEqual({ status: 'response_too_large' });
     expect(cancel).toHaveBeenCalledOnce();
   });
+
+  it.each(['invalid JSON', 'projection mismatch', 'throwing fetch'] as const)(
+    'fails closed and audits the refusal on %s',
+    async mode => {
+      const privateText = 'private fixture';
+      const fetchUpstream =
+        mode === 'invalid JSON'
+          ? stubFetch(new Response(privateText))
+          : mode === 'projection mismatch'
+            ? stubFetch(Response.json({ unexpected: privateText }))
+            : vi.fn<typeof fetch>().mockRejectedValue(new Error(privateText));
+      const proxy = await setup(fetchUpstream);
+      const result = await proxy.post(PATHS.sentryProjectsList, {});
+      expect(result.status).toBe(503);
+      expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+      const events = await queryAudit(proxy.tokenId);
+      expect(events.map(event => event.type)).toEqual([
+        'ai.kilo.internal_read_proxy.query.admitted',
+        'ai.kilo.internal_read_proxy.query.failed',
+      ]);
+      expect(events[1]?.data.attributes).toMatchObject({
+        operation: 'projects.list',
+        resultStatus: 'unavailable',
+        bytesOut: new TextEncoder().encode(result.text).byteLength,
+      });
+      expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
+      expect(JSON.stringify(events)).not.toContain(privateText);
+    }
+  );
 
   it('does not follow a redirect or expose upstream error bodies', async () => {
     const fetchUpstream = stubFetch(

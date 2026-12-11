@@ -44,6 +44,8 @@ describe('Sentry request contracts', () => {
 
   it.each([
     [SentryProjectsListRequestSchema, { cursor: '0:10:2' }],
+    [SentryProjectsListRequestSchema, { cursor: `${'1'.repeat(21)}:10:0` }],
+    [SentryProjectsListRequestSchema, { cursor: `0:${'1'.repeat(21)}:0` }],
     [SentryProjectsListRequestSchema, { cursor: 'https://example.test/next' }],
     [SentryProjectsListRequestSchema, { org: 'other' }],
     [SentryIssuesListRequestSchema, { project: '../web' }],
@@ -53,6 +55,9 @@ describe('Sentry request contracts', () => {
     [SentryIssuesListRequestSchema, { project: 'web app' }],
     [SentryIssuesListRequestSchema, { project: '12345' }],
     [SentryIssuesListRequestSchema, { project: '-1' }],
+    [SentryIssuesListRequestSchema, { project: '+1' }],
+    [SentryIssuesListRequestSchema, { project: '-2' }],
+    [SentryIssuesListRequestSchema, { project: '-0' }],
     [SentryIssuesListRequestSchema, { query: 'x'.repeat(513) }],
     [SentryIssuesListRequestSchema, { statsPeriod: '91d' }],
     [SentryIssuesListRequestSchema, { limit: '100' }],

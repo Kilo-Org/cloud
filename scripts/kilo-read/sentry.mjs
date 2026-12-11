@@ -140,7 +140,7 @@ export function sentryCommands(formatTable) {
             rows.map(row => action.columns.map(name => row[name]))
           )}\n`
         );
-        if (typeof body.nextCursor === 'string' && /^\d+:\d+:[01]$/.test(body.nextCursor)) {
+        if (typeof body.nextCursor === 'string' && /^\d{1,20}:\d{1,20}:[01]$/.test(body.nextCursor)) {
           stdout.write(`Next page: --cursor ${body.nextCursor}\n`);
         }
       },

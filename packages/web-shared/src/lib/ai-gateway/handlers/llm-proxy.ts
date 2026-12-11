@@ -542,7 +542,7 @@ export async function handleLlmProxyRequest(
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
 
   const requestCostLimit = request.headers.get('x-kilo-max-cost-microdollars');
-  const providerMetadataCapture = createAiProviderMetadataCapture(usageId);
+  const providerMetadataCapture = createAiProviderMetadataCapture(usageId, headers.vercelRequestId);
   providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
   const providerPolicy = await resolveProviderAndPolicy({
     request: requestBodyParsed,

@@ -64,6 +64,8 @@ function details(): RequestLogDetails {
       auto_routing: null,
     },
     metadata: { status: 'not-configured' },
+    upstream_id: null,
+    gateway_region: null,
   };
 }
 
@@ -93,5 +95,56 @@ describe('request-log user agent', () => {
 
   it('shows the normalized list-row name before details load', () => {
     expect(userAgentValue('Kilo CLI')).toBe('Kilo CLI');
+  });
+});
+
+function detailLabels(requestDetails?: RequestLogDetails) {
+  const markup = renderToStaticMarkup(
+    createElement(RequestSummary, { row, details: requestDetails })
+  );
+  const { document } = parseHTML(markup);
+  return Array.from(document.querySelectorAll('dt')).map(element => element.textContent);
+}
+
+describe('request-log provider response id', () => {
+  it('shows the provider response id when the details carry one', () => {
+    const markup = renderToStaticMarkup(
+      createElement(RequestSummary, {
+        row,
+        details: { ...details(), upstream_id: 'gen-upstream-1' },
+      })
+    );
+    const { document } = parseHTML(markup);
+    const label = Array.from(document.querySelectorAll('dt')).find(
+      element => element.textContent === 'Provider response ID'
+    );
+    expect(label?.nextElementSibling?.textContent).toContain('gen-upstream-1');
+  });
+
+  it('leaves the row out when there is no provider response id', () => {
+    expect(detailLabels(details())).not.toContain('Provider response ID');
+    expect(detailLabels()).not.toContain('Provider response ID');
+  });
+});
+
+function detailValue(label: string, requestDetails?: RequestLogDetails) {
+  const markup = renderToStaticMarkup(
+    createElement(RequestSummary, { row, details: requestDetails })
+  );
+  const { document } = parseHTML(markup);
+  const term = Array.from(document.querySelectorAll('dt')).find(
+    element => element.textContent === label
+  );
+  return term?.nextElementSibling?.textContent;
+}
+
+describe('request-log gateway region', () => {
+  it('shows the region as recorded', () => {
+    expect(detailValue('Gateway region', { ...details(), gateway_region: 'sfo1' })).toBe('sfo1');
+  });
+
+  it('shows no region when none was archived or details have not loaded', () => {
+    expect(detailValue('Gateway region', details())).toBe('—');
+    expect(detailValue('Gateway region')).toBe('—');
   });
 });

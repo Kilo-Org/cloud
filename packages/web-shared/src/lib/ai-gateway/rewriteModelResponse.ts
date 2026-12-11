@@ -20,8 +20,10 @@ import {
 import { after, type NextResponse } from 'next/server';
 import type {
   RequestLogCapture,
+  ResponseIdRewrite,
   ResponseUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import type { UpstreamIdCapture } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
 import { rewriteModelResponse_Messages } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.responses';
@@ -55,6 +57,8 @@ export type RewriteModelResponseParams = {
   customLlmPricing: CustomPricingTiers | null;
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
+  /** Archives the upstream response id that the response replaces with `logging.usage_id`. */
+  upstreamIdCapture: UpstreamIdCapture | undefined;
   /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
   keepAliveUntilFirstByte?: boolean;
 };
@@ -199,6 +203,7 @@ export async function rewriteModelResponse({
   customLlmPricing,
   logging,
   responseTransforms,
+  upstreamIdCapture,
   keepAliveUntilFirstByte,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
@@ -210,6 +215,10 @@ export async function rewriteModelResponse({
     user_byok: userByok,
     custom_llm_pricing: customLlmPricing,
   };
+  const responseIds: ResponseIdRewrite = {
+    usageId: logging.usage_id,
+    onUpstreamId: id => upstreamIdCapture?.captureUpstreamId(id),
+  };
 
   console.debug('[rewriteModelResponse] rewriting response for %s', model);
   const { vercel_request_id: vercelRequestId } = logging;
@@ -218,6 +227,7 @@ export async function rewriteModelResponse({
     return rewriteModelResponse_ChatCompletions({
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
@@ -229,6 +239,7 @@ export async function rewriteModelResponse({
     return rewriteModelResponse_Responses({
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
@@ -239,6 +250,7 @@ export async function rewriteModelResponse({
     return rewriteModelResponse_Messages({
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,

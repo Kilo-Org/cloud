@@ -9,12 +9,17 @@ import {
   aiProviderMetadataBucketName,
   scheduleAiProviderMetadataArchive,
 } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
+import {
+  createUpstreamIdFallback,
+  kiloRequestFacts,
+  type UpstreamIdCapture,
+} from '@kilocode/web-shared/lib/r2/upstream-id';
 import { createVercelProviderMetadataCollector } from '@kilocode/web-shared/lib/r2/vercel-provider-metadata';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const LOG_SOURCE = 'kilo-routing-decision';
 
-export type AiProviderMetadataCapture = {
+export type AiProviderMetadataCapture = UpstreamIdCapture & {
   captureRoutingDecision: (decision: ProviderRoutingDecision) => void;
   captureVercelMetadata: (value: unknown) => void;
   /** Called at upload time, after the response. */
@@ -25,7 +30,8 @@ export type AiProviderMetadataCapture = {
 };
 
 export function createAiProviderMetadataCapture(
-  usageId: string
+  usageId: string,
+  vercelRequestId: string | null
 ): AiProviderMetadataCapture | undefined {
   const bucket = aiProviderMetadataBucketName(LOG_SOURCE);
   if (!bucket) return undefined;
@@ -35,6 +41,8 @@ export function createAiProviderMetadataCapture(
   let parsing: Promise<void> | undefined;
   let enkryptReport: (() => Promise<EnkryptGuardrailReport | null>) | undefined;
   let byokFailoverAttempts: (() => Promise<readonly ByokFailoverAttempt[]>) | undefined;
+  let upstreamId: string | undefined;
+  const upstreamIdFallback = createUpstreamIdFallback();
   const readReport = async <T>(name: string, report: (() => Promise<T>) | undefined) =>
     report?.().catch((error: unknown) => {
       errorExceptInTest(`[${LOG_SOURCE}] ${name} failed; archived without it`, {
@@ -60,6 +68,12 @@ export function createAiProviderMetadataCapture(
         key: aiProviderMetadataKey(usageId),
         body: async () => {
           if (parsing) await Promise.race([parsing, vercel.completed]);
+          if (upstreamId === undefined) {
+            // The rewrite may capture an id while this awaits, and that id wins.
+            const fallbackId = await upstreamIdFallback.read();
+            upstreamId ??= fallbackId;
+          }
+          const kilo = kiloRequestFacts(upstreamId, vercelRequestId);
           const metadata = vercel.snapshot();
           const [enkrypt, failoverAttempts] = await Promise.all([
             readReport('Enkrypt report', enkryptReport),
@@ -67,6 +81,7 @@ export function createAiProviderMetadataCapture(
           ]);
           return JSON.stringify({
             ...record,
+            ...(kilo ? { kilo } : {}),
             ...(metadata ? { vercel: { metadata } } : {}),
             ...(enkrypt ? { enkrypt } : {}),
             ...(failoverAttempts?.length ? { byok_failover_attempts: failoverAttempts } : {}),
@@ -83,6 +98,10 @@ export function createAiProviderMetadataCapture(
     captureByokFailoverAttempts(attempts) {
       byokFailoverAttempts = () => attempts;
     },
+    captureUpstreamId(id) {
+      upstreamId ??= id;
+    },
+    captureUpstreamIdFallback: upstreamIdFallback.capture,
     waitFor(promise) {
       parsing = promise.then(
         () => {},

@@ -63,7 +63,7 @@ function createRequest(
   isStreaming: boolean,
   provider: 'vercel' | 'openrouter' = 'vercel'
 ) {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   if (!capture) throw new Error('Expected configured provider metadata capture');
   const decision: ProviderRoutingDecision = {
     requested_model: MODEL,

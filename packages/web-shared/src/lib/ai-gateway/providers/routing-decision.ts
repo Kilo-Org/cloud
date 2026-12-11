@@ -12,6 +12,7 @@ import {
   ProviderTypeSchema,
   type ProviderType,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { KiloRequestFactsSchema } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { getByokKeyDefaultRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import type { KeyPlanStep } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 
@@ -399,6 +400,8 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
   enkrypt_output: EnkryptOutputGuardrailReportSchema.optional(),
   /** Every upstream attempt, in order, when a failing BYOK key failed over to the owner's next key. */
   byok_failover_attempts: z.array(ByokFailoverAttemptSchema).optional(),
+  /** Kilo's own facts about the request, such as the upstream response id. Absent on older records. */
+  kilo: KiloRequestFactsSchema.optional(),
 });
 
 export type KiloRoutingDecisionRecord = z.infer<typeof KiloRoutingDecisionRecordSchema>;

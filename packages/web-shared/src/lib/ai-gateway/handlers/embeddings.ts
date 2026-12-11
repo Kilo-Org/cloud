@@ -19,6 +19,7 @@ import {
   providerPreferencesSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import {
   responseUsageContext,
   rewriteBilledResponse_UsageEndpoint,
@@ -174,6 +175,11 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       upstream.requestSpan,
       provider
     );
+    const responseIds = archivedResponseIds(
+      upstream.usageId,
+      upstream.vercelRequestId,
+      accounting.statsPromise.then(stats => stats?.messageId)
+    );
     emitApiMetricsForResponse(
       upstream.metricsParams,
       accounting.statsPromise,
@@ -187,6 +193,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
         request: null,
         response: errorResponse,
         userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+        responseIds,
       });
       if (readableError) return readableError;
     }
@@ -197,6 +204,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       body: accounting.bodyPromise,
       billed: accounting.pricedStatsPromise,
       usageContext: responseUsageContext(usageContext),
+      responseIds,
       vercelRequestId: upstream.vercelRequestId,
     });
   },

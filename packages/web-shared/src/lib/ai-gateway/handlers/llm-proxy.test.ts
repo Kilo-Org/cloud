@@ -578,10 +578,15 @@ afterEach(() => {
 const mockedEmitApiMetricsForResponse = jest.mocked(emitApiMetricsForResponse);
 const mockedAccountForMicrodollarUsage = jest.mocked(accountForMicrodollarUsage);
 function usageAccountingResult(
-  usagePromise: Promise<UsageAccountingResult | null> = Promise.resolve(null)
+  usagePromise: Promise<UsageAccountingResult | null> = Promise.resolve(null),
+  /** The id accounting read from the upstream response. */
+  messageId: string | null = null
 ) {
-  // Metrics are mocked, so the parsed stats never need to settle.
-  return { statsPromise: new Promise<MicrodollarUsageStats>(() => {}), usagePromise };
+  // Metrics are mocked, so the parsed stats are only what the archive reads.
+  return {
+    statsPromise: Promise.resolve({ messageId } as MicrodollarUsageStats),
+    usagePromise,
+  };
 }
 const mockedFetchEfficientAutoDecision = jest.mocked(fetchEfficientAutoDecision);
 const NO_ROUTING_USAGE = toRoutingUsageMetadata(KILO_AUTO_EFFICIENT_MODEL.id, null);
@@ -2391,6 +2396,322 @@ describe('POST /api/v1/chat/completions request handling', () => {
       vercel: {
         metadata: vercelFrame.provider_metadata,
       },
+    });
+  });
+
+  describe('upstream response id', () => {
+    const UPSTREAM_ID = 'gen-upstream-abc';
+    const decision: ProviderRoutingDecision = {
+      requested_model: 'openai/gpt-4o',
+      api_kind: 'chat_completions',
+      owner_type: 'user',
+      steps: [
+        {
+          step: 'kilo',
+          outcome: 'selected',
+          gateway: 'openrouter',
+          bounded_spending: false,
+          kilo_ignored_providers: [],
+        },
+      ],
+      byok_candidates: [],
+      result: {
+        kind: 'provider',
+        route: 'kilo',
+        provider_type: 'openrouter',
+        byok_provider_ids: [],
+        payer: 'kilo',
+        is_free: false,
+      },
+    };
+    const sseBody =
+      [
+        {
+          id: UPSTREAM_ID,
+          model: 'openai/gpt-4o',
+          choices: [{ index: 0, delta: { content: 'a' } }],
+        },
+        {
+          id: UPSTREAM_ID,
+          model: 'openai/gpt-4o',
+          choices: [{ index: 0, delta: { content: 'b' } }],
+        },
+        {
+          id: UPSTREAM_ID,
+          model: 'openai/gpt-4o',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        },
+      ]
+        .map(chunk => `data: ${JSON.stringify(chunk)}\n\n`)
+        .join('') + 'data: [DONE]\n\n';
+    let fakeR2: FakeR2ClientModule['fakeR2'];
+    let restoreEnv: () => void;
+
+    beforeEach(() => {
+      ({ fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+        '@kilocode/web-shared/lib/r2/create-client'
+      ));
+      fakeR2.objects.clear();
+      restoreEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        R2_ACCOUNT_ID: 'test-metadata-account',
+        R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
+        R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
+        R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+      }).restore;
+      mockedGetProvider.mockImplementation(async ({ onDecision }) => {
+        onDecision?.(decision);
+        return providerResult({
+          provider,
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+        });
+      });
+      const actual = jest.requireActual<typeof RewriteModelResponseModule>(
+        '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
+      );
+      mockedRewriteModelResponse.mockImplementationOnce(actual.rewriteModelResponse);
+    });
+
+    afterEach(() => restoreEnv());
+
+    function upstream(stream: boolean) {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: stream
+          ? new Response(sseBody, { headers: { 'content-type': 'text/event-stream' } })
+          : upstreamJsonResponse({
+              id: UPSTREAM_ID,
+              model: 'openai/gpt-4o',
+              choices: [{ index: 0, message: { role: 'assistant', content: 'hello back' } }],
+            }),
+      });
+    }
+
+    /** The rewritten stream carries string chunks, which `Response.text()` refuses. */
+    async function readBody(response: Response): Promise<string> {
+      const reader = response.body?.getReader();
+      if (!reader) return '';
+      const decoder = new TextDecoder();
+      let text = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+      }
+      return text;
+    }
+
+    async function runAfterTasks() {
+      await Promise.all(
+        jest.mocked(after).mock.calls.map(([task]) => (typeof task === 'function' ? task() : task))
+      );
+    }
+
+    function clientIds(body: string, stream: boolean): unknown[] {
+      return stream
+        ? body
+            .split('\n\n')
+            .filter(block => block.startsWith('data: ') && block !== 'data: [DONE]')
+            .map(block => JSON.parse(block.slice('data: '.length)).id)
+        : [JSON.parse(body).id];
+    }
+
+    it.each([false, true])(
+      'answers with the usage id and archives the upstream id, stream=%s',
+      async stream => {
+        upstream(stream);
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({ ...makeBody(), stream }) as never
+        );
+        const body = await readBody(response);
+        await runAfterTasks();
+
+        expect(response.status).toBe(200);
+        const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+        expect(usageId).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+        );
+        expect(mockedRewriteModelResponse.mock.calls[0]?.[0].logging.usage_id).toBe(usageId);
+        expect(clientIds(body, stream)).toEqual(stream ? [usageId, usageId, usageId] : [usageId]);
+        expect(body).not.toContain(UPSTREAM_ID);
+        const key = `test-provider-metadata/${usageId}.json`;
+        expect([...fakeR2.objects.keys()]).toEqual([key]);
+        expect(JSON.parse(fakeR2.objects.get(key) ?? '')).toEqual({
+          schema_version: 1,
+          usage_id: usageId,
+          created_at: expect.any(String),
+          ...decision,
+          kilo: { upstream_id: UPSTREAM_ID },
+        });
+      }
+    );
+
+    it('archives the id accounting read when the client leaves before the first event', async () => {
+      let upstreamStream: ReadableStreamDefaultController<Uint8Array> | undefined;
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response(
+          new ReadableStream<Uint8Array>({ start: controller => (upstreamStream = controller) }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        ),
+      });
+      mockedAccountForMicrodollarUsage.mockReturnValue(
+        usageAccountingResult(Promise.resolve(null), UPSTREAM_ID)
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(
+        makeRequest({ ...makeBody(), stream: true }) as never
+      );
+      await response.body?.cancel();
+      upstreamStream?.close();
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '')
+      ).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        ...decision,
+        kilo: { upstream_id: UPSTREAM_ID },
+      });
+    });
+
+    it('archives the header id accounting recovered for a body that is not JSON', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response('<html>not json</html>', {
+          headers: { 'content-type': 'application/json', 'x-generation-id': UPSTREAM_ID },
+        }),
+      });
+      mockedAccountForMicrodollarUsage.mockReturnValue(
+        usageAccountingResult(Promise.resolve(null), UPSTREAM_ID)
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      expect(await readBody(response)).toBe('<html>not json</html>');
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+          .upstream_id
+      ).toBe(UPSTREAM_ID);
+    });
+
+    it('keeps the id the rewrite captured over the one accounting read', async () => {
+      upstream(false);
+      mockedAccountForMicrodollarUsage.mockReturnValue(
+        usageAccountingResult(Promise.resolve(null), 'gen-from-accounting')
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      await readBody(await handleLlmProxyRequest(makeRequest(makeBody()) as never));
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+          .upstream_id
+      ).toBe(UPSTREAM_ID);
+    });
+
+    it('archives the x-vercel-id of the request under kilo', async () => {
+      upstream(false);
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      await readBody(
+        await handleLlmProxyRequest(
+          makeRequest(makeBody(), { 'x-vercel-id': 'fra1::sfo1::archive-request-id' }) as never
+        )
+      );
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+      ).toEqual({ upstream_id: UPSTREAM_ID, vercel_request_id: 'fra1::sfo1::archive-request-id' });
+    });
+
+    it('archives the x-vercel-id even when no upstream id was captured', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response('<html>not json</html>', {
+          headers: { 'content-type': 'application/json' },
+        }),
+      });
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      await readBody(
+        await handleLlmProxyRequest(
+          makeRequest(makeBody(), { 'x-vercel-id': 'fra1::sfo1::archive-request-id' }) as never
+        )
+      );
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(
+        JSON.parse(fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? '').kilo
+      ).toEqual({ vercel_request_id: 'fra1::sfo1::archive-request-id' });
+    });
+
+    it.each([false, true])(
+      'still returns the full response when the R2 write fails, stream=%s',
+      async stream => {
+        upstream(stream);
+        const send = jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 unavailable'));
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({ ...makeBody(), stream }) as never
+        );
+        const body = await readBody(response);
+        try {
+          await expect(runAfterTasks()).resolves.toBeUndefined();
+          expect(send).toHaveBeenCalled();
+        } finally {
+          send.mockRestore();
+        }
+
+        const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+        expect(response.status).toBe(200);
+        expect(clientIds(body, stream)).toEqual(stream ? [usageId, usageId, usageId] : [usageId]);
+        expect(body).toContain(stream ? 'data: [DONE]' : 'hello back');
+        expect(fakeR2.objects.size).toBe(0);
+      }
+    );
+
+    it('answers a passed-through context overflow error with the usage id', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response(
+          JSON.stringify({
+            id: UPSTREAM_ID,
+            error: { message: 'maximum context length is 1000 tokens.' },
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
+        ),
+      });
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      const body = await response.json();
+      await runAfterTasks();
+
+      const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+      expect(response.status).toBe(400);
+      expect(body).toMatchObject({ id: usageId, error_type: 'context_length_exceeded' });
+      const archived = JSON.parse(
+        fakeR2.objects.get(`test-provider-metadata/${usageId}.json`) ?? ''
+      );
+      expect(archived.kilo.upstream_id).toBe(UPSTREAM_ID);
     });
   });
 

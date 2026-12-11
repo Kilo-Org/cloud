@@ -252,7 +252,7 @@ function optionsFor(
   return cache === undefined ? base : { ...base, cache };
 }
 
-function verifyDpop(proof: string | undefined, expectedHtu: string): void {
+function verifyDpop(proof: string | undefined, expectedHtu: string): Record<string, unknown> {
   assert.ok(proof, 'the token request must carry a DPoP proof');
   const [headerPart, payloadPart, signaturePart] = proof.split('.');
   assert.ok(headerPart && payloadPart && signaturePart, 'the DPoP proof must be a compact JWS');
@@ -275,6 +275,7 @@ function verifyDpop(proof: string | undefined, expectedHtu: string): void {
     ),
     true
   );
+  return header.jwk;
 }
 
 void test('mints one token for the exact scope and reuses the in-process cache', async () => {
@@ -348,7 +349,15 @@ void test('refreshes a persisted grant instead of authorizing again', async () =
       new URLSearchParams(tokenRequests[1]?.body ?? '').get('grant_type'),
       'refresh_token'
     );
-    verifyDpop(tokenRequests[1]?.headers.dpop as string | undefined, `${standIn.url}/token`);
+    const initialDpopJwk = verifyDpop(
+      tokenRequests[0]?.headers.dpop as string | undefined,
+      `${standIn.url}/token`
+    );
+    const refreshDpopJwk = verifyDpop(
+      tokenRequests[1]?.headers.dpop as string | undefined,
+      `${standIn.url}/token`
+    );
+    assert.deepEqual(refreshDpopJwk, initialDpopJwk);
 
     const grants = readdirSync(paths.grantDir);
     assert.equal(grants.length, 1);

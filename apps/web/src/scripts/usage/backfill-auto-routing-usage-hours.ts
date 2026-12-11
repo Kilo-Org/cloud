@@ -1,5 +1,5 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { buildRoutingUsageHours } from '@/lib/routing-usage-hourly-rollup';
+import { buildAutoRoutingUsageHours } from '@/lib/auto-routing-usage-hourly-rollup';
 
 const RUN_BUDGET_MS = 200_000;
 
@@ -12,7 +12,7 @@ export async function run(start?: string, end?: string, option?: string): Promis
   if (option !== undefined && option !== '--retry-unmatched') {
     throw new Error('The only optional routing backfill argument is --retry-unmatched');
   }
-  const summary = await buildRoutingUsageHours({
+  const summary = await buildAutoRoutingUsageHours({
     db,
     now: new Date(),
     deadline: Date.now() + RUN_BUDGET_MS,

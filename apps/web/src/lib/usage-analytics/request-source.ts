@@ -6,7 +6,7 @@ import {
   SUBTASK_TYPE_CODES,
   TASK_TYPE_CODES,
 } from '@kilocode/usage-contracts';
-import { ROUTING_CLASSIFIER_MODEL } from './routing-usage-cohort';
+import { ROUTING_CLASSIFIER_MODEL } from './auto-routing-usage-cohort';
 
 // Matches the cap in the usage_hourly dictionaries.
 export const DIMENSION_MAX_LENGTH = 256;

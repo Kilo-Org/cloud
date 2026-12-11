@@ -3103,7 +3103,6 @@ const hourlyUsageColumns = () => ({
   generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
   // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
   // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
-  // `auto_routing_usage_hourly` also nulls it when the user is erased.
   user_numeric_id: integer(),
   // NULL is personal usage.
   organization_numeric_id: integer(),

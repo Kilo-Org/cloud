@@ -572,9 +572,14 @@ describe('TokenLedgerDO', () => {
     // An invalid admitted event fails closed: the call rejects and nothing new is written.
     const invalid = admittedFor('user-confirm', tokenId, now + 2200);
     delete invalid.data.attributes.sqlSha256;
-    await expect(
-      stub.confirmDispatch({ ...base, nowMs: now + 2200, admittedEvent: invalid })
-    ).rejects.toThrow(/audit event failed/);
+    let invalidError: unknown;
+    try {
+      await stub.confirmDispatch({ ...base, nowMs: now + 2200, admittedEvent: invalid });
+    } catch (error) {
+      invalidError = error;
+    }
+    expect(invalidError).toBeInstanceOf(Error);
+    expect(String(invalidError)).toMatch(/audit event failed/);
     expect(await admittedRows(tokenId)).toHaveLength(1);
     // The token itself is untouched by the failed confirmation.
     expect(

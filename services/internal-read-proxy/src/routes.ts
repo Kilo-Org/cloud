@@ -155,7 +155,7 @@ function dbRoute<Body extends { sql: string }, Result extends RouteResult>(
     options: { hardDeadlineMs: number }
   ) => Promise<Result>
 ): ProxyRoute {
-  return defineRoute({
+  return defineRoute<'db', Body>({
     service: 'db',
     operation,
     bodySchema,

@@ -161,24 +161,21 @@ type PgErrorFlags = {
   wireTripped: boolean;
 };
 
+type DbErrorResult =
+  | { status: 'timeout' }
+  | { status: 'response_too_large' }
+  | { status: 'unavailable'; retryAfterSeconds: 10 }
+  | { status: 'query_error'; code: string; message: string };
+
 /** Maps a thrown `pg` failure to the caller's result for the query and explain routes. */
-function pgErrorResult<R>(
-  error: unknown,
-  flags: PgErrorFlags,
-  results: {
-    timeout: R;
-    responseTooLarge: R;
-    unavailable: R;
-    queryError: (code: string, message: string) => R;
-  }
-): R {
-  if (flags.hardDeadlineFired) return results.timeout;
-  if (flags.wireTripped) return results.responseTooLarge;
+function pgErrorResult(error: unknown, flags: PgErrorFlags): DbErrorResult {
+  if (flags.hardDeadlineFired) return { status: 'timeout' };
+  if (flags.wireTripped) return { status: 'response_too_large' };
   const mapped = mapPgError(error);
-  if (mapped.status === 'timeout') return results.timeout;
-  if (mapped.status === 'response_too_large') return results.responseTooLarge;
-  if (mapped.status === 'unavailable') return results.unavailable;
-  return results.queryError(mapped.code, mapped.message);
+  if (mapped.status === 'timeout') return { status: 'timeout' };
+  if (mapped.status === 'response_too_large') return { status: 'response_too_large' };
+  if (mapped.status === 'unavailable') return { status: 'unavailable', retryAfterSeconds: 10 };
+  return { status: 'query_error', code: mapped.code, message: mapped.message };
 }
 
 type ReadOnlyClientContext = {
@@ -303,13 +300,7 @@ export async function executeReadOnlyQuery(
     hardBudgetMs,
     statementTimeoutMs: remainingMs => remainingMs,
     maxWireBytes: MAX_SINGLE_FETCH_WIRE_BYTES,
-    onError: (error, flags) =>
-      pgErrorResult(error, flags, {
-        timeout: { status: 'timeout' },
-        responseTooLarge: { status: 'response_too_large' },
-        unavailable: { status: 'unavailable', retryAfterSeconds: 10 },
-        queryError: (code, message) => ({ status: 'query_error', code, message }),
-      }),
+    onError: pgErrorResult,
     run: async ({ client, wireLimit, remainingMs }) => {
       // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
       // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
@@ -465,13 +456,7 @@ export async function executeReadOnlyExplain(
     hardBudgetMs,
     statementTimeoutMs: () => timeoutMs,
     maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
-    onError: (error, flags) =>
-      pgErrorResult(error, flags, {
-        timeout: { status: 'timeout' },
-        responseTooLarge: { status: 'response_too_large' },
-        unavailable: { status: 'unavailable', retryAfterSeconds: 10 },
-        queryError: (code, message) => ({ status: 'query_error', code, message }),
-      }),
+    onError: pgErrorResult,
     run: async ({ client }) => {
       const explained = await client.query<Record<string, unknown>>({
         name: 'irp_explain_stmt',

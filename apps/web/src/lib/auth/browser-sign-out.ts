@@ -38,6 +38,13 @@ export class SignOutUnfinishedError extends Error {
   }
 }
 
+class SignOutAccountChangedError extends SignOutUnfinishedError {
+  constructor() {
+    super(null);
+    this.name = 'SignOutAccountChangedError';
+  }
+}
+
 export type BrowserSignOutOptions = {
   callbackUrl: string;
   /** End every browser session of the original account. */
@@ -105,6 +112,12 @@ export function retryAfterSeconds(response: Response): number | null {
 }
 
 const revocationSchema = z.object({ revoked: z.boolean() });
+const sessionChangedSchema = z.object({ error: z.literal('session_changed') });
+
+async function isSignOutAccountChanged(response: Response): Promise<boolean> {
+  if (response.status !== 409) return false;
+  return sessionChangedSchema.safeParse(await response.json().catch(() => null)).success;
+}
 
 /**
  * The revocation answer's outcome: true revoked live sessions, false proved none were live for
@@ -230,7 +243,10 @@ export async function signOutBrowser(
     });
     // A scoped browser authority refuses the legacy route: keep every cookie so the UTS end can
     // finish the sign-out this browser actually holds.
-    if (response.status === 409) throw new SignOutUnfinishedError(null);
+    if (response.status === 409) {
+      if (await isSignOutAccountChanged(response)) throw new SignOutAccountChangedError();
+      throw new SignOutUnfinishedError(null);
+    }
     // Only an affirmative revocation completes a global sign-out. Any other answer leaves the
     // session live at the server, so the browser keeps its cookies and the control offers a retry
     // instead of navigating away as if every browser had signed out.
@@ -275,7 +291,10 @@ export async function signOutBrowser(
     ...(expectedUserId === undefined ? {} : { expectedUserId }),
   }).catch(() => null);
   if (response === null) throw new SignOutUnfinishedError(null);
-  if (!response.ok) throw new SignOutUnfinishedError(retryAfterSeconds(response));
+  if (!response.ok) {
+    if (await isSignOutAccountChanged(response)) throw new SignOutAccountChangedError();
+    throw new SignOutUnfinishedError(retryAfterSeconds(response));
+  }
   const body: unknown = await response.json().catch(() => null);
   if (response.status === 200 && endedEndSchema.safeParse(body).success) {
     finishConfirmedSignOut(callbackUrl);
@@ -321,6 +340,10 @@ export function useBrowserSignOut(): (options: BrowserSignOutAttemptOptions) => 
         // A real stop frees the shared control and the toast's retry to start once more.
         if (mode === 'uts') utsSignOutInFlight.current = false;
         options.onUnfinished?.();
+        if (error instanceof SignOutAccountChangedError) {
+          toast.error('Your sign-in changed. Refresh the page, then sign out.');
+          return false;
+        }
         if (!(error instanceof SignOutUnfinishedError)) throw error;
         const retry = error.resume;
         toast.error(

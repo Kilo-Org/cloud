@@ -496,6 +496,26 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     return attempt;
   }
 
+  test.each(['nextauth', 'uts'] as const)(
+    '%s reports an account change from the sign-out endpoint without retrying',
+    async mode => {
+      fetchSpy.mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }));
+      const onUnfinished = jest.fn();
+
+      await expect(
+        attemptFrom(mode)({ callbackUrl: '/', expectedUserId: 'user-a', onUnfinished })
+      ).resolves.toBe(false);
+
+      expect(postedPaths()).toEqual([mode === 'nextauth' ? REVOKE : END]);
+      expect(mockToastError).toHaveBeenCalledWith(
+        'Your sign-in changed. Refresh the page, then sign out.'
+      );
+      expect(onUnfinished).toHaveBeenCalledTimes(1);
+      expect(mockSignOut).not.toHaveBeenCalled();
+      expect(assign).not.toHaveBeenCalled();
+    }
+  );
+
   test('a second attempt in flight is refused without a request or a toast', async () => {
     const end = deferredResponse();
     fetchSpy.mockReturnValueOnce(end.promise).mockResolvedValueOnce(confirmed());

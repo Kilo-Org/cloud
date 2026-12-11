@@ -220,7 +220,8 @@ export class AuditLog {
    * One bounded backfill slice: indexes up to `maxRows` audit rows past the checkpoint
    * in a single transaction and advances the checkpoint to the last scanned sequence.
    * A short slice scanned to the end of the retained log, so the checkpoint jumps to
-   * `producerHighSeq` over any pruned gaps and the slice reports `done`. A malformed
+   * `producerHighSeq` over any pruned gaps and the slice reports `done`. `rowsRead` and
+   * `indexedKeys` report the work the slice did, for the stage diagnostic. A malformed
    * delivery row throws: the whole slice rolls back, the checkpoint stays behind, and
    * `deliveryTailIndexed` keeps falling back to the capped scan (fail closed).
    */
@@ -228,7 +229,7 @@ export class AuditLog {
     kv: DurableObjectStorage['kv'],
     maxRows = 500,
     maxKeys = Number.POSITIVE_INFINITY
-  ): { done: boolean; checkpoint: number; indexedKeys: number } {
+  ): { done: boolean; checkpoint: number; indexedKeys: number; rowsRead: number } {
     if (!Number.isInteger(maxRows) || maxRows < 1) {
       throw new RangeError('backfillDeliveredKeys maxRows must be a positive integer');
     }
@@ -275,7 +276,7 @@ export class AuditLog {
         const projected = projectBundleDeliveredKeys(parsed as AuditEvent);
         if (fetchedRows > 1 && indexedKeys + projected.length > maxKeys) {
           kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
-          return { done: false, checkpoint: scanned, indexedKeys };
+          return { done: false, checkpoint: scanned, indexedKeys, rowsRead: fetchedRows };
         }
         this.insertDeliveredKeys(row.seq, projected);
         indexedKeys += projected.length;
@@ -287,19 +288,19 @@ export class AuditLog {
           const high = this.producerHighSeq();
           if (high <= suffix.end) {
             kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
-            return { done: true, checkpoint: high, indexedKeys };
+            return { done: true, checkpoint: high, indexedKeys, rowsRead: fetchedRows };
           }
           // An unindexed rollback writer appended past `suffix.end`: advance through the
           // proven suffix and let the next bounded slice index `(suffix.end, high]`.
           kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, suffix.end);
-          return { done: false, checkpoint: suffix.end, indexedKeys };
+          return { done: false, checkpoint: suffix.end, indexedKeys, rowsRead: fetchedRows };
         }
         const high = this.producerHighSeq();
         kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
-        return { done: true, checkpoint: high, indexedKeys };
+        return { done: true, checkpoint: high, indexedKeys, rowsRead: fetchedRows };
       }
       kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
-      return { done: false, checkpoint: scanned, indexedKeys };
+      return { done: false, checkpoint: scanned, indexedKeys, rowsRead: fetchedRows };
     });
   }
 

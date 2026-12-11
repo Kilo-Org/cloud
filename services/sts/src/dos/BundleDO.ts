@@ -78,6 +78,9 @@ const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
 const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
 const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
 const BACKFILL_PENDING_KEY = 'delivered-key-backfill-pending';
+/** One alarm reports a stage that ran this long, at most once a minute per object. */
+const ALARM_STAGE_WARN_MS = 2_000;
+const ALARM_STAGE_LOG_INTERVAL_MS = 60_000;
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
@@ -92,6 +95,28 @@ type ServedBundle =
 type BundleWrite =
   | { status: 'stored'; row: BundleRow; changed: boolean }
   | { status: 'superseded'; row: BundleRow };
+
+/** The stages one bundle alarm runs; the slowest is the one a long alarm reports. */
+export type BundleAlarmStage = 'audit-relay' | 'audit-prune' | 'delivered-key-backfill';
+
+/** Where a synchronous stage was entered from: object startup or an alarm. */
+type StageTrigger = 'startup' | 'alarm';
+
+/**
+ * The one stage that ran at least `warnAfterMs`, if any — the slowest, so one record names where
+ * the alarm's time went instead of one line per stage.
+ */
+export function slowAlarmStage(
+  stages: ReadonlyArray<{ stage: BundleAlarmStage; elapsedMs: number }>,
+  warnAfterMs: number
+): { stage: BundleAlarmStage; elapsedMs: number } | null {
+  let slowest: { stage: BundleAlarmStage; elapsedMs: number } | null = null;
+  for (const entry of stages) {
+    if (entry.elapsedMs < warnAfterMs) continue;
+    if (slowest === null || entry.elapsedMs > slowest.elapsedMs) slowest = entry;
+  }
+  return slowest;
+}
 
 /**
  * One object per environment and workload. It holds the workload's bundle sealed with a key it
@@ -111,6 +136,7 @@ export class BundleDO extends DurableObject<Env> {
   #keys: Promise<BundleKeys> | null = null;
   #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
+  #alarmSlowLoggedAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -120,12 +146,19 @@ export class BundleDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
+      const workload = this.#readBundle()?.workload ?? null;
       try {
-        const { done } = this.#audit.backfillDeliveredKeys(
+        // Logged before the synchronous slice: a CPU reset during startup leaves the stage
+        // name in the log even though the progress record below is never reached.
+        this.#logStageStart(workload, 'delivered-key-backfill', 'startup');
+        const { done, indexedKeys, rowsRead } = this.#audit.backfillDeliveredKeys(
           this.ctx.storage.kv,
           DELIVERED_KEY_BACKFILL_ROWS,
           DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP
         );
+        if (rowsRead > 0 || !done) {
+          this.#logBackfillProgress(workload, 'startup', done, rowsRead, indexedKeys);
+        }
         if (!done) {
           this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
           const now = Date.now();
@@ -354,6 +387,7 @@ export class BundleDO extends DurableObject<Env> {
     const nextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
     let relayFailed = false;
     let relaySkippedUntil: number | null = null;
+    const relayStartedAt = performance.now();
     if (row !== null) {
       if (nextRelayAt !== undefined && startNow < nextRelayAt) {
         relaySkippedUntil = nextRelayAt;
@@ -371,22 +405,45 @@ export class BundleDO extends DurableObject<Env> {
         }
       }
     }
+    const relayElapsedMs = performance.now() - relayStartedAt;
     const now = Date.now();
-    if (now >= this.#audit.nextPruneAt()) {
+    const pruneStartedAt = performance.now();
+    const pruneDue = now >= this.#audit.nextPruneAt();
+    if (pruneDue) {
+      this.#logStageStart(row?.workload ?? null, 'audit-prune', 'alarm');
       this.#db
         .delete(schema.deliveryCounter)
         .where(lt(schema.deliveryCounter.minute, utcMinute(now - DELIVERY_COUNTER_RETENTION_MS)))
         .run();
     }
     this.#audit.pruneIfDue(now);
+    const pruneElapsedMs = performance.now() - pruneStartedAt;
     let backfillState: 'done' | 'more' | 'failed' = 'done';
+    let backfillRowsRead = 0;
+    let backfillIndexedKeys = 0;
+    const backfillStartedAt = performance.now();
+    const backfillPending = this.ctx.storage.kv.get<boolean>(BACKFILL_PENDING_KEY) === true;
     try {
+      if (backfillPending) {
+        this.#logStageStart(row?.workload ?? null, 'delivered-key-backfill', 'alarm');
+      }
       const result = this.#audit.backfillDeliveredKeys(
         this.ctx.storage.kv,
         DELIVERED_KEY_BACKFILL_ROWS,
         DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
       );
+      backfillRowsRead = result.rowsRead;
+      backfillIndexedKeys = result.indexedKeys;
       backfillState = result.done ? 'done' : 'more';
+      if (result.rowsRead > 0 || !result.done) {
+        this.#logBackfillProgress(
+          row?.workload ?? null,
+          'alarm',
+          result.done,
+          result.rowsRead,
+          result.indexedKeys
+        );
+      }
       if (backfillState === 'done') this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
       else this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
     } catch (error) {
@@ -395,7 +452,77 @@ export class BundleDO extends DurableObject<Env> {
         reason: errorName(error),
       });
     }
+    this.#recordSlowAlarmStage(
+      row?.workload ?? null,
+      [
+        { stage: 'audit-relay', elapsedMs: relayElapsedMs },
+        { stage: 'audit-prune', elapsedMs: pruneElapsedMs },
+        { stage: 'delivered-key-backfill', elapsedMs: performance.now() - backfillStartedAt },
+      ],
+      backfillState,
+      { rowsRead: backfillRowsRead, indexedKeys: backfillIndexedKeys }
+    );
     await this.#scheduleNextAlarm(Date.now(), relayFailed, backfillState, relaySkippedUntil);
+  }
+
+  /**
+   * One structured marker before a synchronous stage. A CPU reset or deadline can stop the
+   * stage before any completion record, so this line names the stage that was running. Its
+   * fields are bounded and carry no secret names or values.
+   */
+  #logStageStart(workload: string | null, stage: BundleAlarmStage, trigger: StageTrigger): void {
+    console.log('sts: bundle sync stage starting', { workload, stage, trigger });
+  }
+
+  /**
+   * Backfill progress for one slice, recorded whether or not the clock advanced. It reports the
+   * audit rows read and index entries written, not elapsed time, so a synchronous slice that
+   * fills its key cap shows its work even when `performance.now()` stays frozen. Bounded fields,
+   * no secret names or values.
+   */
+  #logBackfillProgress(
+    workload: string | null,
+    trigger: StageTrigger,
+    done: boolean,
+    rowsRead: number,
+    indexedKeys: number
+  ): void {
+    console.log('sts: bundle backfill progress', {
+      workload,
+      trigger,
+      done,
+      rowsRead,
+      indexedKeys,
+    });
+  }
+
+  /**
+   * One bounded record when an alarm stage overran its share, at most once a minute per object.
+   * It names the stage that used the time: per-call error records show that bundle reads failed,
+   * not what in the object made them fail. Elapsed time comes from `performance.now()`, which
+   * the Workers runtime advances only around I/O, so a synchronous SQLite stage can report less
+   * time than its CPU cost; the backfill start marker and progress record report its work
+   * independently of elapsed time. It carries no secret names or values.
+   */
+  #recordSlowAlarmStage(
+    workload: string | null,
+    stages: ReadonlyArray<{ stage: BundleAlarmStage; elapsedMs: number }>,
+    backfillState: 'done' | 'more' | 'failed',
+    backfillWork: { rowsRead: number; indexedKeys: number }
+  ): void {
+    const slowest = slowAlarmStage(stages, ALARM_STAGE_WARN_MS);
+    if (slowest === null) return;
+    const now = Date.now();
+    if (now - this.#alarmSlowLoggedAt < ALARM_STAGE_LOG_INTERVAL_MS) return;
+    this.#alarmSlowLoggedAt = now;
+    console.warn('sts: bundle alarm stage ran long', {
+      workload,
+      stage: slowest.stage,
+      elapsedMs: Math.round(slowest.elapsedMs),
+      backfill: backfillState,
+      backfillRowsRead: backfillWork.rowsRead,
+      backfillIndexedKeys: backfillWork.indexedKeys,
+    });
   }
 
   /**

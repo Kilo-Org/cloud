@@ -1425,6 +1425,99 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(await indexRows(stub)).toHaveLength(3);
   });
 
+  it('marks the startup backfill before it runs and reports its progress with a fixed clock', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 100 }, () => ({
+        attributes: {
+          secrets: Array.from({ length: 30 }, (_, key) => `STARTUP_KEY_${key}:1`),
+          sources: Array.from({ length: 30 }, () => 'own'),
+        },
+        createdAt: Date.now(),
+      }))
+    );
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const records: Array<{ message: string; fields: Record<string, unknown> }> = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((message, fields) => {
+      records.push({ message: String(message), fields: (fields ?? {}) as Record<string, unknown> });
+    });
+    try {
+      const fresh = await restart(stub);
+      // The first RPC constructs the object, so its startup slice runs with the frozen clock.
+      await fresh.secretCrudDeliveryTail('__warm__', 0);
+    } finally {
+      log.mockRestore();
+      clock.mockRestore();
+    }
+    const start = records.find(
+      record =>
+        record.message === 'sts: bundle sync stage starting' &&
+        record.fields.stage === 'delivered-key-backfill' &&
+        record.fields.trigger === 'startup'
+    );
+    expect(start?.fields).toMatchObject({ stage: 'delivered-key-backfill' });
+    const progress = records.find(
+      record =>
+        record.message === 'sts: bundle backfill progress' && record.fields.trigger === 'startup'
+    );
+    // The startup cap (1,000 keys) stops after 33 full rows; the 34th row is read and rejected.
+    expect(progress?.fields).toMatchObject({
+      done: false,
+      rowsRead: 34,
+      indexedKeys: 990,
+    });
+    expect(records.indexOf(start!)).toBeLessThan(records.indexOf(progress!));
+  });
+
+  it('marks an alarm backfill before it runs and reports its progress with a fixed clock', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 400 }, () => ({
+        attributes: {
+          secrets: Array.from({ length: 30 }, (_, key) => `ALARM_KEY_${key}:1`),
+          sources: Array.from({ length: 30 }, () => 'own'),
+        },
+        createdAt: Date.now(),
+      }))
+    );
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const records: Array<{ message: string; fields: Record<string, unknown> }> = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((message, fields) => {
+      records.push({ message: String(message), fields: (fields ?? {}) as Record<string, unknown> });
+    });
+    try {
+      const fresh = await restart(stub);
+      // The startup slice fills its 1,000-key cap and leaves the rest for the alarm.
+      await fresh.secretCrudDeliveryTail('__warm__', 0);
+      expect(await runDurableObjectAlarm(fresh)).toBe(true);
+    } finally {
+      log.mockRestore();
+      clock.mockRestore();
+    }
+    const starts = records.filter(
+      record =>
+        record.message === 'sts: bundle sync stage starting' &&
+        record.fields.stage === 'delivered-key-backfill' &&
+        record.fields.trigger === 'alarm'
+    );
+    expect(starts).toHaveLength(1);
+    const alarmProgress = records
+      .filter(
+        record =>
+          record.message === 'sts: bundle backfill progress' && record.fields.trigger === 'alarm'
+      )
+      .at(-1);
+    // The alarm cap (5,000 keys) stops after 166 full rows; the next row is read and rejected.
+    expect(alarmProgress?.fields).toMatchObject({
+      done: false,
+      rowsRead: 167,
+      indexedKeys: 4_980,
+    });
+    expect(records.indexOf(starts[0])).toBeLessThan(records.indexOf(alarmProgress!));
+  });
+
   it('cascades index rows on watermark-guarded prune and preserves unrelayed hits', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     await seedWatermark(stub, 1);
@@ -1527,7 +1620,7 @@ describe('bundle delivered key index (B2-M01)', () => {
         .mockRejectedValueOnce(new Error('down'));
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
-        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
+        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0, rowsRead: 0 });
       try {
         await state.storage.deleteAlarm();
         // First alarm attempts relay, fails, records 60s relay backoff, and schedules 1s backfill.
@@ -1554,7 +1647,7 @@ describe('bundle delivered key index (B2-M01)', () => {
       const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(1);
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
-        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
+        .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0, rowsRead: 0 });
       try {
         // Simulate an already-relayed log (unrelayedCount === 0) with more backfill slices pending.
         state.storage.sql.exec(
@@ -1733,7 +1826,7 @@ describe('bundle delivered key index (B2-M01)', () => {
       }) as typeof state.storage.sql.exec);
       try {
         const res = log.backfillDeliveredKeys(state.storage.kv, 500, 1_000);
-        expect(res).toEqual({ done: true, checkpoint: 506, indexedKeys: 20 });
+        expect(res).toEqual({ done: true, checkpoint: 506, indexedKeys: 20, rowsRead: 1 });
         expect(scanCursors).toHaveLength(1);
         // 1 legacy row + 1 B-tree range-termination probe at seq 2 (never walking the 505 live rows).
         expect(scanCursors[0].rowsRead).toBeLessThanOrEqual(2);

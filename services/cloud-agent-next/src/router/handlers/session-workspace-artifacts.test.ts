@@ -581,7 +581,7 @@ describe('Worker workspace artifact procedures', () => {
       } as unknown as SessionMetadata;
 
       it.each(['../x', 'reports/../../x', '/etc/passwd', '.git/config', 'node_modules/x.js'])(
-        'answers the invalid path %s as BAD_REQUEST before any index or sandbox read',
+        'answers the invalid path %s as BAD_REQUEST before any authorization lookup',
         async relativePath => {
           const harness = setup({ authority, metadata: scopedMetadata });
 
@@ -592,6 +592,13 @@ describe('Worker workspace artifact procedures', () => {
               organizationId: 'org_current',
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+          // The path refusal runs after the scope binding and before the parent
+          // authority and child metadata lookups.
+          expect(harness.workspace.get).not.toHaveBeenCalled();
+          expect(harness.workspaceStub.assertAuthority).not.toHaveBeenCalled();
+          expect(queryAccess).not.toHaveBeenCalled();
+          expect(harness.session.get).not.toHaveBeenCalled();
+          expect(harness.sessionStub.getMetadata).not.toHaveBeenCalled();
           expect(harness.control.getByName).not.toHaveBeenCalled();
           expect(harness.controlStub.getWorkspaceArtifact).not.toHaveBeenCalled();
         }

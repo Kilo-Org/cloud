@@ -74,6 +74,23 @@ export const workspaceArtifactRelativePathSchema = z.string().superRefine((value
   }
 });
 
+/**
+ * The bounded path error of one raw artifact download request, or undefined
+ * when its path is valid. An authority check reads this before the procedure
+ * input parser, so a malformed path is refused with BAD_REQUEST before any
+ * authorization lookup that the scoped caller does not need.
+ */
+export function workspaceArtifactDownloadPathError(
+  rawInput: unknown
+): WorkspaceArtifactPathError | undefined {
+  const relativePath =
+    typeof rawInput === 'object' && rawInput !== null
+      ? (rawInput as { relativePath?: unknown }).relativePath
+      : undefined;
+  const result = validateWorkspaceArtifactPath(relativePath as string);
+  return result.ok ? undefined : result.reason;
+}
+
 export const workspaceArtifactRevisionSchema = z
   .number()
   .int()

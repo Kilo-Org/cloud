@@ -287,3 +287,15 @@ export function sessionReadNotRegisteredError(
   countSessionReadFailure(record, 'worker_unavailable');
   return new SessionReadUnavailableError(message, error);
 }
+
+/**
+ * The permanent answer for a Worker NOT_FOUND that is not the session-absence
+ * state: a missing item or an unavailable workspace keeps the Worker's own
+ * message with a 404, so callers can tell "this file is gone" from "artifacts
+ * are unavailable".
+ */
+export function sessionItemNotFoundError(error: unknown): TRPCError | undefined {
+  if (!isSessionNotFoundError(error)) return undefined;
+  const message = error instanceof Error && error.message.length > 0 ? error.message : 'Not found';
+  return new TRPCError({ code: 'NOT_FOUND', message, cause: error });
+}

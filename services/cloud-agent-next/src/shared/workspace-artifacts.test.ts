@@ -101,10 +101,16 @@ describe('validateWorkspaceArtifactPath', () => {
 describe('standalone wrapper artifact rules', () => {
   const deepPath = Array.from({ length: WORKSPACE_ARTIFACT_MAX_DEPTH + 1 }, () => 'dir').join('/');
   const longPath = `${'a'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES)}/x`;
+  const atDepthPath = Array.from({ length: WORKSPACE_ARTIFACT_MAX_DEPTH }, () => 'dir').join('/');
+  // 1022 one-byte characters plus one two-byte character is exactly the limit.
+  const atBytesPath = `${'a'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES - 2)}é`;
+  // 1026 bytes but only 513 characters, so a character-length copy accepts it.
+  const overBytesMultibytePath = 'é'.repeat(WORKSPACE_ARTIFACT_MAX_PATH_BYTES / 2 + 1);
   /**
    * The wrapper bundle cannot resolve workspace packages, so its shared module
    * owns a copy of the path rules. This table proves the copy and the public
-   * contract answer the same for every refusal class and a valid path.
+   * contract answer the same for every refusal class, the exact limits and a
+   * valid path.
    */
   const cases: string[] = [
     'reports/2026/summary.pdf',
@@ -112,6 +118,8 @@ describe('standalone wrapper artifact rules', () => {
     '',
     '../secret',
     'reports/../secret',
+    'reports/./summary.pdf',
+    '.',
     '/etc/passwd',
     'reports//summary.pdf',
     'reports\\summary.pdf',
@@ -128,7 +136,42 @@ describe('standalone wrapper artifact rules', () => {
     'reports/cafe\u0301.txt',
     deepPath,
     longPath,
+    atDepthPath,
+    atBytesPath,
+    overBytesMultibytePath,
   ];
+
+  it('accepts exactly the depth and byte limits on both copies', () => {
+    expect(new TextEncoder().encode(atBytesPath).byteLength).toBe(
+      WORKSPACE_ARTIFACT_MAX_PATH_BYTES
+    );
+    expect(atBytesPath.length).toBeLessThan(WORKSPACE_ARTIFACT_MAX_PATH_BYTES);
+    expect(validateWorkspaceArtifactPath(atDepthPath).ok).toBe(true);
+    expect(publicArtifacts.validateWorkspaceArtifactPath(atDepthPath).ok).toBe(true);
+    expect(validateWorkspaceArtifactPath(atBytesPath).ok).toBe(true);
+    expect(publicArtifacts.validateWorkspaceArtifactPath(atBytesPath).ok).toBe(true);
+  });
+
+  it('refuses the exact dot segment and a multibyte path over the byte limit on both copies', () => {
+    for (const path of ['reports/./summary.pdf', '.']) {
+      expect(validateWorkspaceArtifactPath(path)).toEqual({
+        ok: false,
+        reason: 'invalid_segment',
+      });
+      expect(publicArtifacts.validateWorkspaceArtifactPath(path)).toEqual({
+        ok: false,
+        reason: 'invalid_segment',
+      });
+    }
+    expect(validateWorkspaceArtifactPath(overBytesMultibytePath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+    expect(publicArtifacts.validateWorkspaceArtifactPath(overBytesMultibytePath)).toEqual({
+      ok: false,
+      reason: 'too_long',
+    });
+  });
 
   it('matches the public validator on every case', () => {
     for (const path of cases) {

@@ -1,6 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  SESSION_READ_UNAVAILABLE_MESSAGES,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import {
   deleteWorkspaceArtifactOutputSchema,
@@ -133,7 +136,7 @@ function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): s
   if (sandbox.kind === 'unregistered') {
     // A delete is user-initiated after a successful list, so this keeps the
     // existing not-found refusal. The download read answers retryably instead.
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+    throw new TRPCError({ code: 'NOT_FOUND', message: WORKER_SESSION_NOT_FOUND_MESSAGE });
   }
   if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });

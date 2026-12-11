@@ -165,8 +165,12 @@ import {
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
 import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
-import { observeArtifactPathRefusal } from '@/lib/cloud-agent-next/artifact-path-refusal';
-import { sessionReadNotRegisteredError, sessionReadTrpcError } from '@/lib/session-trpc-errors';
+import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
+import {
+  sessionItemNotFoundError,
+  sessionReadNotRegisteredError,
+  sessionReadTrpcError,
+} from '@/lib/session-trpc-errors';
 
 /**
  * Retryable copy for a cloud-agent read that did not settle inside the mobile
@@ -1140,12 +1144,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       } catch (error) {
         const record = { path: ctx.trpcPath, startedAt: readStartedAt };
         // A NOT_FOUND here is the Worker's session-absence answer for a session
-        // that is still registering, or a missing artifact. Only the former is
-        // retryable, so the mapping is scoped to the Worker's session message.
+        // that is still registering, or a permanent refusal such as a missing
+        // artifact or a retired workspace. Only the session state is retryable;
+        // the others keep the Worker's own message with a 404.
         throw (
           sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, record, {
             workerMessage: WORKER_SESSION_NOT_FOUND_MESSAGE,
           }) ??
+          sessionItemNotFoundError(error) ??
           sessionReadTrpcError(
             error,
             {

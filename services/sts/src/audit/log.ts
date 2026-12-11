@@ -59,6 +59,22 @@ export class AuditLog {
     this.db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
   }
 
+  /**
+   * The audit rows waiting past the relay watermark, in O(1): `pruneIfDue` never deletes rows past
+   * the watermark and `seq` is an autoincrement primary key, so the backlog equals `latestSeq - watermark`
+   * (two single-row index reads instead of a range scan).
+   */
+  unrelayedCount(): number {
+    const latest = this.db
+      .select({ seq: auditEvent.seq })
+      .from(auditEvent)
+      .orderBy(desc(auditEvent.seq))
+      .limit(1)
+      .get();
+    if (latest === undefined) return 0;
+    return Math.max(0, latest.seq - this.watermark());
+  }
+
   /** Sends every unrelayed row as batches of `stream`; throws when the queue refuses one. */
   async relay(stream: string): Promise<number> {
     return await relayAudit({

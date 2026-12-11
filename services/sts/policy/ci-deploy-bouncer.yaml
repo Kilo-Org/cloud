@@ -10,6 +10,7 @@ identity:
   environment: production
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main]
+  directWorkflow: true
   events: [push] # bouncer-sts, 2026-11-27: deploy.yml deploys only on push; no manual dispatch
 secrets: []
 dynamic:

@@ -90,6 +90,13 @@ export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Prom
 
 /** The aborted instance also forgets its minting credential and manager access token. */
 export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, (_instance, state) => {
+    for (const [key] of state.storage.kv.list({ prefix: 'slot_routes_by_script:' })) {
+      state.storage.kv.delete(key);
+    }
+    state.storage.kv.delete('window_check_script_baseline');
+    state.storage.kv.delete('window_check_custom_domains');
+  });
   await resetObject(stub, [
     'deploy_token',
     'deploy_token_sweep',

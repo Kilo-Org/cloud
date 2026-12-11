@@ -32,6 +32,7 @@ import {
   mintAsShipped,
   pending,
   refusalReason,
+  signUnder,
   waitUntil,
 } from './mint-support';
 
@@ -72,6 +73,7 @@ scopes: ['uts:workflow-token.mint']
     }),
   };
   const request = { tokens: [entry] };
+  signUnder(workflowAuthority);
   const minted = await serveWorkerMint(
     env,
     config,
@@ -395,6 +397,7 @@ describe('HTTP mint', () => {
 
   beforeEach(() => {
     vi.stubGlobal('fetch', providerFetch([provider, vercel]).fetch);
+    signUnder(authority);
   });
 
   async function post(body: string, token?: string): Promise<Response> {
@@ -553,6 +556,7 @@ describe('canary denied probe', () => {
         ].join('\n'),
       }),
     };
+    signUnder(probeAuthority);
     const result = await serveMint(env, config, {
       caller: {
         channel: 'http',

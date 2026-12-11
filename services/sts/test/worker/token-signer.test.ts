@@ -12,6 +12,8 @@ import { RELAY_RETRY_MS, TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
 import { getTokenSignerStub } from '../../src/dos/stubs';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
+import type { PolicyIndex } from '../../src/policy/load';
+import type { Policy } from '../../src/policy/schema';
 import type { KeyRing } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenSignerObject } from './reset';
@@ -24,12 +26,38 @@ const signer = () => getTokenSignerStub(env, config, 0);
 beforeEach(async () => {
   stubOfflineNetwork();
   await resetTokenSignerObject(signer());
+  const probeAudiences = Array.from({ length: 8 }, (_, index) => `aud-${index + 1}`);
+  const probeScopes = probeAudiences.map(aud => `${aud}:read`);
+  TokenSignerDO.scopeRegistryOverride = Object.fromEntries(
+    probeAudiences.map(aud => [aud, { scopes: [`${aud}:read`] }])
+  );
+  const probePolicy: Policy = {
+    workload: 'probe',
+    environments: ['development', 'production'],
+    identity: { kind: 'worker-binding' },
+    secrets: [],
+    audiences: probeAudiences,
+    scopes: probeScopes,
+    localOnlySecrets: [],
+    dynamic: [],
+    environmentGrants: {},
+  };
+  const overrideIndex: PolicyIndex = {
+    get: (_env: string, workload: string) => (workload === 'probe' ? probePolicy : null),
+    forIdentity: () => [],
+    snapshot: () => [],
+    all: () => [probePolicy],
+  } as unknown as PolicyIndex;
+  TokenSignerDO.policyIndexOverride = overrideIndex;
+  TokenSignerDO.maxUnrelayedRows = 250_000;
 });
 
 afterEach(() => {
+  TokenSignerDO.policyIndexOverride = null;
+  TokenSignerDO.scopeRegistryOverride = null;
+  TokenSignerDO.maxUnrelayedRows = 250_000;
   vi.restoreAllMocks();
 });
-
 function entries(count: number): MintRequest['tokens'] {
   return Array.from({ length: count }, (_, index) => ({
     audience: `aud-${index + 1}`,
@@ -360,6 +388,20 @@ describe('token signer', () => {
       return await state.storage.getAlarm();
     });
     expect(alarm).toBe(now + RELAY_RETRY_MS);
+  });
+
+  it('refuses scopes not granted to the workload policy and enforces unrelayed backlog cap', async () => {
+    const denied = await signer().mint(
+      signRequest({ request: { tokens: [{ audience: 'aud-1', scope: 'aud-1:write' }] } })
+    );
+    expect(denied).toEqual({ status: 'unavailable' });
+    expect(await issuedEvents()).toHaveLength(0);
+
+    TokenSignerDO.maxUnrelayedRows = 1;
+    const ok = await signer().mint(signRequest());
+    expect(ok.status).toBe('signed');
+    const capped = await signer().mint(signRequest());
+    expect(capped).toEqual({ status: 'unavailable' });
   });
 });
 

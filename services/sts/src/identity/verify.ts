@@ -29,6 +29,7 @@ import {
 
 const DiscoverySchema = z.object({
   issuer: z.string().min(1),
+  // `discoverJwks` refuses any URI off the issuer's HTTPS origin, plain HTTP included.
   jwks_uri: z.url(),
 });
 
@@ -151,6 +152,12 @@ class ProviderUnavailableError extends Error {
     this.name = 'ProviderUnavailableError';
   }
 }
+
+/**
+ * A discovery document named a key endpoint off the issuer's own HTTPS origin. Unlike an outage,
+ * the provider answers it the same way every time, so a verifier caches the refusal for a while.
+ */
+class UntrustedJwksUriError extends ProviderUnavailableError {}
 
 function providerJsonResponse(text: string, schema?: z.ZodType): Response {
   let body: unknown;
@@ -376,16 +383,21 @@ function isDependencyFailure(error: unknown): boolean {
 /**
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
- * the verifier is built with: this STS's issuer. Discovery (where used) and key sets are cached for the
- * isolate; a failed lookup is not cached (design 7).
+ * the verifier is built with: this STS's issuer. Only two things are cached for the isolate: a
+ * finished key set per issuer, and for 30 s the refusal of a discovery document whose `jwks_uri`
+ * leaves the issuer's HTTPS origin (a deterministic answer). Any other failed lookup is not cached
+ * (design 7), so the next request recovers.
  *
- * Only a finished discovery is cached, never its promise: workerd ties a promise to the request
- * that created it, so a request awaiting another request's pending discovery stalls when that
- * request ends first. jose's key set holds plain data and, on Workers, makes each request that
- * needs a reload fetch for itself rather than share a pending fetch.
+ * No promise is shared across requests: workerd ties a promise to the request that created it, so
+ * a request awaiting another request's pending discovery stalls or fails when that request ends
+ * first. Concurrent cold requests each discover for themselves. jose's key set holds plain data
+ * and, on Workers, makes each request that needs a reload fetch for itself as well.
  */
+const UNTRUSTED_JWKS_URI_CACHE_MS = 30_000;
+
 export class IdentityVerifier {
   private readonly jwks = new Map<string, JWTVerifyGetKey>();
+  private readonly untrustedJwksUntil = new Map<string, number>();
 
   constructor(
     private readonly options: {
@@ -406,7 +418,8 @@ export class IdentityVerifier {
     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     let response: Response;
     try {
-      response = await this.options.fetch(url, { ...init, signal });
+      // Never follow a redirect: a 3xx is not 200, so it answers as a provider outage below.
+      response = await this.options.fetch(url, { ...init, signal, redirect: 'manual' });
     } catch {
       throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
     }
@@ -429,7 +442,7 @@ export class IdentityVerifier {
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
-      response = await this.options.fetch(url, init);
+      response = await this.options.fetch(url, { ...init, redirect: 'manual' });
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
@@ -488,13 +501,43 @@ export class IdentityVerifier {
     const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`);
     const document = DiscoverySchema.safeParse(await response.json());
     if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
+    // The discovered key endpoint must stay on the issuer's own HTTPS origin (the origin includes
+    // the scheme, so this also refuses plain HTTP): a document that points key fetches elsewhere
+    // (the SSRF / key-substitution surface) is a provider outage answer, never a caller rejection.
+    let jwksOrigin: string;
+    try {
+      jwksOrigin = new URL(document.data.jwks_uri).origin;
+    } catch {
+      throw new UntrustedJwksUriError();
+    }
+    const issuerUrl = new URL(issuer);
+    if (issuerUrl.protocol !== 'https:' || jwksOrigin !== issuerUrl.origin) {
+      throw new UntrustedJwksUriError();
+    }
     return document.data.jwks_uri;
   }
 
   private async jwksFor(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     const existing = this.jwks.get(issuer);
     if (existing) return existing;
+    const untrustedUntil = this.untrustedJwksUntil.get(issuer);
+    if (untrustedUntil !== undefined) {
+      if (untrustedUntil > Date.now()) throw new UntrustedJwksUriError();
+      this.untrustedJwksUntil.delete(issuer);
+    }
+    // Do not share in-flight discovery promises across requests: workerd rejects or stalls
+    // awaiting another request's I/O when the first request cancels.
+    try {
+      return await this.#createJwks(issuer, provider);
+    } catch (error) {
+      if (error instanceof UntrustedJwksUriError) {
+        this.untrustedJwksUntil.set(issuer, Date.now() + UNTRUSTED_JWKS_URI_CACHE_MS);
+      }
+      throw error;
+    }
+  }
 
+  async #createJwks(issuer: string, provider: IdentityProvider): Promise<JWTVerifyGetKey> {
     // Vercel and Google use pinned key endpoints. JOSE's fetch does not follow redirects.
     const vercel = provider === 'vercel';
     const url =

@@ -153,13 +153,13 @@ export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
   const json = arrayBufferView(
     new TextEncoder().encode(JSON.stringify(AuditBatchSchema.parse(batch)))
   );
+  if (json.byteLength > AUDIT_BATCH_MAX_DECOMPRESSED_BYTES) {
+    throw new AuditBatchTooLargeError(0, json.byteLength);
+  }
   const compressed = new Uint8Array(
     await new Response(transformed(json, new CompressionStream('gzip'))).arrayBuffer()
   );
-  if (
-    compressed.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES ||
-    json.byteLength > AUDIT_BATCH_MAX_DECOMPRESSED_BYTES
-  ) {
+  if (compressed.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES) {
     throw new AuditBatchTooLargeError(compressed.byteLength, json.byteLength);
   }
   return compressed;
@@ -168,6 +168,9 @@ export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
 /** Inflates and parses bounded queue JSON without accepting it as an audit batch. */
 export async function decodeAuditBatchJson(body: ArrayBuffer | Uint8Array): Promise<unknown> {
   const bytes = arrayBufferView(body instanceof Uint8Array ? body : new Uint8Array(body));
+  if (bytes.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES) {
+    throw new AuditBatchTooLargeError(bytes.byteLength, 0);
+  }
   const json = await readAtMost(
     transformed(bytes, new DecompressionStream('gzip')),
     AUDIT_BATCH_MAX_DECOMPRESSED_BYTES

@@ -26,6 +26,7 @@ import {
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   MINTING_CREDENTIAL_CACHE_MS,
+  STS_INTERNAL_IDENTITY,
   TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
 } from '../constants';
@@ -516,7 +517,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         await getTokenSignerStub(this.env, this.#config, pickTokenSignerShard()).mint({
           environment: this.#config.environment,
           workload: STS_INTERNAL_WORKLOAD,
-          identity: 'sts-internal',
+          identity: STS_INTERNAL_IDENTITY,
           attestationExp: null,
           request: {
             tokens: [

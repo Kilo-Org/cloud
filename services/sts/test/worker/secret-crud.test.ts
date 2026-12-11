@@ -1380,6 +1380,7 @@ describe('secret-crud serve flow', () => {
       target?: SecretCrudDO['target'];
       releaseExecution?: SecretCrudDO['releaseExecution'];
       recordAudit?: SecretCrudDO['recordAudit'];
+      stillEntitled?: SecretCrudDO['stillEntitled'];
     }
   ): SecretCrudDeps['ledger'] {
     return {
@@ -1395,6 +1396,8 @@ describe('secret-crud serve flow', () => {
         real.consumeSlot(params),
       claimDelete: (params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]) =>
         real.claimDelete(params),
+      stillEntitled: (params: Parameters<SecretCrudDeps['ledger']['stillEntitled']>[0]) =>
+        real.stillEntitled(params),
       releaseDeleteClaim: (params: Parameters<SecretCrudDeps['ledger']['releaseDeleteClaim']>[0]) =>
         real.releaseDeleteClaim(params),
       releaseExecution: (params: Parameters<SecretCrudDeps['ledger']['releaseExecution']>[0]) =>
@@ -3985,6 +3988,134 @@ describe('secret-crud serve flow', () => {
       type: 'ai.kilo.sts.secret_crud.executed',
       data: { outcome: 'success', attributes: { requestId, status: 'executed' } },
     });
+  });
+
+  it.each([
+    {
+      name: 'the requester leaves staff',
+      override: { SECRET_CRUD_STAFF: '', SECRET_CRUD_SUPER_ADMINS: 'admin-1,admin-2' },
+      reason: 'not_staff',
+    },
+    {
+      name: 'the approver leaves the super-admins',
+      override: { SECRET_CRUD_SUPER_ADMINS: 'admin-2' },
+      reason: 'approver_revoked',
+    },
+    {
+      name: 'policy no longer declares the target',
+      override: null,
+      reason: 'folder_not_canonical_owner',
+    },
+  ])(
+    'entitlement re-check: a claimed write never reaches Infisical once $name, and frees the key',
+    async ({ override, reason }) => {
+      const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+      const d = deps(entries);
+      const stub = getSecretCrudStub(env, config);
+      const client = d.client;
+      if (client === null) throw new Error('missing CRUD client');
+      const written = vi.fn(client.writeSecretForCrud);
+      d.client = { ...client, writeSecretForCrud: written };
+      if (override === null) {
+        // The policy changes after the claim and before the write: only the re-check sees it.
+        d.client.readFolderForCrud = async (environmentSlug, folder) => {
+          SecretCrudDO.policyIndexOverride = loadPolicies({});
+          return client.readFolderForCrud(environmentSlug, folder);
+        };
+      } else {
+        d.ledger = ledgerWith(stub, {
+          stillEntitled: params =>
+            runInDurableObject(stub, (_instance, state) =>
+              new SecretCrudDO(state, { ...env, ...override }).stillEntitled(params)
+            ),
+        });
+      }
+      const submit = () =>
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'update',
+            folder: '/workloads/fly-app',
+            key: 'APP_SECRET',
+            reasonCode: 'key_rotation',
+            ticketRef: 'PR#200',
+          },
+          staff('requester-serve'),
+          d
+        );
+      const submitted = await submit();
+      if (submitted.status !== 'ok' || submitted.request === undefined) {
+        throw new Error('submit failed');
+      }
+      const requestId = submitted.request.id;
+      await approveVia(d, 'admin-1', requestId);
+      const slot = await serveSecretCrud(
+        STS_SECRET_CRUD_OPEN_SLOT_PATH,
+        { requestId },
+        staff('requester-serve'),
+        d
+      );
+      if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('open failed');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          slotToken: slot.slotToken,
+          value: 'new-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      );
+      SecretCrudDO.policyIndexOverride = policiesIndex;
+      expect(result).toMatchObject({ status: 'refused', reason });
+      expect(written).not.toHaveBeenCalled();
+      // The ledger failed the claim itself: the key is free at once, not after the grace.
+      const row = await stub.target({ requestId, staffSub: 'requester-serve', now: Date.now() });
+      expect(row).toMatchObject({
+        status: 'failed',
+        failureCode: reason,
+      });
+      d.ledger = stub;
+      expect((await submit()).status).toBe('ok');
+    }
+  );
+
+  it('entitlement re-check: a claimed delete never reaches Infisical once the requester leaves staff, and frees the key', async () => {
+    const d = deps([]);
+    d.axiomToken = 'fixture';
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    d.ledger = ledgerWith(stub, {
+      stillEntitled: params =>
+        runInDurableObject(stub, (_instance, state) =>
+          new SecretCrudDO(state, { ...env, SECRET_CRUD_STAFF: '' }).stillEntitled(params)
+        ),
+    });
+    stubAxiomOk();
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).not.toHaveBeenCalled();
+    await expect(
+      stub.target({ requestId, staffSub: 'requester-delete', now: Date.now() })
+    ).resolves.toMatchObject({ status: 'failed', failureCode: 'not_staff' });
+    d.ledger = stub;
+    await expect(approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY')).resolves.toEqual(
+      expect.any(String)
+    );
   });
 
   it('settlement review: another staff member’s denial includes the claimed request metadata', async () => {

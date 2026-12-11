@@ -76,6 +76,7 @@ export type SecretCrudLedger = Pick<
   | 'openSlot'
   | 'consumeSlot'
   | 'claimDelete'
+  | 'stillEntitled'
   | 'releaseDeleteClaim'
   | 'releaseExecution'
   | 'target'
@@ -84,7 +85,6 @@ export type SecretCrudLedger = Pick<
   | 'recordAudit'
   | 'authorizeDev'
 >;
-
 export type SecretCrudDeps = {
   /** The CRUD manager identity config, or null when not provisioned (all routes 503). */
   crud: ManagerConfig | null;
@@ -293,6 +293,7 @@ const ROUTE_DESCRIPTORS = {
   [STS_SECRET_CRUD_LIST_REQUESTS_PATH]: {
     attemptedAction: 'list_requests',
     targetEnvironment: 'production',
+    auditedAction: 'requests_listed',
     access: 'staff',
     schema: SecretCrudListRequestsRequestSchema,
   },
@@ -773,6 +774,14 @@ async function serveSecretCrudRoutes(
             duplicateOfShared: true,
           });
         }
+        const entitled = await deps.ledger.stillEntitled({
+          requestId: parsed.data.requestId,
+          requesterSub: staff.sub,
+          now: now(),
+        });
+        // A refusal of the live claim already failed the row inside the ledger, so the key is
+        // free again; a frozen or foreign claim has nothing this attempt may settle.
+        if (!entitled.ok) return refused(entitled.reason);
         mutationOutcome = 'unknown';
         const written = await client.writeSecretForCrud({
           environmentSlug: prodSlug,
@@ -1020,6 +1029,13 @@ async function serveSecretCrudRoutes(
             }
           }
         }
+        const entitled = await deps.ledger.stillEntitled({
+          requestId: parsed.data.requestId,
+          requesterSub: staff.sub,
+          now: now(),
+        });
+        // As for a write: the ledger failed the claim with the refusal, so no release is owed.
+        if (!entitled.ok) return refused(entitled.reason);
         mutationOutcome = 'unknown';
         const deleted = await client.deleteSecretForCrud({
           environmentSlug: prodSlug,

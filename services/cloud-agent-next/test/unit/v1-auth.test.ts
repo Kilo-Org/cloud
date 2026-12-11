@@ -540,16 +540,10 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
       repositories: {
         items: { properties: { platform: { enum: ['github', 'gitlab'] } } },
       },
+      environmentId: { type: 'string', format: 'uuid' },
+      profileId: { type: 'string', format: 'uuid' },
     },
   });
-  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
-    'properties',
-    'environmentId',
-  ]);
-  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
-    'properties',
-    'profileId',
-  ]);
   expect(patch.requestBody?.content['application/json'].schema).toMatchObject({
     additionalProperties: false,
     required: ['label'],
@@ -588,7 +582,7 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
     expect(mocks.createSandbox).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
-      expect.objectContaining({ repository })
+      expect.objectContaining({ repositories: [repository] })
     );
   }
   mocks.patchSandbox.mockResolvedValue({ id: SANDBOX_ID });
@@ -835,12 +829,12 @@ it('refuses deleted sandbox, chat or message data during HTTP replay', async () 
     [`${SANDBOX}/chats`, TURN, 'chat-1'],
     [`${CHAT}/messages`, TURN, 'message-1'],
   ] as const) {
-    mocks.claim.mockResolvedValue({
-      kind: 'replay',
-      status: 201,
-      body: { id: resourceId },
-      resourceId,
-    });
+    mocks.claim.mockImplementation(
+      async (_env: Env, request: { beforeReplay?: (id: string | null) => Promise<void> }) => {
+        await request.beforeReplay?.(resourceId ?? null);
+        return { kind: 'replay', status: 201, body: { id: resourceId }, resourceId };
+      }
+    );
     mocks.findWorkspace.mockResolvedValue(null);
     mocks.getTurn.mockResolvedValue(null);
     if (resourceId === 'chat-1') {

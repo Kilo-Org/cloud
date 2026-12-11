@@ -2,6 +2,7 @@ import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
 } from '../../../src/shared/control-plane-protocol.js';
+import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { WrapperBootstrapError } from '../bootstrap-error.js';
 import type { WorkspaceInspection } from './workspace-stamp.js';
 
@@ -44,12 +45,24 @@ export type PrepareCredentials = Pick<
   'git' | 'gitCredentials'
 >;
 
-function aliasForHost(
-  host: string | undefined,
+/**
+ * The control alias that serves a root: the root's own repository entry first,
+ * then the launch repository's token when the hosts match, then the entry for
+ * another host. The exact URL match is what gives two repositories on one host
+ * their own repository-scoped tokens.
+ */
+function aliasForRoot(
+  rootGit: NonNullable<ControlPlaneRouteSpec['git']>,
   spec: ControlPlaneRouteSpec,
   credentials: PrepareCredentials | undefined
 ): string | undefined {
+  const host = hostOf(rootGit.url);
   if (host === undefined) return undefined;
+  const url = credentialFreeGitUrl(rootGit.url);
+  const repository = credentials?.gitCredentials?.find(
+    entry => credentialFreeGitUrl(entry.url) === url
+  );
+  if (repository !== undefined) return repository.token;
   if (spec.git && hostOf(spec.git.url) === host) return spec.git.token ?? credentials?.git?.token;
   return credentials?.gitCredentials?.find(entry => hostOf(entry.url) === host)?.token;
 }
@@ -92,7 +105,7 @@ export function prepareRoots(
   }
   const namesRepositoryInProgress = roots.length > 1;
   return roots.map(root => {
-    const token = aliasForHost(hostOf(root.git.url), spec, credentials);
+    const token = aliasForRoot(root.git, spec, credentials);
     return {
       directory: root.directory,
       repoFullName: root.repoFullName,

@@ -40,16 +40,35 @@ const repository = z.object({
     .string()
     .min(3)
     .max(500)
-    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
+    .regex(
+      /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
+      'expected a repository path with at least owner/name'
+    )
+    .refine(
+      value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+      'repository path segments must not be . or ..'
+    ),
   branch: z.string().min(1).max(256).optional(),
 });
-const sandboxInput = z.strictObject({
-  provider: provider.optional(),
-  size: size.optional(),
-  repositories: z.array(repository).max(1).optional(),
-  idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
-  label: z.string().min(1).max(200).optional(),
-});
+const sandboxInput = z
+  .strictObject({
+    provider: provider.optional(),
+    size: size.optional(),
+    /**
+     * One repository without an environment. With an environment, up to one
+     * entry per repository, each a branch override for a member the environment
+     * already contains.
+     */
+    repositories: z.array(repository).max(100).optional(),
+    environmentId: z.uuid().optional(),
+    profileId: z.uuid().optional(),
+    idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
+    label: z.string().min(1).max(200).optional(),
+  })
+  .refine(value => value.environmentId !== undefined || (value.repositories?.length ?? 0) <= 1, {
+    path: ['repositories'],
+    message: 'One repository per sandbox without an environment',
+  });
 const sandboxUpdate = z.strictObject({ label: z.string().min(1).max(200).nullable() });
 const sandbox = z.object({
   id: z.string(),

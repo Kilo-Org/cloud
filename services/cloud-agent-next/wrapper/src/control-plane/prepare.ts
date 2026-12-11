@@ -104,6 +104,79 @@ import {
   type RouteRoot,
 } from './workspace-roots.js';
 
+type CredentialEntry = {
+  url: string;
+  token: string | undefined;
+  platform: 'github' | 'gitlab' | 'bitbucket' | undefined;
+};
+
+function hostOfGitUrl(url: string): string | undefined {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One pathless record per host: the launch repository first, then each other
+ * host. The helper answers only when exactly one record names the host, so a
+ * host may appear once. Repositories of one host share that record after
+ * preparation, when the session grant takes over; a root's own clone and fetch
+ * run with its own record instead.
+ */
+function hostCredentialEntries(
+  launch: CredentialEntry | undefined,
+  additional: readonly CredentialEntry[]
+): Array<{ url: string; token: string; platform: 'github' | 'gitlab' | 'bitbucket' }> {
+  const seen = new Set<string>();
+  const entries: Array<{
+    url: string;
+    token: string;
+    platform: 'github' | 'gitlab' | 'bitbucket';
+  }> = [];
+  const add = (entry: CredentialEntry) => {
+    if (entry.token === undefined) return;
+    const host = hostOfGitUrl(entry.url);
+    if (host === undefined || seen.has(host)) return;
+    seen.add(host);
+    entries.push({
+      url: credentialFreeGitUrl(entry.url),
+      token: entry.token,
+      platform: entry.platform ?? 'github',
+    });
+  };
+  if (launch !== undefined) add(launch);
+  for (const entry of additional) add(entry);
+  return entries;
+}
+
+/**
+ * The record for one root's own clone or fetch. It replaces the record set, so
+ * the helper sees exactly one pathless record for the contacted host: the token
+ * resolved for this root, even when another root uses the same host.
+ */
+async function writeRootGitCredential(
+  home: string | undefined,
+  git: ControlPlaneRouteSpec['git']
+): Promise<void> {
+  if (home === undefined || git?.token === undefined) return;
+  try {
+    await writeGitCredentialRecords({
+      home,
+      credentials: [
+        { url: credentialFreeGitUrl(git.url), token: git.token, platform: git.platform },
+      ],
+    });
+  } catch {
+    throw new WrapperBootstrapError({
+      code: 'WORKSPACE_SETUP_FAILED',
+      message: 'Git credential setup failed',
+      retryable: true,
+    });
+  }
+}
+
 /** Spec §7: Kilo runtime start and Kilo session each get one retry. */
 const STEP_RETRY_ATTEMPTS = 2;
 /**
@@ -535,6 +608,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     signal: AbortSignal,
     legacyRun: (args: string[], options: ProcessOptions) => Promise<ExecResult>
   ): Promise<ExecResult> {
+    await writeRootGitCredential(options.env?.HOME, root.spec.git);
     const workload = deps.sandboxWorkload;
     const repo = root.spec.git;
     if (
@@ -727,6 +801,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     cloneCwd?: string
   ): Promise<void> {
     const { spec, directory } = root;
+    await writeRootGitCredential(env.HOME, spec.git);
     await repository.cloneRepository({
       git: spec.git,
       sessionId: spec.sessionId,
@@ -1141,7 +1216,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       env: Record<string, string>;
       runSetup: RunSetupCommand;
       runGit: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
-    }
+    },
+    /** The launch credential offered with this prepare, when the spec carries none. */
+    offeredGit?: ControlPlaneSessionCredentialsPayload['git']
   ): Promise<{
     outcome: ControlPlaneWorkspaceOutcome;
     deferredStamps: Array<{ directory: string; commit: string; workspacePrepared?: false }> | null;
@@ -1192,19 +1269,25 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
     // Git authenticates through the pinned helper's per-session record, never
     // through `origin`. A reused workspace is refreshed here too, so a renewed
-    // grant reaches the next `git push` without touching the remote.
-    if (spec.git) {
+    // grant reaches the next `git push` without touching the remote. The host
+    // set is the fallback between roots: a clone or fetch writes its root's own
+    // record, and every stage that ends preparation restores this set.
+    const writeHostCredentialRecords = async (): Promise<void> => {
+      if (!spec.git) return;
+      // The wire spec may strip the launch token; the offered credential is the
+      // same fallback `aliasForRoot` uses for the launch root.
+      const launchGit = spec.git;
       try {
         await writeGitCredentialRecords({
           home,
-          credentials: [
+          credentials: hostCredentialEntries(
             {
-              url: credentialFreeGitUrl(spec.git.url),
-              token: spec.git.token,
-              platform: spec.git.platform,
+              url: launchGit.url,
+              token: launchGit.token ?? offeredGit?.token,
+              platform: launchGit.platform ?? offeredGit?.platform,
             },
-            ...additionalGit,
-          ],
+            additionalGit
+          ),
         });
       } catch {
         setStep('clone');
@@ -1214,7 +1297,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           retryable: true,
         });
       }
-    }
+    };
+    await writeHostCredentialRecords();
     // A workspace tail restores every root without checkout or environment adoption.
     // The workspace stamp binds the route directory; repository stamps remain per root.
     if (spec.workspaceSnapshot !== undefined) {
@@ -1329,6 +1413,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     );
     const skipCommands = preparedRoots.length > 0 && keptPreparedRoots && addedOnlyNewRoots;
     await sandbox?.handover();
+    // A clone or fetch left its root's own record. Restore the host set before
+    // setup commands and the agent run: their git commands contact any host.
+    await writeHostCredentialRecords();
     if (reconciled.kind === 'same' && keptPreparedRoots)
       return { outcome: 'same', deferredStamps: null, commandFailures: [] };
     const adopted = reconciled.kind === 'prepared' ? reconciled.adopted : false;
@@ -1927,7 +2014,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               return false;
             }
           },
-          preparedRoots
+          preparedRoots,
+          deps.emit,
+          spec.kilo?.scopeId,
+          undefined,
+          credentials?.git
         );
         workspace = preparedWorkspace.outcome;
         workspaceCommandFailures = preparedWorkspace.commandFailures;
@@ -2253,7 +2344,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 throw sandboxIsolationError();
               }
             },
-          }
+          },
+          credentials?.git
         );
         if (routeSpec.workspaceSnapshot !== undefined) {
           for (const root of roots) {

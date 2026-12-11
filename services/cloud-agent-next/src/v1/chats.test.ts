@@ -3,8 +3,17 @@ import type * as AnswerAdmissionModule from '../session/answer-admission.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
-import { replyInteraction, rejectInteraction, type ChatHandle } from './chats.js';
+import {
+  chatMetadata,
+  chatProfileBundle,
+  replyInteraction,
+  rejectInteraction,
+  type ChatHandle,
+} from './chats.js';
 import { V1Failure } from './errors.js';
+import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
+import type { SandboxHandle } from './workspaces.js';
+import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
 
 vi.mock('../session/answer-admission.js', async importOriginal => ({
   ...(await importOriginal<typeof AnswerAdmissionModule>()),
@@ -139,5 +148,186 @@ describe('a /v1 interaction reply', () => {
         beforeContinuation: expect.any(Function),
       })
     );
+  });
+});
+
+const environmentReference = {
+  environmentId: '11111111-1111-4111-8111-111111111111',
+  owner: { type: 'user' as const, id: 'user-1' },
+  configurationRevision: 2,
+  repositories: [
+    {
+      identity: { platform: 'github' as const, repoFullName: 'acme/web' },
+      repoFullName: 'acme/web',
+      leaf: 'web',
+      branch: 'trunk',
+    },
+    {
+      identity: { platform: 'github' as const, repoFullName: 'acme/api' },
+      repoFullName: 'acme/api',
+      leaf: 'api',
+      branch: 'trunk',
+    },
+  ],
+};
+
+function sandboxHandle(
+  overrides: {
+    gitUrl?: string | null;
+    gitBranch?: string | null;
+  } = {}
+): SandboxHandle {
+  return {
+    row: {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      userId: 'user-1',
+      orgId: null,
+      runtimeLocations: [],
+      gitUrl: overrides.gitUrl ?? null,
+      gitBranch: overrides.gitBranch ?? null,
+      deletionStartedAt: null,
+      deletionCompletedAt: null,
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    },
+    control: {} as SandboxHandle['control'],
+    status: 'running',
+    sandboxId: 'ses-0123456789abcdef' as SandboxHandle['sandboxId'],
+    runtime: null,
+    summaryUnavailable: false,
+  };
+}
+
+function environmentSpec(): WorkspaceSpecPayload {
+  return {
+    mode: 'environment',
+    directory: '/workspace',
+    owner: { userId: 'user-1', orgId: null },
+    provider: 'kilo-managed',
+    providerBinding: { kind: 'cloudflare-containers' },
+    allocation: 'cloudflare-containers-standard-3',
+    payer: { type: 'user', id: 'user-1' },
+    placement: {
+      provider: 'kilo-managed',
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.example.com'],
+    },
+    repositories: [
+      { fullName: 'acme/web', branch: 'trunk' },
+      { fullName: 'acme/api', branch: 'trunk' },
+    ],
+    environment: environmentReference,
+    environmentSetupCommandCount: 1,
+    environmentId: environmentReference.environmentId,
+    profileId: '22222222-2222-4222-8222-222222222222',
+    label: null,
+    idleTimeoutMs: null,
+  };
+}
+
+describe('the metadata of a chat on a pinned sandbox', () => {
+  it('carries the pinned environment, the profile bundle and the workspace egress', () => {
+    const spec = environmentSpec();
+    const metadata = chatMetadata({
+      auth,
+      handle: sandboxHandle(),
+      spec,
+      cloudAgentSessionId: 'workspace_33333333-3333-4333-8333-333333333333',
+      kiloSessionId: 'ses_test',
+      runtimeAuth: {} as never,
+      model: 'kilo/test',
+      environment: spec.environment ?? undefined,
+      profile: chatProfileBundle({
+        resolvedProfileId: spec.profileId ?? undefined,
+        envVars: { API_URL: 'https://api.example.com' },
+        encryptedSecrets: {
+          SERVICE_TOKEN: {
+            encryptedData: 'data',
+            encryptedDEK: 'dek',
+            algorithm: 'rsa-aes-256-gcm',
+            version: 1,
+          },
+        },
+        networkSecrets: {
+          NPM_TOKEN: {
+            allowedHosts: ['registry.npmjs.org'],
+            locations: ['header'],
+            envelope: {
+              encryptedData: 'data',
+              encryptedDEK: 'dek',
+              algorithm: 'rsa-aes-256-gcm',
+              version: 1,
+            },
+          },
+        },
+        mcpServers: [
+          {
+            name: 'docs',
+            type: 'remote',
+            enabled: true,
+            url: 'https://mcp.example.com',
+            headers: {},
+          },
+        ],
+        skills: [{ name: 'review', source: 'acme/review' }],
+        agents: [{ slug: 'custom', name: 'Custom', config: { mode: 'primary' } }],
+      }),
+    });
+
+    expect(CurrentSessionMetadataSchema.safeParse(metadata).success).toBe(true);
+    expect(metadata.environment).toEqual(environmentReference);
+    expect(metadata.profile?.resolvedProfileId).toBe(spec.profileId);
+    expect(metadata.profile?.mcpServers).toMatchObject({ docs: { type: 'remote' } });
+    expect(metadata.profile?.runtimeSkills).toEqual([{ name: 'review', source: 'acme/review' }]);
+    expect(metadata.profile?.runtimeAgents).toMatchObject([{ slug: 'custom' }]);
+    expect(metadata.profile?.envVars).toEqual({ API_URL: 'https://api.example.com' });
+    expect(metadata.profile?.encryptedSecrets).toHaveProperty('SERVICE_TOKEN');
+    expect(metadata.profile?.networkSecrets).toHaveProperty('NPM_TOKEN');
+    // The pinned environment's first member is the launch repository.
+    expect(metadata.repository).toEqual({
+      type: 'github',
+      repo: 'acme/web',
+      upstreamBranch: 'trunk',
+    });
+    expect(metadata.workspace).toMatchObject({
+      workspacePath: '/workspace',
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.example.com'],
+    });
+  });
+
+  it('keeps the pinned directory and branch of a one-repository environment', () => {
+    const spec: WorkspaceSpecPayload = {
+      ...environmentSpec(),
+      mode: 'repository',
+      directory: '/workspace/app',
+      repositories: [{ fullName: 'acme/widgets', branch: 'release' }],
+      environment: null,
+      environmentId: null,
+      profileId: null,
+      placement: {},
+    };
+    const metadata = chatMetadata({
+      auth,
+      handle: sandboxHandle({ gitUrl: 'https://github.com/acme/widgets', gitBranch: 'release' }),
+      spec,
+      cloudAgentSessionId: 'workspace_33333333-3333-4333-8333-333333333333',
+      kiloSessionId: 'ses_test',
+      runtimeAuth: {} as never,
+      model: 'kilo/test',
+    });
+    expect(CurrentSessionMetadataSchema.safeParse(metadata).success).toBe(true);
+    expect(metadata.environment).toBeUndefined();
+    expect(metadata.profile).toBeUndefined();
+    expect(metadata.repository).toEqual({
+      type: 'github',
+      repo: 'acme/widgets',
+      upstreamBranch: 'release',
+    });
+    expect(metadata.workspace).toMatchObject({
+      workspacePath: '/workspace/app',
+      branchName: 'release',
+    });
+    expect(metadata.workspace?.egressMode).toBeUndefined();
   });
 });

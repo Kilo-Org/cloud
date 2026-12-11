@@ -262,17 +262,10 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
       await assertWorkspaceInputOwnership(c.env, auth.principal, body);
-      if (body.environmentId !== undefined || body.profileId !== undefined) {
-        throw invalid(
-          'unsupported_workspace_mode',
-          'Environment-backed sandboxes are not available yet'
-        );
-      }
       const repositories = body.repositories ?? [];
-      if (repositories.length > 1) {
+      if (body.environmentId === undefined && repositories.length > 1) {
         throw invalid('unsupported_repositories', 'One repository per sandbox is supported');
       }
-      const repository = repositories[0];
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -283,23 +276,30 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
               operation: 'sandboxes.create',
               key,
               intent: body,
+              // The stored answer may be an R2 artifact. Check the sandbox still
+              // exists for this caller before the artifact is read, so a delete
+              // replays the route's 404 rather than an unavailable artifact.
+              beforeReplay: async resourceId => {
+                if (resourceId === null) return;
+                const { loadWorkspaceForOwner } = await import('./admission.js');
+                const row = await loadWorkspaceForOwner(
+                  c.env,
+                  auth.principal,
+                  `worktree_${resourceId}`
+                );
+                if (row === null || row.deletionStartedAt !== null)
+                  throw notFound('No such sandbox');
+              },
             });
-      if (claim !== null && claim.kind === 'replay') {
-        const replayed = claim.body as { id?: unknown } | null;
-        if (typeof replayed?.id === 'string') {
-          const { loadWorkspaceForOwner } = await import('./admission.js');
-          const row = await loadWorkspaceForOwner(c.env, auth.principal, `worktree_${replayed.id}`);
-          if (row === null || row.deletionStartedAt !== null) throw notFound('No such sandbox');
-        }
-        return replayResponse(claim);
-      }
+      if (claim !== null && claim.kind === 'replay') return replayResponse(claim);
       try {
         const info = await createSandbox(c.env, auth, {
-          provider: body.provider,
-          size: body.size,
+          ...(body.provider === undefined ? {} : { provider: body.provider }),
+          ...(body.size === undefined ? {} : { size: body.size }),
           sandboxId: claim?.resourceId,
-          mode: repository === undefined ? 'blank' : 'repository',
-          ...(repository === undefined ? {} : { repository }),
+          ...(body.environmentId === undefined ? {} : { environmentId: body.environmentId }),
+          ...(body.profileId === undefined ? {} : { profileId: body.profileId }),
+          ...(repositories.length === 0 ? {} : { repositories }),
           ...(body.idleTimeoutSeconds === undefined
             ? {}
             : { idleTimeoutSeconds: body.idleTimeoutSeconds }),
@@ -984,6 +984,23 @@ const ROUTE_REFUSALS = new Set([
   'build_container_limit_reached',
   'build_network_secrets_require_cloudflare',
   'build_network_secret_configuration_invalid',
+  // Sandbox refusals: an environment, profile or placement that cannot serve this request.
+  'environment_access_denied',
+  'environment_not_ready',
+  'environment_unavailable',
+  'environment_changed',
+  'environment_secret_protection_unavailable',
+  'environment_secrets_unavailable',
+  'profile_access_denied',
+  'profile_unavailable',
+  'repositories_not_in_environment',
+  'unsupported_environment_allocation',
+  'unsupported_repository_platform',
+  'unsupported_repositories',
+  'unsupported_allocation',
+  'invalid_network_secrets',
+  'egress_allowlist_too_large',
+  'workspace_conflict',
 ]);
 
 function handleFailure(routeId: V1RouteId, error: unknown): Response {

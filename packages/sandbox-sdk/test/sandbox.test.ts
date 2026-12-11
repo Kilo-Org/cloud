@@ -398,3 +398,36 @@ void test('start sends no body and change reads send the file revision and scope
     scope: 'against-base-branch',
   });
 });
+
+void test('create sends the environment and profile ids the API advertises', async () => {
+  const { client, calls } = mock(() => Response.json(sandbox, { status: 201 }));
+  const environmentId = '11111111-1111-4111-8111-111111111111';
+  const profileId = '22222222-2222-4222-8222-222222222222';
+
+  await client.sandboxes.create({ environmentId, profileId, size: 'small' });
+
+  assert.equal(calls[0]?.url.pathname, '/v1/sandboxes');
+  assert.deepEqual(JSON.parse(calls[0]?.body ?? '{}'), {
+    environmentId,
+    profileId,
+    size: 'small',
+  });
+});
+
+void test('create sends branch overrides for an environment and refuses two repos without one', async () => {
+  const { client, calls } = mock(() => Response.json(sandbox, { status: 201 }));
+  const environmentId = '11111111-1111-4111-8111-111111111111';
+  const repositories = [
+    { platform: 'github' as const, fullName: 'acme/web', branch: 'release' },
+    { platform: 'gitlab' as const, fullName: 'group/subgroup/api', branch: 'release' },
+  ];
+
+  await client.sandboxes.create({ environmentId, repositories });
+
+  assert.deepEqual(JSON.parse(calls[0]?.body ?? '{}'), { environmentId, repositories });
+  await assert.rejects(client.sandboxes.create({ repositories }), {
+    kind: 'InvalidRequest',
+    code: 'invalid_option',
+  });
+  assert.equal(calls.length, 1);
+});

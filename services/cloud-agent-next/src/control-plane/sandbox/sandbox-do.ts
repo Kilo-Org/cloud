@@ -554,6 +554,10 @@ import {
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
 import {
+  environmentWorkspaceDirectory,
+  ISOLATED_CONTAINER_WORKSPACE_PATH,
+} from '../../shared/environment-workspace.js';
+import {
   beginWorktreeDeletion,
   controlPlaneWorktreeDeletionInputSchema,
   finishWorktreeDeletion,
@@ -616,6 +620,7 @@ import {
   beginWorkspacePrepare,
   completeWorkspacePrepare,
   failWorkspacePrepare,
+  hasWorkspaceLayers,
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   markWorkspacePrepareFailed,
@@ -11439,7 +11444,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initializeOwner(parsed.owner.userId);
     return this.enqueue(async () => {
       if (!this.workspaceMutable()) throw new Error('The workspace is deleted');
-      if (parsed.directory !== this.workspaceDirectory(input.workspaceId, parsed.owner)) {
+      if (
+        parsed.directory !==
+        this.workspaceDirectory(input.workspaceId, parsed.owner, parsed.environment)
+      ) {
         logControlDiagnostic('sandbox_v1_adopt_refused', {
           sandboxId: this.sandboxId,
           workspaceId: input.workspaceId,
@@ -11479,10 +11487,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The directory a workspace owns. A workspace created from an environment uses
+   * the layout that environment's build and snapshot use; every other workspace
+   * keeps the worktree path derived from its identity.
+   */
   private workspaceDirectory(
     workspaceId: string,
-    owner: { userId: string; orgId: string | null }
+    owner: { userId: string; orgId: string | null },
+    environment: SessionEnvironmentReference | null
   ): string {
+    if (environment !== null) {
+      return environmentWorkspaceDirectory({
+        sessionDirectory: ISOLATED_CONTAINER_WORKSPACE_PATH,
+        environment,
+      });
+    }
     return getWorktreeWorkspacePath(
       owner.orgId ?? undefined,
       owner.userId,
@@ -13280,10 +13300,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * workspace preparation. A fresh wrapper refuses exec and files until it
    * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
    * that cannot serve the workspace.
+   *
+   * A caller that holds configuration the persisted preparation deliberately
+   * omits (environment and profile variables, decrypted secrets, every root's
+   * credential) passes the rebuilt `spec`; it is validated against the stored
+   * record exactly like a first preparation. A layered workspace that must
+   * prepare a fresh disk and names no rebuilt `spec` is refused with
+   * `layers_required` before compute starts, so its setup commands never run
+   * without those values.
    */
   async wakeWorkspaceSandbox(input: {
     ensure?: EnsureAllocationInput;
     credentials?: SandboxPrepareCredentials;
+    spec?: SandboxPrepareSpec;
   }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
     await this.initialized;
     const workspace = this.requireLiveWorkspace();
@@ -13294,19 +13323,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         allocation.kind === 'stopping' ||
         allocation.unconfirmedProviderRef !== null)
     )
-      return {
-        generation: '',
-        preparing: false,
-        error: {
-          code: 'disk_recovery_pending',
-          message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
-          retryable: true,
-        },
-      };
+      return this.diskRecoveryPending();
     const parsed =
-      workspace.prepareSpecJson === null
+      input.spec ??
+      (workspace.prepareSpecJson === null
         ? null
-        : parsePersistedPrepareSpec(workspace.prepareSpecJson);
+        : parsePersistedPrepareSpec(workspace.prepareSpecJson));
     if (parsed === null) {
       return {
         generation: '',
@@ -13318,11 +13340,49 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
-    if (
-      (await this.readAllocation()).kind === 'stopped' &&
-      !workspaceCloneCredentialsAvailable(parsed, input.credentials) &&
-      !(await this.workspaceDiskCanRestore(workspace))
-    ) {
+    // The disk source changes this wake only when its answer can change the
+    // outcome: a layered workspace that did not rebuild its preparation, or a
+    // wake without the Git credentials a fresh clone needs. A plain sandbox with
+    // sufficient credentials takes the base path, and its background launch
+    // keeps the provider's own disk check and retry.
+    const allocationStopped = (await this.readAllocation()).kind === 'stopped';
+    const needsRebuiltLayers = hasWorkspaceLayers(workspace.spec) && input.spec === undefined;
+    const cloneCredentialsAvailable = workspaceCloneCredentialsAvailable(parsed, input.credentials);
+    let prepareFreshDisk = false;
+    if (allocationStopped && (needsRebuiltLayers || !cloneCredentialsAvailable)) {
+      try {
+        prepareFreshDisk = !(await this.workspaceDiskCanRestore(workspace));
+      } catch (error) {
+        // An inconclusive provider disk check is a retryable disk state, not a
+        // wake failure: do not rebuild the layers and do not start compute.
+        if (error instanceof ProviderCreationError && error.code === 'stopping')
+          return this.diskRecoveryPending();
+        throw error;
+      }
+    }
+    // A persisted preparation omits the environment and profile layers (their
+    // variables, decrypted secrets and every root's credential). A fresh disk
+    // cannot restore them, so a layered workspace refuses a caller that did not
+    // rebuild the preparation. This is the disk decision, not a credential
+    // check: a blank workspace needs no Git credential and would otherwise
+    // start commands without its profile values.
+    if (prepareFreshDisk && needsRebuiltLayers) {
+      logControlDiagnostic('sandbox_v1_layers_required', {
+        sandboxId: this.sandboxId,
+        workspaceId: workspace.workspaceId,
+        reason: 'fresh_disk_requires_rebuilt_preparation',
+      });
+      return {
+        generation: '',
+        preparing: false,
+        error: {
+          code: 'layers_required',
+          message: 'The workspace needs its environment and profile layers to prepare a fresh disk',
+          retryable: true,
+        },
+      };
+    }
+    if (prepareFreshDisk && !cloneCredentialsAvailable) {
       logControlDiagnostic('workspace_credential_expired', {
         sandboxId: this.sandboxId,
         workspaceId: workspace.workspaceId,
@@ -13353,6 +13413,27 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
+  }
+
+  /**
+   * The retryable refusal while the allocation's disk cannot be confirmed as
+   * recovered. A durable allocation that is still stopping and a provider whose
+   * retained-disk check answers `stopping` get the same answer.
+   */
+  private diskRecoveryPending(): {
+    generation: string;
+    preparing: false;
+    error: ControlPlaneRequestError;
+  } {
+    return {
+      generation: '',
+      preparing: false,
+      error: {
+        code: 'disk_recovery_pending',
+        message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
+        retryable: true,
+      },
+    };
   }
 
   async prepareV1WorkspaceSandbox(input: {

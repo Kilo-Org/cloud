@@ -4020,7 +4020,7 @@
   "autoRoutingAnalytics.getBreakdown": {
     "path": "autoRoutingAnalytics.getBreakdown",
     "kind": "query",
-    "summary": "Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged. Reads that use a task or subtask dimension also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
+    "summary": "Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4217,6 +4217,98 @@
             "maxLength": 256
           }
         },
+        "taskTypes": {
+          "description": "Only usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "subtaskTypes": {
+          "description": "Only usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedTaskTypes": {
+          "description": "Leave out usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedSubtaskTypes": {
+          "description": "Leave out usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
         "dimension": {
           "type": "string",
           "enum": [
@@ -4232,7 +4324,7 @@
             "inferenceProvider",
             "organization"
           ],
-          "description": "The task, subtask or usage dimension to rank. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged."
+          "description": "The task, subtask or usage dimension to rank. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
         },
         "metric": {
           "type": "string",
@@ -4287,16 +4379,20 @@
       "excludedproviders",
       "excludedinferenceproviders",
       "excludedprojects",
+      "tasktypes",
+      "subtasktypes",
+      "excludedtasktypes",
+      "excludedsubtasktypes",
       "dimension",
       "metric",
       "limit"
     ],
-    "searchBlob": "autoRoutingAnalytics.getBreakdown Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged. Reads that use a task or subtask dimension also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects dimension metric limit"
+    "searchBlob": "autoRoutingAnalytics.getBreakdown Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes dimension metric limit"
   },
   "autoRoutingAnalytics.getTable": {
     "path": "autoRoutingAnalytics.getTable",
     "kind": "query",
-    "summary": "Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged. Reads that use a task or subtask dimension also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
+    "summary": "Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4493,6 +4589,98 @@
             "maxLength": 256
           }
         },
+        "taskTypes": {
+          "description": "Only usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "subtaskTypes": {
+          "description": "Only usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedTaskTypes": {
+          "description": "Leave out usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedSubtaskTypes": {
+          "description": "Leave out usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
         "groupBy": {
           "maxItems": 3,
           "type": "array",
@@ -4511,7 +4699,7 @@
               "inferenceProvider"
             ]
           },
-          "description": "Up to three task, subtask or usage dimensions. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged."
+          "description": "Up to three task, subtask or usage dimensions. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
         },
         "limit": {
           "default": 1000,
@@ -4556,15 +4744,19 @@
       "excludedproviders",
       "excludedinferenceproviders",
       "excludedprojects",
+      "tasktypes",
+      "subtasktypes",
+      "excludedtasktypes",
+      "excludedsubtasktypes",
       "groupby",
       "limit"
     ],
-    "searchBlob": "autoRoutingAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged. Reads that use a task or subtask dimension also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
+    "searchBlob": "autoRoutingAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes groupBy limit"
   },
   "autoRoutingAnalytics.getTimeseries": {
     "path": "autoRoutingAnalytics.getTimeseries",
     "kind": "query",
-    "summary": "Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged. Reads that use a task or subtask dimension also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
+    "summary": "Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4761,6 +4953,98 @@
             "maxLength": 256
           }
         },
+        "taskTypes": {
+          "description": "Only usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "subtaskTypes": {
+          "description": "Only usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedTaskTypes": {
+          "description": "Leave out usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedSubtaskTypes": {
+          "description": "Leave out usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
         "metric": {
           "type": "string",
           "enum": [
@@ -4779,7 +5063,7 @@
           ]
         },
         "splitBy": {
-          "description": "Splits the series by a task, subtask or usage dimension. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged.",
+          "description": "Splits the series by a task, subtask or usage dimension. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.",
           "type": "string",
           "enum": [
             "taskType",
@@ -4831,10 +5115,14 @@
       "excludedproviders",
       "excludedinferenceproviders",
       "excludedprojects",
+      "tasktypes",
+      "subtasktypes",
+      "excludedtasktypes",
+      "excludedsubtasktypes",
       "metric",
       "splitby"
     ],
-    "searchBlob": "autoRoutingAnalytics.getTimeseries Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged. Reads that use a task or subtask dimension also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
+    "searchBlob": "autoRoutingAnalytics.getTimeseries Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes metric splitBy"
   },
   "awsCompute.getEnrollment": {
     "path": "awsCompute.getEnrollment",

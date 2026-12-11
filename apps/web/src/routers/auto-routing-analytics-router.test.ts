@@ -31,7 +31,11 @@ import {
   DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT,
   type AutoRoutingDimension,
 } from './auto-routing-analytics-schemas';
-import { BreakdownInputSchema, MAX_SCOPE_ORGANIZATION_IDS } from './usage-analytics-schemas';
+import {
+  BreakdownInputSchema,
+  MAX_FILTER_VALUES,
+  MAX_SCOPE_ORGANIZATION_IDS,
+} from './usage-analytics-schemas';
 import { usageAnalyticsRouter } from './usage-analytics-router';
 
 jest.mock('@/lib/auto-routing-analytics/task-labels-available-since', () => {
@@ -421,6 +425,141 @@ test('an aliasless classifier at a compatible hour contributes its measures once
   await expect(summaryOf({})).resolves.toMatchObject({ requestCount: 3, costMicrodollars: 19 });
 });
 
+describe('task and subtask filters', () => {
+  beforeEach(async () => {
+    const model = 'served/model';
+    await usageInBothRollups({
+      taskType: IMPLEMENTATION,
+      subtaskType: FEATURE_DEVELOPMENT,
+      requestCount: 2,
+      cost: 20,
+      model,
+    });
+    await usageInBothRollups({
+      hour: HOUR_11,
+      taskType: IMPLEMENTATION,
+      subtaskType: FEATURE_DEVELOPMENT,
+      requestCount: 3,
+      cost: 30,
+      model,
+    });
+    await usageInBothRollups({ taskType: IMPLEMENTATION, subtaskType: null, cost: 4, model });
+    await usageInBothRollups({
+      taskType: null,
+      subtaskType: SUBTASK_TYPE_CODES.bug_fixing,
+      cost: 9,
+      model,
+    });
+    await usageInBothRollups({ taskType: 32_767, subtaskType: 32_767, cost: 7, model });
+    await usageInBothRollups({
+      taskType: IMPLEMENTATION,
+      subtaskType: FEATURE_DEVELOPMENT,
+      cost: 5,
+      model: 'other/model',
+    });
+    // Another user's usage, outside the personal scope.
+    await usageInBothRollups({
+      taskType: IMPLEMENTATION,
+      subtaskType: FEATURE_DEVELOPMENT,
+      requestCount: 100,
+      userNumericId: numericId(other),
+      model,
+    });
+    // General usage outside the routing cohort, always `unknown`.
+    await usage({ model, requestCount: 4, cost: 40 });
+    await recordRoutingHourComparison(HOUR_10, 6);
+    await recordRoutingHourComparison(HOUR_11, 1);
+  });
+
+  test('an include filter returns only the listed labels on every procedure', async () => {
+    const taskTypes: ['implementation'] = ['implementation'];
+    await expect(breakdownOf('taskType')).resolves.toEqual({ implementation: 7, unknown: 6 });
+    await expect(breakdownOf('taskType', { taskTypes })).resolves.toEqual({ implementation: 7 });
+    await expect(
+      callerFor().getTimeseries({ ...baseInput, metric: 'requests', taskTypes })
+    ).resolves.toMatchObject({ timeseries: [{ datetime: '2026-11-10', value: 7 }] });
+    await expect(
+      callerFor().getTable({ ...baseInput, groupBy: [], taskTypes })
+    ).resolves.toMatchObject({ rows: [{ requestCount: 7, costMicrodollars: 59 }] });
+  });
+
+  test('an exclude filter keeps unknown usage', async () => {
+    await expect(
+      breakdownOf('taskType', { excludedTaskTypes: ['implementation'] })
+    ).resolves.toEqual({ unknown: 6 });
+    await expect(breakdownOf('subtaskType')).resolves.toEqual({
+      feature_development: 6,
+      unknown: 6,
+      bug_fixing: 1,
+    });
+    await expect(
+      breakdownOf('subtaskType', { excludedSubtaskTypes: ['feature_development'] })
+    ).resolves.toEqual({ unknown: 6, bug_fixing: 1 });
+  });
+
+  test('unknown matches only when listed, like the breakdown key', async () => {
+    await expect(breakdownOf('taskType', { taskTypes: ['unknown'] })).resolves.toEqual({
+      unknown: 6,
+    });
+    await expect(breakdownOf('taskType', { excludedTaskTypes: ['unknown'] })).resolves.toEqual({
+      implementation: 7,
+    });
+    await expect(
+      breakdownOf('subtaskType', { subtaskTypes: ['unknown', 'bug_fixing'] })
+    ).resolves.toEqual({ unknown: 6, bug_fixing: 1 });
+    await expect(breakdownOf('subtaskType', { subtaskTypes: ['bug_fixing'] })).resolves.toEqual({
+      bug_fixing: 1,
+    });
+  });
+
+  test('a task filter groups by subtask', async () => {
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      groupBy: ['subtaskType'],
+      taskTypes: ['implementation'],
+    });
+    expect(rows.map(row => [row.dimensions.subtaskType, row.requestCount])).toEqual([
+      ['feature_development', 6],
+      ['unknown', 1],
+    ]);
+  });
+
+  test('a task filter combines with a model filter', async () => {
+    await expect(
+      breakdownOf('subtaskType', { taskTypes: ['implementation'], models: ['other/model'] })
+    ).resolves.toEqual({ feature_development: 1 });
+    await expect(
+      breakdownOf('model', { taskTypes: ['implementation'], excludedModels: ['other/model'] })
+    ).resolves.toEqual({ 'served/model': 6 });
+  });
+
+  test('a task filter alone returns taskLabelsAvailableSince', async () => {
+    const taskTypes: ['implementation'] = ['implementation'];
+    const reads = await Promise.all([
+      callerFor().getTimeseries({ ...baseInput, metric: 'requests', taskTypes }),
+      callerFor().getBreakdown({ ...baseInput, dimension: 'model', metric: 'requests', taskTypes }),
+      callerFor().getTable({ ...baseInput, groupBy: ['model'], taskTypes }),
+      callerFor().getTable({ ...baseInput, groupBy: [], excludedSubtaskTypes: ['unknown'] }),
+    ]);
+    for (const read of reads) expect(read.taskLabelsAvailableSince).toBe(HOUR_10);
+  });
+
+  test('usageAnalytics ignores task filters', async () => {
+    const filters = { taskTypes: ['implementation'], excludedSubtaskTypes: ['unknown'] };
+    await expect(summaryOf(filters)).resolves.toEqual(await summaryOf({}));
+    await expect(
+      usageCallerFor().getBreakdown({
+        ...baseInput,
+        dimension: 'model',
+        metric: 'requests',
+        ...filters,
+      })
+    ).resolves.toEqual(
+      await usageCallerFor().getBreakdown({ ...baseInput, dimension: 'model', metric: 'requests' })
+    );
+  });
+});
+
 describe('breakdown limit', () => {
   test('defaults to 100 in the schema, while the Usage breakdown keeps 15', () => {
     const breakdown = { ...baseInput, dimension: 'subtaskType', metric: 'cost' };
@@ -539,6 +678,7 @@ describe('taskLabelsAvailableSince', () => {
         caller.getTimeseries({ ...baseInput, ...window, metric: 'requests', splitBy: 'taskType' }),
         caller.getBreakdown({ ...baseInput, ...window, metric: 'requests', dimension: 'taskType' }),
         caller.getTable({ ...baseInput, ...window, groupBy: ['subtaskType'] }),
+        caller.getTable({ ...baseInput, ...window, groupBy: [], taskTypes: ['implementation'] }),
       ]);
       for (const read of reads) {
         expect(read).toHaveProperty('taskLabelsAvailableSince');
@@ -554,6 +694,7 @@ describe('taskLabelsAvailableSince', () => {
         caller.getTimeseries({ ...baseInput, ...window, metric: 'requests', splitBy: 'taskType' }),
         caller.getBreakdown({ ...baseInput, ...window, metric: 'requests', dimension: 'taskType' }),
         caller.getTable({ ...baseInput, ...window, groupBy: ['taskType'] }),
+        caller.getTable({ ...baseInput, ...window, groupBy: [], taskTypes: ['implementation'] }),
       ]);
     const expected = await Promise.all(
       [{}, futureWindow].map(async window =>
@@ -563,10 +704,11 @@ describe('taskLabelsAvailableSince', () => {
         })
       )
     );
-    // The normal reads hold usage under a task label; the early returns are empty.
-    for (const read of expected[0]) {
+    // The normal reads hold usage under a task label or filter; the early returns are empty.
+    for (const read of expected[0].slice(0, 3)) {
       expect(JSON.stringify(Object.values(read)[0])).toContain('implementation');
     }
+    expect(expected[0][3]).toMatchObject({ rows: [expect.anything()] });
 
     const lookup = jest.mocked(getTaskLabelsAvailableSince);
     lookup.mockRejectedValue(new Error('lookup failed'));
@@ -579,7 +721,7 @@ describe('taskLabelsAvailableSince', () => {
         expect(results).toEqual(expected[index]);
         // One line per read; the reads run concurrently, so their order varies.
         expect(logged.mock.calls.map(([line]) => line).sort()).toEqual(
-          ['getBreakdown', 'getTable', 'getTimeseries'].map(procedure =>
+          ['getBreakdown', 'getTable', 'getTable', 'getTimeseries'].map(procedure =>
             JSON.stringify({
               type: 'task_labels_available_since_omitted',
               route: `autoRoutingAnalytics.${procedure}`,
@@ -1339,13 +1481,36 @@ describe('input validation', () => {
     expect(parse({ dimension: 'subtaskType', limit: 101 })).toBe(false);
   });
 
-  test('takes no task filters', () => {
-    const parsed = AutoRoutingTableInputSchema.parse({
+  test('task filters accept the taxonomy labels and unknown, and nothing else', () => {
+    const parse = (input: Record<string, unknown>) =>
+      AutoRoutingTableInputSchema.safeParse({ ...baseInput, groupBy: [], ...input }).success;
+
+    for (const key of ['taskTypes', 'excludedTaskTypes']) {
+      expect(parse({ [key]: [...Object.keys(TASK_TYPE_CODES), 'unknown'] })).toBe(true);
+      expect(parse({ [key]: ['bug_fixing'] })).toBe(false);
+      expect(parse({ [key]: ['Implementation'] })).toBe(false);
+    }
+    for (const key of ['subtaskTypes', 'excludedSubtaskTypes']) {
+      expect(parse({ [key]: [...Object.keys(SUBTASK_TYPE_CODES), 'unknown'] })).toBe(true);
+      expect(parse({ [key]: ['implementation'] })).toBe(false);
+    }
+    expect(parse({ taskTypes: Array(MAX_FILTER_VALUES).fill('implementation') })).toBe(true);
+    expect(parse({ taskTypes: Array(MAX_FILTER_VALUES + 1).fill('implementation') })).toBe(false);
+  });
+
+  test('usageAnalytics inputs strip task filters', () => {
+    const parsed = BreakdownInputSchema.parse({
       ...baseInput,
-      groupBy: [],
+      dimension: 'model',
+      metric: 'cost',
       taskTypes: ['implementation'],
+      subtaskTypes: ['bug_fixing'],
+      excludedTaskTypes: ['debugging'],
+      excludedSubtaskTypes: ['unknown'],
     });
-    expect(parsed).not.toHaveProperty('taskTypes');
+    for (const key of ['taskTypes', 'subtaskTypes', 'excludedTaskTypes', 'excludedSubtaskTypes']) {
+      expect(parsed).not.toHaveProperty(key);
+    }
   });
 
   test('requires an ordered date window on every procedure', async () => {

@@ -9,6 +9,7 @@ import {
 import { getTaskLabelsAvailableSince } from '@/lib/auto-routing-analytics/task-labels-available-since';
 import {
   AUTO_ROUTING_DIMENSIONS,
+  hasTaskFilters,
   taskRowSource,
 } from '@/lib/auto-routing-analytics/task-row-source';
 import {
@@ -33,24 +34,34 @@ import {
   AutoRoutingTimeseriesOutputSchema,
   type AutoRoutingBreakdownDimension,
   type AutoRoutingDimension,
+  type AutoRoutingFilters,
 } from '@/routers/auto-routing-analytics-schemas';
-import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 
 /**
- * Reads usage with task labels. Labels are checked per hour, so the read never
- * uses `usage_daily`.
+ * Reads usage with task labels, narrowed by the task filters. Labels are
+ * checked per hour, so the read never uses `usage_daily`. A task-filtered read
+ * gets a `_tasks` query label, so timing logs tell those reads apart.
  */
 function queryTaskUsage(
   options: {
     ctx: TRPCContext;
-    filters: UsageAnalyticsFilters;
+    filters: AutoRoutingFilters;
     plan: UsagePlan;
     route: string;
     queryLabel: string;
   },
   statement: (source: UsageSource) => SQL
 ) {
-  return queryUsage({ ...options, groupsByHour: true, source: taskRowSource }, statement);
+  const { filters, queryLabel } = options;
+  return queryUsage(
+    {
+      ...options,
+      queryLabel: hasTaskFilters(filters) ? `${queryLabel}_tasks` : queryLabel,
+      groupsByHour: true,
+      source: taskRowSource(filters),
+    },
+    statement
+  );
 }
 
 const TASK_DIMENSIONS: ReadonlySet<AutoRoutingBreakdownDimension> = new Set([
@@ -59,16 +70,20 @@ const TASK_DIMENSIONS: ReadonlySet<AutoRoutingBreakdownDimension> = new Set([
 ]);
 
 /**
- * `taskLabelsAvailableSince` for a read that uses a task or subtask dimension,
- * and nothing for any other read. If the lookup fails, the field is left out,
- * the read still returns its usage, and one line logs the route and the error
- * code or name.
+ * `taskLabelsAvailableSince` for a read that uses a task or subtask dimension
+ * or filter, and nothing for any other read. If the lookup fails, the field is
+ * left out, the read still returns its usage, and one line logs the route and
+ * the error code or name.
  */
 async function taskLabelsAvailability(
   dimensions: readonly (AutoRoutingBreakdownDimension | undefined)[],
+  filters: AutoRoutingFilters,
   route: string
 ): Promise<{ taskLabelsAvailableSince?: string | null }> {
-  if (!dimensions.some(dimension => dimension && TASK_DIMENSIONS.has(dimension))) return {};
+  const usesTaskLabels =
+    hasTaskFilters(filters) ||
+    dimensions.some(dimension => dimension && TASK_DIMENSIONS.has(dimension));
+  if (!usesTaskLabels) return {};
   try {
     return { taskLabelsAvailableSince: await getTaskLabelsAvailableSince(route) };
   } catch (error) {
@@ -81,11 +96,11 @@ async function taskLabelsAvailability(
 }
 
 /**
- * Auto routing analytics: Usage Analytics reads that can also group by the
- * task and subtask labels of Auto routing. They take the same filters and are
- * authorized the same way as `usageAnalytics`. They return its shapes, plus
- * `taskLabelsAvailableSince` when a read uses a task or subtask dimension and
- * the lookup succeeds.
+ * Auto routing analytics: Usage Analytics reads that can also group and filter
+ * by the task and subtask labels of Auto routing. They take the same filters,
+ * plus task and subtask filters, and are authorized the same way as
+ * `usageAnalytics`. They return its shapes, plus `taskLabelsAvailableSince` when a read uses a
+ * task or subtask dimension or filter and the lookup succeeds.
  */
 export const autoRoutingAnalyticsRouter = createTRPCRouter({
   getTimeseries: baseProcedure
@@ -96,7 +111,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       const route = 'autoRoutingAnalytics.getTimeseries';
       const plan = await authorizeAndPlan(ctx, input, route);
       const { splitBy } = input;
-      const availability = taskLabelsAvailability([splitBy], route);
+      const availability = taskLabelsAvailability([splitBy], input, route);
       if (!plan) {
         return { timeseries: [], effectiveGranularity: input.granularity, ...(await availability) };
       }
@@ -145,7 +160,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       const route = 'autoRoutingAnalytics.getBreakdown';
       const plan = await authorizeAndPlan(ctx, input, route);
-      const availability = taskLabelsAvailability([input.dimension], route);
+      const availability = taskLabelsAvailability([input.dimension], input, route);
       if (!plan) {
         return {
           breakdown: [],
@@ -201,7 +216,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       const route = 'autoRoutingAnalytics.getTable';
       const plan = await authorizeAndPlan(ctx, input, route);
       const groupBy: AutoRoutingDimension[] = [...new Set(input.groupBy)];
-      const availability = taskLabelsAvailability(groupBy, route);
+      const availability = taskLabelsAvailability(groupBy, input, route);
       if (!plan) {
         return { rows: [], effectiveGranularity: input.granularity, ...(await availability) };
       }

@@ -176,6 +176,11 @@ export type ControlPlaneConnection = {
    * capability, so the outcome may carry the bounded native subtype.
    */
   supportsAssistantOutcomeSubtype(): boolean;
+  /**
+   * True when the welcome echoed the wrapper's `gitFailureEvidence` capability,
+   * so a `session.failed` may carry the git classifier's closed evidence.
+   */
+  supportsGitFailureEvidence(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
   sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
@@ -246,6 +251,7 @@ export function createControlPlaneConnection(
   let transferGrantsSupported = false;
   let sandboxV1Supported = false;
   let assistantOutcomeSubtypeSupported = false;
+  let gitFailureEvidenceSupported = false;
   const outbox: OutboxEntry[] = [];
   let outboxBytes = 0;
   let droppedEvents = 0;
@@ -460,6 +466,7 @@ export function createControlPlaneConnection(
     transferGrantsSupported = false;
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
     const previous = socket;
     socket = null;
     phase = 'idle';
@@ -485,6 +492,7 @@ export function createControlPlaneConnection(
     transferGrantsSupported = false;
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
     if (phase === 'closed') return;
     if (wasConnected) reportDisconnectEpisode('closed');
     else if (wasConnecting) reportDisconnectEpisode('connect_attempt');
@@ -526,6 +534,7 @@ export function createControlPlaneConnection(
       transferGrantsSupported = helloTransferGrants;
       sandboxV1Supported = frame.sandboxV1 === true;
       assistantOutcomeSubtypeSupported = frame.assistantOutcomeSubtype === true;
+      gitFailureEvidenceSupported = frame.gitFailureEvidence === true;
       // The capability decides how a buffered outcome is replayed, so it must be
       // current before the outbox flush.
       if (!flushOutbox(target)) return;
@@ -561,6 +570,7 @@ export function createControlPlaneConnection(
     transferGrantsSupported = false;
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
@@ -619,6 +629,7 @@ export function createControlPlaneConnection(
           ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
           redactsNamedSecrets: true,
           assistantOutcomeSubtype: true,
+          gitFailureEvidence: true,
           installsSkillsSh: true,
           startCommands: true,
           worktreeGit: true,
@@ -684,6 +695,7 @@ export function createControlPlaneConnection(
     transferGrantsSupported = false;
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
+    gitFailureEvidenceSupported = false;
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -707,6 +719,7 @@ export function createControlPlaneConnection(
     supportsTransferGrants: () => transferGrantsSupported,
     supportsSandboxV1: () => sandboxV1Supported,
     supportsAssistantOutcomeSubtype: () => assistantOutcomeSubtypeSupported,
+    supportsGitFailureEvidence: () => gitFailureEvidenceSupported,
     start,
     send,
     sendWakeupRequest,

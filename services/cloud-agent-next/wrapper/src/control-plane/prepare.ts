@@ -170,6 +170,13 @@ import {
 export type PrepareDeps = {
   timers: ControlPlaneTimers;
   emit: (frame: ControlPlaneWrapperFrame) => void;
+  /**
+   * True when the connected Worker echoed the `gitFailureEvidence` capability.
+   * Absent or false on a Worker that predates it, which keeps `session.failed`
+   * free of the git evidence so its strict frame schema cannot drop the whole
+   * failure.
+   */
+  supportsGitFailureEvidence?: () => boolean;
   /** Reads one page of a session's Cloud history over the control connection. */
   readHistoryPage?: (request: HistoryPageRequest) => Promise<unknown>;
   readRecentHistory?: (request: {
@@ -615,7 +622,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         ? error.remoteBranchRefCount
         : undefined;
     const gitFailureEvidence =
-      error instanceof WrapperBootstrapError ? error.gitFailureEvidence : undefined;
+      error instanceof WrapperBootstrapError && deps.supportsGitFailureEvidence?.() === true
+        ? error.gitFailureEvidence
+        : undefined;
     deps.emit({
       type: 'session.failed',
       sessionId,

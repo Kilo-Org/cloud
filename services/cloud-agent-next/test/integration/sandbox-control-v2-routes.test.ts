@@ -594,6 +594,34 @@ describe('SandboxControlV2 routes and forwarding', () => {
     wrapper.close();
   });
 
+  it.each([true, false])(
+    'echoes the git failure evidence capability only when the wrapper advertises it: %s',
+    async advertised => {
+      const provider = createFakeProvider();
+      const { stub } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      const launchEnv = provider.launchEnvs[0];
+      if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID)
+        throw new Error('Missing launch identity');
+      const wrapper = await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
+      });
+      const welcome = await wrapper.hello({
+        wrapperId: 'wr_echo_git',
+        allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
+        ...(advertised ? { gitFailureEvidence: true } : {}),
+      });
+      expect(welcome).toEqual({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        ...(advertised ? { gitFailureEvidence: true } : {}),
+      });
+      wrapper.close();
+    }
+  );
+
   it('delivers a two-argument outcome to a strict one-argument legacy Session DO', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);

@@ -832,6 +832,8 @@ function createHarness(
     readRecentHistory?: PrepareDeps['readRecentHistory'];
     readHistoryPage?: PrepareDeps['readHistoryPage'];
     supportsHistoryPreload?: boolean;
+    /** False models a Worker that did not echo the git failure evidence capability. */
+    supportsGitFailureEvidence?: boolean;
     /** The trusted startup env the manager reads the launch gate from. */
     inheritedEnv?: NodeJS.ProcessEnv;
   } = {}
@@ -1012,6 +1014,7 @@ function createHarness(
   const manager = createPreparationManager({
     timers: activeTimers,
     emit: frame => frames.push(frame),
+    supportsGitFailureEvidence: () => options.supportsGitFailureEvidence !== false,
     log: message => logs.push(message),
     onNativeDiagnostic: (event, fields) => nativeDiagnostics.push({ event, fields }),
     onPreparedRoute: spec => preparedRoutes.push(spec),
@@ -2212,6 +2215,64 @@ describe('createPreparationManager', () => {
       },
     });
     // The frame must pass the strict wire schema the Sandbox DO parses.
+    for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
+  });
+
+  it('omits the classifier evidence when the Worker did not echo the capability', async () => {
+    const harness = createHarness(FAST_TIMERS, { supportsGitFailureEvidence: false });
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 502"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    // Exactly the frame the worker received before the evidence existed: the
+    // strict schema of a rolled-back Worker would otherwise drop the failure.
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(
+      harness.logs.some(line => line.includes('matcher=unmatched http=502 operation=clone'))
+    ).toBe(true);
+  });
+
+  it('reports the closed classifier evidence for an unmatched checkout lookup', async () => {
+    const harness = createHarness();
+    harness.setGit(args =>
+      args[0] === 'show-ref'
+        ? result(128, 'fatal: not a git repository (or any of the parent directories): .git')
+        : result(0)
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    // The lookup rewrap copies the evidence; a dropped copy would omit the field.
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'checkout',
+      subtype: 'workspace_setup_unknown',
+      gitFailure: {
+        matcher: 'unmatched',
+        operation: 'checkout',
+        route: 'managed',
+        termination: 'nonzero_exit',
+      },
+    });
     for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
   });
 

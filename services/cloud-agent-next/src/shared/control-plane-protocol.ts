@@ -1476,6 +1476,14 @@ const controlPlaneHelloFrameSchema = z
      */
     assistantOutcomeSubtype: z.literal(true).optional(),
     /**
+     * Optional capability: the wrapper sends the git classifier's closed
+     * evidence in `session.failed` for an unmatched clone or checkout refusal.
+     * The Worker echoes it in `welcome` only when the wrapper advertised it, so
+     * a Worker that predates the field never receives it and a rollback still
+     * reads the failure instead of timing out.
+     */
+    gitFailureEvidence: z.literal(true).optional(),
+    /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
      * sent to a wrapper that did not advertise it.
@@ -1520,6 +1528,12 @@ const controlPlaneWelcomeFrameSchema = z
      * field its strict outcome schema rejects.
      */
     assistantOutcomeSubtype: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `gitFailureEvidence` capability. The wrapper sends
+     * the evidence only after this echo, so an older Worker never reads a field
+     * its strict failure schema rejects.
+     */
+    gitFailureEvidence: z.literal(true).optional(),
   })
   .strict();
 

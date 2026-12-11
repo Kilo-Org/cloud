@@ -287,6 +287,7 @@ it('advertises worktree support without changing the strict legacy hello', () =>
       workspaceSnapshots: true,
       redactsNamedSecrets: true,
       assistantOutcomeSubtype: true,
+      gitFailureEvidence: true,
       installsSkillsSh: true,
       startCommands: true,
       worktreeGit: true,
@@ -315,6 +316,28 @@ it.each([false, true])('enables the outcome subtype only after the welcome echo:
     expect(connection.supportsAssistantOutcomeSubtype()).toBe(supported);
   });
 });
+
+it.each([false, true])(
+  'enables the git failure evidence only after the welcome echo: %s',
+  supported => {
+    withControlledConnection(({ connection }) => {
+      connection.start();
+      const socket = TestSocket.instances[0];
+      socket.onopen?.();
+      expect(socket.frames[0]).toMatchObject({ gitFailureEvidence: true });
+      expect(connection.supportsGitFailureEvidence()).toBe(false);
+      socket.receive({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        ...(supported ? { gitFailureEvidence: true } : {}),
+      });
+      expect(connection.supportsGitFailureEvidence()).toBe(supported);
+      // A lost socket keeps no capability, so the next hello must earn it again.
+      socket.onclose?.();
+      expect(connection.supportsGitFailureEvidence()).toBe(false);
+    });
+  }
+);
 
 it.each(['kilo', 'kilo2'] as const)(
   'reports the %s runtime harness as an upgrade header, not a hello field',
@@ -1286,6 +1309,7 @@ describe('createControlPlaneConnection', () => {
         supportsGitSigning: true,
         sandboxV1: true,
         assistantOutcomeSubtype: true,
+        gitFailureEvidence: true,
       });
       expect(connection.supportsSandboxV1()).toBe(true);
       expect(sandbox.authorizations[0]).toBe('Bearer secret-credential');

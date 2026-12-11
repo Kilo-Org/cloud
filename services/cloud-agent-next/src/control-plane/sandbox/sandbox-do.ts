@@ -9926,6 +9926,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
       ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
+      ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
     });
     if (frame.processes !== undefined) {
       const reconciliation = reconcileSandboxProcesses(

@@ -210,7 +210,10 @@ function isSchemeChar(code: number, first: boolean): boolean {
 }
 
 // Linear-time URL userinfo redactor (`scheme://user:pass@host` -> `scheme://[secret]@host`).
-// Avoids catastrophic backtracking on long identifier runs without `://`.
+// Avoids catastrophic backtracking on long identifier runs without `://`, handles leading
+// non-alpha punctuation (e.g. `-redis://`) by advancing to the first alpha in the scheme run,
+// and redacts through the last `@` before the authority ends (handling `@`, `/`, `?`, `#` in
+// raw error-string passwords when a `:` credential separator appears before the first `/`).
 function redactUrlUserinfo(text: string): string {
   let sep = text.indexOf('://');
   if (sep === -1) return text;
@@ -221,30 +224,33 @@ function redactUrlUserinfo(text: string): string {
     while (schemeStart > cursor && isSchemeChar(text.charCodeAt(schemeStart - 1), false)) {
       schemeStart -= 1;
     }
-    if (schemeStart < sep && isSchemeChar(text.charCodeAt(schemeStart), true)) {
+    while (schemeStart < sep && !isSchemeChar(text.charCodeAt(schemeStart), true)) {
+      schemeStart += 1;
+    }
+    if (schemeStart < sep) {
       const afterSep = sep + 3;
-      let at = -1;
+      let lastAt = -1;
+      let sawColonBeforeSlash = false;
+      let sawSlash = false;
       for (let i = afterSep; i < text.length; i += 1) {
         const ch = text[i];
-        if (ch === '@') {
-          at = i;
+        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '"' || ch === "'") {
           break;
         }
-        if (
-          ch === '/' ||
-          ch === '?' ||
-          ch === '#' ||
-          ch === ' ' ||
-          ch === '\t' ||
-          ch === '\n' ||
-          ch === '\r'
-        ) {
+        if (ch === ':' && !sawSlash) {
+          sawColonBeforeSlash = true;
+        }
+        if (ch === '@') {
+          lastAt = i;
+        } else if ((ch === '/' || ch === '?' || ch === '#') && !sawColonBeforeSlash) {
           break;
+        } else if (ch === '/') {
+          sawSlash = true;
         }
       }
-      if (at > afterSep) {
+      if (lastAt > afterSep) {
         out += text.slice(cursor, afterSep) + SECRET + '@';
-        cursor = at + 1;
+        cursor = lastAt + 1;
         sep = text.indexOf('://', cursor);
         continue;
       }
@@ -253,7 +259,6 @@ function redactUrlUserinfo(text: string): string {
   }
   return out + text.slice(cursor);
 }
-
 /** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
 export function redactSensitive(text: string): string {
   let out = redactJwts(text);

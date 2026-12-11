@@ -253,14 +253,34 @@ export async function handleRequest(
   if (authDeps === null) {
     return jsonResponse({ status: 'not_configured' }, 503, 30);
   }
-  if (env.REQUEST_RATE_LIMITER !== undefined) {
+  // Apply per-IP rate limiting to management and query routes; exempt `subjectsRevoke` so
+  // offboarding revocations from Web cannot be starved by shared egress IPs.
+  if (
+    env.REQUEST_RATE_LIMITER !== undefined &&
+    url.pathname !== INTERNAL_READ_PROXY_PATHS.subjectsRevoke
+  ) {
     const ip = request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
-    const limit = await env.REQUEST_RATE_LIMITER.limit({ key: `irp:${ip}` });
-    if (!limit.success) {
+    const isManageRoute =
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint ||
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensList ||
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke ||
+      url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevokeAll;
+    let allowed = false;
+    try {
+      const limit = await env.REQUEST_RATE_LIMITER.limit({ key: `irp:${ip}` });
+      allowed = limit.success;
+    } catch {
+      return isManageRoute
+        ? manageResponse({ status: 'unavailable', retryAfterSeconds: 10 })
+        : jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+    }
+    if (!allowed) {
+      if (isManageRoute) {
+        return manageResponse({ status: 'unavailable', retryAfterSeconds: 10 });
+      }
       return jsonResponse({ status: 'rate_limited', retryAfterSeconds: 10 }, 429, 10);
     }
   }
-
   // --- Management endpoints (dual auth: Web STS workload token + UTS passkey staff token) ---
   if (
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint ||
@@ -454,6 +474,28 @@ export async function handleRequest(
     }
     const shard = queryAuditShard(authToken.tokenId);
     const auditDo = auditShardStub(env, config, shard);
+    // Enforce IRP_STAFF_ACCOUNT_IDS fail-closed on the data plane too so removing an account from
+    // the allowlist immediately cuts off already-minted tokens before expiry.
+    if (!config.staffAccountIds.has(authToken.subject)) {
+      await auditDo
+        .record(
+          shard,
+          buildQueryAuditEvent(
+            config,
+            'ai.kilo.internal_read_proxy.query.denied',
+            'denied',
+            authToken.subject,
+            {
+              service,
+              tokenId: authToken.tokenId,
+              operation,
+              reason: 'staff_not_allowlisted',
+            }
+          )
+        )
+        .catch(() => undefined);
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
     // Consumer-first `attemptId` rollout: contracts already accept the optional field so
     // `audit-relay` learns it first; producer emission lands in a follow-up once `audit-relay`
     // is live, so mixed-version deploys never quarantine query audits.
@@ -648,7 +690,26 @@ export async function handleRequest(
       return serviceResponse(connectError);
     }
     if (dispatchRevoked) {
-      await releasePromise;
+      await Promise.allSettled([
+        releasePromise,
+        auditDo
+          .record(
+            shard,
+            buildQueryAuditEvent(
+              config,
+              'ai.kilo.internal_read_proxy.query.denied',
+              'denied',
+              authToken.subject,
+              {
+                service,
+                tokenId: authToken.tokenId,
+                operation,
+                reason: 'revoked_before_dispatch',
+              }
+            )
+          )
+          .catch(() => undefined),
+      ]);
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
     if (admissionAuditFailed || exec === undefined) {

@@ -224,6 +224,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('cloud_agent_environment_vars'),
   ('cloud_agent_environment_setup_runs'),
   ('platform_bot_grants'),
+  ('work_grant_root_retirements'),
   -- Webhooks, push/activity tokens, invitations, payment instruments, support grants, exports, logs
   ('webhook_events'),
   ('webhook_events_v2'),
@@ -283,6 +284,9 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('security_remediation_attempts', 'claim_token'),
   ('security_remediation_attempts', 'callback_attempt_token_hash'),
   ('security_remediation_attempts', 'final_assistant_message'),
+  ('security_remediation_attempts', 'structured_result'),
+  ('security_remediation_attempts', 'validation_evidence'),
+  ('security_remediation_attempts', 'risk_notes'),
   ('agent_briefing_snapshots', 'facts'),
   ('agent_briefing_snapshots', 'summary');
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.

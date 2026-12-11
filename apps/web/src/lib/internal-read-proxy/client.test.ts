@@ -32,7 +32,12 @@ describe('internal-read-proxy web client', () => {
       utsBrowserSession: { handle: 'handle-1', generation: 1, reservationLive: true },
     });
     await expect(
-      mintInternalReadProxyToken({ service: 'db', name: 'test', permissionGeneration: 1 })
+      mintInternalReadProxyToken({
+        service: 'db',
+        name: 'test',
+        ttlDays: 7,
+        permissionGeneration: 1,
+      })
     ).rejects.toThrow(InternalReadProxyStepUpRequiredError);
     expect(mockMintAccountToken).not.toHaveBeenCalled();
 
@@ -40,7 +45,12 @@ describe('internal-read-proxy web client', () => {
       utsBrowserSession: { handle: 'handle-1', generation: null, reservationLive: false },
     });
     await expect(
-      mintInternalReadProxyToken({ service: 'db', name: 'test', permissionGeneration: 1 })
+      mintInternalReadProxyToken({
+        service: 'db',
+        name: 'test',
+        ttlDays: 7,
+        permissionGeneration: 1,
+      })
     ).rejects.toThrow(InternalReadProxyStepUpRequiredError);
     expect(mockMintAccountToken).not.toHaveBeenCalled();
   });

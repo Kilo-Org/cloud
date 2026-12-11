@@ -146,6 +146,9 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'security_remediation_attempts.claim_token',
       'security_remediation_attempts.callback_attempt_token_hash',
       'security_remediation_attempts.final_assistant_message',
+      'security_remediation_attempts.structured_result',
+      'security_remediation_attempts.validation_evidence',
+      'security_remediation_attempts.risk_notes',
       'agent_briefing_snapshots.facts',
       'agent_briefing_snapshots.summary',
     ]) {
@@ -155,6 +158,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     // from `kilo_irp_excluded_tables` fails CI (grant-by-default would expose them).
     for (const pinnedTable of [
       'cloud_agent_environment_setup_runs',
+      'work_grant_root_retirements',
       'kiloclaw_cli_runs',
       'slack_bot_requests',
       'bot_requests',

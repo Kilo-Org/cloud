@@ -32,32 +32,68 @@ const SENTRY_ALLOWED_QUERY_KEYS: Readonly<Record<string, true>> = {
   mechanism: true,
 };
 
-function tokenizeSentryQuery(query: string): string[] {
+function parseSentryQueryTerms(query: string): string[] | null {
   const tokens: string[] = [];
   let i = 0;
   while (i < query.length) {
-    while (i < query.length && /\s/.test(query[i])) i += 1;
+    while (i < query.length && (/\s/.test(query[i]) || query[i] === '(' || query[i] === ')')) {
+      i += 1;
+    }
     if (i >= query.length) break;
-    let token = '';
-    let inQuote = false;
-    while (i < query.length) {
-      const ch = query[i];
-      if (inQuote) {
+    if (query[i] === '"') {
+      let token = '"';
+      i += 1;
+      let closed = false;
+      while (i < query.length) {
+        const ch = query[i];
         token += ch;
         if (ch === '\\' && i + 1 < query.length) {
           i += 1;
           token += query[i];
         } else if (ch === '"') {
-          inQuote = false;
+          closed = true;
+          i += 1;
+          break;
         }
         i += 1;
-      } else if (/\s/.test(ch)) {
-        break;
-      } else {
-        if (ch === '"') inQuote = true;
+      }
+      if (!closed) return null;
+      // Closing quote must end the term (whitespace, ')', or EOF) so adjacent filters cannot hide.
+      if (i < query.length && !/\s/.test(query[i]) && query[i] !== ')') return null;
+      tokens.push(token);
+      continue;
+    }
+    let token = '';
+    let seenColon = false;
+    while (i < query.length) {
+      const ch = query[i];
+      if (/\s/.test(ch) || ch === '(' || ch === ')') break;
+      if (ch === '"') {
+        // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
+        if (!seenColon || !token.endsWith(':')) return null;
         token += ch;
         i += 1;
+        let closed = false;
+        while (i < query.length) {
+          const qch = query[i];
+          token += qch;
+          if (qch === '\\' && i + 1 < query.length) {
+            i += 1;
+            token += query[i];
+          } else if (qch === '"') {
+            closed = true;
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        if (!closed) return null;
+        if (i < query.length && !/\s/.test(query[i]) && query[i] !== ')') return null;
+        break;
       }
+      if (ch === ':') seenColon = true;
+      token += ch;
+      i += 1;
     }
     if (token.length > 0) tokens.push(token);
   }
@@ -65,8 +101,11 @@ function tokenizeSentryQuery(query: string): string[] {
 }
 
 export function isAllowedSentryQuery(query: string): boolean {
-  for (const raw of tokenizeSentryQuery(query)) {
-    const stripped = raw.replace(/^[(!+-]+/, '').replace(/[)]+$/, '');
+  const tokens = parseSentryQueryTerms(query);
+  if (tokens === null) return false;
+  for (const raw of tokens) {
+    if (raw.startsWith('"')) continue;
+    const stripped = raw.replace(/^[!+-]+/, '');
     const colon = stripped.indexOf(':');
     if (colon === -1) continue;
     const key = stripped.slice(0, colon).toLowerCase();
@@ -83,7 +122,6 @@ export function isAllowedSentryQuery(query: string): boolean {
   }
   return true;
 }
-
 export const SentryProjectsListRequestSchema = z.strictObject(Cursor);
 export const SentryIssuesListRequestSchema = z.strictObject({
   project: SentryProjectSlugSchema.optional(),

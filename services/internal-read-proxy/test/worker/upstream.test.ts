@@ -246,9 +246,13 @@ describe('mapUpstreamStatus', () => {
     expect(fromDate.status === 'unavailable' && fromDate.retryAfterSeconds).toBeGreaterThan(100);
   });
 
-  it('redacts embedded URL userinfo credentials', () => {
-    const out = redactSensitive('redis connect failed: http://svc:hunter2@redis:6379/0');
-    expect(out).not.toContain('hunter2');
-    expect(out).toContain('http://[secret]@redis:6379/0');
+  it('redacts embedded URL userinfo credentials including @, /, and leading punctuation', () => {
+    expect(redactSensitive('redis connect failed: http://svc:hunter2@redis:6379/0')).toBe(
+      'redis connect failed: http://[secret]@redis:6379/0'
+    );
+    expect(redactSensitive('err -redis://svc:p@ss@redis:6379/0')).toBe(
+      'err -redis://[secret]@redis:6379/0'
+    );
+    expect(redactSensitive('err amqp://user:pa/ss@mq:5672')).toBe('err amqp://[secret]@mq:5672');
   });
 });

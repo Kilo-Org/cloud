@@ -1106,12 +1106,14 @@ function internalReferenceProblems(block: Block): string[] {
     }
   }
   for (const hd of bindings.hyperdrive ?? []) {
+    const normalizedId = hd.id.toLowerCase();
     if (
-      Object.hasOwn(RESERVED_HYPERDRIVE_IDS, hd.id) &&
-      !isInternalReadProxyName(block.deployedName)
+      Object.hasOwn(RESERVED_HYPERDRIVE_IDS, normalizedId) &&
+      (block.deployedName === undefined ||
+        DEPLOYMENT_OWNERS.get(block.deployedName) !== RESERVED_HYPERDRIVE_IDS[normalizedId])
     ) {
       problems.push(
-        `${block.where}: hyperdrive ${hd.binding} binds reserved id ${hd.id}, which only ${RESERVED_HYPERDRIVE_IDS[hd.id]} may use`
+        `${block.where}: hyperdrive ${hd.binding} binds reserved id ${hd.id}, which only ${RESERVED_HYPERDRIVE_IDS[normalizedId]} may use`
       );
     }
   }

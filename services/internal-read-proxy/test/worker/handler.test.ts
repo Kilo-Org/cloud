@@ -1195,9 +1195,57 @@ describe('internal-read-proxy HTTP handler', () => {
       { authDeps: () => fakeAuthDeps() }
     );
     await waitOnExecutionContext(ctx3);
-    expect(limited.status).toBe(429);
+    expect(limited.status).toBe(503);
+    expect(await limited.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
+  it('blocks data-plane queries immediately when subject is removed from IRP_STAFF_ACCOUNT_IDS', async () => {
+    const authDeps = fakeAuthDeps({}, 'admin-removed');
+    const allowlistedEnv = {
+      ...env,
+      IRP_STAFF_ACCOUNT_IDS: 'admin-removed',
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const mintCtx = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Removed staff', permissionGeneration: 1 }),
+      }),
+      allowlistedEnv,
+      mintCtx,
+      { authDeps: () => authDeps }
+    );
+    await waitOnExecutionContext(mintCtx);
+    const minted = (await mintRes.json()) as { status: string; token: string };
+    expect(minted.status).toBe('minted');
+
+    const executeQuery = vi.fn();
+    const qCtx = createExecutionContext();
+    const qRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      { ...allowlistedEnv, IRP_STAFF_ACCOUNT_IDS: 'other-admin' },
+      qCtx,
+      { authDeps: () => authDeps, executeQuery }
+    );
+    await waitOnExecutionContext(qCtx);
+    expect(qRes.status).toBe(401);
+    expect(executeQuery).not.toHaveBeenCalled();
+  });
   it('aborts query dispatch when token is revoked between admission and execution', async () => {
     const authDeps = fakeAuthDeps({}, 'admin-dispatch-revoke');
     const testEnv = {

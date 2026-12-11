@@ -280,6 +280,23 @@ test('formatCsv strips terminal escapes when sanitize is true and preserves byte
     });
     assert.ok(!outChunks.join('').includes('\u001b'));
     assert.equal(stderrWrites.join(''), '');
+
+    const prevAxiomToken = process.env.KILO_READ_AXIOM_TOKEN;
+    process.env.KILO_READ_AXIOM_TOKEN = tokenFor('axiom');
+    try {
+      const axiomOut = [];
+      await main(['apl', "['kilo-audit'] | take 1", '--csv'], fetchImpl, {
+        isTTY: true,
+        write: chunk => {
+          axiomOut.push(String(chunk));
+          return true;
+        },
+      });
+      assert.ok(!axiomOut.join('').includes('\u001b'));
+    } finally {
+      if (prevAxiomToken === undefined) delete process.env.KILO_READ_AXIOM_TOKEN;
+      else process.env.KILO_READ_AXIOM_TOKEN = prevAxiomToken;
+    }
   } finally {
     process.stderr.write = origErr;
     if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;

@@ -105,13 +105,14 @@ export function parseModelsDevProviderModels(
   const provider = ModelsDevProviderSchema.parse(entry);
   // The gateway cannot use native Gemini endpoints. OpenCode Go also serves its Google models
   // over Chat Completions, and its model list determines which of them are available.
+  const hasOpenCodeGoModelList = providerId === 'opencode-go' && availableModelIds !== undefined;
   return Object.values(provider.models)
     .filter(
       model =>
         isUsableModelsDevModel(model) &&
         (!availableModelIds || availableModelIds.has(model.id)) &&
         model.provider?.npm !== '@ai-sdk/google-vertex' &&
-        (providerId === 'opencode-go' || model.provider?.npm !== '@ai-sdk/google')
+        (hasOpenCodeGoModelList || model.provider?.npm !== '@ai-sdk/google')
     )
     .map(model => toRawModel(model));
 }

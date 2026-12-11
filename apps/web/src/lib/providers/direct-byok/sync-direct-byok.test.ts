@@ -355,6 +355,20 @@ describe('parseModelsDevProviderModels', () => {
 
     expect(models).toEqual([]);
   });
+
+  test('excludes Google models on OpenCode Go when the Go model list is missing', () => {
+    const models = parseModelsDevProviderModels(
+      {
+        models: {
+          argon: { id: 'gemini-4-argon', provider: { npm: '@ai-sdk/google' } },
+          glm: { id: 'glm-5.3' },
+        },
+      },
+      'opencode-go'
+    );
+
+    expect(models.map(model => model.id)).toEqual(['glm-5.3']);
+  });
 });
 
 describe('indexCatalogModelIdsByCanonicalId', () => {

@@ -413,36 +413,37 @@ export async function handleRequest(
     const sqlPreview = redactSqlPreview(parsed.data.sql);
     const operation = isExplain ? 'explain' : 'query';
 
-    // Fail-closed pre-execution admission audit: never dispatch SQL without an audit record.
-    try {
-      await auditDo.record(
-        shard,
-        buildQueryAuditEvent(
-          config,
-          'ai.kilo.internal_read_proxy.query.admitted',
-          'success',
-          authToken.subject,
-          {
-            service: 'db',
-            tokenId: authToken.tokenId,
-            operation,
-            sqlSha256,
-            sqlLength,
-            sqlPreview,
-          }
-        )
-      );
-    } catch {
-      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
-    }
-    // Acquire per-subject concurrency slot immediately before opening the DB connection so the
-    // 45s lease TTL strictly covers the entire DB connect + statement timeout + rollback window.
+    // Acquire per-subject concurrency slot BEFORE persisting `query.admitted` so a 429 refusal
+    // never records a successful admission for SQL that did not run.
     const lease = await ledger.acquireConcurrencyLease({ subject: authToken.subject });
     if (lease.status === 'rate_limited') {
       return jsonResponse(lease, 429, lease.retryAfterSeconds);
     }
     let exec: QueryExecutionOutput | ExplainExecutionOutput;
     try {
+      // Fail-closed pre-execution admission audit: never dispatch SQL without an audit record.
+      try {
+        await auditDo.record(
+          shard,
+          buildQueryAuditEvent(
+            config,
+            'ai.kilo.internal_read_proxy.query.admitted',
+            'success',
+            authToken.subject,
+            {
+              service: 'db',
+              tokenId: authToken.tokenId,
+              operation,
+              sqlSha256,
+              sqlLength,
+              sqlPreview,
+            }
+          )
+        );
+      } catch {
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+      }
+
       exec = isExplain
         ? await (deps.executeExplain ?? executeReadOnlyExplain)(connectionString, parsed.data)
         : await (deps.executeQuery ?? executeReadOnlyQuery)(connectionString, parsed.data);

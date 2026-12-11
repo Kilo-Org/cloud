@@ -66,6 +66,20 @@ export function attachWireByteLimit(client: pg.Client, maxBytes: number): WireBy
   };
 }
 
+/**
+ * Arms a single end-to-end hard deadline timer that destroys the underlying TCP socket and ends
+ * `pg.Client` strictly before the 45s per-subject concurrency lease expires (max 38s vs 45s TTL).
+ */
+function armHardTransportDeadline(client: pg.Client, budgetMs: number): () => void {
+  const timer = setTimeout(() => {
+    const stream = (client as unknown as { connection?: { stream?: PgStreamLike } }).connection
+      ?.stream;
+    stream?.destroy?.(new Error('IRP_HARD_DEADLINE'));
+    void client.end().catch(() => undefined);
+  }, budgetMs);
+  return () => clearTimeout(timer);
+}
+
 export type QueryExecutionOutput = {
   result: InternalReadProxyDbQueryResult;
   bytesOut: number;
@@ -85,8 +99,13 @@ function mapPgError(error: unknown): {
   const sqlState = typeof err?.code === 'string' ? err.code : '';
   const msg = typeof err?.message === 'string' ? err.message : '';
 
-  if (sqlState === '57014') {
-    return { status: 'timeout', code: sqlState, message: 'Query exceeded statement timeout' };
+  if (
+    sqlState === '57014' ||
+    msg.includes('statement timeout') ||
+    msg.includes('Query read timeout') ||
+    msg.includes('IRP_HARD_DEADLINE')
+  ) {
+    return { status: 'timeout', code: sqlState || '57014', message: 'Query exceeded timeout' };
   }
   if (sqlState === '55P03') {
     return { status: 'timeout', code: sqlState, message: 'Query exceeded lock timeout' };
@@ -190,6 +209,8 @@ export async function executeReadOnlyQuery(
   });
 
   let wireLimit: WireByteLimitHandle | null = null;
+  const hardBudgetMs = timeoutMs + CONNECT_TIMEOUT_MS + 3_000; // max 38s < 45s DO concurrency lease
+  const disarmHardDeadline = armHardTransportDeadline(client, hardBudgetMs);
   try {
     await client.connect();
     wireLimit = attachWireByteLimit(client, MAX_SINGLE_FETCH_WIRE_BYTES);
@@ -341,8 +362,12 @@ export async function executeReadOnlyQuery(
     };
     return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   } finally {
-    await client.query('ROLLBACK').catch(() => undefined);
+    // Skip ROLLBACK round-trip if past query timeout; closing the socket aborts the RO tx immediately.
+    if (Date.now() - startedAt < timeoutMs) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
     await client.end().catch(() => undefined);
+    disarmHardDeadline();
   }
 }
 
@@ -378,6 +403,8 @@ export async function executeReadOnlyExplain(
   });
 
   let wireLimit: WireByteLimitHandle | null = null;
+  const hardBudgetMs = timeoutMs + CONNECT_TIMEOUT_MS + 3_000; // max 38s < 45s DO concurrency lease
+  const disarmHardDeadline = armHardTransportDeadline(client, hardBudgetMs);
   try {
     await client.connect();
     wireLimit = attachWireByteLimit(client, MAX_EXPLAIN_WIRE_BYTES_IN);
@@ -432,7 +459,10 @@ export async function executeReadOnlyExplain(
     };
     return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
   } finally {
-    await client.query('ROLLBACK').catch(() => undefined);
+    if (Date.now() - startedAt < timeoutMs) {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
     await client.end().catch(() => undefined);
+    disarmHardDeadline();
   }
 }

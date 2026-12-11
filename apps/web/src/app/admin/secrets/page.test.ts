@@ -120,6 +120,14 @@ jest.mock('@tanstack/react-query', () => ({
         error: mockDevListError === null ? null : new Error(mockDevListError),
       };
     }
+    if (kind === 'stepUpStatus') {
+      return {
+        data: { utsStepUp: null },
+        isLoading: false,
+        isError: false,
+        error: null,
+      };
+    }
     if (kind === 'listRequests') {
       return {
         data: {
@@ -178,6 +186,7 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: { secrets: mockSecretsProcedure, getPermissions: procedure('getPermissions') },
+    stepUp: { getStatus: procedure('stepUpStatus') },
   }),
 }));
 

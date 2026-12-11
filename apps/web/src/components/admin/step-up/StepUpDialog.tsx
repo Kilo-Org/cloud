@@ -22,6 +22,11 @@ import {
 import { runStepUpCeremony, type StepUpOptions } from './step-up-ceremony';
 import { StepUpSignInAgainButton } from './StepUpSignInAgainButton';
 import {
+  buildUtsPasskeyStepUpUrl,
+  currentAdminReturnPath,
+  navigateToUtsStepUp,
+} from './UtsStepUpButton';
+import {
   ADMIN_NETWORK_DENIED_CODE,
   ADMIN_NETWORK_DENIED_MESSAGE,
   ADMIN_NETWORK_NOT_CONFIGURED_CODE,
@@ -174,8 +179,18 @@ export function StepUpCeremonyContent({
   });
   const enrolling = enrollment.phase.step !== 'idle';
 
+  const utsStepUp = requirement?.binding == null ? (statusQuery.data?.utsStepUp ?? null) : null;
+
   async function runCeremony() {
     if (isRunning) return;
+    if (utsStepUp !== null) {
+      setIsRunning(true);
+      setError(null);
+      navigateToUtsStepUp(
+        buildUtsPasskeyStepUpUrl(utsStepUp.issuer, currentAdminReturnPath(), utsStepUp.sessionId)
+      );
+      return;
+    }
     setIsRunning(true);
     setError(null);
     try {

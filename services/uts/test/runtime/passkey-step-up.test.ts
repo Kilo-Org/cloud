@@ -130,6 +130,21 @@ describe('passkey step-up page', () => {
     expect(await handleLessResponse.text()).toContain('/admin/secrets?reauth_required=1');
   });
 
+  it('preserves /admin/read-proxy on recovery links when return_to targets the read-proxy page', async () => {
+    const webOrigin = resourceOriginOf('development', 'kilo-api');
+    const live = session();
+    const { deps } = fakeSignIn({ readSession: async () => ({ ...live, hasHandle: false }) });
+    const response = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${encodeURIComponent('/admin/read-proxy')}`),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain(`href="${webOrigin}/admin/read-proxy?reauth_required=1"`);
+    expect(html).toContain(
+      `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin/read-proxy')}"`
+    );
+  });
   it('answers a retryable session read with 503 and the validated retry target', async () => {
     const { deps } = fakeSignIn({
       readSession: async () => {

@@ -28,11 +28,10 @@ import {
   SecretKeyHints,
 } from './SecretCreationGuidance';
 import {
-  StepUpSignInAgainButton,
   reauthRequiredFromSearch,
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
-
+import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
 type EnvTab = 'dev' | 'production';
 
 const REASON_CODES = [
@@ -76,7 +75,7 @@ export default function AdminSecretsPage() {
   const [tab, setTab] = useState<EnvTab>('dev');
   const hydratedRef = useRef(false);
   const [reauthRequired, setReauthRequired] = useState(false);
-
+  const [reauthFromReturn, setReauthFromReturn] = useState(false);
   const invalidateRequests = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
   };
@@ -161,6 +160,7 @@ export default function AdminSecretsPage() {
     );
     setTab('production');
     setReauthRequired(true);
+    setReauthFromReturn(true);
   }, []);
 
   // Keep the active tab in `?tab=` so a re-authentication round trip (which
@@ -224,12 +224,12 @@ export default function AdminSecretsPage() {
           >
             <strong>Sign in again to continue</strong>
             <p className="text-sm">
-              Your current browser session cannot reach the secrets service. Sign out of this
-              browser and sign in to Kilo again with a fresh session — your other browsers stay
-              signed in — then return here and retry.
+              Your current browser session cannot reach the secrets service. Verify with your
+              passkey, or sign out of this browser and sign in to Kilo again with a fresh session —
+              your other browsers stay signed in — then return here and retry.
             </p>
-            <StepUpSignInAgainButton
-              revokeAllBrowsers={false}
+            <UtsStepUpButton
+              forceSignInAgain={reauthFromReturn}
               callbackPath={
                 tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
               }

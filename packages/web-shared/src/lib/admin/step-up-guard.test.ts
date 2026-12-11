@@ -279,4 +279,80 @@ describe('runStepUpGuard', () => {
 
     expect(cause).toMatchObject({ code: 'MFA_REQUIRED', purpose: 'session', binding: null });
   });
+
+  it('accepts a fresh UTS passkey verification for session-class actions on a UTS browser session', async () => {
+    const verifiedAt = new Date(Date.now() - 60_000);
+    const state = await runStepUpGuard(
+      params({
+        credential: 'uts_session',
+        utsPasskeyVerifiedAt: verifiedAt,
+        actionClass: 'platform_read',
+      })
+    );
+
+    expect(state).toMatchObject({
+      status: 'fresh',
+      method: 'webauthn_uv',
+      verifiedAt: verifiedAt.toISOString(),
+    });
+    expect(mockEvaluateStepUp).not.toHaveBeenCalled();
+  });
+
+  it('rejects expired or future-skewed UTS passkey verification and falls through to Web proofs', async () => {
+    mockEvaluateStepUp.mockResolvedValue({
+      state: { status: 'required' },
+      proof: null,
+      passkeyCount: 1,
+    });
+
+    const expired = new Date(Date.now() - 31 * 60_000);
+    const future = new Date(Date.now() + 5 * 60_000);
+
+    for (const utsPasskeyVerifiedAt of [expired, future, null]) {
+      const cause = await refusal(
+        runStepUpGuard(
+          params({
+            credential: 'uts_session',
+            utsPasskeyVerifiedAt,
+            actionClass: 'platform_read',
+          })
+        )
+      );
+      expect(cause).toMatchObject({ code: 'MFA_REQUIRED' });
+    }
+    expect(mockEvaluateStepUp).toHaveBeenCalledTimes(3);
+  });
+
+  it('never accepts a UTS session passkey verification for operation-class actions or non-UTS sessions', async () => {
+    mockEvaluateStepUp.mockResolvedValue({
+      state: { status: 'required' },
+      proof: null,
+      passkeyCount: 1,
+    });
+    const fresh = new Date(Date.now() - 30_000);
+
+    const opCause = await refusal(
+      runStepUpGuard(
+        params({
+          credential: 'uts_session',
+          utsPasskeyVerifiedAt: fresh,
+          actionClass: 'support_write',
+          target: { kind: 'organization', id: 'org-1' },
+        })
+      )
+    );
+    expect(opCause).toMatchObject({ code: 'MFA_REQUIRED' });
+
+    const nonUtsCause = await refusal(
+      runStepUpGuard(
+        params({
+          credential: 'session',
+          utsPasskeyVerifiedAt: fresh,
+          actionClass: 'platform_read',
+        })
+      )
+    );
+    expect(nonUtsCause).toMatchObject({ code: 'MFA_REQUIRED' });
+    expect(mockEvaluateStepUp).toHaveBeenCalledTimes(2);
+  });
 });

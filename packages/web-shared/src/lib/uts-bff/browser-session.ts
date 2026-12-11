@@ -949,6 +949,7 @@ export async function readBrowserSession(
   }
   const read = await readIssuerSession(setup, stored.cookie.handle);
   if (read.status === 'active') {
+    rememberSessionRead(sessionReadKey(setup, stored.cookie.handle), read.session, read.readAt);
     return {
       status: 'active',
       handle: stored.cookie.handle,

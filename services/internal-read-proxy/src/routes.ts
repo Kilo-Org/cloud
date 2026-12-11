@@ -29,7 +29,15 @@ export type RouteOkResult = {
   truncated?: boolean;
 };
 export type RouteResult = RouteOkResult | InternalReadProxyServiceError;
-export type RouteExecutionOutput = { result: RouteResult; bytesOut: number };
+export type RouteExecutionOutput = {
+  result: RouteResult;
+  bytesOut: number;
+  /**
+   * Pre-encoded UTF-8 JSON body for `result.status === 'ok'` whose byte length equals `bytesOut`.
+   * Handler falls back to JSON-encoding `result` if either invariant does not hold.
+   */
+  encodedBody?: Uint8Array | string;
+};
 
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
 export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
@@ -58,8 +66,8 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   invalidBodyMessage: string;
   buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
   /**
-   * Resolves the backend (binding, credential) before admission, so a route that cannot run
-   * refuses without recording an admitted query. Returns the executor, or the refusal.
+   * Resolves the backend (binding, credential) after atomic ledger admission and before recording
+   * `query.admitted`, so a route that cannot run refuses without leaving an admitted audit row.
    */
   connect(
     env: Env,

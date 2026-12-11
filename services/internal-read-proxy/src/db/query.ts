@@ -96,11 +96,13 @@ function armHardTransportDeadline(client: pg.Client, budgetMs: number): HardDead
 export type QueryExecutionOutput = {
   result: InternalReadProxyDbQueryResult;
   bytesOut: number;
+  encodedBody?: Uint8Array;
 };
 
 export type ExplainExecutionOutput = {
   result: InternalReadProxyDbExplainResult;
   bytesOut: number;
+  encodedBody?: Uint8Array;
 };
 
 function mapPgError(error: unknown): {
@@ -248,10 +250,10 @@ export async function executeReadOnlyQuery(
       return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
     }
     wireLimit = attachWireByteLimit(client, MAX_SINGLE_FETCH_WIRE_BYTES);
-    await client.query('BEGIN TRANSACTION READ ONLY');
-    await client.query(`SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'`);
-    await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
-    await client.query('SET LOCAL search_path = public');
+    // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
+    await client.query(
+      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public`
+    );
 
     // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
     // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
@@ -284,13 +286,6 @@ export async function executeReadOnlyQuery(
         const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
         return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
       }
-      await client.query(`SET LOCAL statement_timeout = '${Math.max(1, remainingBeforeSetMs)}ms'`);
-      // Re-check deadline after SET LOCAL so a stalled SET cannot push FETCH past `timeoutMs`.
-      if (remainingOrTimeout() === null) {
-        const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
-        return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
-      }
-
       // When we already collected `maxRows`, fetch 1 lookahead row separately so an oversized
       // lookahead row sets `truncated: true` instead of aborting the valid prefix with 413.
       const isLookaheadOnly = rows.length === maxRows;
@@ -301,10 +296,17 @@ export async function executeReadOnlyQuery(
 
       let fetched: pg.QueryArrayResult;
       try {
-        fetched = await client.query({
-          text: `FETCH ${batchSize} FROM ${CURSOR_NAME}`,
+        // One exchange for SET LOCAL + FETCH (was two): halves round-trips per batch while the
+        // fresh remaining-time SET still bounds this FETCH, and the post-fetch deadline check
+        // below plus the wire cap keep exact timeout/size semantics.
+        const queryResult: unknown = await client.query({
+          text: `SET LOCAL statement_timeout = '${Math.max(1, remainingBeforeSetMs)}ms'; FETCH ${batchSize} FROM ${CURSOR_NAME}`,
           rowMode: 'array',
         });
+        // `pg` returns an array of results for multi-statement strings; the FETCH result is last.
+        fetched = (
+          Array.isArray(queryResult) ? queryResult[queryResult.length - 1] : queryResult
+        ) as pg.QueryArrayResult;
       } catch (fetchErr) {
         if (
           isLookaheadOnly &&
@@ -374,12 +376,13 @@ export async function executeReadOnlyQuery(
       truncated,
       durationMs: Math.max(0, Date.now() - startedAt),
     };
-    const bytesOut = ENCODER.encode(JSON.stringify(result)).byteLength;
+    const encoded = ENCODER.encode(JSON.stringify(result));
+    const bytesOut = encoded.byteLength;
     if (bytesOut > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
       const tooLarge: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
       return { result: tooLarge, bytesOut: ENCODER.encode(JSON.stringify(tooLarge)).byteLength };
     }
-    return { result, bytesOut };
+    return { result, bytesOut, encodedBody: encoded };
   } catch (error) {
     if (hardDeadline.fired()) {
       const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
@@ -466,10 +469,9 @@ export async function executeReadOnlyExplain(
   try {
     await client.connect();
     wireLimit = attachWireByteLimit(client, MAX_EXPLAIN_WIRE_BYTES_IN);
-    await client.query('BEGIN TRANSACTION READ ONLY');
-    await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
-    await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
-    await client.query('SET LOCAL search_path = public');
+    await client.query(
+      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${timeoutMs}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public`
+    );
 
     const explained = await client.query<Record<string, unknown>>({
       name: 'irp_explain_stmt',
@@ -483,12 +485,13 @@ export async function executeReadOnlyExplain(
       plan,
       durationMs: Math.max(0, Date.now() - startedAt),
     };
-    const bytesOut = ENCODER.encode(JSON.stringify(result)).byteLength;
+    const encoded = ENCODER.encode(JSON.stringify(result));
+    const bytesOut = encoded.byteLength;
     if (bytesOut > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
       const tooLarge: InternalReadProxyDbExplainResult = { status: 'response_too_large' };
       return { result: tooLarge, bytesOut: ENCODER.encode(JSON.stringify(tooLarge)).byteLength };
     }
-    return { result, bytesOut };
+    return { result, bytesOut, encodedBody: encoded };
   } catch (error) {
     if (hardDeadline.fired()) {
       const res: InternalReadProxyDbExplainResult = { status: 'timeout' };

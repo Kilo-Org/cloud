@@ -4,11 +4,25 @@ import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contrac
 // - execute dynamic/inner SQL strings (`query_to_xml*`, `table_to_xml*`, `cursor_to_xml*`,
 //   `schema_to_xml*`, `database_to_xml*`, `ts_stat`, `dblink*`),
 // - expose other proxy principals' active SQL text or server internals (`pg_stat_*`,
-//   `pg_locks`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`, `pg_file_settings`,
-//   `pg_hba_file_rules`),
+//   `pg_locks`, `pg_lock_status`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`,
+//   `pg_file_settings`, `pg_hba_file_rules`),
 // - signal backends, hold advisory locks, sleep, touch server files/large objects, or mutate config.
+// Harmless `pg_*` scalar/size helpers a read query may use; every other `pg_*` identifier
+// (catalog views/functions such as `pg_tables`, `pg_stat_get_activity`, `pg_get_viewdef`,
+// `pg_sleep`, `pg_prepared_statement`) is rejected by the allowlist check in
+// `normalizeSingleStatementSql`, so new catalog surface is denied by default.
+const ALLOWED_PG_HELPERS = new Set([
+  'pg_typeof',
+  'pg_size_pretty',
+  'pg_column_size',
+  'pg_table_size',
+  'pg_indexes_size',
+  'pg_total_relation_size',
+  'pg_relation_size',
+  'pg_database_size',
+]);
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:pg_stat_|pg_advisory_|pg_try_advisory_|pg_terminate_|pg_cancel_|pg_sleep|pg_read_|pg_ls_|pg_stat_file$|pg_reload_|pg_rotate_|pg_export_|pg_switch_|pg_create_restore_|pg_log_backend_|pg_locks$|pg_prepared_statements$|pg_cursors$|pg_settings$|pg_file_settings$|pg_hba_file_rules$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
+  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
@@ -371,12 +385,71 @@ export function normalizeSingleStatementSql(
     return { ok: false, message: 'Unbalanced parentheses in SQL statement' };
   }
 
+  // PREPARE/EXECUTE/DEALLOCATE manage server-side prepared statements outside the single
+  // extended-protocol statement this proxy dispatches; reject them as statement leaders.
+  const firstKeyword = keywordLower(effectiveTokens[0]);
+  if (firstKeyword === 'prepare' || firstKeyword === 'execute' || firstKeyword === 'deallocate') {
+    return {
+      ok: false,
+      message: `Forbidden statement type: ${firstKeyword.toUpperCase()}`,
+    };
+  }
+
   // Reject dangerous backend-signaling, advisory-lock, sleep, config-mutation, or row-locking SQL.
   for (let idx = 0; idx < effectiveTokens.length; idx += 1) {
     const name = identLower(effectiveTokens[idx]);
     if (name === null) continue;
-    if (FORBIDDEN_IDENT_PATTERN.test(name)) {
+    if (
+      (name.startsWith('pg_') && !ALLOWED_PG_HELPERS.has(name)) ||
+      FORBIDDEN_IDENT_PATTERN.test(name)
+    ) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+    }
+    // Schema-qualified catalog calls (`pg_catalog.…`, `information_schema.…`) reach the same
+    // backing metadata the unqualified names above block; reject the qualifier itself.
+    if (name === 'pg_catalog' || name === 'information_schema') {
+      return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+    }
+    if (idx === 0 && effectiveTokens[idx].kind === 'word' && name === 'explain') {
+      // Reject EXPLAIN options that execute (ANALYZE) or generalize/expose backing catalog
+      // detail (GENERIC_PLAN, VERBOSE); a bare parenthesized option list is scanned, as is the
+      // unparenthesized `EXPLAIN ANALYZE` form.
+      const next = effectiveTokens[idx + 1];
+      if (next?.kind === 'punct' && next.text === '(') {
+        let depth = 0;
+        for (let j = idx + 1; j < effectiveTokens.length; j += 1) {
+          const tok = effectiveTokens[j];
+          if (tok.kind === 'punct' && tok.text === '(') depth += 1;
+          if (tok.kind === 'punct' && tok.text === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+          const option = identLower(tok);
+          if (
+            option === 'generic_plan' ||
+            option === 'verbose' ||
+            option === 'settings' ||
+            option === 'analyze' ||
+            option === 'analyse'
+          ) {
+            return { ok: false, message: `Forbidden EXPLAIN option: ${option}` };
+          }
+        }
+      } else {
+        for (let j = idx + 1; j < effectiveTokens.length; j += 1) {
+          const option = keywordLower(effectiveTokens[j]);
+          if (
+            option === 'analyze' ||
+            option === 'analyse' ||
+            option === 'verbose' ||
+            option === 'settings' ||
+            option === 'generic_plan'
+          ) {
+            return { ok: false, message: `Forbidden EXPLAIN option: ${option}` };
+          }
+          break;
+        }
+      }
     }
     if (keywordLower(effectiveTokens[idx]) === 'for') {
       const next1 = keywordLower(effectiveTokens[idx + 1]);

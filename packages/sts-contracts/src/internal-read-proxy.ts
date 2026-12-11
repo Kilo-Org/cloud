@@ -462,17 +462,24 @@ const SubjectRevokedAttrsSchema = z.strictObject({
 
 const DbOperationSchema = z.enum(INTERNAL_READ_PROXY_OPERATIONS.db);
 
+/** Upstream object a query targeted (dataset, bucket, issue, ...); never a credential or URL. */
+export const InternalReadProxyAuditTargetSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-z0-9._-]{1,128}$/);
+
 const DbRequestAttrsShape = {
   tokenId: InternalReadProxyTokenIdSchema,
+  attemptId: z.uuid().optional(),
   sqlSha256: Sha256HexSchema,
   sqlLength: z.number().int().nonnegative(),
   sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
 };
 
-const InternalReadProxyAuditTargetSchema = z.string().regex(/^[a-z0-9._-]{1,128}$/);
-
 const UpstreamRequestAttrsShape = {
   tokenId: InternalReadProxyTokenIdSchema,
+  attemptId: z.uuid().optional(),
   requestSha256: Sha256HexSchema,
   requestLength: z.number().int().nonnegative(),
   requestPreview: z.string().max(INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS),
@@ -546,13 +553,15 @@ const QueryDeniedAttrsSchema = z.discriminatedUnion('service', [
   z.strictObject({
     service: z.literal('db'),
     tokenId: InternalReadProxyTokenIdSchema,
+    attemptId: z.uuid().optional(),
     operation: DbOperationSchema,
     reason: z.string().min(1).max(128),
   }),
   ...upstreamServiceBranches({
     tokenId: InternalReadProxyTokenIdSchema,
-    reason: z.string().min(1).max(128),
+    attemptId: z.uuid().optional(),
     target: InternalReadProxyAuditTargetSchema.optional(),
+    reason: z.string().min(1).max(128),
   }),
 ]);
 

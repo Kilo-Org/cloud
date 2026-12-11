@@ -80,15 +80,17 @@ export type QueryAuthorityResult =
       retryAfterSeconds?: number;
     };
 
+export type WebEligibilityResult =
+  | { ok: true; response: InternalReadProxyEligibilityResponse }
+  | { ok: false; retryAfterSeconds: number };
+
 export type AuthDeps = {
   verifier: Verifier<false>;
   checkWebEligibility: (
     subject: string,
-    waitUntil: WaitUntil
-  ) => Promise<
-    | { ok: true; response: InternalReadProxyEligibilityResponse }
-    | { ok: false; retryAfterSeconds: number }
-  >;
+    waitUntil: WaitUntil,
+    signal?: AbortSignal
+  ) => Promise<WebEligibilityResult>;
 };
 
 const cachedVerifiers = new WeakMap<object, Map<string, Verifier<false>>>();
@@ -235,13 +237,15 @@ export async function fetchWebEligibility(
   env: Env,
   config: ProxyConfig,
   subject: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<
   | { ok: true; response: InternalReadProxyEligibilityResponse }
   | { ok: false; retryAfterSeconds: number }
 > {
   if (env.STS === undefined) return { ok: false, retryAfterSeconds: 30 };
   let minted;
+  if (signal?.aborted) return { ok: false, retryAfterSeconds: 30 };
   try {
     minted = await env.STS.mintTokens({
       tokens: [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ],
@@ -249,6 +253,7 @@ export async function fetchWebEligibility(
   } catch {
     return { ok: false, retryAfterSeconds: 10 };
   }
+  if (signal?.aborted) return { ok: false, retryAfterSeconds: 30 };
   if (minted.status !== 'ok') {
     return {
       ok: false,
@@ -268,7 +273,10 @@ export async function fetchWebEligibility(
       },
       body: JSON.stringify({ subject }),
       redirect: 'manual',
-      signal: AbortSignal.timeout(ELIGIBILITY_TIMEOUT_MS),
+      signal:
+        signal === undefined
+          ? AbortSignal.timeout(ELIGIBILITY_TIMEOUT_MS)
+          : AbortSignal.any([signal, AbortSignal.timeout(ELIGIBILITY_TIMEOUT_MS)]),
     });
     if (!res.ok) return { ok: false, retryAfterSeconds: 10 };
     const parsed = InternalReadProxyEligibilityResponseSchema.safeParse(
@@ -296,7 +304,11 @@ export async function verifyQueryAuthority(
   deps: AuthDeps,
   waitUntil: WaitUntil
 ): Promise<QueryAuthorityResult> {
-  const feed = await deps.verifier.checkBrowserSession(
+  // Run the independent feed and Web eligibility checks concurrently. The feed result still
+  // takes strict precedence: abort the eligibility fetch the moment the feed denies, and fail
+  // closed on either failure.
+  const controller = new AbortController();
+  const feedPromise = deps.verifier.checkBrowserSession(
     {
       sub: input.subject,
       sid: input.tokenId,
@@ -304,14 +316,34 @@ export async function verifyQueryAuthority(
     },
     { waitUntil, feed: 'refresh' }
   );
+  const eligibilityPromise = deps.checkWebEligibility(input.subject, waitUntil, controller.signal);
+  // Mark handled now so a rejection landing while we await the feed never surfaces unhandled;
+  // awaiting `eligibilityPromise` below still observes the real outcome.
+  void eligibilityPromise.catch(() => undefined);
+  const feedOutcome = await feedPromise.then(
+    feed => ({ ok: true as const, feed }),
+    () => ({ ok: false as const })
+  );
+  if (!feedOutcome.ok) {
+    controller.abort();
+    void eligibilityPromise.catch(() => undefined);
+    return { ok: false, kind: 'unavailable', retryAfterSeconds: 30 };
+  }
+  const feed = feedOutcome.feed;
   if (!feed.ok) {
+    controller.abort();
     if (feed.status === 503) {
       return { ok: false, kind: 'unavailable', retryAfterSeconds: feed.retryAfterSeconds ?? 10 };
     }
     return { ok: false, kind: 'forbidden', reason: feed.reason };
   }
 
-  const eligibility = await deps.checkWebEligibility(input.subject, waitUntil);
+  let eligibility: WebEligibilityResult;
+  try {
+    eligibility = await eligibilityPromise;
+  } catch {
+    return { ok: false, kind: 'unavailable', retryAfterSeconds: 10 };
+  }
   if (!eligibility.ok) {
     return { ok: false, kind: 'unavailable', retryAfterSeconds: eligibility.retryAfterSeconds };
   }

@@ -1,5 +1,5 @@
 {
-  "id": "f9f367e0-076e-4723-8b83-069c32ca18bb",
+  "id": "ba88fd45-04e8-465d-9362-36a7b765550f",
   "prevId": "72947ace-598c-4744-a364-4cc51f698a3d",
   "version": "7",
   "dialect": "postgresql",
@@ -7729,6 +7729,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "owner_type": {
+          "name": "owner_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -7744,9 +7756,21 @@
         }
       },
       "indexes": {
-        "IDX_cloud_agent_environment_secret_reads_environment": {
-          "name": "IDX_cloud_agent_environment_secret_reads_environment",
+        "IDX_cloud_agent_environment_secret_reads_owner_environment": {
+          "name": "IDX_cloud_agent_environment_secret_reads_owner_environment",
           "columns": [
+            {
+              "expression": "owner_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "owner_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "environment_id",
               "isExpression": false,
@@ -7770,7 +7794,12 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "cloud_agent_environment_secret_reads_owner_type_check": {
+          "name": "cloud_agent_environment_secret_reads_owner_type_check",
+          "value": "\"cloud_agent_environment_secret_reads\".\"owner_type\" IN ('user', 'organization')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.cloud_agent_environment_setup_runs": {

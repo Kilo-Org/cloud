@@ -3,11 +3,15 @@ import type { WorkerDb } from '@kilocode/db/client';
 
 const pins = vi.fn();
 const getStub = vi.fn();
+const recentRead = vi.fn();
 vi.mock('../sandbox-control/stub.js', () => ({
   getSandboxControlStub: (...args: unknown[]) => getStub(...args),
 }));
 vi.mock('../sandbox-control/diagnostics.js', () => ({
   logControlDiagnostic: vi.fn(),
+}));
+vi.mock('../environment-secret-reads.js', () => ({
+  hasRecentEnvironmentSecretRead: (...args: unknown[]) => recentRead(...args),
 }));
 
 const { collectEnvironmentSecretPins, environmentSecretPins } =
@@ -20,16 +24,12 @@ type WorkspaceRow = { version: number; runtimeLocations: unknown };
 const placed = (...sandboxIds: string[]) =>
   sandboxIds.map(sandboxId => ({ sandboxId, provider: 'cloudflare-containers' }));
 
-function dbOf(
-  rows: WorkspaceRow[],
-  standalone: Array<{ id: string }> = [],
-  secretReads: Array<{ id: string }> = []
-): WorkerDb {
+function dbOf(rows: WorkspaceRow[], standalone: Array<{ id: string }> = []): WorkerDb {
   let query = 0;
   return {
     select: () => {
       const index = query++;
-      const result = index === 0 ? standalone : index === 1 ? secretReads : rows;
+      const result = index === 0 ? standalone : rows;
       return {
         from: () => ({
           where: () => ({ limit: async () => result }),
@@ -44,6 +44,7 @@ const owner = { type: 'user' as const, id: 'user-1' };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  recentRead.mockResolvedValue(false);
   getStub.mockImplementation((_env: unknown, sandboxId: string) => ({
     workspaceNetworkSecretPins: () => pins(sandboxId),
   }));
@@ -99,6 +100,21 @@ describe('environmentSecretPins', () => {
       environmentId
     );
     await expect(filter(['/kilo/i/secrets/a'])).resolves.toEqual([]);
+  });
+
+  it('matches a live pin when the caller path uses another case', async () => {
+    pins.mockResolvedValue({
+      environmentId: environmentId.toUpperCase(),
+      parameters: ['/kilo/i/secrets/a'],
+    });
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([{ version: 2, runtimeLocations: placed('sbx-placed-1') }]),
+      owner,
+      environmentId.toUpperCase()
+    );
+    expect(result).toEqual({ safe: true, parameters: ['/kilo/i/secrets/a'] });
+    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, environmentId);
   });
 
   it('protects every candidate when a chat-owned workspace exists', async () => {
@@ -163,15 +179,24 @@ describe('environmentSecretPins', () => {
     expect(pins).not.toHaveBeenCalled();
   });
 
-  it('protects every candidate while a session start holds a recent secret read', async () => {
-    const result = await collectEnvironmentSecretPins(
-      env,
-      dbOf([], [], [{ id: 'read-1' }]),
-      owner,
-      environmentId
+  it('keeps the deleting tenant parameters while its marker exists', async () => {
+    recentRead.mockImplementation(
+      async (_db: unknown, scope: { id: string }, id: string) =>
+        scope.id === 'user-1' && id === environmentId
     );
+    const result = await collectEnvironmentSecretPins(env, dbOf([]), owner, environmentId);
     expect(result).toEqual({ safe: false, parameters: [] });
-    expect(pins).not.toHaveBeenCalled();
+    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, environmentId);
+  });
+
+  it('does not see another tenant marker for the same environment id', async () => {
+    recentRead.mockImplementation(
+      async (_db: unknown, scope: { id: string }, id: string) =>
+        scope.id === 'user-2' && id === environmentId
+    );
+    const result = await collectEnvironmentSecretPins(env, dbOf([]), owner, environmentId);
+    expect(result).toEqual({ safe: true, parameters: [] });
+    expect(recentRead).toHaveBeenCalledWith(expect.anything(), owner, environmentId);
   });
 
   it('protects every candidate when the owner has too many live workspaces', async () => {

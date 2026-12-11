@@ -824,7 +824,11 @@ describe('session creation preflight', () => {
           'prepareSession'
         )
       ).rejects.toMatchObject({ code: 'CONFLICT' });
-      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(db, environmentId);
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
+        db,
+        { type: 'user', id: 'user-123' },
+        environmentId
+      );
     });
 
     it('refuses a start when the AWS protection marker cannot be recorded', async () => {
@@ -885,7 +889,11 @@ describe('session creation preflight', () => {
         'prepareSession'
       );
 
-      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(db, environmentId);
+      expect(recordEnvironmentSecretReadMock).toHaveBeenCalledWith(
+        db,
+        { type: 'user', id: 'user-123' },
+        environmentId
+      );
       expect(loadEnvironmentForSessionMock).toHaveBeenCalledTimes(2);
       expect(resolved.environment?.environmentId).toBe(environmentId);
     });

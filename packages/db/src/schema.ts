@@ -10428,13 +10428,23 @@ export const cloud_agent_environment_secret_reads = pgTable(
       .primaryKey()
       .notNull(),
     environment_id: uuid().notNull(),
+    // The owner that authorized the read. The marker is read after the environment row is
+    // deleted, so this is the only tenant the protection can be scoped to.
+    owner_type: text().$type<'user' | 'organization'>().notNull(),
+    owner_id: text().notNull(),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   table => [
-    index('IDX_cloud_agent_environment_secret_reads_environment').on(
+    index('IDX_cloud_agent_environment_secret_reads_owner_environment').on(
+      table.owner_type,
+      table.owner_id,
       table.environment_id,
       table.expires_at
+    ),
+    check(
+      'cloud_agent_environment_secret_reads_owner_type_check',
+      sql`${table.owner_type} IN ('user', 'organization')`
     ),
   ]
 );

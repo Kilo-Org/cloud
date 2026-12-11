@@ -158,7 +158,11 @@ async function protectAwsSecretReferences(
   const before = awsSecretRefs(environment.layer);
   if (before === '[]') return;
   try {
-    await recordEnvironmentSecretRead(db, environment.reference.environmentId);
+    await recordEnvironmentSecretRead(
+      db,
+      environment.reference.owner,
+      environment.reference.environmentId
+    );
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',

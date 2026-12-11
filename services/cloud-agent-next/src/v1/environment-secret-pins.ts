@@ -40,6 +40,9 @@ export async function collectEnvironmentSecretPins(
   owner: EnvironmentOwner,
   environmentId: string
 ): Promise<EnvironmentSecretPins> {
+  // PostgreSQL matches a UUID regardless of case; the stored spec and marker are canonical
+  // lowercase, so normalize the caller's path id before any comparison.
+  const targetEnvironmentId = environmentId.toLowerCase();
   const sessionScope =
     owner.type === 'organization'
       ? eq(cli_sessions_v2.organization_id, owner.id)
@@ -70,7 +73,7 @@ export async function collectEnvironmentSecretPins(
   }
   let readInFlight: boolean;
   try {
-    readInFlight = await hasRecentEnvironmentSecretRead(db, environmentId);
+    readInFlight = await hasRecentEnvironmentSecretRead(db, owner, targetEnvironmentId);
   } catch {
     logPinRefusal('secret_read_lookup_failed');
     return { safe: false, parameters: [] };
@@ -135,7 +138,8 @@ export async function collectEnvironmentSecretPins(
     const pins = result.value;
     // A workspace with no recorded environment may still hold secrets from an older
     // configuration; keep its parameters too.
-    if (pins.environmentId !== null && pins.environmentId !== environmentId) continue;
+    if (pins.environmentId !== null && pins.environmentId.toLowerCase() !== targetEnvironmentId)
+      continue;
     for (const parameter of pins.parameters) parameters.add(parameter);
   }
   const failed = unplaced || results.some(result => result.status === 'rejected');

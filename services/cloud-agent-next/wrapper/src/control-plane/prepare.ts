@@ -614,6 +614,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       subtype === 'git_branch_missing' && error instanceof WrapperBootstrapError
         ? error.remoteBranchRefCount
         : undefined;
+    const gitFailureEvidence =
+      error instanceof WrapperBootstrapError ? error.gitFailureEvidence : undefined;
     deps.emit({
       type: 'session.failed',
       sessionId,
@@ -624,6 +626,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           : 'workspace_setup_failed',
       step,
       ...(subtype === undefined ? {} : { subtype }),
+      ...(gitFailureEvidence === undefined ? {} : { gitFailure: gitFailureEvidence }),
       ...(checkoutDiagnostics === undefined ? {} : { reviewCheckout: checkoutDiagnostics }),
       ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
     });
@@ -900,6 +903,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             code: 'WORKSPACE_SETUP_FAILED',
             subtype: lookup.subtype,
             ...(lookup.gitFailure === undefined ? {} : { gitFailure: lookup.gitFailure }),
+            ...(lookup.gitFailureEvidence === undefined
+              ? {}
+              : { gitFailureEvidence: lookup.gitFailureEvidence }),
             message: formatGitResultFailure(existingBranch, 'git branch lookup failed', redact),
             retryable: true,
           });
@@ -919,6 +925,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               code: 'WORKSPACE_SETUP_FAILED',
               subtype: lookup.subtype,
               ...(lookup.gitFailure === undefined ? {} : { gitFailure: lookup.gitFailure }),
+              ...(lookup.gitFailureEvidence === undefined
+                ? {}
+                : { gitFailureEvidence: lookup.gitFailureEvidence }),
               message: formatGitResultFailure(remoteBranch, 'git branch lookup failed', redact),
               retryable: true,
             });

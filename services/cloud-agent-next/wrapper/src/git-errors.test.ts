@@ -57,6 +57,42 @@ describe('gitOperationError provenance', () => {
     expect(error.gitFailure).toBe(
       'matcher=unmatched http=none operation=clone route=direct termination=nonzero_exit'
     );
+    expect(error.gitFailureEvidence).toEqual({
+      matcher: 'unmatched',
+      operation: 'clone',
+      route: 'direct',
+      termination: 'nonzero_exit',
+    });
+  });
+
+  it('reports the remote HTTP status of an unmatched clone refusal', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 502"
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+    expect(error.gitFailure).toBe(
+      'matcher=unmatched http=502 operation=clone route=managed termination=nonzero_exit'
+    );
+    expect(error.gitFailureEvidence).toEqual({
+      matcher: 'unmatched',
+      operation: 'clone',
+      route: 'managed',
+      termination: 'nonzero_exit',
+      httpStatus: 502,
+    });
+  });
+
+  it('keeps the classifier evidence off a matched subtype', () => {
+    const error = gitOperationError(gitResult(REAL_429), 'clone', undefined, 'managed');
+
+    expect(error.subtype).toBe('git_rate_limited');
+    expect(error.gitFailureEvidence).toBeUndefined();
   });
 
   it('reports a git process timeout', () => {

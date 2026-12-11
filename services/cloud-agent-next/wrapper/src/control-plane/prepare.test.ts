@@ -2183,6 +2183,38 @@ describe('createPreparationManager', () => {
     });
   });
 
+  it('reports the closed classifier evidence for an unmatched clone refusal', async () => {
+    const harness = createHarness();
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 502"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+      gitFailure: {
+        matcher: 'unmatched',
+        operation: 'clone',
+        route: 'managed',
+        termination: 'nonzero_exit',
+        httpStatus: 502,
+      },
+    });
+    // The frame must pass the strict wire schema the Sandbox DO parses.
+    for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
+  });
+
   it('names the inactivity timeout class on the failure line for a silent review-ref fetch', async () => {
     const harness = createHarness();
     const fetchOptions: ProcessOptions[] = [];

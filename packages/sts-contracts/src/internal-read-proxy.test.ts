@@ -371,8 +371,8 @@ describe('internal-read-proxy contracts', () => {
       ['sk', '-proj-', 'a'.repeat(20)].join(''),
       ['gh', 'p_', 'a'.repeat(36)].join(''),
       ['github', '_pat_', 'a'.repeat(40)].join(''),
-      'Bearer abc.def-ghi',
-      'Basic dXNlcjpwYXNz',
+      'Authorization: Bearer abc.def-ghi',
+      'authorization: Basic dXNlcjpwYXNz',
       ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
     ]) {
       expect(
@@ -386,12 +386,26 @@ describe('internal-read-proxy contracts', () => {
     }
   });
 
-  it('keeps lowercase bearer/basic identifiers and task- names in previews', () => {
+  it('keeps SQL Bearer/Basic aliases and lowercase identifiers in previews', () => {
     expect(
       isInternalReadProxyAuditEvent(
         eventWith('ai.kilo.internal_read_proxy.query.admitted', {
           ...AXIOM_REQUEST_ATTRS,
           requestPreview: "['logs'] | project basic plan, bearer kind, task-0123456789abcdefgh",
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview:
+                'SELECT 1 AS Bearer, 2 AS Basic, t.authorization = basic FROM (VALUES (1)) AS v(n)',
+            },
+          },
         })
       )
     ).toBe(true);

@@ -1154,6 +1154,102 @@ describe('internal-read-proxy HTTP handler', () => {
     await waitOnExecutionContext(ctx1);
     expect(allowed.status).toBe(201);
 
+    const ineligibleCtx = createExecutionContext();
+    const ineligible = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Ineligible', permissionGeneration: 1 }),
+      }),
+      env,
+      ineligibleCtx,
+      {
+        authDeps: () =>
+          fakeAuthDeps(
+            {
+              checkWebEligibility: vi.fn(async () => ({
+                ok: true as const,
+                response: { status: 'denied' as const, reason: 'permission_missing' as const },
+              })),
+            },
+            'ineligible-user'
+          ),
+      }
+    );
+    await waitOnExecutionContext(ineligibleCtx);
+    expect(ineligible.status).toBe(403);
+    expect(await ineligible.json()).toEqual({
+      status: 'forbidden',
+      reason: 'permission_missing',
+    });
+
+    const staleGenCtx = createExecutionContext();
+    const staleGen = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Stale gen', permissionGeneration: 1 }),
+      }),
+      env,
+      staleGenCtx,
+      {
+        authDeps: () =>
+          fakeAuthDeps(
+            {
+              checkWebEligibility: vi.fn(async () => ({
+                ok: true as const,
+                response: { status: 'eligible' as const, permissionGeneration: 2 },
+              })),
+            },
+            'stale-gen-user'
+          ),
+      }
+    );
+    await waitOnExecutionContext(staleGenCtx);
+    expect(staleGen.status).toBe(403);
+    expect(await staleGen.json()).toEqual({
+      status: 'forbidden',
+      reason: 'stale_permission_generation',
+    });
+
+    const unavailableCtx = createExecutionContext();
+    const unavailable = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ service: 'db', name: 'Unavailable', permissionGeneration: 1 }),
+      }),
+      env,
+      unavailableCtx,
+      {
+        authDeps: () =>
+          fakeAuthDeps(
+            {
+              checkWebEligibility: vi.fn(async () => ({
+                ok: false as const,
+                retryAfterSeconds: 12,
+              })),
+            },
+            'unavailable-elig-user'
+          ),
+      }
+    );
+    await waitOnExecutionContext(unavailableCtx);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 12 });
+
     const neverEndingBody = new ReadableStream({
       start() {
         // intentionally never closed

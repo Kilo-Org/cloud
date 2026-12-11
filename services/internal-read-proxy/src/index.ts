@@ -321,6 +321,17 @@ export async function handleRequest(
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
       }
+      const eligibility = await authDeps.checkWebEligibility(subject, waitUntil);
+      if (!eligibility.ok) {
+        const retryAfterSeconds = eligibility.retryAfterSeconds ?? 15;
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds }, 503, retryAfterSeconds);
+      }
+      if (eligibility.response.status !== 'eligible') {
+        return manageResponse({ status: 'forbidden', reason: eligibility.response.reason });
+      }
+      if (eligibility.response.permissionGeneration !== parsed.data.permissionGeneration) {
+        return manageResponse({ status: 'forbidden', reason: 'stale_permission_generation' });
+      }
       try {
         const res = await tokenLedgerStub(env, config, parsed.data.service).mint({
           subject,

@@ -317,16 +317,19 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
       return store.transaction(tx => exchangeCode(tx, input, authority));
     },
     async refreshFirstParty(input) {
+      const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
       // For a silent org mint from a primary (personal) grant, read the requested organization's
       // live membership and SSO policy before opening the transaction.
       const authority =
-        binding !== null && binding.orgId === null && input.requestedOrgId != null
-          ? await resolveOrgAuthorityOrNull(ports, binding.accountId, input.requestedOrgId, {
+        binding !== null && binding.orgId === null && requestedOrgId !== null
+          ? await resolveOrgAuthorityOrNull(ports, binding.accountId, requestedOrgId, {
               requireSsoAuthority: false,
             })
           : await authorityOf(binding);
-      return store.transaction(tx => refreshFirstParty(tx, input, authority));
+      return store.transaction(tx =>
+        refreshFirstParty(tx, { ...input, requestedOrgId }, authority)
+      );
     },
     async refreshThirdParty(input) {
       const authority = await authorityOf(

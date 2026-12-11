@@ -1517,7 +1517,7 @@ describe('internal-read-proxy HTTP handler', () => {
   });
 
   it('falls back fail-closed to AuditDO when an older TokenLedgerDO omits admittedRecorded during a rolling deploy', async () => {
-    const authDeps = fakeAuthDeps({ subject: 'user-rolling-admit', permissionGeneration: 1 });
+    const authDeps = fakeAuthDeps({}, 'admin-rolling-admit');
     const testEnv = {
       ...env,
       DB_REPLICA: {

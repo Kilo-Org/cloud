@@ -326,15 +326,28 @@ export async function handleRequest(
         const retryAfterSeconds = eligibility.retryAfterSeconds ?? 15;
         return jsonResponse({ status: 'unavailable', retryAfterSeconds }, 503, retryAfterSeconds);
       }
-      if (eligibility.response.status !== 'eligible') {
-        return manageResponse({ status: 'forbidden', reason: eligibility.response.reason });
-      }
-      if (eligibility.response.permissionGeneration !== parsed.data.permissionGeneration) {
-        return manageResponse({ status: 'forbidden', reason: 'stale_permission_generation' });
+      const denyReason =
+        eligibility.response.status !== 'eligible'
+          ? eligibility.response.reason
+          : eligibility.response.permissionGeneration !== parsed.data.permissionGeneration
+            ? 'stale_permission_generation'
+            : null;
+      if (denyReason !== null) {
+        try {
+          const denied = await tokenLedgerStub(env, config, parsed.data.service).denyMint({
+            subject,
+            service: parsed.data.service,
+            reason: denyReason,
+          });
+          return manageResponse(denied);
+        } catch {
+          return manageResponse(LEDGER_UNAVAILABLE);
+        }
       }
       try {
         const res = await tokenLedgerStub(env, config, parsed.data.service).mint({
           subject,
+
           service: parsed.data.service,
           name: parsed.data.name,
           ttlDays: parsed.data.ttlDays,

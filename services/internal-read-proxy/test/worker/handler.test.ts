@@ -1,4 +1,5 @@
 import {
+  AuditEventSchema,
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_PATHS,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -18,7 +19,7 @@ import {
   type AuthDeps,
   type WebEligibilityResult,
 } from '../../src/auth';
-import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -1220,7 +1221,31 @@ describe('internal-read-proxy HTTP handler', () => {
       reason: 'stale_permission_generation',
     });
 
+    const ledgerRows = await runInDurableObject(
+      tokenLedgerStub(env, readConfig(env), 'db'),
+      (_inst, state) =>
+        state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+    );
+    const ledgerEvents = ledgerRows.map(row => AuditEventSchema.parse(JSON.parse(row.event)));
+    expect(
+      ledgerEvents.some(
+        e =>
+          e.type === 'ai.kilo.internal_read_proxy.token.denied' &&
+          e.data.actor.id === 'ineligible-user' &&
+          e.data.attributes.reason === 'permission_missing'
+      )
+    ).toBe(true);
+    expect(
+      ledgerEvents.some(
+        e =>
+          e.type === 'ai.kilo.internal_read_proxy.token.denied' &&
+          e.data.actor.id === 'stale-gen-user' &&
+          e.data.attributes.reason === 'stale_permission_generation'
+      )
+    ).toBe(true);
+
     const unavailableCtx = createExecutionContext();
+
     const unavailable = await handleRequest(
       new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
         method: 'POST',

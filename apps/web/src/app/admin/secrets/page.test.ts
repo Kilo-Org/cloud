@@ -1838,4 +1838,77 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(downloadButton.hasAttribute('disabled')).toBe(true);
     expect(container.textContent).toContain('Too many dev folders to export at once (201 / 200).');
   });
+
+  it('surfaces conflict and skipped key warnings without leaking values, and skips download when zero keys export', () => {
+    mockDevSecrets = [
+      { folder: '/workloads/alpha', key: 'CONFLICT_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/beta', key: 'CONFLICT_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/alpha', key: 'DOLLAR_KEY', version: 1, updatedAt: null },
+    ];
+    const createObjectURL = jest.fn(() => 'blob:dev-export');
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(globalThis, 'URL', {
+      configurable: true,
+      value: { createObjectURL, revokeObjectURL },
+    });
+
+    // Zero exportable keys (every key conflicts or is unrepresentable): warn, do NOT download.
+    mockDevExportResult = {
+      folders: [
+        {
+          folder: '/workloads/alpha',
+          entries: [
+            { key: 'CONFLICT_KEY', value: 'secret-alpha-val' },
+            { key: 'DOLLAR_KEY', value: 'has$dollar-val' },
+          ],
+        },
+        {
+          folder: '/workloads/beta',
+          entries: [{ key: 'CONFLICT_KEY', value: 'secret-beta-val' }],
+        },
+      ],
+    };
+    renderPage();
+    act(() => buttonByText('Download .env.local').click());
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(alerts).toContain('No dev secrets exported.');
+    expect(alerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
+    expect(alerts).toContain('Unrepresentable values were skipped: DOLLAR_KEY.');
+    expect(container.textContent).not.toContain('secret-alpha-val');
+    expect(container.textContent).not.toContain('secret-beta-val');
+    expect(container.textContent).not.toContain('has$dollar-val');
+
+    // Partial export (1 valid key + 1 conflict + 1 skipped): downloads AND warns without leaking values.
+    mockDevExportResult = {
+      folders: [
+        {
+          folder: '/workloads/alpha',
+          entries: [
+            { key: 'GOOD_KEY', value: 'good-val' },
+            { key: 'CONFLICT_KEY', value: 'secret-alpha-val' },
+            { key: 'DOLLAR_KEY', value: 'has$dollar-val' },
+          ],
+        },
+        {
+          folder: '/workloads/beta',
+          entries: [{ key: 'CONFLICT_KEY', value: 'secret-beta-val' }],
+        },
+      ],
+    };
+    act(() => buttonByText('Download .env.local').click());
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:dev-export');
+    expect(mockToastSuccess).toHaveBeenCalledWith('Downloaded .env.local');
+    const partialAlerts = Array.from(container.querySelectorAll('[role="alert"]'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
+    expect(partialAlerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
+    expect(partialAlerts).toContain('Unrepresentable values were skipped: DOLLAR_KEY.');
+    expect(container.textContent).not.toContain('secret-alpha-val');
+    expect(container.textContent).not.toContain('good-val');
+  });
 });

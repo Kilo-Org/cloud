@@ -419,8 +419,21 @@ function DevTab({
     trpc.admin.secrets.devExport.mutationOptions({
       onSuccess: data => {
         const result = buildDotenvExport(data.folders, '/workloads/web');
-        if (result.count === 0 && result.conflicts.length === 0 && result.skipped.length === 0) {
-          setExportNotice({ kind: 'empty', text: 'No dev secrets to download.' });
+        const warnings: string[] = [];
+        if (result.conflicts.length > 0) {
+          warnings.push(
+            `Conflicting values were omitted: ${result.conflicts.map(c => c.key).join(', ')}.`
+          );
+        }
+        if (result.skipped.length > 0) {
+          warnings.push(`Unrepresentable values were skipped: ${result.skipped.join(', ')}.`);
+        }
+        if (result.count === 0) {
+          setExportNotice(
+            warnings.length > 0
+              ? { kind: 'warning', text: `No dev secrets exported. ${warnings.join(' ')}` }
+              : { kind: 'empty', text: 'No dev secrets to download.' }
+          );
           return;
         }
         const blob = new Blob([`${result.text}\n`], { type: 'text/plain;charset=utf-8' });
@@ -432,15 +445,6 @@ function DevTab({
           anchor.click();
         } finally {
           URL.revokeObjectURL(url);
-        }
-        const warnings: string[] = [];
-        if (result.conflicts.length > 0) {
-          warnings.push(
-            `Conflicting values were omitted: ${result.conflicts.map(c => c.key).join(', ')}.`
-          );
-        }
-        if (result.skipped.length > 0) {
-          warnings.push(`Unrepresentable values were skipped: ${result.skipped.join(', ')}.`);
         }
         setExportNotice(warnings.length > 0 ? { kind: 'warning', text: warnings.join(' ') } : null);
         toast.success('Downloaded .env.local');

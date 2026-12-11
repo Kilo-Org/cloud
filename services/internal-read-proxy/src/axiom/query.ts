@@ -43,6 +43,7 @@ type PreparedRequest = z.output<typeof PreparedRequestSchema>;
 
 const DatasetSchema = z.enum(INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS);
 const UpstreamTableSchema = z.object({
+  name: z.string().optional(),
   sources: z.array(z.object({ name: DatasetSchema })).optional(),
   fields: z.array(z.object({ name: z.string(), type: z.string() })),
   columns: z.array(z.array(z.unknown())).nullish(),
@@ -122,7 +123,7 @@ async function executeAxiomApl({
           typeof value === 'number' &&
           source !== undefined &&
           (!Number.isFinite(value) ||
-            (!Number.isSafeInteger(value) && /^-?\d+(?:[eE][+-]?\d+)?$/.test(source)))
+            (!Number.isSafeInteger(value) && /^-?\d+(?:[eE]\+?\d+)?$/.test(source)))
         ) {
           return source;
         }
@@ -135,18 +136,19 @@ async function executeAxiomApl({
   const parsed = UpstreamResponseSchema.safeParse(json);
   if (!parsed.success) return boundedResult(UNAVAILABLE);
   const { tables, status, datasetNames } = parsed.data;
-  const table = tables[0];
+  const table =
+    tables.find(t => t.name === '0') ?? tables.find(t => t.name !== '_totals') ?? tables[0];
   if (table === undefined) return boundedResult(UNAVAILABLE);
-  let hasProvenance = Boolean(datasetNames?.length);
+  const hasSelectedTableProvenance =
+    Boolean(datasetNames?.length) || Boolean(table.sources?.length);
+  if (!hasSelectedTableProvenance) return boundedResult(UNAVAILABLE);
   if (datasetNames?.some(name => !query.datasets.includes(name))) return boundedResult(UNAVAILABLE);
   for (const { sources } of tables) {
     if (!sources?.length) continue;
-    hasProvenance = true;
     if (sources.some(({ name }) => !query.datasets.includes(name))) {
       return boundedResult(UNAVAILABLE);
     }
   }
-  if (!hasProvenance) return boundedResult(UNAVAILABLE);
   if (
     tables.some(
       ({ fields, columns }) =>

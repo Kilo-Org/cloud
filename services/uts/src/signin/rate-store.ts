@@ -203,14 +203,13 @@ export async function countEmailStartAttestationAttempt(
 /**
  * Counts one Play Integrity decode of the unauthenticated native email start against the
  * project-wide daily budget; false once the day's 5000 are spent, whatever isolate asks. The
- * budget day is the database's Pacific date, the day Google's quota resets on, so every isolate
- * shares one count and two UTC dates never split one quota day into two budgets.
+ * budget day is the database's UTC date, so every isolate shares one count.
  */
 export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
   const budget = emailStartPlayDecodeBudget;
   const rows = await tx
     .insert(budget)
-    .values({ budgetDay: sql`(now() at time zone 'America/Los_Angeles')::date`, decodes: 1 })
+    .values({ budgetDay: sql`(now() at time zone 'utc')::date`, decodes: 1 })
     .onConflictDoUpdate({
       target: budget.budgetDay,
       set: { decodes: sql`${budget.decodes} + 1` },

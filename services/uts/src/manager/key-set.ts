@@ -94,15 +94,21 @@ export async function managerKeySet(env: Env, config: UtsConfig): Promise<Respon
   const environment = config.environment;
   const fresh = () =>
     held !== null && held.environment === environment && held.expiresAt > Date.now() ? held : null;
-  const cached = fresh();
-  if (cached !== null) return heldResponse(cached);
-  const other = reading.get(environment);
-  if (other !== undefined && Date.now() - other.startedAt < JOIN_DEADLINE_MS) {
-    while (reading.get(environment) === other && Date.now() - other.startedAt < JOIN_DEADLINE_MS) {
-      await scheduler.wait(JOIN_POLL_MS);
+  // A miss waits on whichever read is in flight, also one another waiter started after an earlier
+  // read ended without a fresh set, until its own deadline; only then does it read itself.
+  const deadline = Date.now() + JOIN_DEADLINE_MS;
+  for (;;) {
+    const cached = fresh();
+    if (cached !== null) return heldResponse(cached);
+    const other = reading.get(environment);
+    if (
+      other === undefined ||
+      Date.now() - other.startedAt >= JOIN_DEADLINE_MS ||
+      Date.now() >= deadline
+    ) {
+      break;
     }
-    const joined = fresh();
-    if (joined !== null) return heldResponse(joined);
+    await scheduler.wait(JOIN_POLL_MS);
   }
   const slot = { startedAt: Date.now() };
   reading.set(environment, slot);

@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
 import {
@@ -216,11 +216,18 @@ export async function startFlow(
     sessionId = live.id;
     gatePassId = input.intent.gatePassId;
     // One gate pass keeps at most one issued link flow: a new start spends the earlier ones, so
-    // repeated starts on one pass cannot pile up rows.
+    // repeated starts on one pass cannot pile up rows. A flow another transaction holds is being
+    // completed, which spends it and then this pass: skipping it, instead of waiting, keeps the
+    // completion's flow-then-pass lock order from meeting this start's pass-then-flow order.
+    const superseded = tx
+      .select({ stateHash: f.stateHash })
+      .from(f)
+      .where(and(eq(f.gatePassId, gatePassId), eq(f.status, 'issued')))
+      .for('update', { skipLocked: true });
     await tx
       .update(f)
       .set({ status: 'consumed', consumedAt: now })
-      .where(and(eq(f.gatePassId, gatePassId), eq(f.status, 'issued')));
+      .where(inArray(f.stateHash, superseded));
   }
   // The marker binds this flow to its session and its grants locally; it is compared only against
   // other UTS rows. No WorkOS flow writes one of its own: a CLI flow carries the marker its

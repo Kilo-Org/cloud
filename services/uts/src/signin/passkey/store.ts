@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import { touchLiveSession } from '../../bff/issuer-session';
@@ -127,23 +127,31 @@ async function insertChallenge(
   // A session ceremony keeps at most one challenge outstanding: a new one spends the session's
   // earlier issued challenges of the same ceremony, so repeated option calls cannot pile up rows.
   // The session row is locked first, so concurrent option calls of one session run one at a time
-  // and each sees the challenge the previous one issued.
+  // and each sees the challenge the previous one issued. A challenge another transaction holds is
+  // being completed, which spends it and then touches this session: skipping it, instead of
+  // waiting, keeps that challenge-then-session lock order from meeting this session-then-challenge
+  // order.
   if (sessionId !== null) {
     await tx
       .select({ id: browserSessions.id })
       .from(browserSessions)
       .where(eq(browserSessions.id, sessionId))
       .for('no key update');
-    await tx
-      .update(c)
-      .set({ status: 'consumed', consumedAt: now })
+    const superseded = tx
+      .select({ challengeHash: c.challengeHash })
+      .from(c)
       .where(
         and(
           eq(c.browserSessionId, sessionId),
           eq(c.ceremony, input.ceremony),
           eq(c.status, 'issued')
         )
-      );
+      )
+      .for('update', { skipLocked: true });
+    await tx
+      .update(c)
+      .set({ status: 'consumed', consumedAt: now })
+      .where(inArray(c.challengeHash, superseded));
   }
   return tx.execute(sql`
     insert into ${c} (${col(c.challengeHash)}, ${col(c.ceremony)}, ${col(c.rpId)}, ${col(c.accountId)},

@@ -142,37 +142,11 @@ function retryLater(retryAfterSeconds = 2): Response {
   );
 }
 
-/**
- * The seconds until the email start's daily decode budget resets: the next midnight in
- * `America/Los_Angeles`, the day the budget row and Google's quota count. A day that gains or
- * loses an hour to daylight saving time lands on that midnight too.
- */
-function secondsUntilPacificMidnight(now = Date.now()): number {
-  const elapsed = pacificSecondsIntoDay(now);
-  let remaining = 86_400 - elapsed;
-  // 24 hours on from a DST-change day's start lands one hour past or short of midnight.
-  const landed = pacificSecondsIntoDay(now + remaining * 1000);
-  if (landed !== 0) remaining += landed > 43_200 ? 86_400 - landed : -landed;
-  return Math.max(1, remaining);
-}
-
-const PACIFIC_CLOCK = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/Los_Angeles',
-  hourCycle: 'h23',
-  hour: 'numeric',
-  minute: 'numeric',
-  second: 'numeric',
-});
-
-/** Whole seconds since the last midnight in `America/Los_Angeles`. */
-function pacificSecondsIntoDay(at: number): number {
-  let seconds = 0;
-  for (const part of PACIFIC_CLOCK.formatToParts(at)) {
-    if (part.type === 'hour') seconds += Number(part.value) * 3600;
-    else if (part.type === 'minute') seconds += Number(part.value) * 60;
-    else if (part.type === 'second') seconds += Number(part.value);
-  }
-  return seconds;
+/** The seconds until the email start's daily decode budget resets, at the next UTC midnight. */
+function secondsUntilUtcMidnight(now = Date.now()): number {
+  const today = new Date(now);
+  const next = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
+  return Math.max(1, Math.ceil((next - now) / 1000));
 }
 
 async function readJson<Schema extends z.ZodType>(
@@ -736,7 +710,7 @@ export async function handleNativeEmailStart(
             'rate_limited',
             'too many sign-in emails',
             {},
-            { 'Retry-After': String(secondsUntilPacificMidnight()) }
+            { 'Retry-After': String(secondsUntilUtcMidnight()) }
           );
         }
         if (verdict === 'attestation_required') {

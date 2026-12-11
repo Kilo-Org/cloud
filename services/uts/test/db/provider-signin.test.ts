@@ -494,6 +494,56 @@ describe('linking inside a session', () => {
     expect(await sessionRow(sessionToken)).toBeUndefined();
   });
 
+  it.each([
+    ['a stale domain', (accountId: string) => ({ accountId, domain: 'moved.example' })],
+    ['another account', (_accountId: string) => ({ accountId: randomUUID(), domain: null })],
+  ])(
+    'retries a WorkOS sign-in whose SSO decision named %s, even when it said not required',
+    async (_name, decided) => {
+      const accountId = await insertAccount(owner);
+      const {
+        rows: [{ email }],
+      } = await owner.query<{ email: string }>(
+        'SELECT primary_email AS email FROM uts.accounts WHERE id = $1',
+        [accountId]
+      );
+      const subject = randomUUID();
+      const connection = `conn_${randomUUID()}`;
+      await owner.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+         VALUES ($1, 'workos', $2, $3)`,
+        [accountId, subject, connection]
+      );
+      const decision = decided(accountId);
+      const sessionToken = token();
+      await expect(
+        new IdentityStore(app).drizzle(tx =>
+          signInWithMethod(
+            tx,
+            { environment, network, sessionTokenHash: sha256(sessionToken) },
+            {
+              provider: 'workos',
+              subject,
+              email,
+              connectionId: connection,
+              workosOrganizationId: `org_${randomUUID()}`,
+            },
+            'sso',
+            undefined,
+            {
+              checkedAccountId: decision.accountId,
+              checkedDomain: decision.domain ?? email.slice(email.lastIndexOf('@') + 1),
+              required: false,
+            },
+            null,
+            null
+          )
+        )
+      ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+      expect(await sessionRow(sessionToken)).toBeUndefined();
+    }
+  );
+
   it('keeps an ended session while a method row keeps its pass', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -2542,11 +2592,11 @@ describe('email sign-in', () => {
     });
   });
 
-  it('caps the project-wide daily Play Integrity budget on the Pacific day and keeps its count one-way', async () => {
+  it('caps the project-wide daily Play Integrity budget and keeps its count one-way', async () => {
     const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
     await owner.query(
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'America/Los_Angeles')::date, 4999)`
+       VALUES ((now() at time zone 'utc')::date, 4999)`
     );
     expect(await countDecode()).toBe(true);
     expect(await countDecode()).toBe(false);
@@ -2556,40 +2606,20 @@ describe('email sign-in', () => {
     await expect(
       app.query('UPDATE uts.email_start_play_decode_budget SET decodes = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'email_start_play_budget' });
-    // A new Pacific day begins its own row at one.
+    // A new UTC day begins its own row at one.
     await owner.query(
       `UPDATE uts.email_start_play_decode_budget
-         SET budget_day = (now() at time zone 'America/Los_Angeles')::date - 8`
+         SET budget_day = (now() at time zone 'utc')::date - 8`
     );
     expect(await countDecode()).toBe(true);
     expect(
       (
         await owner.query(
           `SELECT decodes FROM uts.email_start_play_decode_budget
-           WHERE budget_day = (now() at time zone 'America/Los_Angeles')::date`
+           WHERE budget_day = (now() at time zone 'utc')::date`
         )
       ).rows
     ).toEqual([{ decodes: 1 }]);
-  });
-
-  it('keys the decode budget on the Pacific date, so two UTC dates of one Google day share a row', async () => {
-    const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
-    // 23:30 and 00:30 UTC on consecutive UTC dates fall inside one Pacific day.
-    const pacificDays = await owner.query<{ late: string; early: string }>(
-      `SELECT (timestamptz '2026-12-10 23:30:00+00' at time zone 'America/Los_Angeles')::date::text AS late,
-              (timestamptz '2026-12-11 00:30:00+00' at time zone 'America/Los_Angeles')::date::text AS early`
-    );
-    expect(pacificDays.rows).toEqual([{ late: '2026-12-10', early: '2026-12-10' }]);
-    await owner.query(
-      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'America/Los_Angeles')::date, 4999)`
-    );
-    expect(await countDecode()).toBe(true);
-    expect(await countDecode()).toBe(false);
-    expect(
-      (await owner.query('SELECT count(*)::int AS rows FROM uts.email_start_play_decode_budget'))
-        .rows
-    ).toEqual([{ rows: 1 }]);
   });
 
   it('answers a capped network before it touches the address, so no limit row or code stop is written', async () => {

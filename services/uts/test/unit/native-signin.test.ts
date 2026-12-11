@@ -813,12 +813,10 @@ describe('native email start attestation', () => {
   });
 
   it.each([
-    ['an ordinary evening', '2026-12-11T07:30:00Z', 1800],
-    ['just past midnight', '2026-12-11T08:30:00Z', 84_600],
-    ['the 23-hour spring-forward day', '2026-03-08T08:30:00Z', 81_000],
-    ['the 25-hour fall-back day', '2026-11-01T07:30:00Z', 88_200],
+    ['late in the UTC day', '2026-12-11T23:30:00Z', 1800],
+    ['just past UTC midnight', '2026-12-11T00:30:00Z', 84_600],
   ])(
-    'answers 429 until the next Pacific midnight on %s, before any decode or send (B3-09)',
+    'answers 429 until the next UTC midnight %s, before any decode or send',
     async (_name, now, retryAfter) => {
       let decodes = 0;
       const store = keyStore(null, undefined, false);

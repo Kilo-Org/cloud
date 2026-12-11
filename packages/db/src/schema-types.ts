@@ -1899,6 +1899,9 @@ export const ORGANIZATION_BROWSER_CONTROL_MODES = ['allow', 'playwright_only', '
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
 
+export const OrganizationLocalSessionSyncSchema = z.enum(['allow', 'deny']);
+export type OrganizationLocalSessionSync = z.infer<typeof OrganizationLocalSessionSyncSchema>;
+
 export const MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS = 200;
 export const MAX_ORGANIZATION_BROWSER_ORIGIN_LENGTH = 2048;
 
@@ -2009,6 +2012,8 @@ const OrganizationSettingsSchema = z.object({
   // Browser automation policy. Absent means `allow`, which leaves the choice of
   // backend and origins to each member's client.
   browserControl: OrganizationBrowserControlSchema.optional(),
+  // Absent allows members' local v2 sessions to sync to this organization.
+  localSessionSync: OrganizationLocalSessionSyncSchema.optional(),
   // Origins every member's client treats as granted for browser read, act, and navigate.
   browserAllowedOrigins: z
     .array(OrganizationBrowserAllowedOriginSchema)

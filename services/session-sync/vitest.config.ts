@@ -53,6 +53,7 @@ export default defineConfig({
   ],
   test: {
     globals: true,
+    setupFiles: ['./test/local-policy-fixture.ts'],
     env: { SESSION_SYNC_MEASURE_URL: process.env.SESSION_SYNC_MEASURE_URL ?? '' },
     include: ['src/**/*.test.ts', 'test/**/*.test.ts'],
     exclude: [...configDefaults.exclude, 'test/postgres/**'],

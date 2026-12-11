@@ -43,6 +43,10 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
+import {
+  localSessionSyncPolicyQuery,
+  readLocalSessionSyncPolicy,
+} from './local-session-sync-policy';
 import type { UtsTicketRedeemer } from './live/uts-ticket';
 
 export type { Principal };
@@ -204,6 +208,24 @@ function unsupportedCredential(message: string): Response {
   return failure(403, 'unsupported_credential', message);
 }
 
+function localWritePolicyDecision(policy: unknown): Response | undefined {
+  if (policy === 'allow') return undefined;
+  if (policy === 'deny') {
+    return failure(
+      403,
+      'organization_session_sync_disabled',
+      'This organization has disabled local session sync'
+    );
+  }
+  const response = failure(
+    503,
+    'organization_session_sync_policy_unavailable',
+    'The organization session sync policy is temporarily unavailable'
+  );
+  response.headers.set('Retry-After', '3');
+  return response;
+}
+
 function unavailable(operation: 'exchange' | 'authorize', error: unknown): Response {
   console.error('Session sync auth dependency failure', {
     operation,
@@ -323,12 +345,14 @@ async function checkAccount(
   db: WorkerDb,
   credential: AccountCredential,
   organizationID: string | undefined,
-  denial?: ExchangeDenial
+  denial?: ExchangeDenial,
+  localWrite = false
 ): Promise<Response | undefined> {
   const deviceSessionID =
     credential.kind === 'uts' || credential.deviceSessionID === undefined
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
+  const checkPolicy = localWrite && organizationID !== undefined;
   const [user] = await db
     .select({
       pepper: kilocode_users.api_token_pepper,
@@ -357,6 +381,11 @@ async function checkAccount(
                 organizationId: organizationID,
               })
             ).mapWith(Boolean),
+      ...(checkPolicy && {
+        localSessionSyncPolicy: sql<
+          string | null
+        >`(${localSessionSyncPolicyQuery(db, organizationID)})`,
+      }),
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, credential.userID))
@@ -401,7 +430,7 @@ async function checkAccount(
     if (denial !== undefined) denial.code = 'sso_required';
     return failure(403, 'sso_required', 'Single sign-on is required');
   }
-  return undefined;
+  return checkPolicy ? localWritePolicyDecision(user.localSessionSyncPolicy) : undefined;
 }
 
 /** Recheck the account and organization on every directly admitted UTS request. */
@@ -416,15 +445,20 @@ export async function authorizeUtsAccount(
   } = {
     amr: undefined,
     interactive: false,
-  }
+  },
+  localWrite = false
 ): Promise<Response | undefined> {
   try {
     return await checkAccount(
       getWorkerDb(env.HYPERDRIVE.connectionString),
       { kind: 'uts', userID: principal.userID, ...identity },
-      principal.tenant.type === 'organization' ? principal.tenant.id : undefined
+      principal.tenant.type === 'organization' ? principal.tenant.id : undefined,
+      undefined,
+      localWrite
     );
   } catch (error) {
+    if (localWrite && principal.tenant.type === 'organization')
+      return localWritePolicyDecision(null);
     return unavailable('authorize', error);
   }
 }
@@ -684,7 +718,8 @@ export async function verifyUtsCredential(
   token: string,
   env: AuthEnv,
   ctx: SecretsExecutionContext | undefined,
-  gate: UtsUserGate<SessionSyncUserRoute>
+  gate: UtsUserGate<SessionSyncUserRoute>,
+  localWrite = false
 ): Promise<SyncCredential | Response | undefined> {
   const environment = env.ENVIRONMENT;
   if (!environment) {
@@ -704,12 +739,19 @@ export async function verifyUtsCredential(
         : { type: 'organization' as const, id: decision.caller.org };
     const principal = principalSchema.safeParse({ userID: decision.caller.userId, tenant });
     if (!principal.success) return undefined;
-    const denied = await authorizeUtsAccount(env, principal.data, {
-      amr: decision.claims.amr,
-      interactive: isInteractiveUserUtsGrant(decision.claims),
-      ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
-      ...(decision.claims.sso_org !== undefined && { ssoOrganizationId: decision.claims.sso_org }),
-    });
+    const denied = await authorizeUtsAccount(
+      env,
+      principal.data,
+      {
+        amr: decision.claims.amr,
+        interactive: isInteractiveUserUtsGrant(decision.claims),
+        ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
+        ...(decision.claims.sso_org !== undefined && {
+          ssoOrganizationId: decision.claims.sso_org,
+        }),
+      },
+      localWrite
+    );
     if (denied) return denied;
     return { principal: principal.data, expiresAt: decision.claims.exp };
   } catch (error) {
@@ -727,13 +769,24 @@ async function verifySyncToken(
   token: string,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate,
+  localWrite = false
 ): Promise<SyncCredential | Response | undefined> {
-  if (userBearerFamily(token) === 'uts') return verifyUtsCredential(token, env, ctx, gate);
+  if (userBearerFamily(token) === 'uts')
+    return verifyUtsCredential(token, env, ctx, gate, localWrite);
+  let credential: SyncCredential | undefined;
   try {
-    return await verifyGrant(token, env, ctx);
+    credential = await verifyGrant(token, env, ctx);
   } catch (error) {
     return unavailable('authorize', error);
+  }
+  const tenant = credential?.principal.tenant;
+  if (!localWrite || tenant?.type !== 'organization') return credential;
+  try {
+    const policy = await readLocalSessionSyncPolicy(env, tenant.id);
+    return localWritePolicyDecision(policy) ?? credential;
+  } catch {
+    return localWritePolicyDecision(null);
   }
 }
 
@@ -742,11 +795,12 @@ export async function authorizeSyncCredential(
   request: Request,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate,
+  localWrite = false
 ): Promise<SyncCredential | Response> {
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
-  const verified = await verifySyncToken(token, env, ctx, gate);
+  const verified = await verifySyncToken(token, env, ctx, gate, localWrite);
   return verified ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
 }
 
@@ -755,9 +809,10 @@ export async function authorize(
   request: Request,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate,
+  localWrite = false
 ): Promise<Principal | Response> {
-  const credential = await authorizeSyncCredential(request, env, ctx, gate);
+  const credential = await authorizeSyncCredential(request, env, ctx, gate, localWrite);
   return credential instanceof Response ? credential : credential.principal;
 }
 

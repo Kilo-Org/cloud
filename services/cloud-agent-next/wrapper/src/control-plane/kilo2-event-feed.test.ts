@@ -736,6 +736,30 @@ it.each([
 );
 
 it.each([
+  ['provider.no-route', 'provider.no-route'],
+  ['permission.rejected', 'permission.rejected'],
+  ['tool.execution', 'tool.execution'],
+  ['compaction.failed', 'compaction.failed'],
+  ['compaction.unavailable', 'compaction.unavailable'],
+  ['compaction.interrupted', 'compaction.interrupted'],
+  ['aborted', 'aborted'],
+  ['tool.input-json', 'tool.input-json'],
+  ['tool.input-incomplete', 'tool.input-incomplete'],
+  ['unknown', 'unknown'],
+  ['provider.future-error', 'provider.future-error'],
+  ['constructor', 'other'],
+  ['provider.new-error', 'other'],
+] as const)('keeps the native subtype %s as %s beside the raw message', (type, subtype) => {
+  const translated = nativeTurnError({ type, message: 'Request failed' });
+  expect(translated.data).toMatchObject({ message: 'Request failed', nativeType: subtype });
+});
+
+it('does not attach a native subtype once the structured error classifies the failure', () => {
+  const translated = nativeTurnError({ type: 'provider.quota', message: 'Request failed' });
+  expect(translated.data).not.toHaveProperty('nativeType');
+});
+
+it.each([
   [402, 'insufficient_credits'],
   [429, 'rate_limited'],
   [401, 'provider_authentication'],

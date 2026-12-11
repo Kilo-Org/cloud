@@ -29,6 +29,7 @@ import { sessionGitSummaryPayloadSchema, worktreeRecoverySchema } from './worktr
 import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
+import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
@@ -1134,6 +1135,23 @@ export const controlPlaneOutcomeSchema = z
       });
   });
 
+/**
+ * The wrapper's outcome frame adds the bounded native subtype. The Sandbox DO
+ * never puts it in the first `onOutcome` argument: it passes the merge-base
+ * outcome first and this diagnostic as the optional second argument, so a
+ * Session DO from the merge base reads only the first argument and settles.
+ */
+export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeExtend({
+  assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+});
+export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutcomeSchema>;
+
+/** The optional second `onOutcome` argument. Missing or invalid data is ignored. */
+export const controlPlaneOutcomeDiagnosticSchema = z
+  .object({ assistantUnknownSubtype: AssistantUnknownSubtypeSchema })
+  .strict();
+export type ControlPlaneOutcomeDiagnostic = z.infer<typeof controlPlaneOutcomeDiagnosticSchema>;
+
 export const controlPlaneDeliverPayloadSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -1440,6 +1458,13 @@ const controlPlaneHelloFrameSchema = z
      */
     redactsNamedSecrets: z.literal(true).optional(),
     /**
+     * Optional capability: the wrapper reports the bounded native subtype of an
+     * unattributed assistant failure in `session.outcome`. The Worker echoes it
+     * in `welcome` only when the wrapper advertised it, so a Worker that predates
+     * the field never receives it and a rollback keeps settling the turn.
+     */
+    assistantOutcomeSubtype: z.literal(true).optional(),
+    /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
      * sent to a wrapper that did not advertise it.
@@ -1478,6 +1503,12 @@ const controlPlaneWelcomeFrameSchema = z
     workspaceSnapshots: z.literal(true).optional(),
     /** The Worker advertises the sandbox-v1 runtime; the wrapper sends its frames only then. */
     sandboxV1: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `assistantOutcomeSubtype` capability. The wrapper
+     * sends the subtype only after this echo, so an older Worker never reads a
+     * field its strict outcome schema rejects.
+     */
+    assistantOutcomeSubtype: z.literal(true).optional(),
   })
   .strict();
 
@@ -1691,7 +1722,7 @@ const controlPlaneSessionEventsFrameSchema = z
   })
   .strict();
 
-const controlPlaneSessionOutcomeFrameSchema = controlPlaneOutcomeSchema.safeExtend({
+const controlPlaneSessionOutcomeFrameSchema = controlPlaneWrapperOutcomeSchema.safeExtend({
   type: z.literal('session.outcome'),
 });
 

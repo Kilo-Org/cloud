@@ -309,6 +309,7 @@ describe('control-plane wrapper crash capture', () => {
         snapshot: () => ({ phase: 'idle', attempt: 0, outboxBytes: 0 }),
         supportsTransferGrants: () => false,
         supportsSandboxV1: () => false,
+        supportsAssistantOutcomeSubtype: () => false,
         start: () => {},
         send: () => {},
         sendWakeupRequest: () => false,

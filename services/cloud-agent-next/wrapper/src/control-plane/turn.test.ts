@@ -12,6 +12,7 @@ import type { Harness } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
 import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
+import { nativeTurnError } from './kilo2-native-error.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
 import { runtimeKey } from './prepare.js';
@@ -4253,13 +4254,25 @@ describe('GitHub review publication recovery', () => {
   });
 
   it.each([
-    [{ type: 'provider.quota', message: 'Request failed', status: 402 }, 'insufficient_credits'],
-    [{ type: 'provider.quota', message: 'Request failed', status: 402.5 }, 'insufficient_credits'],
-    [{ type: 'provider.rate-limit', message: 'Request failed' }, 'rate_limited'],
-    [{ type: 'provider.future-error', message: 'Request failed' }, 'unknown'],
+    [
+      { type: 'provider.quota', message: 'Request failed', status: 402 },
+      'insufficient_credits',
+      undefined,
+    ],
+    [
+      { type: 'provider.quota', message: 'Request failed', status: 402.5 },
+      'insufficient_credits',
+      undefined,
+    ],
+    [{ type: 'provider.rate-limit', message: 'Request failed' }, 'rate_limited', undefined],
+    [
+      { type: 'provider.future-error', message: 'Request failed' },
+      'unknown',
+      'provider.future-error',
+    ],
   ] as const)(
     'reports Kilo v2 assistant error %j as %s when the root closes completed',
-    async (error, assistantReason) => {
+    async (error, assistantReason, assistantUnknownSubtype) => {
       const h = createHarness();
       const spec = reviewSpec();
       h.registerRoute(spec);
@@ -4284,12 +4297,43 @@ describe('GitHub review publication recovery', () => {
       h.manager.observeKiloEvent(completedKiloTurn());
       await settle();
 
-      expect(outcomeFrames(h.frames)).toMatchObject([
-        { status: 'failed', assistantReason, lastMessageId: 'm1' },
+      const frames = outcomeFrames(h.frames);
+      expect(frames).toMatchObject([
+        {
+          status: 'failed',
+          assistantReason,
+          lastMessageId: 'm1',
+          ...(assistantUnknownSubtype === undefined ? {} : { assistantUnknownSubtype }),
+        },
       ]);
+      if (assistantUnknownSubtype === undefined)
+        expect(frames[0]).not.toHaveProperty('assistantUnknownSubtype');
       expect(h.client(spec).prompts).toHaveLength(1);
     }
   );
+
+  it('reports the native subtype when a turn closes with an unclassified Kilo error', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: nativeTurnError({ type: 'tool.input-incomplete', message: 'Request failed' }),
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      {
+        status: 'failed',
+        assistantReason: 'unknown',
+        assistantUnknownSubtype: 'tool.input-incomplete',
+        lastMessageId: 'm1',
+      },
+    ]);
+  });
 
   it.each(['none', 'older message update', 'older text delta'] as const)(
     'completes after assistant recovery with late activity: %s',

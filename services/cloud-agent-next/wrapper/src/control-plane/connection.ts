@@ -36,12 +36,28 @@ const RECONNECT_JITTER_DIVISOR = 4;
 
 /**
  * Older Workers reject unknown hello fields with their strict frame schema, so a
- * capability-bearing hello is retried with the previous capability set first, then
- * with the original hello that every supported Worker accepts. The first fallback
- * drops only sandboxV1. The next also drops supportsGitSigning so older Workers
- * keep worktree Git, transfers, previews and startup commands.
+ * capability-bearing hello is retried with the previous capability set first,
+ * then with older sets and finally the bare hello every supported Worker accepts.
+ * The first retry keeps every capability and field of the immediately preceding
+ * release, including `sandboxV1` and the process inventory, and drops only the
+ * newest capability, so a Workspace-first sandbox does not shut the wrapper down
+ * on a rollback. Later sets drop `sandboxV1`, then `supportsGitSigning`, so older
+ * Workers keep worktree Git, transfers, previews and startup commands. The
+ * process inventory exists only beside `sandboxV1`, so older sets omit it.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
   {
     heartbeatAck: true,
     workspaceSnapshots: true,
@@ -155,6 +171,11 @@ export type ControlPlaneConnection = {
   supportsTransferGrants(): boolean;
   /** True when the Worker negotiated the workspace-first runtime. */
   supportsSandboxV1(): boolean;
+  /**
+   * True when the welcome echoed the wrapper's `assistantOutcomeSubtype`
+   * capability, so the outcome may carry the bounded native subtype.
+   */
+  supportsAssistantOutcomeSubtype(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
   sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
@@ -200,7 +221,17 @@ export function createControlPlaneConnection(
   const WebSocketWithHeaders = WebSocket as unknown as WebSocketWithHeadersCtor;
 
   type Phase = ControlPlaneConnectionPhase;
-  type OutboxEntry = { serialized: string; bytes: number; kind: OutboxKind };
+  type OutboxEntry = {
+    serialized: string;
+    bytes: number;
+    kind: OutboxKind;
+    /**
+     * Only an outcome that carries the native subtype keeps its frame: the
+     * receiving connection decides whether the field survives the replay.
+     * Every other entry keeps only the serialized string.
+     */
+    outcome?: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>;
+  };
 
   let phase: Phase = 'idle';
   let socket: WebSocket | null = null;
@@ -214,6 +245,7 @@ export function createControlPlaneConnection(
   let helloTransferGrants = false;
   let transferGrantsSupported = false;
   let sandboxV1Supported = false;
+  let assistantOutcomeSubtypeSupported = false;
   const outbox: OutboxEntry[] = [];
   let outboxBytes = 0;
   let droppedEvents = 0;
@@ -269,8 +301,30 @@ export function createControlPlaneConnection(
         if (removed.kind === 'event') droppedEvents += 1;
       }
     }
-    outbox.push({ serialized, bytes, kind });
+    const outcome =
+      frame.type === 'session.outcome' && frame.assistantUnknownSubtype !== undefined
+        ? frame
+        : undefined;
+    outbox.push({ serialized, bytes, kind, ...(outcome === undefined ? {} : { outcome }) });
     outboxBytes += bytes;
+  }
+
+  /**
+   * One frame serialized for the receiving connection. The bounded native
+   * subtype is dropped when the connection's welcome did not echo the
+   * capability, so an old Worker's strict outcome parser never rejects the
+   * frame. Every other frame is unchanged.
+   */
+  function serializeForCapability(frame: ControlPlaneWrapperFrame): string {
+    if (
+      assistantOutcomeSubtypeSupported ||
+      frame.type !== 'session.outcome' ||
+      frame.assistantUnknownSubtype === undefined
+    )
+      return JSON.stringify(frame);
+    const withoutSubtype = { ...frame };
+    delete withoutSubtype.assistantUnknownSubtype;
+    return JSON.stringify(withoutSubtype);
   }
 
   function write(target: WebSocket, serialized: string): boolean {
@@ -299,7 +353,11 @@ export function createControlPlaneConnection(
     while (outbox.length > 0) {
       const entry = outbox[0];
       if (!entry) break;
-      if (!write(target, entry.serialized)) return false;
+      const serialized =
+        entry.outcome === undefined || assistantOutcomeSubtypeSupported
+          ? entry.serialized
+          : serializeForCapability(entry.outcome);
+      if (!write(target, serialized)) return false;
       outbox.shift();
       outboxBytes -= entry.bytes;
     }
@@ -329,6 +387,7 @@ export function createControlPlaneConnection(
       negotiationTimer = undefined;
       const capabilities = FALLBACK_HELLO_CAPABILITIES[index] ?? {};
       helloTransferGrants = 'transferGrants' in capabilities;
+      const processes = 'sandboxV1' in capabilities ? (options.getProcesses?.() ?? []) : [];
       if (
         !writeRaw(target, {
           type: 'hello',
@@ -337,6 +396,7 @@ export function createControlPlaneConnection(
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           ...capabilities,
           ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
+          ...(processes.length === 0 ? {} : { processes }),
         })
       )
         return;
@@ -399,6 +459,7 @@ export function createControlPlaneConnection(
     helloTransferGrants = false;
     transferGrantsSupported = false;
     sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
     const previous = socket;
     socket = null;
     phase = 'idle';
@@ -423,6 +484,7 @@ export function createControlPlaneConnection(
     helloTransferGrants = false;
     transferGrantsSupported = false;
     sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
     if (phase === 'closed') return;
     if (wasConnected) reportDisconnectEpisode('closed');
     else if (wasConnecting) reportDisconnectEpisode('connect_attempt');
@@ -461,10 +523,13 @@ export function createControlPlaneConnection(
     if (frame.type === 'welcome') {
       if (phase !== 'awaiting_welcome') return;
       stopHandshake();
-      if (!flushOutbox(target)) return;
-      phase = 'connected';
       transferGrantsSupported = helloTransferGrants;
       sandboxV1Supported = frame.sandboxV1 === true;
+      assistantOutcomeSubtypeSupported = frame.assistantOutcomeSubtype === true;
+      // The capability decides how a buffered outcome is replayed, so it must be
+      // current before the outbox flush.
+      if (!flushOutbox(target)) return;
+      phase = 'connected';
       disconnectEpisodeReported = false;
       attempt = 0;
       startHeartbeat(
@@ -495,6 +560,7 @@ export function createControlPlaneConnection(
     helloTransferGrants = false;
     transferGrantsSupported = false;
     sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
@@ -552,6 +618,7 @@ export function createControlPlaneConnection(
           workspaceSnapshots: true,
           ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
           redactsNamedSecrets: true,
+          assistantOutcomeSubtype: true,
           installsSkillsSh: true,
           startCommands: true,
           worktreeGit: true,
@@ -577,13 +644,21 @@ export function createControlPlaneConnection(
 
   function send(frame: ControlPlaneWrapperFrame): void {
     if (phase === 'closed') return;
+    if (phase === 'connected' && socket !== null) {
+      let serialized: string;
+      try {
+        serialized = serializeForCapability(frame);
+      } catch {
+        return;
+      }
+      if (write(socket, serialized)) return;
+    }
     let serialized: string;
     try {
       serialized = JSON.stringify(frame);
     } catch {
       return;
     }
-    if (phase === 'connected' && socket && write(socket, serialized)) return;
     enqueue(frame, serialized);
   }
 
@@ -608,6 +683,7 @@ export function createControlPlaneConnection(
     helloTransferGrants = false;
     transferGrantsSupported = false;
     sandboxV1Supported = false;
+    assistantOutcomeSubtypeSupported = false;
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -630,6 +706,7 @@ export function createControlPlaneConnection(
     snapshot: () => ({ phase, attempt, outboxBytes }),
     supportsTransferGrants: () => transferGrantsSupported,
     supportsSandboxV1: () => sandboxV1Supported,
+    supportsAssistantOutcomeSubtype: () => assistantOutcomeSubtypeSupported,
     start,
     send,
     sendWakeupRequest,

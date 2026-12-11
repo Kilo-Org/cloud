@@ -419,6 +419,7 @@ import {
   type ControlPlaneFailureReason,
   type ControlPlaneKiloRequestInput,
   type ControlPlaneOutcome,
+  type ControlPlaneOutcomeDiagnostic,
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
   type ControlPlaneSandboxRequestFrame,
@@ -1000,7 +1001,15 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     stopEpoch: number;
   }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
-  onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
+  /**
+   * Settles one outcome. The first argument is the merge-base outcome shape,
+   * byte-for-byte; the optional second argument carries the bounded native
+   * subtype and is ignored by a Session DO from the merge base.
+   */
+  onOutcome(
+    outcome: ControlPlaneOutcome,
+    diagnostic?: ControlPlaneOutcomeDiagnostic
+  ): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
   onWorktreeChangesReady(notification: WorktreeChangesReady): Promise<boolean>;
   onWorkspaceArtifactsChanged(notification: WorkspaceArtifactsChanged): Promise<void>;
@@ -7803,7 +7812,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (peer === null) throw new Error('Notification peer unavailable');
     // A transcript batch carries the delivery identity its dispatcher pinned on
     // the first send, so a retry is deduplicated by the Session DO receipt.
-    await withCallScope({ deadlineAt, signal }, () => {
+    await withCallScope({ deadlineAt, signal }, async () => {
       const target =
         this.sessionPeerFor(ownerId, sessionId, {
           retry: stubRetryForDeadline(deadlineAt),
@@ -7813,8 +7822,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return target.onEvents(notification.payload);
         case 'route':
           return target.onRoute(notification.payload);
-        case 'outcome':
-          return target.onOutcome(notification.payload);
+        case 'outcome': {
+          // The first RPC argument is the merge-base outcome, byte-for-byte.
+          // The bounded subtype travels as the optional second argument, which
+          // a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, ...outcome } = notification.payload;
+          return assistantUnknownSubtype === undefined
+            ? target.onOutcome(outcome)
+            : target.onOutcome(outcome, { assistantUnknownSubtype });
+        }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);
         case 'worktree_changes':
@@ -9871,6 +9887,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
       ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
     });
     if (frame.processes !== undefined) {
       const reconciliation = reconcileSandboxProcesses(

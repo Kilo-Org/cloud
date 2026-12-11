@@ -29,6 +29,7 @@ const readyConnection: ControlPlaneConnection = {
   snapshot: () => ({ phase: 'idle', attempt: 0, outboxBytes: 0 }),
   supportsTransferGrants: () => false,
   supportsSandboxV1: () => false,
+  supportsAssistantOutcomeSubtype: () => false,
   start: () => undefined,
   send: () => undefined,
   sendWakeupRequest: () => false,

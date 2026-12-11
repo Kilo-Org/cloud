@@ -57,6 +57,8 @@ export type FakeWrapperHelloInput = {
   supportsGitSigning?: boolean;
   /** Advertise the workspace-first runtime. */
   sandboxV1?: boolean;
+  /** Advertise the bounded native subtype in a `session.outcome`. */
+  assistantOutcomeSubtype?: boolean;
   /** Live-process inventory reported with the handshake. */
   processes?: Array<{ processId: string; status: 'running' | 'exited' }>;
 };
@@ -230,6 +232,7 @@ export class FakeWrapper {
       ...(input.previewTunnel ? { previewTunnel: true } : {}),
       ...(input.supportsGitSigning ? { supportsGitSigning: true } : {}),
       ...(input.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(input.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
       ...(input.processes === undefined ? {} : { processes: input.processes }),
     });
     return this.next();

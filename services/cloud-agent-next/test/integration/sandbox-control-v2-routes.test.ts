@@ -50,12 +50,14 @@ import {
 } from './helpers/fake-credentials.js';
 import { createRuntimeProxyMintingPeer, FakeSessionPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import type { LegacyOutcomeSessionProbe } from './helpers/legacy-outcome-session-probe.js';
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
 import { waitFor } from './wait-for.js';
 
 const SANDBOX_ID = 'sbx__control_v2_routes';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
+const outcomeMessageId = `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
 const SESSION_NEXT = 'workspace_22222222-2222-2222-2222-222222222222';
 const SESSION_THIRD = 'workspace_33333333-3333-3333-3333-333333333333';
 const SHARED_DIRECTORY = '/workspace/shared';
@@ -564,6 +566,90 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
     await stub.status({ sessionId: SESSION });
     expect(peer.outcomes).toHaveLength(deliveredBeforeReconstruction);
+    wrapper.close();
+  });
+
+  it('echoes the assistant outcome subtype capability only when the wrapper advertises it', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const launchEnv = provider.launchEnvs[0];
+    if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID)
+      throw new Error('Missing launch identity');
+    const wrapper = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    const welcome = await wrapper.hello({
+      wrapperId: 'wr_echo',
+      allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
+      assistantOutcomeSubtype: true,
+    });
+    expect(welcome).toEqual({
+      type: 'welcome',
+      protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+      assistantOutcomeSubtype: true,
+    });
+    wrapper.close();
+  });
+
+  it('delivers a two-argument outcome to a strict one-argument legacy Session DO', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const legacyNamespace = (
+      env as unknown as {
+        LEGACY_OUTCOME_SESSION_PROBE: DurableObjectNamespace<LegacyOutcomeSessionProbe>;
+      }
+    ).LEGACY_OUTCOME_SESSION_PROBE;
+    const legacyStub = legacyNamespace.getByName('legacy-outcome-probe');
+    let observed: { outcome: unknown; diagnostic: unknown } | undefined;
+    let observedError: unknown;
+    await runInDurableObject(stub, instance => {
+      // The stub must be resolved inside this DO's I/O context.
+      const legacyInside = (
+        instance.env as unknown as {
+          LEGACY_OUTCOME_SESSION_PROBE: DurableObjectNamespace<LegacyOutcomeSessionProbe>;
+        }
+      ).LEGACY_OUTCOME_SESSION_PROBE.getByName('legacy-outcome-probe');
+      instance.sessionPeerFor = (_owner, sessionId) => ({
+        ...peer.forSession(sessionId),
+        onOutcome: async (outcome, diagnostic) => {
+          observed = { outcome, diagnostic };
+          try {
+            // The real one-argument stub parses the first argument strictly.
+            await (
+              legacyInside.onOutcome as (outcome: unknown, diagnostic?: unknown) => Promise<void>
+            )(outcome, diagnostic);
+          } catch (error) {
+            observedError = error;
+          }
+        },
+      });
+    });
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({
+      type: 'session.outcome',
+      sessionId: SESSION,
+      status: 'failed',
+      reason: 'Assistant request failed',
+      assistantReason: 'unknown',
+      assistantUnknownSubtype: 'provider.future-error',
+      lastMessageId: outcomeMessageId,
+    });
+    await waitFor(() => expect(observed).toBeDefined());
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (observedError) throw observedError;
+    expect(observed?.outcome).not.toHaveProperty('assistantUnknownSubtype');
+    await waitFor(async () => expect(await legacyStub.readOutcome()).not.toBeNull());
+    expect(observed?.diagnostic).toEqual({ assistantUnknownSubtype: 'provider.future-error' });
+    expect(await legacyStub.readOutcome()).toMatchObject({
+      sessionId: SESSION,
+      status: 'failed',
+      assistantReason: 'unknown',
+    });
     wrapper.close();
   });
 

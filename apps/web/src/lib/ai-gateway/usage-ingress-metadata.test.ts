@@ -137,7 +137,10 @@ async function produceAndPublish({
   request?: GatewayRequest;
   response?: string;
   statusCode?: number;
-  routing?: Pick<MicrodollarUsageContext, 'routing_usage' | 'parent_session_id'>;
+  routing?: Pick<
+    MicrodollarUsageContext,
+    'routing_usage' | 'parent_session_id' | 'custom_router_id'
+  >;
 } = {}) {
   const usageStats = parseMicrodollarUsageFromString(
     response,
@@ -168,6 +171,23 @@ function queuedPayload() {
   // The consumer and the Frankfurt writer validate the queued message with this same contract.
   return UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(payload)));
 }
+
+test.each([
+  {
+    poolId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    expected: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  },
+  { poolId: 'kilo-auto/custom/org/team', expected: null },
+  { poolId: undefined, expected: null },
+])(
+  'preserves the nullable dispatch-time pool ID through usage ingress',
+  async ({ poolId, expected }) => {
+    const { publication } = await produceAndPublish({ routing: { custom_router_id: poolId } });
+
+    expect(publication).toEqual({ kind: 'accepted' });
+    expect(queuedPayload().metadata.custom_router_id).toBe(expected);
+  }
+);
 
 function unrecordableLogs() {
   return jest

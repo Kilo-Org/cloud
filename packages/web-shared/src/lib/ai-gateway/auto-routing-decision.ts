@@ -23,9 +23,11 @@ import {
   KILO_AUTO_FRONTIER_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
+import { projectCustomRouterRoutingUsage } from '@kilocode/usage-contracts/routing-usage-projection';
+import type { AnswerRoutingUsage, DecisionRoutingUsage } from '@kilocode/usage-contracts';
 import { autoRoutingCredential } from './auto-routing-sender';
 
-export type DecisionRoutingUsage = ReturnType<typeof toRoutingUsageMetadata>;
+export type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
 
 export const EFFICIENT_DECISION_TIMEOUT_MS = 5_000;
 
@@ -300,7 +302,12 @@ export async function fetchAutoRoutingPreview(
 }
 
 export type CustomRouterDecisionOutcome =
-  | { kind: 'ok'; decision: AutoRoutingDecision | null; costUsd: number }
+  | {
+      kind: 'ok';
+      decision: AutoRoutingDecision | null;
+      costUsd: number;
+      routingUsage?: AnswerRoutingUsage;
+    }
   | { kind: 'rejected'; code: CustomRouterErrorCode; message: string }
   | { kind: 'unavailable' };
 
@@ -333,7 +340,14 @@ export async function fetchCustomRouterDecision(
 
   const outcome = await postDecision(payload, workerUrl, credential, signal, options);
   if (outcome.kind === 'ok') {
-    return { kind: 'ok', decision: outcome.response.decision, costUsd: outcome.response.cost };
+    const { decision, cost } = outcome.response;
+    const routingUsage = projectCustomRouterRoutingUsage(outcome.response);
+    return {
+      kind: 'ok',
+      decision,
+      costUsd: cost,
+      ...(routingUsage === null ? {} : { routingUsage }),
+    };
   }
   if (outcome.kind === 'rejected' && isCallerRejection(outcome.error.code)) {
     return { kind: 'rejected', code: outcome.error.code, message: outcome.error.message };

@@ -250,7 +250,7 @@ const AutoRoutingDecisionFieldsSchema = z.object({
   // True only when a pinned alias entry served its live alias target because the pinned concrete
   // target left the catalog. The gateway refuses a bare alias for a pinned entry without it.
   servingFallback: z.literal(true).optional(),
-  // Auto Efficient and Frontier context not carried elsewhere (see AutoRoutingRecordSchema).
+  // Private reporting context not carried elsewhere (see AutoRoutingRecordSchema).
   routing: OptionalAutoRoutingRecordSchema,
 });
 

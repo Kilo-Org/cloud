@@ -65,6 +65,7 @@ function defineDefaultContextInfo(): UsageContextInfo {
     client_request_id: null,
     mode: null,
     auto_model: null,
+    custom_router_id: null,
     reasoning_setting: null,
     inference_region: null,
     ttfb_ms: null,

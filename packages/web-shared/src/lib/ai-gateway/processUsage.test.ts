@@ -48,6 +48,7 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
+  auto_model,
   bouncer_usage_event_outbox,
   finish_reason,
   microdollar_usage,
@@ -1850,33 +1851,53 @@ describe('logMicrodollarUsage', () => {
       fresh_pick_variant: 'high',
     } satisfies AnswerRoutingUsage;
 
-    test('stores the decision, served route and parent session beside the billed answer', async () => {
-      const user = await insertTestUser({ microdollars_used: 0 });
-      const usageStats = {
-        ...BASE_USAGE_STATS,
-        is_byok: false,
-        model: 'deepseek/served-fallback',
-        messageId: `routing-${crypto.randomUUID()}`,
-      };
+    test.each([
+      { autoModel: 'kilo-auto/efficient', customRouterId: null },
+      {
+        autoModel: 'kilo-auto/custom/org/team',
+        customRouterId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      },
+    ])(
+      'stores the $autoModel decision, served route and parent session beside the billed answer',
+      async ({ autoModel, customRouterId }) => {
+        const user = await insertTestUser({ microdollars_used: 0 });
+        const usageStats = {
+          ...BASE_USAGE_STATS,
+          is_byok: false,
+          model: 'deepseek/served-fallback',
+          messageId: `routing-${crypto.randomUUID()}`,
+        };
 
-      const result = await logMicrodollarUsage(usageStats, {
-        ...createBaseUsageContext(user),
-        auto_model: 'kilo-auto/efficient',
-        session_id: 'ses_child',
-        parent_session_id: 'ses_parent',
-        routing_usage: routingUsage,
-      });
+        const result = await logMicrodollarUsage(usageStats, {
+          ...createBaseUsageContext(user),
+          auto_model: autoModel,
+          custom_router_id: customRouterId,
+          session_id: 'ses_child',
+          parent_session_id: 'ses_parent',
+          routing_usage: routingUsage,
+        });
 
-      assert(result);
-      const metadata = await readRoutingMetadata(result.usageId);
-      const usage = await db.query.microdollar_usage.findFirst({
-        where: eq(microdollar_usage.id, result.usageId),
-      });
-      expect(metadata).toMatchObject({ ...routingUsage, parent_session_id: 'ses_parent' });
-      // The pick and the served model stay distinct: the answer came from the fallback.
-      expect(usage?.model).toBe('deepseek/served-fallback');
-      expect(usage?.cost).toBe(usageStats.cost_mUsd);
-    });
+        assert(result);
+        const metadata = await readRoutingMetadata(result.usageId);
+        const usage = await db.query.microdollar_usage.findFirst({
+          where: eq(microdollar_usage.id, result.usageId),
+        });
+        expect(metadata).toMatchObject({
+          ...routingUsage,
+          parent_session_id: 'ses_parent',
+          custom_router_id: customRouterId,
+        });
+        assert(metadata?.auto_model_id != null);
+        const [router] = await db
+          .select({ model: auto_model.auto_model })
+          .from(auto_model)
+          .where(eq(auto_model.auto_model_id, metadata.auto_model_id));
+        expect(router?.model).toBe(autoModel);
+        // The pick and the served model stay distinct: the answer came from the fallback.
+        expect(usage?.model).toBe('deepseek/served-fallback');
+        expect(usage?.cost).toBe(usageStats.cost_mUsd);
+      }
+    );
 
     test('records a malformed optional field as unknown and keeps billing and siblings', async () => {
       const user = await insertTestUser({ microdollars_used: 0 });
@@ -1903,6 +1924,8 @@ describe('logMicrodollarUsage', () => {
         // Longer than any parent id the gateway's header bound admits.
         parent_session_id: 's'.repeat(501),
         routing_usage: malformed,
+        // A pool's model ID is not its UUID.
+        custom_router_id: 'kilo-auto/custom/org/team',
       });
 
       assert(result);
@@ -1919,6 +1942,7 @@ describe('logMicrodollarUsage', () => {
         routing_table_version: null,
         routing_candidates: null,
         parent_session_id: null,
+        custom_router_id: null,
       });
       expect(usage?.cost).toBe(usageStats.cost_mUsd);
       expect(warn).toHaveBeenCalledWith(
@@ -1933,6 +1957,7 @@ describe('logMicrodollarUsage', () => {
             { field: 'picked_variant', received: 'string' },
             { field: 'routing_table_version', received: 'string' },
             { field: 'parent_session_id', received: 'string' },
+            { field: 'custom_router_id', received: 'string' },
           ],
         })
       );
@@ -2598,6 +2623,20 @@ describe('logMicrodollarUsage', () => {
       expect(stored).toMatchObject(RoutingUsageMetadataSchema.parse(fields));
     }
     expect((await findUserById(user.id))?.microdollars_used).toBe(3500);
+  });
+
+  test('retains the original custom pool identity on usage redelivery', async () => {
+    const user = await insertTestUser({ microdollars_used: 0 });
+    const fixture = await defineMicrodollarUsage();
+    const core = { ...fixture.core, kilo_user_id: user.id, cost: 700 };
+    const customRouterId = crypto.randomUUID();
+    const metadata = { ...fixture.metadata, auto_model: 'kilo-auto/custom/org/team' };
+
+    await insertUsageRecord(core, { ...metadata, custom_router_id: customRouterId });
+    await insertUsageRecord(core, { ...metadata, custom_router_id: crypto.randomUUID() });
+
+    expect(await readRoutingMetadata(core.id)).toMatchObject({ custom_router_id: customRouterId });
+    expect((await findUserById(user.id))?.microdollars_used).toBe(700);
   });
 
   test('routing dictionaries preserve wire values, independent nulls and index-safe identity', async () => {

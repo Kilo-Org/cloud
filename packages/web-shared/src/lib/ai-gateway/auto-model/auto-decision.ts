@@ -31,7 +31,14 @@ export type AutoDecisionRejection =
   | 'variant_unavailable';
 
 export type AutoDecisionCheck =
-  | { kind: 'ok'; routerModelId: string; resolved: ResolvedAutoModel }
+  | {
+      kind: 'ok';
+      routerModelId: string;
+      customRouterId?: string;
+      resolved: ResolvedAutoModel;
+      // Still sealed: the caller opens it only after this authorization succeeds.
+      encryptedRoutingUsage?: string;
+    }
   | { kind: 'rejected'; reason: AutoDecisionRejection };
 
 type SavedPoolRejection = { ok: false; reason: 'pool_mismatch' | 'pool_stale_alias' };
@@ -135,6 +142,9 @@ async function checkSavedPool(params: {
       )
     : { router: await findCustomRouter(owner, slug, db), aliasTargets: null };
   if (!snapshot.router) return { ok: false, reason: 'pool_mismatch' };
+  if (payload.customRouterId !== undefined && payload.customRouterId !== snapshot.router.id) {
+    return { ok: false, reason: 'pool_mismatch' };
+  }
 
   const pool = savedPoolDecision(snapshot.router, payload);
   if (!pool.ok) return pool;
@@ -190,7 +200,10 @@ export async function checkAutoDecision(params: {
   }
   const reference = parseCustomRouterModelId(payload.routerModelId);
   // The new fields assert a saved-pool relationship; a router id with no pool cannot have one.
-  if (reference === null && payload.entryModel !== undefined) {
+  if (
+    reference === null &&
+    (payload.entryModel !== undefined || payload.customRouterId !== undefined)
+  ) {
     return { kind: 'rejected', reason: 'pool_mismatch' };
   }
   let dispatchModel = payload.model;
@@ -209,5 +222,13 @@ export async function checkAutoDecision(params: {
   }
   const resolved = await resolveCatalogVariant(dispatchModel, payload.variant);
   if (!resolved) return { kind: 'rejected', reason: 'variant_unavailable' };
-  return { kind: 'ok', routerModelId: payload.routerModelId, resolved };
+  return {
+    kind: 'ok',
+    routerModelId: payload.routerModelId,
+    resolved,
+    ...(payload.customRouterId === undefined ? {} : { customRouterId: payload.customRouterId }),
+    ...(reference && payload.encryptedRoutingUsage !== undefined
+      ? { encryptedRoutingUsage: payload.encryptedRoutingUsage }
+      : {}),
+  };
 }

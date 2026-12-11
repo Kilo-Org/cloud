@@ -8,7 +8,13 @@ import {
   CUSTOM_ROUTER_EPOCH_PATH,
   CUSTOM_ROUTER_TABLE_PATH,
   CUSTOM_ROUTER_TABLE_VERSION_PATH,
+  AutoRoutingDecisionResponseSchema,
   CustomRouterDecideResponseSchema,
+  MAX_AUTO_DECISION_RECORD_BYTES,
+  customRouterCandidateModel,
+  estimateRoutingTokens,
+  normalizeClassifierInput,
+  openAutoDecisionRecord,
   verifyAutoDecision,
   type AutoRoutingMode,
   type CustomRouterDefinition,
@@ -24,7 +30,8 @@ import type * as AccountAccessModule from '@kilocode/worker-utils/account-access
 import type { OrganizationMemberBalanceRow } from '@kilocode/worker-utils/account-access';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
-import type { UsageRecordRequest } from '@kilocode/usage-contracts';
+import { ROUTING_OUTCOME_CODES, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import { projectCustomRouterRoutingUsage } from '@kilocode/usage-contracts/routing-usage-projection';
 import {
   BUNDLE_REVALIDATE_AFTER_SECONDS,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
@@ -44,8 +51,10 @@ import {
 import { clearEmailDomainBlacklistCache } from './caller-auth';
 import {
   clearCustomRouterTableCache,
+  customRouterDecision,
   customRouterTarget,
   customRouting,
+  type CustomRouting,
 } from './custom-router-decision';
 import { clearClassificationHotCache } from './decision-cache';
 import { clearAutoRoutingModeCacheForTest } from './routing-mode';
@@ -717,6 +726,33 @@ describe('public custom router decide', () => {
       }),
     });
     expect((await verifyAutoDecision(decisionId, 'other-secret', Date.now())).ok).toBe(false);
+    if (!verified.ok) throw new Error('Expected a valid client decision');
+    expect(verified.payload.encryptedRoutingUsage).toBeUndefined();
+    expect(verified.payload.customRouterId).toBeUndefined();
+    const selectionEvents = vi.mocked(console.log).mock.calls.flatMap(([message]) => {
+      if (
+        typeof message !== 'string' ||
+        !message.startsWith('{"event":"auto_routing_client_selection",')
+      ) {
+        return [];
+      }
+      return [JSON.parse(message) as unknown];
+    });
+    expect(selectionEvents).toEqual([
+      {
+        event: 'auto_routing_client_selection',
+        customRouterId: ROUTER_ID,
+        routerModelId: 'kilo-auto/custom/mine',
+        organizationId: null,
+        entry: { kind: 'client', provider: 'ollama', model: 'qwen3:32b' },
+        variant: null,
+        fallback: false,
+      },
+    ]);
+    await drainBackgroundTasks();
+    expect(recordUsage.mock.calls.map(([usage]) => usage.core.model)).toEqual([
+      'auto-routing/classifier',
+    ]);
   });
 
   it('keeps routing provenance out of the public response and the raw token, fresh or cached', async () => {
@@ -729,7 +765,25 @@ describe('public custom router decide', () => {
         expect(surface).not.toContain('labelSource');
         expect(surface).not.toContain('"routing"');
         expect(surface).not.toContain('candidateCount');
+        expect(surface).not.toContain('classification_source');
+        expect(surface).not.toContain('context_complexity');
+        expect(surface).not.toContain('Add a feature flag');
       }
+      const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
+      if (!verified.ok || !verified.payload.encryptedRoutingUsage) {
+        throw new Error('Expected an encrypted gateway decision record');
+      }
+      expect(verified.payload.customRouterId).toBe(ROUTER_ID);
+      expect(
+        await openAutoDecisionRecord(verified.payload.encryptedRoutingUsage, DECISION_SECRET)
+      ).toMatchObject({
+        classification_source: turn === 0 ? 1 : 2,
+        routing_mode_source: 2,
+        routing_candidate_count: 1,
+        context_complexity: 2,
+        picked_model: SONNET,
+        routing_outcome: ROUTING_OUTCOME_CODES.auto,
+      });
     }
     expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
   });
@@ -753,13 +807,30 @@ describe('public custom router decide', () => {
         },
       ],
     });
-    const { decision } = await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
+    const { decision, decisionId } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody())
+    );
     expect(decision).toMatchObject({ model: SONNET, fallback: true });
+    const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
+    if (!verified.ok || !verified.payload.encryptedRoutingUsage) {
+      throw new Error('Expected an encrypted gateway fallback record');
+    }
+    expect(
+      await openAutoDecisionRecord(verified.payload.encryptedRoutingUsage, DECISION_SECRET)
+    ).toMatchObject({
+      routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+      classification_source: 1,
+      routing_mode_setting: 1,
+      routing_mode_source: 2,
+      fresh_pick_mode: null,
+    });
   });
 
   it('falls back to the default entry when the classifier fails', async () => {
     classifyNormalizedInput.mockRejectedValue(new Error('classifier down'));
-    const { decision } = await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
+    const { decision, decisionId } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody())
+    );
     expect(decision).toEqual({
       entry: { kind: 'gateway', model: SONNET },
       model: SONNET,
@@ -770,6 +841,22 @@ describe('public custom router decide', () => {
       taskType: null,
       subtaskType: null,
       tableVersion: 'custom-table-1',
+    });
+    const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
+    if (!verified.ok || !verified.payload.encryptedRoutingUsage) {
+      throw new Error('Expected an encrypted gateway fallback record');
+    }
+    expect(
+      await openAutoDecisionRecord(verified.payload.encryptedRoutingUsage, DECISION_SECRET)
+    ).toMatchObject({
+      picked_model: SONNET,
+      routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+      classification_source: null,
+      task_type: null,
+      routing_candidates: null,
+      routing_mode_setting: 1,
+      routing_mode_source: 2,
+      fresh_pick_mode: null,
     });
   });
 
@@ -1898,8 +1985,82 @@ describe('internal custom router decide', () => {
       stale: false,
       fallback: false,
     });
-    expect(body.decision).not.toHaveProperty('routing');
+    expect(body.decision).toHaveProperty(
+      'routing',
+      expect.objectContaining({
+        labelSource: 'fresh',
+        mode: expect.objectContaining({ configured: 'cost_per_accuracy', source: 'user' }),
+      })
+    );
   });
+
+  it.each(['ordinary', 'wide', 'over budget'] as const)(
+    'shares classification and preserves the %s decision across both gateway paths',
+    async width => {
+      if (width !== 'ordinary') {
+        const idCharacter = width === 'wide' ? 'm' : '値';
+        const variantCharacter = width === 'wide' ? 'v' : '深';
+        const candidates = Array.from({ length: 10 }, (_, index) => ({
+          model: `vendor${index}/${idCharacter.repeat(191)}`,
+          variant: `deep-${variantCharacter.repeat(95)}`,
+          accuracy: 0.85,
+          avgCostUsd: 0.01,
+          meetsThreshold: true,
+        }));
+        for (const { model } of candidates) {
+          capabilityRows.set(model, {
+            inputModalities: new Set(['text']),
+            contextLength: 200_000,
+            isActive: true,
+          });
+        }
+        findCustomRouter.mockResolvedValue(
+          customRouter({
+            entries: candidates.map(({ model }) => ({ kind: 'gateway', model })),
+            defaultEntryKey: `gateway:${candidates[0].model}`,
+          })
+        );
+        customTable = table({ [ROUTE]: candidates });
+      }
+      const request = decideBody({ clientEntries: [] });
+      const input = normalizeClassifierInput('chat_completions', request);
+      if (!input) throw new Error('Expected classifiable fixture input');
+      const direct = AutoRoutingDecisionResponseSchema.parse(
+        await (
+          await internalDecide({
+            customRouter: { scope: 'user', slug: 'mine' },
+            input,
+            constraints: { promptTokensEstimate: estimateRoutingTokens(request) },
+          })
+        ).json()
+      );
+      await drainBackgroundTasks();
+      const { decisionId } = await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, request));
+      const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
+      if (!verified.ok) throw new Error('Expected a valid gateway decision');
+
+      expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+      expect(direct.decision?.routing?.labelSource).toBe('fresh');
+      // The direct path keeps every reported candidate, whatever its size.
+      const directRecord = projectCustomRouterRoutingUsage(direct);
+      expect(directRecord?.routing_candidates).toHaveLength(width === 'ordinary' ? 1 : 10);
+      // The CLI record drops the list, keeps its count, and the cache hit changes the source.
+      const cliRecord = { ...directRecord, routing_candidates: null, classification_source: 2 };
+      const cliBytes = new TextEncoder().encode(JSON.stringify(cliRecord)).byteLength;
+      if (width === 'over budget') {
+        expect(cliBytes).toBeGreaterThan(MAX_AUTO_DECISION_RECORD_BYTES);
+        expect(verified.payload.encryptedRoutingUsage).toBeUndefined();
+        return;
+      }
+      expect(cliBytes).toBeLessThanOrEqual(MAX_AUTO_DECISION_RECORD_BYTES);
+      if (!verified.payload.encryptedRoutingUsage) {
+        throw new Error('Expected an encrypted gateway decision record');
+      }
+      expect(
+        await openAutoDecisionRecord(verified.payload.encryptedRoutingUsage, DECISION_SECRET)
+      ).toEqual(cliRecord);
+    }
+  );
 
   it('keeps the saved Efficient custom ID on its canonical table and cache scope', async () => {
     findCustomRouter.mockResolvedValue(customRouter({ slug: 'efficient', entries: [sonnet] }));
@@ -2421,11 +2582,18 @@ describe('custom router user bearer acceptance', () => {
     const decide = async () =>
       post(
         CUSTOM_ROUTER_DECIDE_PATH,
-        decideBody(),
+        decideBody({ clientEntries: [] }),
         { authorization: `Bearer ${await utsToken()}` },
         target
       );
-    await decisionOf(await decide());
+    const { decisionId } = await decisionOf(await decide());
+    const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
+    if (!verified.ok || !verified.payload.encryptedRoutingUsage) {
+      throw new Error('Expected a sealed gateway pick from the current secret bundle');
+    }
+    expect(
+      await openAutoDecisionRecord(verified.payload.encryptedRoutingUsage, DECISION_SECRET)
+    ).toMatchObject({ picked_model: SONNET, routing_outcome: ROUTING_OUTCOME_CODES.auto });
     expect(getBundle).toHaveBeenCalledOnce();
 
     getBundle.mockResolvedValue({ status: 'denied', reason: 'environment_mismatch' });
@@ -2823,6 +2991,51 @@ describe('custom router user bearer acceptance', () => {
       authorization_servers: ['http://localhost:8800'],
       bearer_methods_supported: ['header'],
       scopes_supported: Object.values(AUTO_ROUTING_UTS_SCOPES),
+    });
+  });
+});
+
+describe('custom router fallback labels', () => {
+  it('keeps the sticky decision labels on a sticky-immediate fallback', () => {
+    const routing: CustomRouting = {
+      router: customRouter({ entries: [sonnet, ollama] }),
+      // The client no longer lists the sticky client entry, so the decision falls back.
+      isServable: ref => ref.kind === 'gateway',
+      deniedModelIds: new Set(),
+      usablePins: new Map(),
+      servingFallback: new Set(),
+      aliasTargets: new Map(),
+    };
+    const decision = customRouterDecision(routing, {
+      response: {
+        cost: 0,
+        decision: {
+          model: customRouterCandidateModel(ollama),
+          taskType: 'implementation',
+          subtaskType: 'feature_development',
+          source: 'benchmark',
+          tableVersion: 'custom-table-1',
+          sticky: true,
+          switchReason: null,
+        },
+        classifierResult: null,
+      },
+      labelSource: 'sticky',
+      routingTable: table({}),
+      capabilities: new Map([
+        [
+          customRouterCandidateModel(sonnet),
+          { inputModalities: new Set(['text']), contextLength: 200_000, isActive: true },
+        ],
+      ]),
+      constraints: undefined,
+    });
+    expect(decision).toMatchObject({
+      model: SONNET,
+      fallback: true,
+      taskType: 'implementation',
+      subtaskType: 'feature_development',
+      routing: { labelSource: 'sticky' },
     });
   });
 });

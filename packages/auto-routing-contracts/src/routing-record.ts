@@ -43,7 +43,7 @@ const RoutingRecordCandidateSchema = z.object({
 });
 
 /**
- * Decision-time context for Auto Efficient and Auto Frontier that the rest of the decision
+ * Decision-time context that the rest of the decision
  * response does not already carry. The labels, `switchReason`, `tableVersion` and `fallback` stay
  * on the decision, and the classifier attributes on `classifierResult` (null for a `sticky` pick,
  * which has no classification of its own). It describes the decision, not the inference: whether
@@ -84,6 +84,20 @@ export const AutoRoutingRecordSchema = z.object({
   candidateCount: z.number().int().nonnegative().nullable(),
 });
 export type AutoRoutingRecord = z.infer<typeof AutoRoutingRecordSchema>;
+
+/**
+ * The record a custom pool's fallback produces. It ranked nothing, so it has no fresh pick, mode
+ * override, switch or candidates; consumers read those as unknown. `labelSource` is null when
+ * classification was unavailable. The mode is the pool's own, with its owner scope as source.
+ */
+export const CustomRouterFallbackRecordSchema = z.object({
+  labelSource: AutoRoutingLabelSourceSchema.nullable(),
+  mode: z.object({
+    configured: AutoRoutingModeSchema,
+    source: AutoRoutingModeSourceSchema,
+  }),
+});
+export type CustomRouterFallbackRecord = z.infer<typeof CustomRouterFallbackRecordSchema>;
 
 const unknownWhenInvalid = <T extends z.ZodType>(schema: T) => schema.nullable().catch(null);
 

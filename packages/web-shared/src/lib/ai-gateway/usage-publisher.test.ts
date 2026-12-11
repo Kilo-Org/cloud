@@ -71,6 +71,7 @@ const payload: LlmUsageQueueMessage = {
     client_request_id: null,
     mode: null,
     auto_model: null,
+    custom_router_id: null,
     reasoning_setting: 'medium',
     inference_region: 'eu',
     market_cost: null,

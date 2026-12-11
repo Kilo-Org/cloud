@@ -4,6 +4,7 @@ import {
   routingLookupId,
 } from '@kilocode/web-shared/lib/ai-gateway/routing-usage-lookups';
 import {
+  CustomRouterUsageIdSchema,
   ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
   ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
   RoutingUsageMetadataSchema,
@@ -212,6 +213,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     client_request_id: usageContext.clientRequestId ?? null,
     mode: usageContext.mode,
     auto_model: usageContext.auto_model,
+    custom_router_id: usageContext.custom_router_id ?? null,
     reasoning_setting: usageContext.reasoning_setting,
     inference_region: usageContext.inference_region,
     ttfb_ms: usageContext.ttfb_ms,
@@ -252,7 +254,7 @@ export function stripNulBytesInPlace(obj: Record<string, unknown>, dirtyFields: 
 }
 
 type UnrecordableMetadataValue = {
-  field: 'max_tokens' | 'finish_reason' | keyof RoutingUsageMetadata;
+  field: 'max_tokens' | 'finish_reason' | 'custom_router_id' | keyof RoutingUsageMetadata;
   /** A `typeof` result, or for numbers why the value is not a safe integer. */
   received:
     | 'fractional'
@@ -309,6 +311,18 @@ function recordableFinishReason(
   if (typeof value === 'string') return boundedMetadataValue(value);
   unrecordable.push({ field: 'finish_reason', received: typeof value });
   return null;
+}
+
+/** The saved pool's UUID; anything else, such as a pool's model ID, is recorded as unknown. */
+function recordableCustomRouterId(
+  value: unknown,
+  unrecordable: UnrecordableMetadataValue[]
+): string | null {
+  const recorded = CustomRouterUsageIdSchema.parse(value);
+  if (value != null && recorded === null) {
+    unrecordable.push({ field: 'custom_router_id', received: typeof value });
+  }
+  return recorded;
 }
 
 const ROUTING_USAGE_FIELDS = Object.keys(RoutingUsageMetadataSchema.shape) as Array<
@@ -406,6 +420,7 @@ export async function toInsertableDbUsageRecord(
     id,
     created_at,
     max_tokens: recordableMaxTokens(metadataFromContext.max_tokens, unrecordable),
+    custom_router_id: recordableCustomRouterId(metadataFromContext.custom_router_id, unrecordable),
     finish_reason: recordableFinishReason(usageStats.finish_reason, unrecordable),
     latency: usageStats.latency ?? ttfb_ms,
     generation_time: usageStats.generation_time,
@@ -1266,7 +1281,8 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               picked_model_id,
               picked_variant_id,
               routing_table_version_id,
-              parent_session_id
+              parent_session_id,
+              custom_router_id
             )
             SELECT
               ${metadataFields.id},
@@ -1324,7 +1340,8 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_model`, routingKeys.picked_model)},
               ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
-              ${metadataFields.parent_session_id ?? null}
+              ${metadataFields.parent_session_id ?? null},
+              ${metadataFields.custom_router_id}::uuid
           )
           -- Probes for earlier usage only until the user's flag is set. Every CTE reads the
           -- statement's snapshot, so this sees neither this insert nor the flag that balance_update

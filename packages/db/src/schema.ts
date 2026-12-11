@@ -3289,6 +3289,8 @@ export const microdollar_usage_metadata = pgTable(
     picked_variant_id: integer(),
     routing_table_version_id: integer(),
     parent_session_id: text(),
+    // The saved pool selected at dispatch, on answer rows only. A UUID because slugs can be reused.
+    custom_router_id: uuid(),
 
     id: uuid().notNull().primaryKey(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }),

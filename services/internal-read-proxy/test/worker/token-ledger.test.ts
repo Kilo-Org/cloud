@@ -383,7 +383,7 @@ describe('TokenLedgerDO', () => {
       await runInDurableObject(stub, (_inst, state) =>
         state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
       )
-    ).toBe(now + 2_000);
+    ).toBe(now + 3_000);
     if (a1.status === 'acquired') {
       await stub.releaseConcurrencyLease({ subject: 'user-admit', leaseId: a1.leaseId });
     }

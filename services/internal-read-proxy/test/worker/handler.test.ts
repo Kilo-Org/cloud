@@ -867,7 +867,12 @@ describe('internal-read-proxy HTTP handler', () => {
             [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
             'content-type': 'application/json',
           },
-          body: JSON.stringify({ service: 'db', name: 'Race test', ttlDays: 7, permissionGeneration: 1 }),
+          body: JSON.stringify({
+            service: 'db',
+            name: 'Race test',
+            ttlDays: 7,
+            permissionGeneration: 1,
+          }),
         }),
         testEnv,
         ctx,
@@ -920,7 +925,7 @@ describe('internal-read-proxy HTTP handler', () => {
   });
 
   it('shares one attemptId across admitted/executed audit events and returns encodedBody verbatim', async () => {
-    const authDeps = fakeAuthDeps();
+    const authDeps = fakeAuthDeps({}, 'admin-attempt');
     const rawBody = '{"status":"ok",  "raw":true}';
     const executeQuery = vi.fn(async () => ({
       result: {
@@ -932,7 +937,7 @@ describe('internal-read-proxy HTTP handler', () => {
         durationMs: 4,
       },
       bytesOut: new TextEncoder().encode(rawBody).byteLength,
-      encodedBody: rawBody,
+      encodedBody: new TextEncoder().encode(rawBody),
     }));
     const testEnv = {
       ...env,
@@ -949,7 +954,12 @@ describe('internal-read-proxy HTTP handler', () => {
           [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ service: 'db', name: 'Attempt test', ttlDays: 7, permissionGeneration: 1 }),
+        body: JSON.stringify({
+          service: 'db',
+          name: 'Attempt test',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
       }),
       testEnv,
       mintCtx,
@@ -1003,7 +1013,7 @@ describe('internal-read-proxy HTTP handler', () => {
   });
 
   it('verifyQueryAuthority overlaps feed and eligibility, aborts eligibility on feed denial, and keeps feed precedence', async () => {
-    const waitUntil = () => undefined;
+    const waitUntil = (_promise: Promise<unknown>): void => {};
     const input = {
       subject: 'admin-1',
       tokenId: '22222222-2222-4222-8222-222222222222',
@@ -1019,7 +1029,10 @@ describe('internal-read-proxy HTTP handler', () => {
     const overlapDeps = fakeAuthDeps({
       checkWebEligibility: vi.fn(async () => {
         eligibilityStartedBeforeFeedResolved = !feedResolved;
-        return { ok: true as const, response: { status: 'eligible' as const, permissionGeneration: 1 } };
+        return {
+          ok: true as const,
+          response: { status: 'eligible' as const, permissionGeneration: 1 },
+        };
       }),
     });
     vi.mocked(overlapDeps.verifier.checkBrowserSession).mockImplementation(async () => {
@@ -1051,7 +1064,7 @@ describe('internal-read-proxy HTTP handler', () => {
     });
     vi.mocked(denyDeps.verifier.checkBrowserSession).mockImplementation(async () => {
       await denyFeedGate.promise;
-      return { ok: false, status: 403, reason: 'revoked_session' };
+      return { ok: false, status: 401, reason: 'revoked_session' };
     });
     const denyPending = verifyQueryAuthority(input, denyDeps, waitUntil);
     denyFeedGate.resolve();

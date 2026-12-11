@@ -411,7 +411,13 @@ const TokenIssuedAttrsSchema = z.strictObject({
   permissionGeneration: InternalReadProxyGenerationSchema,
   expiresAt: z.iso.datetime(),
   allowedBuckets: z
-    .array(z.string().min(1).max(63).regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/))
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(63)
+        .regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/)
+    )
     .min(1)
     .max(32)
     .optional(),

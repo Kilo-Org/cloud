@@ -469,6 +469,7 @@ describe('internal-read-proxy data-plane routing', () => {
       'sqlSha256',
       'sqlLength',
       'sqlPreview',
+      'attemptId',
     ]);
     expect(executed?.data.attributes).toMatchObject({
       service: 'db',

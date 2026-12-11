@@ -2186,12 +2186,65 @@ describe('createPreparationManager', () => {
     });
   });
 
+  it('retries a remote 5xx clone refusal within the existing budget and completes', async () => {
+    const harness = createHarness();
+    let clones = 0;
+    harness.setGit(args => {
+      if (args[0] !== 'clone') return result(0);
+      clones += 1;
+      return clones < 3
+        ? result(
+            128,
+            "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+          )
+        : result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(clones).toBe(3);
+    expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    expect(harness.logs.some(line => line.includes('attempts=3'))).toBe(true);
+  });
+
+  it('names a persistent remote 5xx clone refusal instead of an unknown setup failure', async () => {
+    const harness = createHarness();
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(3);
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'git_remote_server_error',
+    });
+    expect(lastFrame(harness.frames)).not.toHaveProperty('gitFailure');
+    const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
+    expect(failureLog).toContain(
+      'matcher=git_remote_server_error http=503 operation=clone route=managed termination=nonzero_exit'
+    );
+  });
+
   it('reports the closed classifier evidence for an unmatched clone refusal', async () => {
     const harness = createHarness();
     harness.setClone(
       result(
         128,
-        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 502"
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 404"
       )
     );
     const spec = routeSpec({
@@ -2211,7 +2264,7 @@ describe('createPreparationManager', () => {
         operation: 'clone',
         route: 'managed',
         termination: 'nonzero_exit',
-        httpStatus: 502,
+        httpStatus: 404,
       },
     });
     // The frame must pass the strict wire schema the Sandbox DO parses.
@@ -2223,7 +2276,7 @@ describe('createPreparationManager', () => {
     harness.setClone(
       result(
         128,
-        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 502"
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 404"
       )
     );
     const spec = routeSpec({
@@ -2242,7 +2295,7 @@ describe('createPreparationManager', () => {
       subtype: 'workspace_setup_unknown',
     });
     expect(
-      harness.logs.some(line => line.includes('matcher=unmatched http=502 operation=clone'))
+      harness.logs.some(line => line.includes('matcher=unmatched http=404 operation=clone'))
     ).toBe(true);
   });
 
@@ -4541,6 +4594,55 @@ describe('adopting an environment snapshot', () => {
       type: 'session.failed',
       step: 'restore',
       subtype: 'git_network_failed',
+    });
+    expect(harness.stamp()).toEqual(FOREIGN_STAMP);
+  });
+
+  it('retries a remote 5xx fetch before adopting', async () => {
+    const harness = adoptHarness();
+    let fetches = 0;
+    harness.setGit(args => {
+      if (args[0] === 'fetch') {
+        fetches += 1;
+        return fetches < 3
+          ? result(
+              128,
+              "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+            )
+          : result(0);
+      }
+      if (args[0] === 'show-ref') return result(1);
+      return result(0);
+    });
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect(fetches).toBe(3);
+    expect(lastFrame(harness.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(
+      harness.logs.filter(line => line.includes('control-plane remote git retry')).length
+    ).toBe(2);
+  });
+
+  it('names a persistent remote 5xx fetch instead of an unknown setup failure', async () => {
+    const harness = adoptHarness();
+    harness.setGit(args =>
+      args[0] === 'fetch'
+        ? result(
+            128,
+            "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 502"
+          )
+        : result(0)
+    );
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect(harness.gitCalls.filter(args => args[0] === 'fetch')).toHaveLength(3);
+    expect(harness.gitCalls.some(args => args[0] === 'clone')).toBe(false);
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'restore',
+      subtype: 'git_remote_server_error',
     });
     expect(harness.stamp()).toEqual(FOREIGN_STAMP);
   });

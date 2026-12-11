@@ -65,10 +65,10 @@ describe('gitOperationError provenance', () => {
     });
   });
 
-  it('reports the remote HTTP status of an unmatched clone refusal', () => {
+  it('reports the remote HTTP status of an unmatched 4xx refusal', () => {
     const error = gitOperationError(
       gitResult(
-        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 502"
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 404"
       ),
       'clone',
       undefined,
@@ -77,15 +77,67 @@ describe('gitOperationError provenance', () => {
 
     expect(error.subtype).toBe('workspace_setup_unknown');
     expect(error.gitFailure).toBe(
-      'matcher=unmatched http=502 operation=clone route=managed termination=nonzero_exit'
+      'matcher=unmatched http=404 operation=clone route=managed termination=nonzero_exit'
     );
     expect(error.gitFailureEvidence).toEqual({
       matcher: 'unmatched',
       operation: 'clone',
       route: 'managed',
       termination: 'nonzero_exit',
-      httpStatus: 502,
+      httpStatus: 404,
     });
+  });
+
+  it.each([500, 502, 503, 504])(
+    'classifies a real remote HTTP %i refusal as a remote server error',
+    status => {
+      const error = gitOperationError(
+        gitResult(
+          `fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: ${status}`
+        ),
+        'clone',
+        undefined,
+        'managed'
+      );
+
+      expect(error.subtype).toBe('git_remote_server_error');
+      expect(error.gitFailure).toBe(
+        `matcher=git_remote_server_error http=${status} operation=clone route=managed termination=nonzero_exit`
+      );
+      expect(error.gitFailureEvidence).toBeUndefined();
+    }
+  );
+
+  it('classifies a checkout refusal with a remote 5xx as a remote server error', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 503"
+      ),
+      'checkout',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('git_remote_server_error');
+    expect(error.gitFailure).toBe(
+      'matcher=git_remote_server_error http=503 operation=checkout route=managed termination=nonzero_exit'
+    );
+  });
+
+  it('does not read a 5xx-like number from clone progress as a remote status', () => {
+    const error = gitOperationError(
+      gitResult(
+        'remote: Enumerating objects: 500, done.\n' +
+          'remote: Total 503 (delta 12), reused 100 (delta 30), pack-reused 0\n' +
+          'fatal: the remote end hung up unexpectedly'
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('git_network_failed');
+    expect(error.gitFailureEvidence).toBeUndefined();
   });
 
   it('keeps the classifier evidence off a matched subtype', () => {

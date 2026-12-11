@@ -94,8 +94,17 @@ export function managedGitHubPreparationGitArgs(
   return [...MANAGED_GITHUB_PREPARATION_GIT_CONFIG];
 }
 
-function isNetworkFailure(subtype: WorkspaceFailureSubtype | undefined): boolean {
-  return subtype === 'git_network_failed' || subtype === 'git_rate_limited';
+/**
+ * The remote refusals a bounded retry can clear: a transport failure, a rate
+ * limit, or a remote HTTP 5xx. Every other failure is a decision about access,
+ * the repository or the branch, which the same request cannot change.
+ */
+function isRetryableRemoteFailure(subtype: WorkspaceFailureSubtype | undefined): boolean {
+  return (
+    subtype === 'git_network_failed' ||
+    subtype === 'git_rate_limited' ||
+    subtype === 'git_remote_server_error'
+  );
 }
 
 export type RunSetupCommand = (
@@ -188,7 +197,7 @@ export function createRepositoryPreparation(
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
   const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
 
-  /** Runs a git command that talks to the remote; a network failure retries with backoff. */
+  /** Runs a git command that talks to the remote; a retryable remote failure retries with backoff. */
   async function runNetworkGit(
     args: string[],
     options: ProcessOptions,
@@ -201,7 +210,13 @@ export function createRepositoryPreparation(
       last = await runGit(args, options);
       if (last.exitCode === 0) return last;
       const failure = gitOperationError(last, 'clone', redact);
-      if (!isNetworkFailure(failure.subtype) || attempt === CLONE_RETRY_ATTEMPTS) return last;
+      if (!isRetryableRemoteFailure(failure.subtype) || attempt === CLONE_RETRY_ATTEMPTS)
+        return last;
+      // The retry is the only evidence that a transient refusal recovered, so
+      // name the attempt and the branch class; neither is user or repository data.
+      log(
+        `control-plane remote git retry attempt=${attempt + 1} of=${CLONE_RETRY_ATTEMPTS} subtype=${failure.subtype}`
+      );
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     return last as ExecResult;
@@ -283,7 +298,7 @@ export function createRepositoryPreparation(
           break;
         }
         lastError = gitOperationError(cloned, 'clone', redact, gitRoute);
-        if (!isNetworkFailure(lastError.subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
+        if (!isRetryableRemoteFailure(lastError.subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
         await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
       }
       if (lastError) throw lastError;

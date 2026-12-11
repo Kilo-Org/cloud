@@ -8260,6 +8260,7 @@ export type CloudAgentFailureReason =
   | 'assistant_structured_output'
   | 'provider_ownership_unknown'
   | 'source_control_network'
+  | 'source_control_server_error'
   | 'assistant_unknown'
   | 'wrapper_disconnected'
   | 'wrapper_startup'

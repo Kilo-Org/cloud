@@ -1250,7 +1250,7 @@ describe('bundle delivered key index (B2-M01)', () => {
   function seedWatermark(stub: DurableObjectStub<BundleDO>, relayedSeq: number) {
     return runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec(
-        'INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)',
+        'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, ?)',
         relayedSeq
       );
     });
@@ -1463,6 +1463,7 @@ describe('bundle delivered key index (B2-M01)', () => {
       { attributes: { secrets: ['GOOD_KEY:1'], sources: ['own'] }, createdAt: now },
       { attributes: { secrets: 'not-an-array' }, createdAt: now },
     ]);
+    await seedWatermark(stub, 2);
     stub = await restart(stub);
     expect(await checkpoint(stub)).toBe(0);
     expect(await indexRows(stub)).toEqual([]);
@@ -1541,6 +1542,39 @@ describe('bundle delivered key index (B2-M01)', () => {
         relaySpy.mockRestore();
         backfillSpy.mockRestore();
       }
+    });
+  });
+
+  it('does not store the 6-hour audit prune deadline as a relay fence when backfill continues on a relayed log', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(1);
+      const backfillSpy = vi
+        .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
+        .mockReturnValue({ done: false, checkpoint: 0 });
+      try {
+        // Simulate an already-relayed log (unrelayedCount === 0) with more backfill slices pending.
+        state.storage.sql.exec(
+          'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, 1)'
+        );
+        await instance.alarm();
+        expect(state.storage.kv.get<number>('audit-relay-next-at')).toBeUndefined();
+      } finally {
+        relaySpy.mockRestore();
+        backfillSpy.mockRestore();
+      }
+    });
+    // A fresh delivery must still be relayed on the next alarm, not deferred for 6 hours.
+    await read(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark')
+          .one().relayed_seq
+      ).toBe(2);
     });
   });
 });

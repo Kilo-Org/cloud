@@ -717,12 +717,20 @@ export class BundleDO extends DurableObject<Env> {
         : backfillState === 'failed'
           ? now + DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS
           : null;
-    const relayAt = relaySkippedUntil ?? this.#audit.nextAlarmAt(now, relayFailed);
-    const pruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
+    const hasUnrelayed = this.#audit.unrelayedCount() > 0;
+    // Never store the 6-hour audit prune deadline in RELAY_NEXT_AT_KEY: only an active relay
+    // delay/backoff fence should defer future relay attempts.
+    const relayAt =
+      relaySkippedUntil ??
+      (hasUnrelayed ? now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS) : null);
+    const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
+    const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
     if (backfillAt !== null && relayAt !== null && backfillAt < relayAt) {
       this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, relayAt);
     }
-    const candidates = [backfillAt, relayAt, pruneAt].filter((at): at is number => at !== null);
+    const candidates = [backfillAt, relayAt, auditPruneAt, counterPruneAt].filter(
+      (at): at is number => at !== null
+    );
     await scheduleAlarmAt(this.ctx.storage, candidates.length > 0 ? Math.min(...candidates) : null);
   }
 }

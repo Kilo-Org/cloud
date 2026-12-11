@@ -2488,11 +2488,17 @@ describe('createProjectAccessToken 400 refusals', () => {
     mockLogExceptInTest.mockReset();
   });
 
+  function loggedOutput(): string {
+    return JSON.stringify(mockLogExceptInTest.mock.calls);
+  }
+
   it('classifies the GitLab permission refusal as a Maintainer requirement', async () => {
     mockFetch.mockResolvedValueOnce(
       Response.json(
         {
-          message: '400 Bad request - User does not have permission to create project access token',
+          message:
+            '400 Bad request - User does not have permission to create project access token ' +
+            '(synthetic-provider-detail)',
         },
         { status: 400 }
       )
@@ -2509,14 +2515,14 @@ describe('createProjectAccessToken 400 refusals', () => {
     expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
       status: 400,
       projectId: 123,
-      gitlabMessage:
-        '400 Bad request - User does not have permission to create project access token',
+      gitlabMessage: 'User does not have permission to create project access token',
     });
+    expect(loggedOutput()).not.toContain('synthetic-provider-detail');
   });
 
-  it('keeps an unrelated GitLab 400 reported as a generic failure', async () => {
+  it('keeps an unrelated GitLab 400 reported as a generic failure without logging its body', async () => {
     mockFetch.mockResolvedValueOnce(
-      Response.json({ message: '400 Bad request - scopes is invalid' }, { status: 400 })
+      Response.json({ message: '400 Bad request - synthetic-provider-detail' }, { status: 400 })
     );
 
     const refusal = await createProjectAccessToken('token', 123, 'Kilo bot', '2027-01-01').catch(
@@ -2531,8 +2537,9 @@ describe('createProjectAccessToken 400 refusals', () => {
     expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
       status: 400,
       projectId: 123,
-      gitlabMessage: '400 Bad request - scopes is invalid',
+      gitlabMessage: 'unrecognized',
     });
+    expect(loggedOutput()).not.toContain('synthetic-provider-detail');
   });
 });
 

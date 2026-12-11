@@ -2500,15 +2500,18 @@ async function readGitLabErrorResponseMessage(response: Response): Promise<strin
 }
 
 /**
- * GitLab refuses project access token creation with HTTP 400 and
- * `User does not have permission to create project access token`. The same
- * message covers every refusal the ability check makes: a role below
- * Maintainer, a group plan without project access tokens, and a top-level group
- * that disables token creation. The status alone cannot tell these from a
- * validation failure.
+ * GitLab refuses project access token creation with HTTP 400 and this message.
+ * It covers every refusal the ability check makes: a role below Maintainer, a
+ * group plan without project access tokens, and a top-level group that disables
+ * token creation. The status alone cannot tell these from a validation failure.
  */
+const GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE =
+  'User does not have permission to create project access token';
+
 function isProjectAccessTokenPermissionRefusal(message: string): boolean {
-  return message.toLowerCase().includes('does not have permission to create project access token');
+  return message
+    .toLowerCase()
+    .includes(GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE.toLowerCase());
 }
 
 /**
@@ -2572,11 +2575,21 @@ export async function createProjectAccessToken(
     // reporting every 400 as an unexpected failure the caller may retry.
     const gitlabMessage =
       response.status === 400 ? await readGitLabErrorResponseMessage(response) : null;
+    const permissionRefusal =
+      gitlabMessage !== null && isProjectAccessTokenPermissionRefusal(gitlabMessage);
 
     logExceptInTest('[createProjectAccessToken] Failed:', {
       status: response.status,
       projectId,
-      ...(gitlabMessage === null ? {} : { gitlabMessage }),
+      // A self-managed instance or its proxy can put anything in the body, so a 400 logs
+      // the known permission message as a fixed value or a safe category, never raw text.
+      ...(response.status === 400
+        ? {
+            gitlabMessage: permissionRefusal
+              ? GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE
+              : 'unrecognized',
+          }
+        : {}),
     });
 
     if (response.status === 401) {
@@ -2602,7 +2615,7 @@ export async function createProjectAccessToken(
       );
     }
 
-    if (gitlabMessage !== null && isProjectAccessTokenPermissionRefusal(gitlabMessage)) {
+    if (permissionRefusal) {
       throw new GitLabProjectAccessTokenPermissionError(
         projectId,
         response.status,

@@ -68,7 +68,12 @@ export async function awsSetupRequest<T>(input: AwsSetupRequest, schema: z.ZodTy
       const error = z.object({ error: z.string() }).safeParse(body);
       if (error.success && knownError(error.data.error)) {
         throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
+          // Kilo's own setup outage is worth another request; every other code names a stack,
+          // role or trust-policy problem the customer must fix first.
+          code:
+            error.data.error === 'byoc_aws_setup_unavailable'
+              ? 'SERVICE_UNAVAILABLE'
+              : 'PRECONDITION_FAILED',
           message: AWS_SETUP_ERRORS[error.data.error],
         });
       }

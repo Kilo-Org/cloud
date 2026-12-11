@@ -439,6 +439,15 @@ describe('EC2 owner and persistence contracts', () => {
     expect((await row()).credentials_encrypted).toEqual(previous.credentials_encrypted);
     expect((await row()).setup_status).toBe('pending');
   });
+  it("classifies Kilo's own setup outage as retryable", async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+    remoteFailure = 'byoc_aws_setup_unavailable';
+    await expect(caller.validate()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'AWS setup is unavailable. Try again later.',
+    });
+  });
   it('sanitizes an unknown upstream error body', async () => {
     remoteFailure = 'private-provider-error-must-not-return';
     await expect(personalCaller({ user }).prepare({ accountId })).rejects.toMatchObject({

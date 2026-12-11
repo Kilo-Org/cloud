@@ -16,6 +16,7 @@ import {
 import {
   canContinueToLaunch,
   draftStep,
+  isRetryableCheckFailure,
   pendingSetupStep,
   portalLaunchUrlFor,
   stepAfterNavigation,
@@ -131,6 +132,15 @@ function render(): string {
 function buttonMarkup(markup: string, label: string): string {
   const end = markup.indexOf(label);
   return markup.slice(markup.lastIndexOf('<button', end), end);
+}
+
+function timelineRow(markup: string, label: string): string {
+  const end = markup.indexOf(label);
+  return markup.slice(markup.lastIndexOf('<li', end), markup.indexOf('</li>', end));
+}
+
+function spinners(markup: string): number {
+  return markup.match(/animate-spin rounded-full/g)?.length ?? 0;
 }
 
 function renderSignIn(overrides: Partial<SignInProps> = {}): string {
@@ -835,6 +845,34 @@ describe('AWS connect step', () => {
     expect(markup).toContain('Checking now');
   });
 
+  it('spins one row: the stack wait between checks, the check during one', () => {
+    const waiting = renderConnect();
+    const checking = renderConnect({ checking: true });
+
+    expect(spinners(waiting)).toBe(1);
+    expect(spinners(checking)).toBe(1);
+    expect(timelineRow(waiting, 'Waiting for CloudFormation stack')).toContain('animate-spin');
+    expect(timelineRow(checking, 'Waiting for CloudFormation stack')).not.toContain('animate-spin');
+    expect(timelineRow(waiting, 'Verifying AWS setup')).not.toContain('animate-spin');
+    expect(timelineRow(checking, 'Verifying AWS setup')).toContain('animate-spin');
+  });
+
+  it('spins no row for a failed or expired check', () => {
+    expect(spinners(renderConnect({ checkFailed: true }))).toBe(0);
+    expect(spinners(renderConnect({ pollExpired: true }))).toBe(0);
+  });
+
+  it('reports the last check error when the window ends without a finished stack', () => {
+    const markup = renderConnect({
+      pollExpired: true,
+      errorMessage: 'AWS setup is unavailable. Try again later.',
+    });
+
+    expect(markup).toContain('The 20-minute check window ended.');
+    expect(markup).toContain('AWS setup is unavailable. Try again later.');
+    expect(markup).toContain('Check connection again');
+  });
+
   it('keeps the not-enrolled and expired messages', () => {
     const expired = renderConnect({ pollExpired: true });
     const saved = renderConnect({ enrolled: false });
@@ -848,6 +886,15 @@ describe('AWS connect step', () => {
 });
 
 describe('AWS setup transitions', () => {
+  it('retries only a check that failed because Kilo could not check', () => {
+    expect(isRetryableCheckFailure({ data: { code: 'SERVICE_UNAVAILABLE' } })).toBe(true);
+    expect(isRetryableCheckFailure({ data: { code: 'PRECONDITION_FAILED' } })).toBe(false);
+    expect(isRetryableCheckFailure({ message: 'AWS setup is unavailable.' })).toBe(false);
+    expect(isRetryableCheckFailure(null)).toBe(false);
+    expect(isRetryableCheckFailure(undefined)).toBe(false);
+    expect(isRetryableCheckFailure(new Error('failed'))).toBe(false);
+  });
+
   it('resumes a saved draft at Connect while AWS works on the stack', () => {
     const base = { enrolled: true, stackInProgress: false, checkFailed: false, pollExpired: false };
     expect(pendingSetupStep(base)).toBe(2);

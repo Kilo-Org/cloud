@@ -130,6 +130,9 @@ describe('redactSensitive', () => {
     expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
     expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
     expect(redactSensitive('?password=part1;part2&next=1')).toBe('?password=[secret]&next=1');
+    expect(redactSensitive('password="https://x?token=\\"secret\\"&tail"')).toBe(
+      'password=[secret]'
+    );
     expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
       'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
     );

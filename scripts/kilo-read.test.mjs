@@ -380,10 +380,9 @@ test('parseCliArgs rejects unsupported flags and distinguishes an explicit empty
   assert.deepEqual(parseCliArgs(['sql', '--trace=recent\nSELECT 1']).opts.positional, [
     '--trace=recent\nSELECT 1',
   ]);
-  assert.deepEqual(
-    parseCliArgs(['sql', 'SELECT $1', '--param=line1\nline2']).opts.params,
-    ['line1\nline2']
-  );
+  assert.deepEqual(parseCliArgs(['sql', 'SELECT $1', '--param=line1\nline2']).opts.params, [
+    'line1\nline2',
+  ]);
   assert.deepEqual(parseCliArgs(['sql', 'SELECT $1::int AS n', '--param', '']).opts.params, ['']);
   assert.equal(parseCliArgs(['explain', 'SELECT 1', '--json']).opts.format, 'json');
   assert.equal(parseCliArgs(['r2', 'ls', 'bucket', '--json']).opts.format, 'json');

@@ -526,23 +526,16 @@ secrets: []
   });
 
   it('refuses unpinned workflows: write grants that can outlive the 1-hour token', () => {
-    const unpinnedWorkflowsWrite = `
-workload: ci-unpinned-wf
-environments: [production]
-identity:
-  kind: github-oidc
-  repository: Kilo-Org/cloud
-  refs: [refs/heads/main]
-  events: [push]
-secrets: []
-dynamicGrants:
-  - kind: github-app-token
-    app: kilo-release-bot
-    repositories: [Kilo-Org/cloud]
+    const unpinnedWorkflowsWrite = policy(
+      grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
     permissions:
       contents: read
       workflows: write
-`;
-    expect(problems(unpinnedWorkflowsWrite).join('\n')).toContain('workflows: write');
+    maxPerHour: 4`)
+    );
+    expect(problems(unpinnedWorkflowsWrite)).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission workflows at write can outlive the token without directWorkflow, callerWorkflowRefs, or a pinned policy`
+    );
   });
 });

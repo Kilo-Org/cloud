@@ -1367,6 +1367,8 @@ describe('secret-crud serve flow', () => {
         real.consumeSlot(params),
       claimDelete: (params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]) =>
         real.claimDelete(params),
+      stillEntitled: (params: Parameters<SecretCrudDeps['ledger']['stillEntitled']>[0]) =>
+        real.stillEntitled(params),
       releaseDeleteClaim: (params: Parameters<SecretCrudDeps['ledger']['releaseDeleteClaim']>[0]) =>
         real.releaseDeleteClaim(params),
       releaseExecution: (params: Parameters<SecretCrudDeps['ledger']['releaseExecution']>[0]) =>

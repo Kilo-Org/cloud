@@ -262,6 +262,8 @@ type FakeCloudflare = {
   scripts: FakeScript[];
   /** Each zone's Workers routes, as `GET /zones/<zone>/workers/routes` lists them (none: empty). */
   routes: Map<string, FakeRoute[]>;
+  /** The account's Workers Custom Domains, as `GET .../workers/domains` lists them. */
+  domains: { id: string; hostname: string; service: string }[];
   setCreateStatus: (status: number) => void;
   /** Queues custom responses for the next `POST /tokens` calls before falling back to `createStatus`. */
   queueCreateResponse: (...responses: (() => Response)[]) => void;
@@ -294,6 +296,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
   const tokens = new Map<string, { name: string; expiresOn: string }>();
   const scripts: FakeScript[] = [];
   const routes = new Map<string, FakeRoute[]>();
+  const domains: FakeCloudflare['domains'] = [];
   const reads: URL[] = [];
   const loginBodies: unknown[] = [];
   let createStatus = 200;
@@ -443,6 +446,9 @@ function installFakes(github: TestProvider): FakeCloudflare {
       if (scriptsStatus !== 200) return new Response('refused', { status: scriptsStatus });
       return Response.json({ success: true, errors: [], messages: [], result: scripts });
     }
+    if (method === 'GET' && path === `/accounts/${ACCOUNT_ID}/workers/domains`) {
+      return Response.json({ success: true, errors: [], messages: [], result: domains });
+    }
     const routesPath = /^\/zones\/([0-9a-f]{32})\/workers\/routes$/.exec(path);
     if (method === 'GET' && routesPath !== null) {
       if (routesStatus !== 200) return new Response('refused', { status: routesStatus });
@@ -465,6 +471,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
     tokens,
     scripts,
     routes,
+    domains,
     setCreateStatus: status => {
       createStatus = status;
     },

@@ -45,12 +45,24 @@ export class TokenKeySetDO extends StsTokenKeySetDO {
 export class TokenSignerDO extends StsTokenSignerDO {
   override async mint(...args: Parameters<StsTokenSignerDO['mint']>) {
     if (vercelMintProbe !== null) {
+      StsTokenSignerDO.policyIndexOverride = vercelMintProbe.authority.policies;
+      StsTokenSignerDO.scopeRegistryOverride = vercelMintProbe.authority.scopes;
       vercelMintProbe.signerCalls += 1;
       if (vercelMintProbe.signerDelayMs > 0) await scheduler.wait(vercelMintProbe.signerDelayMs);
+    } else if (args[0]?.workload === 'sts-runtime-probe') {
+      StsTokenSignerDO.policyIndexOverride = RUNTIME_AUTHORITY.policies;
+      StsTokenSignerDO.scopeRegistryOverride = RUNTIME_AUTHORITY.scopes;
+    } else {
+      StsTokenSignerDO.policyIndexOverride = null;
+      StsTokenSignerDO.scopeRegistryOverride = null;
     }
-    return await super.mint(...args);
+    try {
+      return await super.mint(...args);
+    } finally {
+      StsTokenSignerDO.policyIndexOverride = null;
+      StsTokenSignerDO.scopeRegistryOverride = null;
+    }
   }
-
   override async getJwks(): Promise<TokenJwks> {
     keySetCalls.shardGetJwks += 1;
     return await super.getJwks();

@@ -563,7 +563,10 @@ export const CloudflareDeployGrantSchema = z.strictObject({
    * script/pattern membership, so every current policy loads unchanged.
    */
   intendedRoutesByScript: z
-    .record(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), z.array(CloudflareRoutePatternSchema).max(16))
+    .record(
+      z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+      z.array(CloudflareRoutePatternSchema).max(16)
+    )
     .optional(),
   ttlSeconds: z
     .number()

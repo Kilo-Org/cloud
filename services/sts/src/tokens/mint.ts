@@ -134,7 +134,13 @@ export async function serveMint(
   if (allowed.length > 0) {
     const rateLimit = authority.mintRateLimit?.limit ?? DEFAULT_MINT_RATE_LIMIT;
     const rateWindowMs = authority.mintRateLimit?.windowMs ?? DEFAULT_MINT_RATE_WINDOW_MS;
-    if (!consumeWorkloadMintBudget(`${config.environment}:${caller.workload}`, rateLimit, rateWindowMs)) {
+    if (
+      !consumeWorkloadMintBudget(
+        `${config.environment}:${caller.workload}`,
+        rateLimit,
+        rateWindowMs
+      )
+    ) {
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
     }
     const shard = pickTokenSignerShard();

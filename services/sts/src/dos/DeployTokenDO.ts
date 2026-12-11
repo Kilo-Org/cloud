@@ -1636,8 +1636,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       .sort((left, right) => left.script.modifiedAt - right.script.modifiedAt);
 
     // Detect scripts deleted since the previous baseline that no live token in this check intended.
-    const previousNames =
-      this.ctx.storage.kv.get<string[]>(WINDOW_CHECK_SCRIPT_BASELINE_KEY) ?? [];
+    const previousNames = this.ctx.storage.kv.get<string[]>(WINDOW_CHECK_SCRIPT_BASELINE_KEY) ?? [];
     const currentNames = new Set(scripts.map(script => script.name));
     for (const removed of previousNames) {
       if (currentNames.has(removed)) continue;

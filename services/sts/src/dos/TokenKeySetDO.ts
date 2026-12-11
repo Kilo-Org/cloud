@@ -240,12 +240,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
     ) {
       return { jws: null };
     }
-    const signedAt = Math.min(Date.now(), keySet.builtAt);
     const excluded = new Set([...revokedKids, ...this.#config.revokedTokenKids]);
     const jws = await signJwksSnapshot({
       issuer: this.#config.issuer,
       keyVersion: version,
-      issuedAt: signedAt,
+      issuedAt,
       keys: keySet.keys.filter(jwk => !excluded.has(jwk.kid)),
       signingKey: key,
     });

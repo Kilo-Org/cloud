@@ -9,6 +9,8 @@ import {
   ACCESS_TOKEN_TYPE,
   MintRequestSchema,
   SERVICE_TOKEN_LIFETIME_SECONDS,
+  STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_INTERNAL_WORKLOAD,
   STS_SCOPE_REGISTRY,
   StsEnvironmentSchema,
   WorkloadNameSchema,
@@ -29,6 +31,7 @@ import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
   RELAY_DELAY_MS,
+  STS_INTERNAL_IDENTITY,
   TOKEN_AUDIT_PRUNE_INTERVAL_MS,
   TOKEN_AUDIT_RETENTION_MS,
   TOKEN_KEY_SET_NOTIFY_DEADLINE_MS,
@@ -38,6 +41,7 @@ import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
+import { effectivePolicy } from '../policy/schema';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -176,20 +180,30 @@ export class TokenSignerDO extends DurableObject<Env> {
     }
     // Re-evaluate each requested `{audience, scope}` against this DO's own compiled policy index
     // so a draining HTTP isolate after a grant-removal deploy cannot keep minting withdrawn scopes.
-    const activePolicies = TokenSignerDO.policyIndexOverride ?? policyIndex;
-    const activeScopes = TokenSignerDO.scopeRegistryOverride ?? STS_SCOPE_REGISTRY;
-    const policy = activePolicies.get(this.#config.environment, input.workload);
-    if (policy === null) {
-      return { status: 'unavailable' };
-    }
-    for (const entry of input.request.tokens) {
-      if (
-        !isRegisteredStsScope(entry.audience, entry.scope, activeScopes) ||
-        !policy.audiences.includes(entry.audience) ||
-        !policy.scopes.includes(entry.scope)
-      ) {
-        return { status: 'unavailable' };
-      }
+    // STS's own relay token has no policy file: only STS objects call the signer with the
+    // `sts-internal` identity, and that identity may mint the relay scope alone.
+    if (input.workload === STS_INTERNAL_WORKLOAD && input.identity === STS_INTERNAL_IDENTITY) {
+      const relayOnly = input.request.tokens.every(
+        entry =>
+          entry.audience === STS_GITHUB_APP_RELAY_STS_MINT.audience &&
+          entry.scope === STS_GITHUB_APP_RELAY_STS_MINT.scope
+      );
+      if (!relayOnly) return { status: 'unavailable' };
+    } else {
+      const activePolicies = TokenSignerDO.policyIndexOverride ?? policyIndex;
+      const activeScopes = TokenSignerDO.scopeRegistryOverride ?? STS_SCOPE_REGISTRY;
+      const rawPolicy = activePolicies.get(this.#config.environment, input.workload);
+      const policy =
+        rawPolicy === null ? null : effectivePolicy(rawPolicy, this.#config.environment);
+      const granted =
+        policy !== null &&
+        input.request.tokens.every(
+          entry =>
+            isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
+            policy.audiences.includes(entry.audience) &&
+            policy.scopes.includes(entry.scope)
+        );
+      if (!granted) return { status: 'unavailable' };
     }
     if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
       return { status: 'unavailable' };

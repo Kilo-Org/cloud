@@ -354,14 +354,6 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     // Postgres call; an unconfirmed lease may still own a role and is dropped again here.
     if (row.state === 'dropped') return { status: 'revoked' };
     if (row.state === 'failed' && row.dropCause === null) return { status: 'revoked' };
-    const now = Date.now();
-    const pendingDrop = this.#pendingDropFor(row.slot);
-    if (
-      (row.dropRetryAt !== null && row.dropRetryAt > now) ||
-      (pendingDrop !== null && pendingDrop.retryAt > now)
-    ) {
-      return UNAVAILABLE;
-    }
     if (row.dropCause === null && row.state !== 'unconfirmed') {
       // Owed from now on: the alarm retries it if Postgres cannot take it.
       this.#db
@@ -370,6 +362,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         .where(eq(schema.dbMigrationLease.slot, row.slot))
         .run();
     }
+    // The alarm may finish this drop: the row keeps whoever asked for it, so the audit names the
     // run attempt that revoked rather than the one that issued the lease. A caller whose drop
     // joins one already in flight started nothing, so the initiating attempt's caller stays.
     if (!this.#dropping.has(row.leaseId) && this.#pendingDropFor(row.slot) === null) {
@@ -913,7 +906,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
   ): Promise<'retry'> {
     // Re-read: a drop this attempt joined may have ended the row while the call ran.
     const row = this.#rowForSlot(slot);
-    if (row === undefined || row.state === 'dropped' || (row.dropCause === null && row.state !== 'unconfirmed')) {
+    if (
+      row === undefined ||
+      row.state === 'dropped' ||
+      (row.dropCause === null && row.state !== 'unconfirmed')
+    ) {
       return 'retry';
     }
     const attempts = row.dropAttempts + 1;

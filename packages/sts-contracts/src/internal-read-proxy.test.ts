@@ -277,6 +277,7 @@ describe('internal-read-proxy contracts', () => {
             ttlDays: 7,
             permissionGeneration: 1,
             expiresAt: '2026-12-17T00:00:00.000Z',
+            ...(service === 'r2' ? { allowedBuckets: ['cloud-agent-runtime'] } : {}),
           })
         )
       ).toBe(true);

@@ -17,6 +17,7 @@ export const readProxyToken = sqliteTable(
     lastUsedAt: integer('last_used_at'),
     revokedAt: integer('revoked_at'),
     revokedReason: text('revoked_reason'),
+    allowedResources: text('allowed_resources'),
   },
   table => [
     index('idx_read_proxy_token_subject_service').on(table.subject, table.service),

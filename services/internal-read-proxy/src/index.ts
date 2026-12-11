@@ -263,6 +263,9 @@ export async function handleRequest(
           name: parsed.data.name,
           ttlDays: parsed.data.ttlDays,
           permissionGeneration: parsed.data.permissionGeneration,
+          ...(parsed.data.allowedBuckets === undefined
+            ? {}
+            : { allowedBuckets: parsed.data.allowedBuckets }),
         });
         return manageResponse(res);
       } catch {
@@ -466,8 +469,32 @@ export async function handleRequest(
     if (coverage.status !== 'ok') {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
-    const executor = await routeRequest.connect(env, deps, waitUntil);
-    if (typeof executor !== 'function') return serviceResponse(executor);
+    const executor = await routeRequest.connect(env, deps, waitUntil, authToken);
+    if (typeof executor !== 'function') {
+      if (executor.status === 'forbidden') {
+        const { reason, target } = executor;
+        await auditDo
+          .record(
+            shard,
+            buildQueryAuditEvent(
+              config,
+              'ai.kilo.internal_read_proxy.query.denied',
+              'denied',
+              authToken.subject,
+              {
+                service,
+                tokenId: authToken.tokenId,
+                operation,
+                reason,
+                ...(target === undefined ? {} : { target }),
+              }
+            )
+          )
+          .catch(() => undefined);
+        return serviceResponse({ status: 'forbidden', reason });
+      }
+      return serviceResponse(executor);
+    }
 
     const requestAttributes = await routeRequest.buildAuditMetadata();
 

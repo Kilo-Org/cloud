@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import type { AuditEvent } from './audit';
+import {
+  InternalReadProxyR2AllowedBucketsSchema,
+  requireInternalReadProxyR2BucketBinding,
+} from './internal-read-proxy-r2-buckets';
 
 /**
  * Shared contracts for `services/internal-read-proxy`: a standalone Cloudflare Worker that issues
@@ -46,6 +50,7 @@ export const INTERNAL_READ_PROXY_SERVICES = [
   'db',
   'axiom',
   'sentry',
+  'r2',
   'analytics-engine',
 ] as const satisfies readonly InternalReadProxyKnownService[];
 export type InternalReadProxyService = (typeof INTERNAL_READ_PROXY_SERVICES)[number];
@@ -119,6 +124,9 @@ export const INTERNAL_READ_PROXY_PATHS = {
   sentryIssuesGet: '/v1/sentry/issues/get',
   sentryIssuesEvents: '/v1/sentry/issues/events',
   sentryEventsGet: '/v1/sentry/events/get',
+  r2List: '/v1/r2/list',
+  r2Head: '/v1/r2/head',
+  r2Get: '/v1/r2/get',
   analyticsEngineSql: '/v1/analytics-engine/sql',
 } as const;
 
@@ -136,12 +144,15 @@ export const InternalReadProxyTokenIdSchema = z.uuid();
 export const InternalReadProxyGenerationSchema = z.number().int().nonnegative();
 
 /** The Worker refuses a known service that is not enabled with `forbidden: service_not_enabled`. */
-export const InternalReadProxyMintRequestSchema = z.strictObject({
-  service: InternalReadProxyKnownServiceSchema,
-  name: TokenNameSchema,
-  ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
-  permissionGeneration: InternalReadProxyGenerationSchema,
-});
+export const InternalReadProxyMintRequestSchema = z
+  .strictObject({
+    service: InternalReadProxyKnownServiceSchema,
+    name: TokenNameSchema,
+    ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
+    permissionGeneration: InternalReadProxyGenerationSchema,
+    allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+  })
+  .superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
 /** Omitting `service` lists the caller's tokens across every known service. */
@@ -175,16 +186,19 @@ export type InternalReadProxyRevokeSubjectRequest = z.infer<
   typeof InternalReadProxyRevokeSubjectRequestSchema
 >;
 
-export const InternalReadProxyTokenSummarySchema = z.strictObject({
-  tokenId: InternalReadProxyTokenIdSchema,
-  service: InternalReadProxyKnownServiceSchema,
-  name: TokenNameSchema,
-  lastFour: z.string().length(4),
-  createdAt: z.iso.datetime(),
-  expiresAt: z.iso.datetime(),
-  lastUsedAt: z.iso.datetime().nullable(),
-  revokedAt: z.iso.datetime().nullable(),
-});
+export const InternalReadProxyTokenSummarySchema = z
+  .strictObject({
+    tokenId: InternalReadProxyTokenIdSchema,
+    service: InternalReadProxyKnownServiceSchema,
+    name: TokenNameSchema,
+    lastFour: z.string().length(4),
+    createdAt: z.iso.datetime(),
+    expiresAt: z.iso.datetime(),
+    lastUsedAt: z.iso.datetime().nullable(),
+    revokedAt: z.iso.datetime().nullable(),
+    allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+  })
+  .superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyTokenSummary = z.infer<typeof InternalReadProxyTokenSummarySchema>;
 
 const RetryAfterSchema = z.number().int().positive().max(3600);
@@ -414,13 +428,16 @@ const SAFE_ATTR_HEADER_FORBIDDEN =
   /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
-const TokenIssuedAttrsSchema = z.strictObject({
-  service: InternalReadProxyKnownServiceSchema,
-  tokenId: InternalReadProxyTokenIdSchema,
-  ttlDays: InternalReadProxyTtlDaysSchema,
-  permissionGeneration: InternalReadProxyGenerationSchema,
-  expiresAt: z.iso.datetime(),
-});
+const TokenIssuedAttrsSchema = z
+  .strictObject({
+    service: InternalReadProxyKnownServiceSchema,
+    tokenId: InternalReadProxyTokenIdSchema,
+    ttlDays: InternalReadProxyTtlDaysSchema,
+    permissionGeneration: InternalReadProxyGenerationSchema,
+    expiresAt: z.iso.datetime(),
+    allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+  })
+  .superRefine(requireInternalReadProxyR2BucketBinding);
 
 const TokenRevokedAttrsSchema = z.strictObject({
   service: InternalReadProxyKnownServiceSchema,
@@ -452,15 +469,14 @@ const DbRequestAttrsShape = {
   sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
 };
 
+const InternalReadProxyAuditTargetSchema = z.string().regex(/^[a-z0-9._-]{1,128}$/);
+
 const UpstreamRequestAttrsShape = {
   tokenId: InternalReadProxyTokenIdSchema,
   requestSha256: Sha256HexSchema,
   requestLength: z.number().int().nonnegative(),
   requestPreview: z.string().max(INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS),
-  target: z
-    .string()
-    .regex(/^[a-z0-9._-]{1,128}$/)
-    .optional(),
+  target: InternalReadProxyAuditTargetSchema.optional(),
 };
 
 const UpstreamResultAttrsShape = {
@@ -536,6 +552,7 @@ const QueryDeniedAttrsSchema = z.discriminatedUnion('service', [
   ...upstreamServiceBranches({
     tokenId: InternalReadProxyTokenIdSchema,
     reason: z.string().min(1).max(128),
+    target: InternalReadProxyAuditTargetSchema.optional(),
   }),
 ]);
 

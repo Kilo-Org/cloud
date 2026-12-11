@@ -12,4 +12,5 @@ export * from './secret-crud';
 export * from './internal-read-proxy';
 export * from './internal-read-proxy-analytics-engine';
 export * from './internal-read-proxy-axiom';
+export * from './internal-read-proxy-r2';
 export * from './internal-read-proxy-sentry';

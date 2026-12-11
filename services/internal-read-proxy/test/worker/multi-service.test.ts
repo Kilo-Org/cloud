@@ -105,6 +105,7 @@ async function mintDirect(
     name: `${service} token`,
     ttlDays: 7,
     permissionGeneration: 1,
+    ...(service === 'r2' ? { allowedBuckets: ['cloud-agent-runtime'] } : {}),
     nowMs,
   });
   if (res.status !== 'minted') throw new Error(`expected minted, got ${res.status}`);
@@ -209,6 +210,7 @@ describe('internal-read-proxy multi-service ledgers', () => {
       name: 'Known',
       ttlDays: 7,
       permissionGeneration: 1,
+      allowedBuckets: ['kilo-audit-archive'],
     });
     if (minted.status !== 'minted') throw new Error(`expected minted: ${minted.status}`);
     const now = Date.now();

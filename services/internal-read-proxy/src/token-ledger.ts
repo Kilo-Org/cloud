@@ -7,9 +7,11 @@ import {
   OCSF_CLASS,
   type AuditEvent,
   InternalReadProxyKnownServiceSchema,
+  InternalReadProxyR2AllowedBucketsSchema,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
+  type InternalReadProxyR2Bucket,
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
@@ -51,6 +53,7 @@ export type MintLedgerInput = {
   name: string;
   ttlDays: InternalReadProxyTtlDays;
   permissionGeneration: number;
+  allowedBuckets?: InternalReadProxyR2Bucket[];
   nowMs?: number;
 };
 
@@ -70,6 +73,7 @@ export type AuthenticateTokenOutcome =
       service: InternalReadProxyKnownService;
       permissionGeneration: number;
       createdAt: number;
+      allowedBuckets?: InternalReadProxyR2Bucket[];
     }
   | { status: 'unauthorized' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
@@ -84,10 +88,22 @@ export async function sha256Hex(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** `null` for a row naming no known service, so one bad row never fails a whole listing. */
+function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefined {
+  if (row.service !== 'r2' || row.allowedResources === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(row.allowedResources);
+    return InternalReadProxyR2AllowedBucketsSchema.safeParse(parsed).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `null` for a row with an unknown service or invalid bucket binding. */
 function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
   const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);
   if (!service.success) return null;
+  const allowedBuckets = readAllowedBuckets(row);
+  if (service.data === 'r2' && allowedBuckets === undefined) return null;
   return {
     tokenId: row.tokenId,
     service: service.data,
@@ -97,6 +113,7 @@ function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
     expiresAt: new Date(row.expiresAt).toISOString(),
     lastUsedAt: row.lastUsedAt === null ? null : new Date(row.lastUsedAt).toISOString(),
     revokedAt: row.revokedAt === null ? null : new Date(row.revokedAt).toISOString(),
+    ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
   };
 }
 
@@ -121,6 +138,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }
 
   async mint(input: MintLedgerInput): Promise<InternalReadProxyManageResult> {
+    const binding = InternalReadProxyR2AllowedBucketsSchema.optional().safeParse(
+      input.allowedBuckets
+    );
+    if (!binding.success || (input.service === 'r2') !== (binding.data !== undefined)) {
+      return { status: 'invalid_request', message: 'invalid R2 bucket binding' };
+    }
+    const bucketAttrs: Record<string, string[]> =
+      binding.data === undefined ? {} : { allowedBuckets: binding.data };
     const now = input.nowMs ?? Date.now();
     const stream = this.#streamFor(input.service);
 
@@ -176,6 +201,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         ttlDays: input.ttlDays,
         permissionGeneration: input.permissionGeneration,
         expiresAt: new Date(expiresAt).toISOString(),
+        ...bucketAttrs,
       },
       now
     );
@@ -223,6 +249,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
             lastUsedAt: null,
             revokedAt: null,
             revokedReason: null,
+            allowedResources: binding.data === undefined ? null : JSON.stringify(binding.data),
           })
           .run();
         this.#bindStream(input.service);
@@ -262,6 +289,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         expiresAt: new Date(expiresAt).toISOString(),
         lastUsedAt: null,
         revokedAt: null,
+        ...bucketAttrs,
       },
     };
   }
@@ -722,6 +750,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
       ) {
         return { status: 'unauthorized' };
       }
+      const allowedBuckets = readAllowedBuckets(row);
+      if (row.service === 'r2' && allowedBuckets === undefined) {
+        return { status: 'unauthorized' };
+      }
       // Bind before this transaction writes anything, so a mismatch commits nothing.
       this.#bindStream(input.service);
       const floor = this.#db
@@ -783,6 +815,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         service: input.service,
         permissionGeneration: row.permissionGeneration,
         createdAt: row.createdAt,
+        ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
       };
     });
     if (revokedForGap) {

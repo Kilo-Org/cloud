@@ -16,6 +16,7 @@
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "aws4fetch": "catalog:",
     "drizzle-orm": "catalog:",
     "pg": "8.23.1",
     "zod": "catalog:"

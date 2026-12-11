@@ -13,7 +13,9 @@ import { axiomAplRoute } from './axiom/query';
 import { executeReadOnlyExplain, executeReadOnlyQuery } from './db/query';
 import { redactSqlPreview } from './db/sql-sanitize';
 import type { Env } from './env';
+import { r2Routes } from './r2/routes';
 import { sentryRoutes } from './sentry/routes';
+import type { AuthenticateTokenOutcome } from './token-ledger';
 import { sha256Hex } from './token-ledger';
 
 /** Request metadata every `query.*` audit event of a route carries after `operation`. */
@@ -31,6 +33,12 @@ export type RouteExecutionOutput = { result: RouteResult; bytesOut: number };
 
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
 export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
+
+export type RouteConnectionRefusal =
+  | Exclude<InternalReadProxyServiceError, { status: 'forbidden' }>
+  | (Extract<InternalReadProxyServiceError, { status: 'forbidden' }> & { target?: string });
+
+type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
 
 /** Backends a test replaces; production uses the real implementations. */
 export type RouteDeps = {
@@ -57,8 +65,9 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
     env: Env,
     deps: RouteDeps,
     body: Body,
-    waitUntil: WaitUntil
-  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
+    waitUntil: WaitUntil,
+    authToken: AuthenticatedToken
+  ): Promise<RouteExecutor | RouteConnectionRefusal>;
 };
 
 /** A validated request bound to its route. */
@@ -67,8 +76,9 @@ export type RouteRequest = {
   connect(
     env: Env,
     deps: RouteDeps,
-    waitUntil: WaitUntil
-  ): Promise<RouteExecutor | InternalReadProxyServiceError>;
+    waitUntil: WaitUntil,
+    authToken: AuthenticatedToken
+  ): Promise<RouteExecutor | RouteConnectionRefusal>;
 };
 
 export type ProxyRoute = {
@@ -92,7 +102,8 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
       const body = parsed.data;
       return {
         buildAuditMetadata: () => route.buildAuditMetadata(body),
-        connect: (env, deps, waitUntil) => route.connect(env, deps, body, waitUntil),
+        connect: (env, deps, waitUntil, authToken) =>
+          route.connect(env, deps, body, waitUntil, authToken),
       };
     },
   };
@@ -149,6 +160,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
   ],
   [INTERNAL_READ_PROXY_PATHS.axiomApl, defineRoute(axiomAplRoute)],
   ...sentryRoutes(defineRoute),
+  ...r2Routes(defineRoute),
 ]);
 
 /** The data-plane route registered at exactly `pathname`. */

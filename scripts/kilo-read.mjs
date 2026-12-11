@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
 import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
+import { R2_COMMANDS } from './kilo-read/r2.mjs';
 import { sentryCommands } from './kilo-read/sentry.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
@@ -265,13 +266,16 @@ export function formatTable(columns, rows) {
 export function parseCliArgs(argv) {
   const args = [...argv];
   const command = args.shift();
+  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
+  const parse = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].parseArgs : undefined;
+  if (parse !== undefined) return { command, opts: parse(args, origin) };
   const valueFlags = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].valueFlags : undefined;
   const acceptsQueryFlags = !valueFlags;
   const opts = {
     // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
     service: undefined,
     format: 'table',
-    origin: (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, ''),
+    origin,
     params: [],
     maxRows: undefined,
     timeoutMs: undefined,
@@ -474,6 +478,7 @@ export const COMMANDS = {
   ...ANALYTICS_ENGINE_COMMANDS,
   ...DB_COMMANDS,
   ...AXIOM_COMMANDS,
+  ...R2_COMMANDS,
   ...sentryCommands(formatTable),
 };
 

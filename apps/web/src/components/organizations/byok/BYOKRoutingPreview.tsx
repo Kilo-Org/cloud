@@ -148,7 +148,9 @@ function describeStepReason(
           }
         : {
             title: 'Request fails',
-            detail: `${served} Falling back to Kilo credits is off, so the request fails instead of using Kilo credits.`,
+            detail: step.kiloServesApiKind
+              ? `${served} Falling back to Kilo credits is off, so the request fails instead of using Kilo credits.`
+              : `${served} Kilo's gateways do not serve this API either, so the request fails.`,
           };
     }
     case 'kilo': {

@@ -1277,6 +1277,8 @@ export const ByokRoutePreviewStepSchema = z.discriminatedUnion('route', [
     outcome: ByokRoutePreviewOutcomeSchema,
     providerId: UserByokProviderIdSchema,
     supportedApiKinds: z.array(GatewayChatApiKindSchema),
+    /** False when Kilo's gateways do not serve the request's API either, so no fallback applies. */
+    kiloServesApiKind: z.boolean(),
   }),
   z.object({
     route: z.literal('kilo'),
@@ -1371,6 +1373,7 @@ async function previewStep(
           outcome: byokFallback === 'allowed' && kiloServesApiKind ? 'skipped' : 'used',
           providerId: step.step.key.providerId,
           supportedApiKinds: [...getDirectByokModelChatApis(step.step.provider, step.step.model)],
+          kiloServesApiKind,
         },
       ];
     case 'kilo':

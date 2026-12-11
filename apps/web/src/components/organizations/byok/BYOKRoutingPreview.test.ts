@@ -203,6 +203,7 @@ describe('describeRouteStep', () => {
       route: 'unsupported-api-kind',
       providerId: 'zai-coding',
       supportedApiKinds: ['chat_completions'],
+      kiloServesApiKind: true,
     } satisfies Omit<Extract<ByokRoutePreviewStep, { route: 'unsupported-api-kind' }>, 'outcome'>;
     expect(describeRouteStep({ ...base, outcome: 'used' }, getProviderName, false)).toEqual({
       title: 'Request fails',
@@ -214,6 +215,24 @@ describe('describeRouteStep', () => {
       detail:
         "The Z.ai Coding Plan key serves this model over Chat Completions only. Falling back to Kilo credits is on, so the request continues on Kilo's route instead of failing.",
     });
+  });
+
+  it('blames the API, not the setting, when Kilo cannot serve it either', () => {
+    expect(
+      describeRouteStep(
+        {
+          route: 'unsupported-api-kind',
+          outcome: 'used',
+          providerId: 'zai-coding',
+          supportedApiKinds: ['chat_completions'],
+          kiloServesApiKind: false,
+        },
+        getProviderName,
+        false
+      ).detail
+    ).toBe(
+      "The Z.ai Coding Plan key serves this model over Chat Completions only. Kilo's gateways do not serve this API either, so the request fails."
+    );
   });
 
   it('keeps one "key" for display names that already name the credential', () => {

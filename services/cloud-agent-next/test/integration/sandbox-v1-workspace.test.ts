@@ -340,7 +340,7 @@ async function stoppedEc2Workspace(overrides: Partial<WorkspaceSpecPayload> = {}
         if (!available) throw new ProviderCreationError('stopping');
         return true;
       },
-      generation: async () => undefined,
+      target: async () => undefined,
       verifyCurrentDisk: async () => true,
       stopVerified: async () => 'terminal' as const,
       destroy: async () => 'terminal' as const,
@@ -2525,7 +2525,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
     Object.assign(provider.adapter, {
       retainedWorkspace: {
         available: async () => false,
-        generation: async () => 'retained-generation-fixture',
+        target: async () => ({
+          generation: 'retained-generation-fixture',
+          allocationId: 'cccccccc-dddd-4eee-8fff-000000000000',
+        }),
         verifyCurrentDisk: async (ref: string) => {
           verify.push(ref);
           return true;
@@ -2657,7 +2660,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
         Object.assign(provider.adapter, {
           retainedWorkspace: {
             available: async () => false,
-            generation: async () => 'retained-generation-fixture',
+            target: async () => ({
+              generation: 'retained-generation-fixture',
+              allocationId: 'cccccccc-dddd-4eee-8fff-000000000000',
+            }),
             stopVerified: stop,
             verifyCurrentDisk: async () => {
               checks++;
@@ -2743,7 +2749,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
         }),
         retainedWorkspace: {
           available: async (ref?: string) => ref !== undefined && retainedRef === ref,
-          generation: async () => 'retained-generation-fixture',
+          target: async () => ({
+            generation: 'retained-generation-fixture',
+            allocationId: 'cccccccc-dddd-4eee-8fff-000000000000',
+          }),
           verifyCurrentDisk: async () => {
             calls.push('verify');
             return proof;
@@ -3588,6 +3597,7 @@ describe('sandbox v1 process inventory budget', () => {
 
 describe('retained workspace release', () => {
   const GENERATION = '11111111-2222-4333-8444-555555555555';
+  const RETAINED_ALLOCATION = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const SESSION = 'workspace_22222222-3333-4444-8555-666666666666';
   const KILO_SESSION = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
   const RELEASE_KEY = 'retained_workspace_release';
@@ -3638,20 +3648,33 @@ describe('retained workspace release', () => {
     });
     const destroyed: string[] = [];
     const results = [...(options.destroyResults ?? [])];
+    const availableCalls: number[] = [];
+    // The provider's view of the disk. A newer allocation can take the same
+    // generation, so the tests change `allocationId` while the DO still reports
+    // `stopped`.
+    const retained = { generation: GENERATION, allocationId: RETAINED_ALLOCATION };
     Object.assign(provider.adapter, {
       retainedWorkspace: {
         diskSizeGiB: 32,
-        available: async () => true,
+        available: async () => {
+          availableCalls.push(Date.now());
+          return true;
+        },
         verifyCurrentDisk: async () => true,
         stopVerified: async () => 'terminal' as const,
-        generation: async () => GENERATION,
-        destroy: async (generation: string) => {
-          destroyed.push(generation);
+        target: async () => ({ ...retained }),
+        destroy: async (disk: { generation: string; allocationId?: string }) => {
+          if (
+            disk.generation !== retained.generation ||
+            (disk.allocationId !== undefined && disk.allocationId !== retained.allocationId)
+          )
+            return 'terminal' as const;
+          destroyed.push(disk.generation);
           return results.shift() ?? ('terminal' as const);
         },
       },
     });
-    return { stub, provider, destroyed };
+    return { stub, provider, destroyed, retained, availableCalls };
   }
 
   /** Reinstalls the test doubles after eviction, which drops in-memory state. */
@@ -3807,6 +3830,49 @@ describe('retained workspace release', () => {
     expect(await release(stub)).toBeUndefined();
   });
 
+  it('does not destroy a disk a newer provider allocation took in the same generation', async () => {
+    const { stub, provider, destroyed, retained } = await adoptedRetained(3_600_000);
+    await prepareAndStop(stub, provider, 'webhook');
+    expect(await release(stub)).toMatchObject({ allocationId: RETAINED_ALLOCATION });
+    // A provider create that outlived its timeout reserves the retained disk
+    // under a new allocation while the DO still reports `stopped`.
+    retained.allocationId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    await moveReleaseDue(stub);
+    await runInDurableObject(stub, instance => instance['reconcileRetainedWorkspaceRelease']());
+    expect(destroyed).toEqual([]);
+    expect(await release(stub)).toBeUndefined();
+    expect((await stub.getAllocationState()).kind).toBe('stopped');
+  });
+
+  it('keeps a started release through a wake and finishes it from the alarm', async () => {
+    const { stub, provider, destroyed, availableCalls } = await adoptedRetained(0, {
+      destroyResults: ['retryable', 'terminal'],
+    });
+    await prepareAndStop(stub, provider, 'webhook');
+    await runInDurableObject(stub, instance => instance['reconcileRetainedWorkspaceRelease']());
+    const started = await release(stub);
+    expect(started).toMatchObject({ attempts: 1, startedAt: expect.any(Number) });
+    expect(destroyed).toEqual([GENERATION]);
+
+    // A wake between the two destroy attempts must not cancel the committed
+    // teardown, and must not ask the provider about the disk either.
+    const lookups = availableCalls.length;
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+      preparing: false,
+      error: { code: 'disk_recovery_pending' },
+    });
+    expect(availableCalls).toHaveLength(lookups);
+    expect(await release(stub)).toMatchObject({ attempts: 1, startedAt: started!.startedAt });
+
+    await evictDurableObject(stub);
+    await reattach(stub, provider, { BYOC_RETAINED_DISK_IDLE_MS: '0' });
+    await moveReleaseDue(stub);
+    await runDurableObjectAlarm(stub);
+    await waitFor(async () => expect(await release(stub)).toBeUndefined());
+    expect(destroyed).toEqual([GENERATION, GENERATION]);
+    expect((await stub.getAllocationState()).kind).toBe('stopped');
+  });
+
   it('advances the retry backoff across a restart and stays idempotent', async () => {
     const { stub, provider, destroyed } = await adoptedRetained(0, {
       destroyResults: ['retryable', 'retryable', 'terminal'],
@@ -3831,6 +3897,37 @@ describe('retained workspace release', () => {
     await runInDurableObject(stub, instance => instance['reconcileRetainedWorkspaceRelease']());
     expect(destroyed).toEqual([GENERATION, GENERATION, GENERATION]);
     expect(await release(stub)).toBeUndefined();
+  });
+
+  it('keeps a last-route release successful when disk scheduling fails', async () => {
+    const { stub, provider } = await adoptedRetained(3_600_000);
+    await prepareAndStop(stub, provider);
+    const clearRelease = () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        state.storage.kv.delete(RELEASE_KEY);
+      });
+    const addRoute = () =>
+      runInDurableObject(stub, instance => {
+        writeRoute(instance['db'], chatRoute('webhook'));
+      });
+
+    // The release RPC removes the last route and schedules the grace period.
+    await clearRelease();
+    await addRoute();
+    await expect(stub.release({ sessionId: SESSION })).resolves.toBeUndefined();
+    expect(await release(stub)).toMatchObject({ allocationId: RETAINED_ALLOCATION });
+
+    // A provider read failure after the route is gone must not fail the RPC.
+    await clearRelease();
+    await addRoute();
+    provider.adapter.retainedWorkspace!.target = async () => {
+      throw new Error('provider read failed');
+    };
+    await expect(stub.release({ sessionId: SESSION })).resolves.toBeUndefined();
+    expect(await release(stub)).toBeUndefined();
+    await runInDurableObject(stub, instance => {
+      expect(instance['db'].select().from(routesTable).all()).toEqual([]);
+    });
   });
 
   it('keeps explicit workspace deletion on its immediate path', async () => {

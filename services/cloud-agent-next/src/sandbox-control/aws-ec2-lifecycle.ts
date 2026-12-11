@@ -25,6 +25,7 @@ import {
   type ProviderLaunchResult,
   type ProviderObservation,
   type ProviderStartup,
+  type RetainedWorkspaceTeardown,
 } from './provider.js';
 
 // Bound retries to the interval in which we can rely on the EC2 client token.
@@ -640,10 +641,22 @@ export function createAwsEc2Lifecycle(deps: {
         return workspace.admitted ? stop(workspace) : destroy(workspace);
       });
     },
-    destroy(generation: string) {
+    retainedDisk() {
       return serialized(async () => {
         const workspace = await read();
-        return workspace?.generation === generation ? destroy(workspace) : 'ready';
+        return workspace
+          ? { generation: workspace.generation, allocationId: workspace.allocation.id }
+          : undefined;
+      });
+    },
+    destroy(disk: RetainedWorkspaceTeardown) {
+      return serialized(async () => {
+        const workspace = await read();
+        if (!workspace || workspace.generation !== disk.generation) return 'ready';
+        // A newer allocation can reserve the same generation; its disk is not ours.
+        if (disk.allocationId !== undefined && workspace.allocation.id !== disk.allocationId)
+          return 'ready';
+        return destroy(workspace);
       });
     },
   };

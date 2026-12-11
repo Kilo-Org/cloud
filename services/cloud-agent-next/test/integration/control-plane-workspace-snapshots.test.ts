@@ -523,7 +523,10 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup({
       retainedWorkspace: {
         available,
-        generation: async () => 'synthetic-generation',
+        target: async () => ({
+          generation: 'synthetic-generation',
+          allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+        }),
         destroy: async () => 'terminal',
       },
     });
@@ -568,7 +571,10 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup({
       retainedWorkspace: {
         available: async () => true,
-        generation: async () => 'synthetic-generation',
+        target: async () => ({
+          generation: 'synthetic-generation',
+          allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+        }),
         destroy: async () => 'terminal',
       },
     });
@@ -637,9 +643,15 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup({
       retainedWorkspace: {
         available: async () => retained,
-        generation: async () => (retained ? 'synthetic-generation' : undefined),
-        destroy: async generation => {
-          destroyed.push(generation);
+        target: async () =>
+          retained
+            ? {
+                generation: 'synthetic-generation',
+                allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+              }
+            : undefined,
+        destroy: async disk => {
+          destroyed.push(disk.generation);
           retained = false;
           return 'terminal';
         },

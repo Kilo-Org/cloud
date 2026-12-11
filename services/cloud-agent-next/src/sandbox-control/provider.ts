@@ -105,6 +105,22 @@ export type ObserveResult = 'active' | 'terminal' | 'unknown';
 
 export type StopResult = 'terminal' | 'retryable';
 
+/**
+ * One retained disk and the allocation that used it. The allocation is part of
+ * the identity: a provider can give a retained disk to a newer allocation with
+ * the same generation, and a teardown of the old one must not destroy it.
+ */
+export type RetainedWorkspaceTarget = {
+  generation: string;
+  allocationId: string;
+};
+
+/** A teardown request. A caller that already owns the disk names only its generation. */
+export type RetainedWorkspaceTeardown = {
+  generation: string;
+  allocationId?: string;
+};
+
 export class ProviderStoppedError extends Error {
   constructor() {
     super('The sandbox provider stopped the allocation');
@@ -251,12 +267,17 @@ export type ProviderAdapter = {
     /** The size of the retained disk, when the provider pins one. Release telemetry only. */
     readonly diskSizeGiB?: number;
     available(verifiedRef?: string): Promise<boolean>;
-    generation(): Promise<string | undefined>;
+    /** The retained disk and the allocation that used it, or undefined. */
+    target(): Promise<RetainedWorkspaceTarget | undefined>;
     /** Verify the current allocation has a recoverable retained disk. */
     verifyCurrentDisk?(ref: string): Promise<boolean>;
     /** Stop only the admitted instance with the verified retained root. */
     stopVerified?(ref: string): Promise<StopResult>;
-    destroy(generation: string): Promise<StopResult>;
+    /**
+     * Destroy the named disk. A named allocation is verified in the same
+     * provider lock as the teardown, so another allocation keeps the disk.
+     */
+    destroy(disk: RetainedWorkspaceTeardown): Promise<StopResult>;
   };
   /**
    * Present on a provider that can start a session from an environment snapshot.

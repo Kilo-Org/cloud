@@ -157,9 +157,9 @@ export function createByocAwsEc2ProviderAdapter(input: {
       verifyCurrentDisk: ref => controller.verifyCurrentDisk(ref),
       stopVerified: async ref =>
         (await controller.stopVerified(ref)) === 'ready' ? 'terminal' : 'retryable',
-      generation: async () => (await controller.read())?.generation,
-      destroy: async generation =>
-        (await controller.destroy(generation)) === 'ready' ? 'terminal' : 'retryable',
+      target: () => controller.retainedDisk(),
+      destroy: async disk =>
+        (await controller.destroy(disk)) === 'ready' ? 'terminal' : 'retryable',
     },
     environmentSnapshots: { provider: 'aws-ec2', phase: 'create' },
     workspaceSnapshots: {

@@ -215,7 +215,7 @@ describe('EC2 retained workspace lifecycle', () => {
     });
     await expect(f.controller.launch(ref, startup, 5000)).rejects.toThrow('Build cancelled');
     expect(f.ec2.runInstance).not.toHaveBeenCalled();
-    expect(await f.controller.destroy(f.workspace().generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation: f.workspace().generation })).toBe('ready');
   });
 
   it('launches a pinned size and checks tier support before RunInstances', async () => {
@@ -478,15 +478,44 @@ describe('EC2 retained workspace lifecycle', () => {
     const ref = await f.controller.reserve(firstAllocation);
     await f.controller.launch(ref, startup, 5000);
     const generation = f.workspace().generation;
-    expect(await f.controller.destroy(generation)).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
     f.state('terminated');
-    expect(await f.controller.destroy(generation)).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
     await expect(f.controller.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
     f.deleteTestVolumes();
-    expect(await f.controller.destroy(generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('ready');
     await f.controller.reserve(nextAllocation);
     expect(f.workspace().generation).not.toBe(generation);
-    expect(await f.controller.destroy(generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('ready');
+    expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not destroy a disk a newer allocation holds in the same generation', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const workspace = f.workspace();
+    await expect(f.controller.retainedDisk()).resolves.toEqual({
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+    });
+
+    // A newer allocation reserved the same generation: the old fence must not
+    // terminate it. The provider verifies both ids under its own lock.
+    expect(
+      await f.controller.destroy({
+        generation: workspace.generation,
+        allocationId: nextAllocation,
+      })
+    ).toBe('ready');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+
+    expect(
+      await f.controller.destroy({
+        generation: workspace.generation,
+        allocationId: workspace.allocation.id,
+      })
+    ).toBe('pending');
     expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
   });
 
@@ -501,10 +530,10 @@ describe('EC2 retained workspace lifecycle', () => {
     f.ec2.generationVolumes.mockResolvedValueOnce([
       { ...volume, state: 'available', attachments: [] },
     ]);
-    expect(await f.controller.destroy(generation)).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
     expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
     f.deleteTestVolumes();
-    expect(await f.controller.destroy(generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('ready');
   });
 
   it('keeps the grant private when a volume fails validation', async () => {

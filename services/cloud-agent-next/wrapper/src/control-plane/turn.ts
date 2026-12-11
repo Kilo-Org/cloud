@@ -538,12 +538,38 @@ export function createTurnManager(deps: TurnManagerDeps) {
     return turn.prompts.at(-1)?.payload.messageId ?? '';
   }
 
+  /**
+   * Whether a failure belongs to the Bitbucket publication recovery prompt rather
+   * than the review's own turn. That prompt runs only after the review's own turn
+   * completed, so its failure must keep the completed review: a failed review
+   * would also make the completion callback skip publication verification. Every
+   * failure route settles through `sendOutcome`, which applies this in one place,
+   * and the warning is emitted once per review.
+   */
+  function recoveryOwnsFailure(turn: Turn): boolean {
+    if (turn.publication?.bitbucketRecoveryOwnsTurn() !== true) return false;
+    emitWarning(
+      turn.route.sessionId,
+      'Review publication recovery failed',
+      'recovery_failed',
+      'bitbucket'
+    );
+    return true;
+  }
+
   function sendOutcome(
     turn: Turn,
     status: 'completed' | 'failed' | 'cancelled',
     reason?: string,
     facts?: Pick<ControlPlaneOutcome, 'assistantReason' | 'providerOwnership'>
   ): void {
+    // A Bitbucket recovery prompt runs after the review's own completed turn, so
+    // its failure settles the review as completed and drops the failure details.
+    if (status === 'failed' && recoveryOwnsFailure(turn)) {
+      status = 'completed';
+      reason = undefined;
+      facts = undefined;
+    }
     // A turn can settle without another recovery decision; report the final
     // result before the outcome so a failed recovery never leaves only a prompt.
     turn.publication?.finalizeResult();
@@ -1325,21 +1351,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
-    // A Bitbucket recovery prompt runs only after the review's own turn completed
-    // without a summary. Its failure cannot fail that review, or the completion
-    // callback would skip publication verification and report a failed review
-    // that produced valid output. Record the failed recovery and keep the
-    // completion; failures of the review's own turn are unchanged.
-    if (turn.publication?.bitbucketRecoveryOwnsTurn() === true) {
-      emitWarning(
-        turn.route.sessionId,
-        'Review publication recovery failed',
-        'recovery_failed',
-        'bitbucket'
-      );
-      sendOutcome(turn, 'completed');
-      return;
-    }
     const failure = classifyAssistantFailure(properties.error ?? properties);
     sendOutcome(turn, 'failed', failure.safeMessage, {
       assistantReason: failure.reason,

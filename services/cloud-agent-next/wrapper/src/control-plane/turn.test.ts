@@ -4968,6 +4968,20 @@ describe('Bitbucket review publication recovery', () => {
     runtimeKey: key,
   });
 
+  const bitbucketWarnings = (frames: ControlPlaneWrapperFrame[]) =>
+    eventFrames(frames).filter(
+      event => event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+    );
+  const recoveryFailedWarning = {
+    type: 'error',
+    properties: {
+      error: 'Review publication recovery failed',
+      fatal: false,
+      gitLabReviewRecoveryWarning: 'recovery_failed',
+      reviewPublicationRecoveryProvider: 'bitbucket',
+    },
+  };
+
   it('sends one Bitbucket summary nudge, then seals on the next close', async () => {
     const h = createHarness();
     const spec = bitbucketReviewSpec();
@@ -5112,21 +5126,7 @@ describe('Bitbucket review publication recovery', () => {
       h.manager.observeKiloEvent(completedKiloTurn());
       await settle();
       expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
-      expect(
-        eventFrames(h.frames).filter(
-          event => event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
-        )
-      ).toEqual([
-        {
-          type: 'error',
-          properties: {
-            error: 'Review publication recovery failed',
-            fatal: false,
-            gitLabReviewRecoveryWarning: 'recovery_failed',
-            reviewPublicationRecoveryProvider: 'bitbucket',
-          },
-        },
-      ]);
+      expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
     }
   );
 
@@ -5152,23 +5152,91 @@ describe('Bitbucket review publication recovery', () => {
       );
       await settle();
       expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
-      expect(
-        eventFrames(h.frames).filter(
-          event => event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
-        )
-      ).toEqual([
-        {
-          type: 'error',
-          properties: {
-            error: 'Review publication recovery failed',
-            fatal: false,
-            gitLabReviewRecoveryWarning: 'recovery_failed',
-            reviewPublicationRecoveryProvider: 'bitbucket',
-          },
-        },
-      ]);
+      expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
     }
   );
+
+  it('keeps the completed review when the recovery prompt hits a native deadline', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    h.manager.onNativeDeadline(
+      runningState,
+      'no_progress',
+      undefined,
+      runtimeKey(spec),
+      Promise.resolve(true)
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+  });
+
+  it('fails the review when its own turn hits a native deadline before recovery', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.onNativeDeadline(
+      runningState,
+      'no_progress',
+      undefined,
+      runtimeKey(spec),
+      Promise.resolve(true)
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'no_progress' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
+  it('keeps the completed review when the recovery completion drain fails', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(client.prompts).toHaveLength(2);
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.fireTimeout(SESSION_TIMERS.noProgressMs);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(client.aborts).toContain(KILO_SESSION);
+    expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+  });
+
+  it('fails the review when its own completion drain fails before recovery', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.fireTimeout(SESSION_TIMERS.noProgressMs);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'completion_quiet_drain' },
+    ]);
+    expect(client.prompts).toHaveLength(1);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
 
   it('keeps the nudge when the summary write targets another pull request', async () => {
     const h = createHarness();

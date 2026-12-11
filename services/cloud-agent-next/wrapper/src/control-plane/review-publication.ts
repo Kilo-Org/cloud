@@ -247,12 +247,13 @@ export function createReviewPublication(input: {
      * Whether the current turn is the Bitbucket recovery prompt rather than the
      * review's own turn. The review's turn completed before that prompt was
      * submitted, so its failure must not fail the completed review. `spent` is
-     * the recovery turn's own close, which fails before the seal decision runs.
+     * the recovery turn's own close, which decides before the seal, and
+     * `abandoned` is a recovery submission that could not be completed.
      */
     bitbucketRecoveryOwnsTurn(): boolean {
       return (
         bitbucketTarget !== undefined &&
-        (state === 'submitted' || state === 'running' || state === 'spent')
+        (state === 'submitted' || state === 'running' || state === 'spent' || state === 'abandoned')
       );
     },
     failure: () => failure,

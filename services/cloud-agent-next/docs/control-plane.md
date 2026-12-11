@@ -1523,11 +1523,13 @@ the legacy profile restrictions.
   nonzero exit keeps no signal. A create counts only when the provider response stores a top-level
   comment whose body starts with the summary heading, so the same command carrying an inline finding
   keeps no signal. A missing signal buys the same single recovery prompt as GitLab, with Bitbucket
-  wording; the prompt still defers to the skill's head and completeness rules. A failure of that
-  recovery turn keeps the review completed, because its own turn already completed: the wrapper logs
-  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed` and completes the
-  review, which the callback then classifies as missing or published. Failures of the review's own
-  turn are unchanged.
+  wording; the prompt still defers to the skill's head and completeness rules. Any failure that
+  settles the review after that prompt was sent — an assistant or native error, an execution
+  deadline, or a failed completion drain — keeps the review completed, because its own turn already
+  completed. The wrapper applies that at the one place it settles an outcome, logs
+  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`, and completes
+  the review, which the callback then classifies as missing or published. Failures of the review's
+  own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`

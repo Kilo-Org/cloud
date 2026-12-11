@@ -230,7 +230,7 @@ describe('TokenLedgerDO', () => {
         nowMs: past + 10_000,
       })
     ).toEqual({ status: 'ok' });
-    // Already-expired token is not re-revoked or audited by revokeTokenFromFeed, and its watermark is cleared.
+    // Already-expired token is not re-revoked or audited by revokeTokenFromFeed, and its watermark is cleared immediately.
     expect(
       await stub.revokeTokenFromFeed({
         tokenId: m2.summary.tokenId,
@@ -239,15 +239,43 @@ describe('TokenLedgerDO', () => {
         nowMs: now,
       })
     ).toEqual({ revoked: false });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m2.summary.tokenId}`)
+      )
+    ).toBeUndefined();
+
+    // Separately verify that alarm() itself deletes watermarks for naturally expired tokens that never ran revokeTokenFromFeed.
+    const m2Alarm = await stub.mint({
+      subject: 'user-wm-alarm',
+      service: 'db',
+      name: 'Expired Alarm WM',
+      ttlDays: 1,
+      permissionGeneration: 1,
+      nowMs: past,
+    });
+    if (m2Alarm.status !== 'minted') throw new Error('expected minted');
+    expect(
+      await stub.recordTokenFeedCheck({
+        tokenId: m2Alarm.summary.tokenId,
+        service: 'db',
+        verifiedAtMs: past + 10_000,
+        nowMs: past + 10_000,
+      })
+    ).toEqual({ status: 'ok' });
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m2Alarm.summary.tokenId}`)
+      )
+    ).toBe(past + 10_000);
     await runInDurableObject(stub, async inst => {
       await inst.alarm();
     });
-    const afterAlarm = await runInDurableObject(stub, (_inst, state) =>
-      state.storage.kv.get<number>(`feed_verified:${m2.summary.tokenId}`)
-    );
-    expect(afterAlarm).toBeUndefined();
-
-    // revokeAll deletes feed coverage watermarks for all revoked tokens.
+    expect(
+      await runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${m2Alarm.summary.tokenId}`)
+      )
+    ).toBeUndefined();
     const m3 = await stub.mint({
       subject: 'user-wm-all',
       service: 'db',

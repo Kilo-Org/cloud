@@ -172,7 +172,14 @@ export async function refreshFirstParty(
   if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
-  const silentOrgId = input.requestedOrgId ?? null;
+  const requestedOrgId = input.requestedOrgId ?? null;
+  // An org-bound grant repeating its own org id takes the normal org-bound refresh path; asking
+  // for a different org id on an org-bound grant is refused below.
+  const silentOrgId =
+    requestedOrgId !== null &&
+    (grant.orgId === null || grant.orgId.toLowerCase() !== requestedOrgId.toLowerCase())
+      ? requestedOrgId
+      : null;
   let mintedOrgId = grant.orgId;
   let mintedOrgRole: UtsOrgRole | null = null;
   let chosen:

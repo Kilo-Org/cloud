@@ -2551,5 +2551,40 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
       resources: ['kilo-api'],
     });
     expect(disallowedScope).toEqual({ outcome: 'invalid_scope' });
+
+    // Org-bound grant repeating its own org refreshes normally; a different org gets invalid_request.
+    const boundCode = await issueFirstPartyCode(accountId, { orgId: openOrg }, [
+      KILO_API_UTS_SCOPES.permissionPolicyRead,
+    ]);
+    const boundExchanged = exchangeInput(boundCode);
+    expect((await grants.exchangeCode(boundExchanged)).outcome).toBe('issued');
+
+    const sameOrgRefresh = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(boundExchanged.refreshToken),
+      grantId: boundExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(boundCode.jkt),
+      requestedOrgId: openOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(sameOrgRefresh).toMatchObject({
+      outcome: 'issued',
+      orgId: openOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+    });
+
+    const otherOrgRefresh = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(boundExchanged.refreshToken),
+      grantId: boundExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(boundCode.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(otherOrgRefresh).toEqual({ outcome: 'invalid_request' });
   });
 });

@@ -63,6 +63,10 @@ const BUNDLE_GENERATION_KEY = 'bundle-generation';
  */
 export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
+/** Bounded delivered-key backfill: one slice at startup, a few slices per alarm. */
+const DELIVERED_KEY_BACKFILL_ROWS = 500;
+const DELIVERED_KEY_BACKFILL_SLICES_PER_ALARM = 20;
+const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
@@ -105,13 +109,31 @@ export class BundleDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
+      try {
+        const { done } = this.#audit.backfillDeliveredKeys(
+          this.ctx.storage.kv,
+          DELIVERED_KEY_BACKFILL_ROWS
+        );
+        if (!done) {
+          await scheduleAlarmAt(this.ctx.storage, Date.now() + DELIVERED_KEY_BACKFILL_RETRY_MS);
+        }
+      } catch (error) {
+        console.warn('sts: delivered-key backfill failed; the alarm retries it', {
+          reason: errorName(error),
+        });
+        try {
+          await scheduleAlarmAt(this.ctx.storage, Date.now() + DELIVERED_KEY_BACKFILL_RETRY_MS);
+        } catch {
+          // The next delivery or alarm still runs the backfill again.
+        }
+      }
     });
   }
 
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
   secretCrudDeliveryTail(key: string, sinceMs: number, ownFolderOnly = false) {
-    const tail = this.#audit.deliveryTail(key, sinceMs, ownFolderOnly);
     const kv = this.ctx.storage.kv;
+    const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
     // idle workload can prove its own silence across the whole 720 h proof window.
     let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
@@ -236,7 +258,7 @@ export class BundleDO extends DurableObject<Env> {
     }
     const { secrets, missing } = contents;
     try {
-      await this.#audit.append(
+      await this.#audit.appendBundleDelivery(
         this.#stream(target.workload),
         bundleDeliveredEvent({
           environment: this.#config.environment,
@@ -251,7 +273,8 @@ export class BundleDO extends DurableObject<Env> {
           })),
           missing,
           run: parsedRun.data,
-        })
+        }),
+        this.ctx.storage.kv
       );
       this.ctx.storage.kv.put('producer_last_event_at', Date.now());
       this.ctx.storage.kv.put(`${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`, Date.now());
@@ -322,7 +345,30 @@ export class BundleDO extends DurableObject<Env> {
         .run();
     }
     this.#audit.pruneIfDue(now);
-    await this.#scheduleNextAlarm(Date.now(), relayFailed);
+    let backfillPending = false;
+    try {
+      let result = this.#audit.backfillDeliveredKeys(
+        this.ctx.storage.kv,
+        DELIVERED_KEY_BACKFILL_ROWS
+      );
+      for (
+        let slices = 1;
+        !result.done && slices < DELIVERED_KEY_BACKFILL_SLICES_PER_ALARM;
+        slices += 1
+      ) {
+        result = this.#audit.backfillDeliveredKeys(
+          this.ctx.storage.kv,
+          DELIVERED_KEY_BACKFILL_ROWS
+        );
+      }
+      backfillPending = !result.done;
+    } catch (error) {
+      backfillPending = true;
+      console.warn('sts: delivered-key backfill failed; the alarm retries it', {
+        reason: errorName(error),
+      });
+    }
+    await this.#scheduleNextAlarm(Date.now(), relayFailed, backfillPending);
   }
 
   /**
@@ -592,7 +638,7 @@ export class BundleDO extends DurableObject<Env> {
     const contents = served.kind === 'narrowed' ? served : await this.#open(row);
     if (contents === null) return 'failed';
     try {
-      await this.#audit.append(
+      await this.#audit.appendBundleDelivery(
         this.#stream(workload),
         bundleDeliveredEvent({
           environment: this.#config.environment,
@@ -607,7 +653,8 @@ export class BundleDO extends DurableObject<Env> {
           })),
           missing: contents.missing,
           run,
-        })
+        }),
+        kv
       );
     } catch (error) {
       console.warn('sts: revalidation audit append failed; the 304 is refused', {
@@ -631,7 +678,11 @@ export class BundleDO extends DurableObject<Env> {
     }
   }
 
-  async #scheduleNextAlarm(now: number, relayFailed: boolean): Promise<void> {
+  async #scheduleNextAlarm(
+    now: number,
+    relayFailed: boolean,
+    backfillPending = false
+  ): Promise<void> {
     const counters =
       this.#db
         .select({ minute: schema.deliveryCounter.minute })
@@ -640,8 +691,10 @@ export class BundleDO extends DurableObject<Env> {
         .get() !== undefined;
     await scheduleAlarmAt(
       this.ctx.storage,
-      this.#audit.nextAlarmAt(now, relayFailed) ??
-        (counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null)
+      backfillPending
+        ? now + DELIVERED_KEY_BACKFILL_RETRY_MS
+        : (this.#audit.nextAlarmAt(now, relayFailed) ??
+            (counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null))
     );
   }
 }

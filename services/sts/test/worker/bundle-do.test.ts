@@ -1243,3 +1243,211 @@ describe('secret-crud producer stamps', () => {
     expect((await stub.secretCrudDeliveryTail('NOPROV_KEY', 0, true)).deliveriesNamingKey).toBe(1);
   });
 });
+
+describe('bundle delivered key index (B2-M01)', () => {
+  const CHECKPOINT_KEY = 'bundle-delivered-key-index-v1-through-seq';
+
+  function seedWatermark(stub: DurableObjectStub<BundleDO>, relayedSeq: number) {
+    return runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)',
+        relayedSeq
+      );
+    });
+  }
+
+  function seedDeliveries(
+    stub: DurableObjectStub<BundleDO>,
+    rows: Array<{ attributes: Record<string, unknown>; createdAt: number }>
+  ) {
+    return runInDurableObject(stub, (_instance, state) => {
+      for (const row of rows) {
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          JSON.stringify({
+            type: 'ai.kilo.sts.bundle.delivered',
+            data: { attributes: row.attributes },
+          }),
+          row.createdAt
+        );
+      }
+      return state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM bundle_delivered_key')
+        .one().count;
+    });
+  }
+
+  async function restart(stub: DurableObjectStub<BundleDO>): Promise<DurableObjectStub<BundleDO>> {
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    return getBundleStub(env, config, 'o11y');
+  }
+
+  function indexRows(stub: DurableObjectStub<BundleDO>) {
+    return runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ seq: number; key: string; own_folder: number }>(
+          'SELECT seq, key, own_folder FROM bundle_delivered_key ORDER BY seq, key'
+        )
+        .toArray()
+    );
+  }
+
+  function checkpoint(stub: DurableObjectStub<BundleDO>) {
+    return runInDurableObject(
+      stub,
+      (_instance, state) => state.storage.kv.get<number>(CHECKPOINT_KEY) ?? null
+    );
+  }
+
+  it('counts a same-event name+ref duplicate once with own-folder merged', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const indexedBefore = await seedDeliveries(stub, [
+      {
+        attributes: { secrets: ['SHARED_KEY:1'], sources: ['ref:/shared/SHARED_KEY'] },
+        createdAt: Date.now(),
+      },
+    ]);
+    expect(indexedBefore).toBe(0);
+    stub = await restart(stub);
+    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    expect(await indexRows(stub)).toEqual([{ seq: 1, key: 'SHARED_KEY', own_folder: 1 }]);
+  });
+
+  it('treats the cutoff strictly: a row exactly at sinceMs does not count', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 10);
+    const cutoff = Date.now();
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['AT_CUTOFF_KEY:1'], sources: ['own'] }, createdAt: cutoff },
+      {
+        attributes: { secrets: ['AFTER_CUTOFF_KEY:1'], sources: ['own'] },
+        createdAt: cutoff + 1,
+      },
+    ]);
+    stub = await restart(stub);
+    const at = await stub.secretCrudDeliveryTail('AT_CUTOFF_KEY', cutoff);
+    expect(at.deliveriesNamingKey).toBe(0);
+    expect(at.scannedAll).toBe(true);
+    const after = await stub.secretCrudDeliveryTail('AFTER_CUTOFF_KEY', cutoff);
+    expect(after.deliveriesNamingKey).toBe(1);
+    expect(after.scannedAll).toBe(true);
+  });
+
+  it('matches keys exactly, not by prefix', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedDeliveries(stub, [
+      {
+        attributes: { secrets: ['FOO:1', 'FOOBAR:1'], sources: ['own', 'own'] },
+        createdAt: Date.now(),
+      },
+    ]);
+    stub = await restart(stub);
+    expect((await stub.secretCrudDeliveryTail('FOO', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('FOOBAR', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('FO', 0)).deliveriesNamingKey).toBe(0);
+  });
+
+  it('reports scannedAll false on a clock-regression hole inside the scanned range', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 10);
+    const cutoff = Date.now();
+    await seedDeliveries(stub, [
+      {
+        attributes: { secrets: ['VISIBLE_KEY:1'], sources: ['own'] },
+        createdAt: cutoff + 10,
+      },
+      {
+        attributes: { secrets: ['HOLE_KEY:1'], sources: ['own'] },
+        createdAt: cutoff - 10,
+      },
+      {
+        attributes: { secrets: ['VISIBLE_KEY:1'], sources: ['own'] },
+        createdAt: cutoff + 20,
+      },
+    ]);
+    stub = await restart(stub);
+    const hole = await stub.secretCrudDeliveryTail('HOLE_KEY', cutoff);
+    expect(hole.deliveriesNamingKey).toBe(0);
+    expect(hole.scannedAll).toBe(false);
+    const visible = await stub.secretCrudDeliveryTail('VISIBLE_KEY', cutoff);
+    expect(visible.deliveriesNamingKey).toBe(2);
+    expect(visible.scannedAll).toBe(false);
+  });
+
+  it('rolls back the audit row, index rows and checkpoint when the index write fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER delivered_key_insert_fails BEFORE INSERT ON bundle_delivered_key BEGIN SELECT RAISE(ABORT, 'index unavailable'); END`
+      );
+    });
+    try {
+      expect(await read(stub)).toMatchObject({
+        status: 'unavailable',
+        reason: 'audit_write_failed',
+      });
+    } finally {
+      await runInDurableObject(stub, (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER delivered_key_insert_fails');
+      });
+    }
+    expect((await auditRows(stub)).count).toBe(0);
+    expect(await indexRows(stub)).toEqual([]);
+    expect(await checkpoint(stub)).toBe(0);
+    expect((await read(stub)).status).toBe('ok');
+    expect((await auditRows(stub)).count).toBe(1);
+    expect(await checkpoint(stub)).toBe(1);
+  });
+
+  it('catches up raw rows appended past the checkpoint on restart (rollback/redeploy)', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    const indexedBefore = await seedDeliveries(
+      stub,
+      [0, 1, 2].map(() => ({
+        attributes: { secrets: ['CATCHUP_KEY:1'], sources: ['own'] },
+        createdAt: now,
+      }))
+    );
+    expect(indexedBefore).toBe(0);
+    stub = await restart(stub);
+    const tail = await stub.secretCrudDeliveryTail('CATCHUP_KEY', 0);
+    expect(tail.deliveriesNamingKey).toBe(3);
+    expect(tail.scannedAll).toBe(true);
+    expect(tail.producerHighSeq).toBe(3);
+    expect(await checkpoint(stub)).toBe(3);
+    expect(await indexRows(stub)).toHaveLength(3);
+  });
+
+  it('cascades index rows on prune and preserves unrelayed hits', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 1);
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['PRUNED_KEY:1'], sources: ['own'] }, createdAt: eightDaysAgo },
+      { attributes: { secrets: ['UNRELAYED_KEY:1'], sources: ['own'] }, createdAt: Date.now() },
+    ]);
+    stub = await restart(stub);
+    expect(await indexRows(stub)).toHaveLength(2);
+    await runInDurableObject(stub, async (instance, state) => {
+      vi.spyOn(AuditLog.prototype, 'relay').mockImplementationOnce(async () => {
+        throw new Error('queue down');
+      });
+      await instance.alarm();
+      expect(
+        state.storage.sql
+          .exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq')
+          .toArray()
+      ).toEqual([{ seq: 2 }]);
+    });
+    expect(await indexRows(stub)).toEqual([{ seq: 2, key: 'UNRELAYED_KEY', own_folder: 1 }]);
+    expect((await stub.secretCrudDeliveryTail('UNRELAYED_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('PRUNED_KEY', 0)).deliveriesNamingKey).toBe(0);
+  });
+});

@@ -1,4 +1,4 @@
-import { runInDurableObject } from 'cloudflare:test';
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
@@ -33,7 +33,7 @@ import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } f
 import { SecretsBroker } from '../../src/broker';
 import { FolderCopySchema } from '../../src/bundle/resolve';
 import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
-import { getSecretCrudStub } from '../../src/dos/stubs';
+import { getBundleStub, getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
@@ -81,7 +81,7 @@ import {
   applyReleaseExecution,
   type SecretChangeRow,
 } from '../../src/secret-crud/state';
-import { resetSecretCrudObject } from './reset';
+import { resetBundleObject, resetSecretCrudObject } from './reset';
 import { config, env } from './test-env';
 
 const policiesIndex = loadPolicies({
@@ -2238,6 +2238,113 @@ describe('secret-crud serve flow', () => {
       vi.unstubAllGlobals();
     }
     expect(tailed.sort()).toEqual(['fly-app', 'gone-app']);
+  });
+
+  /**
+   * Seeds 6,000 unrelated deliveries into the real fly-app BundleDO (past the old
+   * 5,000-row capped tail), optionally plus one exact `ref:/shared/<key>` delivery,
+   * then restarts the object and runs its alarm so bounded backfill indexes them all.
+   */
+  async function seedBundleDeliveries6000(extraRefKey: string | null) {
+    await resetBundleObject(getBundleStub(env, config, 'fly-app'));
+    const seedStub = getBundleStub(env, config, 'fly-app');
+    await runInDurableObject(seedStub, (_instance, state) => {
+      state.storage.transactionSync(() => {
+        for (let i = 0; i < 6_000; i += 1) {
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            JSON.stringify({
+              type: 'ai.kilo.sts.bundle.delivered',
+              data: {
+                attributes: { secrets: [`UNRELATED_${i}:1`], sources: ['own'] },
+              },
+            }),
+            NOW
+          );
+        }
+        if (extraRefKey !== null) {
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            JSON.stringify({
+              type: 'ai.kilo.sts.bundle.delivered',
+              data: {
+                attributes: {
+                  secrets: ['LOCAL_ALIAS:1'],
+                  sources: [`ref:/shared/${extraRefKey}`],
+                },
+              },
+            }),
+            NOW
+          );
+        }
+      });
+    });
+    await runInDurableObject(seedStub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    const freshStub = getBundleStub(env, config, 'fly-app');
+    // First RPC re-instantiates the object: its startup slice indexes 500 rows and
+    // schedules the alarm; the alarm's bounded slices finish the remaining 5,500.
+    await freshStub.secretCrudDeliveryTail('__warm__', NOW);
+    expect(await runDurableObjectAlarm(freshStub)).toBe(true);
+    return freshStub;
+  }
+
+  it('B2-M01: a /shared delete succeeds past 6,000 unrelated deliveries via the real indexed tail', async () => {
+    const d = deps([entry('/shared', 'UNREAD_SHARED_KEY', 'stale-value')]);
+    d.axiomToken = 't';
+    await seedBundleDeliveries6000(null);
+    d.deliveryTail = async (workload, key, sinceMs, ownFolderOnly) =>
+      await getBundleStub(env, config, workload).secretCrudDeliveryTail(
+        key,
+        sinceMs,
+        ownFolderOnly
+      );
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'UNREAD_SHARED_KEY');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      );
+      expect(result.status).toBe('ok');
+      expect(deleted).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('B2-M01: a /shared delete is refused when an exact reference sits after 6,000 deliveries', async () => {
+    const d = deps([entry('/shared', 'READ_SHARED_KEY', 'stale-value')]);
+    d.axiomToken = 't';
+    await seedBundleDeliveries6000('READ_SHARED_KEY');
+    d.deliveryTail = async (workload, key, sinceMs, ownFolderOnly) =>
+      await getBundleStub(env, config, workload).secretCrudDeliveryTail(
+        key,
+        sinceMs,
+        ownFolderOnly
+      );
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'READ_SHARED_KEY');
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'recent_reads_in_axiom' });
+      expect(deleted).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('delete refuses when a scanned value still references the key', async () => {

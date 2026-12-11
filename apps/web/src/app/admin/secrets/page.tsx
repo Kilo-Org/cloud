@@ -360,7 +360,10 @@ function DevTab({
   const [value, setValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
-  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    kind: 'empty' | 'warning';
+    text: string;
+  } | null>(null);
 
   const list = useQuery(trpc.admin.secrets.devList.queryOptions());
   useEffect(() => {
@@ -417,7 +420,7 @@ function DevTab({
       onSuccess: data => {
         const result = buildDotenvExport(data.folders, '/workloads/web');
         if (result.count === 0 && result.conflicts.length === 0 && result.skipped.length === 0) {
-          setExportNotice('No dev secrets to download.');
+          setExportNotice({ kind: 'empty', text: 'No dev secrets to download.' });
           return;
         }
         const blob = new Blob([`${result.text}\n`], { type: 'text/plain;charset=utf-8' });
@@ -439,7 +442,7 @@ function DevTab({
         if (result.skipped.length > 0) {
           warnings.push(`Unrepresentable values were skipped: ${result.skipped.join(', ')}.`);
         }
-        setExportNotice(warnings.length > 0 ? warnings.join(' ') : null);
+        setExportNotice(warnings.length > 0 ? { kind: 'warning', text: warnings.join(' ') } : null);
         toast.success('Downloaded .env.local');
       },
       onError: error => {
@@ -598,13 +601,19 @@ function DevTab({
             </p>
           ) : null}
           {exportNotice !== null ? (
-            <p role="alert" className="text-xs text-amber-900">
-              {exportNotice}
-            </p>
+            exportNotice.kind === 'empty' ? (
+              <p className="text-sm text-muted-foreground">{exportNotice.text}</p>
+            ) : (
+              <p role="alert" className="text-xs text-amber-900">
+                {exportNotice.text}
+              </p>
+            )
           ) : null}
           <p className="text-xs">
-            Save to the repo root, then run <code className="font-mono">pnpm dev:env</code>. Dev
-            values only — never commit this file.
+            Save as <code className="font-mono">.env.local</code> in the repo root (browsers may
+            drop the leading dot to <code className="font-mono">env.local</code>), then run{' '}
+            <code className="font-mono">pnpm dev:env</code>. Dev values only — never commit this
+            file.
           </p>
         </div>
       ) : null}

@@ -1809,9 +1809,13 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     act(() => buttonByText('Download .env.local').click());
     expect(container.textContent).toContain('No dev secrets to download.');
+    expect(
+      Array.from(container.querySelectorAll('[role="alert"]')).some(el =>
+        el.textContent?.includes('No dev secrets to download.')
+      )
+    ).toBe(false);
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(mockToastError).not.toHaveBeenCalled();
-
     // Retryable failure
     mockDevExportResult = null;
     mockMutationErrors.devExport = 'unavailable';

@@ -64,8 +64,8 @@ describe('removePaidServerFeatures', () => {
         userId: 'user-1',
         model: MODEL,
         requestKind: 'chat_completions',
-        removedPlugins: paidPlugins,
-        removedToolTypes: ['openrouter:web_search', 'openrouter:advisor'],
+        removedPluginCount: 2,
+        removedToolCount: 2,
       }
     );
   });
@@ -170,8 +170,8 @@ describe('removePaidServerFeatures', () => {
         userId: 'user-1',
         model: MODEL,
         requestKind: 'chat_completions',
-        removedPlugins: [[{ id: 'web' }]],
-        removedToolTypes: [],
+        removedPluginCount: 1,
+        removedToolCount: 0,
       }
     );
   });

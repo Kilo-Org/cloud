@@ -20,6 +20,7 @@ export function replaceMaxTokensWithMaxCompletionTokens(body: OpenRouterChatComp
   if (body.max_tokens == null) return;
   body.max_completion_tokens ??= body.max_tokens;
   delete body.max_tokens;
+  console.debug('[replaceMaxTokensWithMaxCompletionTokens] replaced deprecated max_tokens');
 }
 
 export function applyOpenAiModelSettings(requestToMutate: GatewayRequest) {

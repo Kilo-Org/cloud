@@ -1,5 +1,8 @@
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  removeUnsupportedFields,
+  replaceReasoningObjectWithReasoningEffort,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { cachedDirectByokModelList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/model-list';
 import {
   apiKeyUpstream,
@@ -24,9 +27,11 @@ export default {
     }
 
     replaceReasoningObjectWithReasoningEffort(request, { disableWithNoneEffort: true });
-    delete request.body.transforms;
-    delete request.body.safety_identifier;
-    delete request.body.prompt_cache_key;
+    removeUnsupportedFields(
+      request.body,
+      ['transforms', 'safety_identifier', 'prompt_cache_key'],
+      'nvidia-byok'
+    );
   },
   models: cachedDirectByokModelList(id),
 } satisfies DirectByokProvider;

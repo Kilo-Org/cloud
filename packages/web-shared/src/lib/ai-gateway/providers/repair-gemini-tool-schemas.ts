@@ -343,19 +343,16 @@ export function repairGeminiJsonSchema(schema: unknown): number {
 }
 
 export function repairGeminiToolSchemas(request: GatewayRequest): void {
-  const repairedTools: { name: string; nodes: number }[] = [];
-  const repair = (name: string, schema: unknown) => {
-    const nodes = repairGeminiJsonSchema(schema);
-    if (nodes > 0) repairedTools.push({ name, nodes });
-  };
+  let repairedNodes = 0;
+  forEachToolSchema(request, (_name, schema) => {
+    repairedNodes += repairGeminiJsonSchema(schema);
+  });
 
-  forEachToolSchema(request, repair);
-
-  if (repairedTools.length > 0) {
+  if (repairedNodes > 0) {
     warnExceptInTest('[repairGeminiToolSchemas] repaired tool schemas Gemini rejects', {
       model: request.body.model,
       requestKind: request.kind,
-      tools: repairedTools,
+      repairedNodes,
     });
   }
 }

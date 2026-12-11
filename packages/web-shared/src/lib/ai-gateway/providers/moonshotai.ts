@@ -1,4 +1,5 @@
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 
 export function isKimiModel(model: string) {
   return model.includes('kimi');
@@ -11,10 +12,15 @@ export function isKimiModel(model: string) {
  */
 export function applyMoonshotModelSettings(requestToMutate: GatewayRequest) {
   if (requestToMutate.kind === 'generate_content') {
-    delete requestToMutate.body.generationConfig?.temperature;
-    delete requestToMutate.body.generationConfig?.topP;
+    const config = requestToMutate.body.generationConfig;
+    if (config) {
+      removeUnsupportedFields(config, ['temperature', 'topP'], 'applyMoonshotModelSettings');
+    }
     return;
   }
-  delete requestToMutate.body.temperature;
-  delete requestToMutate.body.top_p;
+  removeUnsupportedFields(
+    requestToMutate.body,
+    ['temperature', 'top_p'],
+    'applyMoonshotModelSettings'
+  );
 }

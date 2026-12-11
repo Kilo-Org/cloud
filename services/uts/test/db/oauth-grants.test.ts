@@ -2539,6 +2539,38 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     });
     expect(nonMember).toEqual({ outcome: 'org_denied' });
 
+    // Non-SSO org: silent mint succeeds for org-scoped profile.read (already held by primary grant).
+    const profileMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: openOrg.toUpperCase(),
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+      resources: ['kilo-api'],
+    });
+    expect(profileMint).toMatchObject({
+      outcome: 'issued',
+      orgId: openOrg,
+      orgRole: 'member',
+      ssoOrganizationId: null,
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+    });
+
+    // SSO-enforced org: silent org-scoped profile.read still refuses with interaction_required.
+    const ssoProfileRefused = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+      resources: ['kilo-api'],
+    });
+    expect(ssoProfileRefused).toEqual({ outcome: 'interaction_required' });
+
     // Disallowed scope on silent org mint: refuses with invalid_scope.
     const disallowedScope = await grants.refreshFirstParty({
       environment,
@@ -2547,8 +2579,8 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
       clientId: 'kilo-cli',
       proof: proofOf(code.jkt),
       requestedOrgId: openOrg,
-      scopes: [KILO_API_PROFILE_READ_SCOPE],
-      resources: ['kilo-api'],
+      scopes: ['kilo-gateway:inference'],
+      resources: ['kilo-gateway'],
     });
     expect(disallowedScope).toEqual({ outcome: 'invalid_scope' });
 

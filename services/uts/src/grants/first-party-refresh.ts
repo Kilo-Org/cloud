@@ -44,6 +44,8 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  * - `kilo-api:permission-policy.read`: read-only org policy scope for an authenticated `kilo-cli`
  *   primary grant (`profile.read` + `gateway:inference`). Cannot be stored on an account-scoped
  *   grant directly because it is an `org_member` scope.
+ * - `kilo-api:profile.read`: read-only org balance/profile scope, already held by the primary grant
+ *   (no RFC 6749 §6 scope widening).
  * - `session-sync:grants.exchange`: admitted ONLY when the primary grant already holds
  *   `session-sync:grants.exchange` (no RFC 6749 §6 scope widening).
  * Enterprise SSO-enforced organizations always return `interaction_required` so strict
@@ -51,6 +53,7 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  */
 const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
+  KILO_API_PROFILE_READ_SCOPE,
   SESSION_SYNC_EXCHANGE_SCOPE,
 ];
 
@@ -197,6 +200,7 @@ export async function refreshFirstParty(
     }
     const allowedSilentScopes = [
       KILO_API_UTS_SCOPES.permissionPolicyRead,
+      KILO_API_PROFILE_READ_SCOPE,
       ...(grant.scopes.includes(SESSION_SYNC_EXCHANGE_SCOPE) ? [SESSION_SYNC_EXCHANGE_SCOPE] : []),
     ];
     if (

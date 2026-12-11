@@ -411,9 +411,9 @@ export async function handleRequest(
     }
     const shard = queryAuditShard(authToken.tokenId);
     const auditDo = auditShardStub(env, config, shard);
-    // One correlation id per data-plane attempt, shared by its admitted/executed/failed/denied
-    // audit events (each event keeps its own unique `id`).
-    const attemptId = crypto.randomUUID();
+    // Consumer-first `attemptId` rollout: contracts already accept the optional field so
+    // `audit-relay` learns it first; producer emission lands in a follow-up once `audit-relay`
+    // is live, so mixed-version deploys never quarantine query audits.
     const authority = await verifyQueryAuthority(
       {
         subject: authToken.subject,
@@ -456,7 +456,6 @@ export async function handleRequest(
             {
               service,
               tokenId: authToken.tokenId,
-              attemptId,
               operation,
               reason: authority.reason ?? authority.kind,
             }
@@ -509,7 +508,7 @@ export async function handleRequest(
             'ai.kilo.internal_read_proxy.query.admitted',
             'success',
             authToken.subject,
-            { service, tokenId: authToken.tokenId, operation, ...requestAttributes, attemptId }
+            { service, tokenId: authToken.tokenId, operation, ...requestAttributes }
           )
         );
       } catch {
@@ -561,7 +560,6 @@ export async function handleRequest(
         tokenId: authToken.tokenId,
         operation,
         ...requestAttributes,
-        attemptId,
         resultStatus: result.status,
         bytesOut: exec.bytesOut,
         ...(result.status === 'ok'

@@ -880,30 +880,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return outcome;
   }
 
-  acquireConcurrencyLease(input: {
-    subject: string;
-    nowMs?: number;
-  }):
-    | { status: 'acquired'; leaseId: string; expiresAtMs: number }
-    | { status: 'rate_limited'; retryAfterSeconds: number } {
-    const now = input.nowMs ?? Date.now();
-    const kvKey = `inflight:${input.subject}`;
-    const stored = this.ctx.storage.kv.get<Record<string, number>>(kvKey) ?? {};
-    const active: Record<string, number> = {};
-    for (const [leaseId, expiresAt] of Object.entries(stored)) {
-      if (expiresAt > now) active[leaseId] = expiresAt;
-    }
-    if (Object.keys(active).length >= MAX_IN_FLIGHT_PER_SUBJECT) {
-      this.ctx.storage.kv.put(kvKey, active);
-      return { status: 'rate_limited', retryAfterSeconds: 2 };
-    }
-    const leaseId = crypto.randomUUID();
-    const expiresAtMs = now + IN_FLIGHT_LEASE_TTL_MS;
-    active[leaseId] = expiresAtMs;
-    this.ctx.storage.kv.put(kvKey, active);
-    return { status: 'acquired', leaseId, expiresAtMs };
-  }
-
   releaseConcurrencyLease(input: { subject: string; leaseId: string }): void {
     const kvKey = `inflight:${input.subject}`;
     const stored = this.ctx.storage.kv.get<Record<string, number>>(kvKey);

@@ -924,7 +924,7 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(executeQuery).toHaveBeenCalledTimes(1);
   });
 
-  it('shares one attemptId across admitted/executed audit events and returns encodedBody verbatim', async () => {
+  it('returns encodedBody verbatim without re-stringifying the result', async () => {
     const authDeps = fakeAuthDeps({}, 'admin-attempt');
     const rawBody = '{"status":"ok",  "raw":true}';
     const executeQuery = vi.fn(async () => ({
@@ -983,33 +983,6 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(res.status).toBe(200);
     // Verbatim encodedBody wins over re-stringifying the result object.
     expect(await res.text()).toBe(rawBody);
-
-    type StoredEvent = {
-      id: string;
-      type: string;
-      data: { attributes: Record<string, unknown> };
-    };
-    const events: StoredEvent[] = [];
-    for (const shard of [0, 1, 2, 3]) {
-      const stub = env.AUDIT_DO.get(env.AUDIT_DO.idFromName(`development:query:${shard}`));
-      const stored = await runInDurableObject(stub, (_inst, state) =>
-        state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
-      );
-      for (const row of stored) {
-        events.push(JSON.parse(row.event) as StoredEvent);
-      }
-    }
-    const mine = events.filter(
-      event =>
-        event.data.attributes.tokenId === minted.summary.tokenId &&
-        (event.type.endsWith('query.admitted') || event.type.endsWith('query.executed'))
-    );
-    expect(mine).toHaveLength(2);
-    const attemptIds = mine.map(event => event.data.attributes.attemptId);
-    expect(typeof attemptIds[0]).toBe('string');
-    expect(attemptIds[0]).toMatch(/^[0-9a-f-]{36}$/);
-    expect(attemptIds[1]).toBe(attemptIds[0]);
-    expect(new Set(mine.map(event => event.id)).size).toBe(2);
   });
 
   it('verifyQueryAuthority overlaps feed and eligibility, aborts eligibility on feed denial, and keeps feed precedence', async () => {

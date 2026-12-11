@@ -124,6 +124,9 @@ describe('sql-sanitize', () => {
     expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_wal_senders()').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_wal_receiver()').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_subscription()').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT pg_prepared_statement()').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT pg_cursor()').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_show_all_settings()').ok).toBe(false);
   });
 
   it('attachWireByteLimit records tripped even when CloudflareSocket-style destroy drops the error reason', () => {

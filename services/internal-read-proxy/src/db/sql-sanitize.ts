@@ -8,7 +8,7 @@ import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contrac
 //   `pg_file_settings`, `pg_hba_file_rules`),
 // - signal backends, hold advisory locks, sleep, touch server files/large objects, or mutate config.
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:pg_stat_|pg_advisory_|pg_try_advisory_|pg_terminate_|pg_cancel_|pg_sleep|pg_read_|pg_ls_|pg_stat_file$|pg_reload_|pg_rotate_|pg_export_|pg_switch_|pg_create_restore_|pg_log_backend_|pg_locks$|pg_lock_status$|pg_stat_get_activity$|pg_stat_get_backend_idset$|pg_stat_get_wal_senders$|pg_stat_get_wal_receiver$|pg_stat_get_subscription$|pg_prepared_statements$|pg_cursors$|pg_settings$|pg_file_settings$|pg_hba_file_rules$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
+  /^(?:pg_stat_|pg_get_|pg_advisory_|pg_try_advisory_|pg_terminate_|pg_cancel_|pg_sleep|pg_read_|pg_ls_|pg_show_|pg_hba_|pg_file_|pg_reload_|pg_rotate_|pg_export_|pg_switch_|pg_create_restore_|pg_log_backend_|pg_prepared_|pg_backend_pid$|pg_my_temp_schema$|pg_is_other_temp_schema$|pg_options_to_table$|pg_tablespace_|pg_relation_filepath$|pg_filenode_relation$|pg_describe_object$|pg_identify_object|pg_extension_config_dump$|pg_mcv_list_items$|pg_stats_ext_exprs$|pg_collation_actual_version$|pg_import_system_collations$|pg_timezone_names$|pg_timezone_abbrevs$|pg_config$|pg_cursor$|pg_cursors$|pg_locks$|pg_lock_status$|pg_settings$|current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
@@ -371,12 +371,62 @@ export function normalizeSingleStatementSql(
     return { ok: false, message: 'Unbalanced parentheses in SQL statement' };
   }
 
+  // PREPARE/EXECUTE/DEALLOCATE manage server-side prepared statements outside the single
+  // extended-protocol statement this proxy dispatches; reject them as statement leaders.
+  const firstKeyword = keywordLower(effectiveTokens[0]);
+  if (
+    firstKeyword === 'prepare' ||
+    firstKeyword === 'execute' ||
+    firstKeyword === 'deallocate'
+  ) {
+    return {
+      ok: false,
+      message: `Forbidden statement type: ${firstKeyword.toUpperCase()}`,
+    };
+  }
+
   // Reject dangerous backend-signaling, advisory-lock, sleep, config-mutation, or row-locking SQL.
   for (let idx = 0; idx < effectiveTokens.length; idx += 1) {
     const name = identLower(effectiveTokens[idx]);
     if (name === null) continue;
     if (FORBIDDEN_IDENT_PATTERN.test(name)) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+    }
+    // Schema-qualified catalog calls (`pg_catalog.…`, `information_schema.…`) reach the same
+    // backing metadata the unqualified names above block; reject the qualifier itself.
+    if (name === 'pg_catalog' || name === 'information_schema') {
+      return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+    }
+    if (name === 'explain') {
+      // Reject EXPLAIN options that execute (ANALYZE) or generalize/expose backing catalog
+      // detail (GENERIC_PLAN, VERBOSE); a bare parenthesized option list is scanned, as is the
+      // unparenthesized `EXPLAIN ANALYZE` form.
+      const next = effectiveTokens[idx + 1];
+      if (next?.kind === 'punct' && next.text === '(') {
+        let depth = 0;
+        for (let j = idx + 1; j < effectiveTokens.length; j += 1) {
+          const tok = effectiveTokens[j];
+          if (tok.kind === 'punct' && tok.text === '(') depth += 1;
+          if (tok.kind === 'punct' && tok.text === ')') {
+            depth -= 1;
+            if (depth === 0) break;
+          }
+          const option = identLower(tok);
+          if (
+            option === 'generic_plan' ||
+            option === 'verbose' ||
+            option === 'analyze' ||
+            option === 'analyse'
+          ) {
+            return { ok: false, message: `Forbidden EXPLAIN option: ${option}` };
+          }
+        }
+      } else {
+        const option = keywordLower(next);
+        if (option === 'analyze' || option === 'analyse') {
+          return { ok: false, message: `Forbidden EXPLAIN option: ${option}` };
+        }
+      }
     }
     if (keywordLower(effectiveTokens[idx]) === 'for') {
       const next1 = keywordLower(effectiveTokens[idx + 1]);

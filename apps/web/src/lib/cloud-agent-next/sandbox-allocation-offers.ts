@@ -12,9 +12,13 @@ import {
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  decodeBrowserSessionCookie,
   existingBrowserSessionSetup,
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
@@ -31,7 +35,7 @@ import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-se
 
 type SandboxRepositoryType = NonNullable<GetSandboxSelectionOptionsInput['repositoryType']>;
 const ALLOCATION_OFFERS_SCOPE = 'cloud-agent-next:allocation-offers.read';
-
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 export type SandboxOffersContext = Pick<
   TRPCContext,
   | 'user'
@@ -126,10 +130,36 @@ async function mintUtsOffersScopeOnce(
   const setup = existingBrowserSessionSetup();
   const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
   if (setup === null || origin === null) throw unavailable();
+  const session = ctx.utsBrowserSession;
+  if (session === undefined || session.generation === null) throw staleSession();
+  // Revalidate the current primary authority after org-access checks so a superseded generation
+  // cannot authorize settings writes while its old UTS handle is awaiting after-response retirement.
+  const authority = await untilAborted(
+    readBrowserAuthority(headersList.get('cookie'), SECURE_BROWSER),
+    budget,
+    unavailable
+  );
+  if (budget.aborted || authority.kind === 'unavailable') throw unavailable();
+  if (
+    authority.kind !== 'current' ||
+    authority.authority.family !== 'uts' ||
+    authority.authority.user_id !== ctx.user.id ||
+    authority.authority.generation !== session.generation
+  ) {
+    throw staleSession();
+  }
+  const credential = decodeBrowserSessionCookie(authority.credential);
+  if (
+    !credential ||
+    credential.handle !== session.handle ||
+    !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)
+  ) {
+    throw staleSession();
+  }
 
   const minted = await untilAborted(
     mintFromRequestSession({
-      session: ctx.utsBrowserSession,
+      session,
       userId: ctx.user.id,
       webSessionId,
       target: { scope: ALLOCATION_OFFERS_SCOPE, org: organizationId },

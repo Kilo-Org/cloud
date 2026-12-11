@@ -54,6 +54,19 @@ function setupWith(mint: () => Promise<KiloWebOutcome<MintedToken>>): BrowserSes
   };
 }
 
+test('refuses an unscoped session whose generation is null without calling UTS', async () => {
+  const mint = jest.fn<() => Promise<KiloWebOutcome<MintedToken>>>();
+  const outcome = await mintFromRequestSession({
+    session: { ...session, generation: null },
+    userId: USER,
+    webSessionId: SID,
+    target: TARGET,
+    setup: setupWith(mint),
+  });
+  expect(outcome).toEqual({ kind: 'invalid_session' });
+  expect(mint).not.toHaveBeenCalled();
+});
+
 function issuedSetup(overrides: Record<string, unknown> = {}) {
   return setupWith(async () => ({
     kind: 'ok',

@@ -44,21 +44,36 @@ export async function enqueueUtsAccountImport(
   else await db.transaction(connection => admitUtsImportPage(connection, subjects));
 }
 
-/** Erases the account's import row; the table is part of every deployed schema. */
+/** Isolate an absent import table without permitting erasure to skip an existing row. */
 export async function scrubUtsAccountImport(tx: DrizzleTransaction, userId: string): Promise<void> {
-  const owner = eq(outbox.user_id, userId);
-  const [row] = await tx.select({ key: outbox.subject_key }).from(outbox).where(owner);
-  if (!row) return;
-  await tx
-    .update(outbox)
-    .set({
-      user_id: null,
-      status: 'deleted',
-      claim_id: null,
-      signaled_during_claim: false,
-      last_outcome: 'account_deleted',
-    })
-    .where(owner);
+  try {
+    await tx.transaction(async cleanup => {
+      const owner = eq(outbox.user_id, userId);
+      const [row] = await cleanup.select({ key: outbox.subject_key }).from(outbox).where(owner);
+      if (!row) return;
+      await cleanup
+        .update(outbox)
+        .set({
+          user_id: null,
+          status: 'deleted',
+          claim_id: null,
+          signaled_during_claim: false,
+          last_outcome: 'account_deleted',
+        })
+        .where(owner);
+    });
+  } catch (error) {
+    const cause =
+      typeof error === 'object' && error !== null && 'cause' in error ? error.cause : error;
+    if (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === '42P01') {
+      const { rows } = await tx.execute<{ absent: boolean }>(sql`
+        SELECT to_regclass('web_uts_import.uts_account_import_outbox') IS NULL AS absent
+      `);
+      if (rows[0]?.absent === true) return;
+    }
+    // Do not expose the driver query or its bound account ID.
+    throw new Error('UTS account import cleanup failed');
+  }
 }
 
 export async function admitUtsImportPage(

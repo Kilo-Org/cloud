@@ -1,8 +1,8 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockCredentialIssuance = jest.fn<() => Promise<{ user: unknown }>>();
-const mockCredentialIssuanceOrRedirect =
+const mockGetUserFromAuth = jest.fn<() => Promise<{ user: unknown }>>();
+const mockGetUserFromAuthOrRedirect =
   jest.fn<(path?: string) => Promise<{ id: string; google_user_email: string }>>();
 const mockUtsConnectedAppsUrl = jest.fn<(accountId?: string) => string | null>();
 const mockLoginMethodsWrapper = jest.fn(() => null);
@@ -14,8 +14,8 @@ const mockGetCredentialCardReference = jest.fn<(...args: unknown[]) => Promise<s
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromSessionForCredentialIssuance: mockCredentialIssuance,
-  getUserFromSessionForCredentialIssuanceOrRedirect: mockCredentialIssuanceOrRedirect,
+  getUserFromAuth: mockGetUserFromAuth,
+  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
 }));
 jest.mock('@/lib/auth/uts-apps-url', () => ({
   utsConnectedAppsUrl: mockUtsConnectedAppsUrl,
@@ -56,7 +56,7 @@ async function loadPage() {
 describe('AccountsPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockCredentialIssuance.mockResolvedValue({
+    mockGetUserFromAuth.mockResolvedValue({
       user: { id: 'web-user-id', google_user_email: 'user@example.com' },
     });
   });
@@ -119,8 +119,8 @@ describe('AccountsPage', () => {
   });
 
   it('resolves a fresh card reference when the guard, not the auth read, supplies the user', async () => {
-    mockCredentialIssuance.mockResolvedValue({ user: null });
-    mockCredentialIssuanceOrRedirect.mockResolvedValue({
+    mockGetUserFromAuth.mockResolvedValue({ user: null });
+    mockGetUserFromAuthOrRedirect.mockResolvedValue({
       id: 'web-user-id',
       google_user_email: 'user@example.com',
     });
@@ -133,12 +133,12 @@ describe('AccountsPage', () => {
   });
 
   it('sends a request with no session through the sign-in redirect', async () => {
-    mockCredentialIssuance.mockResolvedValue({ user: null });
-    mockCredentialIssuanceOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));
+    mockGetUserFromAuth.mockResolvedValue({ user: null });
+    mockGetUserFromAuthOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));
     const AccountsPage = await loadPage();
 
     await expect(AccountsPage()).rejects.toThrow('NEXT_REDIRECT');
-    expect(mockCredentialIssuanceOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith('/users/sign_in');
     expect(mockGetCredentialCardReference).not.toHaveBeenCalled();
   });
 });

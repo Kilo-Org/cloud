@@ -25,6 +25,10 @@ jest.mock('./security-analysis', () => ({
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: () => ({ environment: 'development', issuer: 'http://127.0.0.1:9417' }),
+  existingBrowserSessionSetup: () => ({
+    environment: 'development',
+    issuer: 'http://127.0.0.1:9417',
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsCallerToken: () => Promise.resolve('fixture-service-token'),

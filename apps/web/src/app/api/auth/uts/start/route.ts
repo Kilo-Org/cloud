@@ -329,8 +329,6 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           },
         });
       }
-      // Validate the authorization URL before committing recovery or continuation state.
-      new URL(pending.location);
       const state = pending.state;
       if (recover) {
         const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);

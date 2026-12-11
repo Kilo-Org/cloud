@@ -14,13 +14,17 @@ import {
 
 const mockRequestMint = jest.fn();
 const mockSetup = jest.fn();
+const mockReadAuthority = jest.fn();
 const mockLegacyMint = jest.fn();
 const mockLegacyOptions = jest.fn();
-
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   existingBrowserSessionSetup: (...args: unknown[]) => mockSetup(...args),
   mintFromRequestSession: (...args: unknown[]) => mockRequestMint(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
 }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: (...args: unknown[]) => mockLegacyMint(...args),
@@ -28,7 +32,6 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
 jest.mock('./cloud-agent-client', () => ({
   createCloudAgentNextClient: () => ({ getSandboxSelectionOptions: mockLegacyOptions }),
 }));
-
 const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
@@ -74,6 +77,15 @@ async function tokenWith(overrides: Record<string, unknown> = {}) {
 
 beforeEach(async () => {
   jest.resetAllMocks();
+  mockReadAuthority.mockResolvedValue({
+    kind: 'current',
+    authority: {
+      family: 'uts',
+      user_id: user.id,
+      generation: browserSession.generation,
+    },
+    credential: `${handle}.none`,
+  });
   // A fresh Headers object per test stands in for a fresh request, so the request memo starts empty.
   ctx = {
     user,

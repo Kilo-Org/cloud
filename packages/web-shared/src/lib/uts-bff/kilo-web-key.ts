@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { isLocalStsIssuer } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   KILO_WEB_CLIENT_ID,
@@ -163,20 +164,22 @@ function failureAnswer(error: unknown): KiloWebSigningKeyAnswer {
 }
 
 /**
- * The single-entry import cache, keyed by the exact raw secret string. The secret is read on
- * every provider call, so a rotation takes effect immediately; only the thumbprint, the two
- * `importKey` calls and the sign/verify probe are skipped for an unchanged value.
- * `unavailable`/`invalid` read failures are never cached: they carry no raw string to key on. An
+ * The single-entry import cache, keyed by SHA-256 digest of the raw secret string so plaintext key
+ * material is never retained at module scope. The secret is read on every provider call, so a
+ * rotation takes effect immediately; only the thumbprint, the two `importKey` calls and the
+ * sign/verify probe are skipped for an unchanged value.
+ * `unavailable`/`invalid` read failures are never cached: they carry no digest to key on. An
  * import that settles `invalid` or rejects leaves the cache too, so one transient failure never
  * pins the key as unusable for the life of the process.
- * A mismatched value replaces the entry synchronously (before any await), so a stale in-flight
+ * A mismatched digest replaces the entry synchronously (before any await), so a stale in-flight
  * import for the old value can never overwrite the entry for the new one.
  */
-let cachedImport: { value: string; promise: Promise<KiloWebSigningKeyAnswer> } | null = null;
+let cachedImport: { digest: string; promise: Promise<KiloWebSigningKeyAnswer> } | null = null;
 
 function importCached(value: string): Promise<KiloWebSigningKeyAnswer> {
-  if (cachedImport?.value === value) return cachedImport.promise;
-  const entry = { value, promise: importKiloWebSigningKey(value) };
+  const digest = createHash('sha256').update(value).digest('hex');
+  if (cachedImport?.digest === digest) return cachedImport.promise;
+  const entry = { digest, promise: importKiloWebSigningKey(value) };
   // A rejection or a non-`ready` answer is never cached: a transient import failure must not pin
   // the key as unusable until a rotation. Evicting only the entry this call still owns means an
   // older failure settling after a rotation leaves the rotated key in place.

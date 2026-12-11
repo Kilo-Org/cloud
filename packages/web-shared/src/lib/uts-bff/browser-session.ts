@@ -217,7 +217,7 @@ export async function mintFromRequestSession(
   const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
   if (setup === null) return { kind: 'refused', reason: 'unavailable' };
   const session = input.session;
-  if (session === undefined) return { kind: 'invalid_session' };
+  if (session === undefined || session.generation === null) return { kind: 'invalid_session' };
   const minted = await setup.client.mintAccountTokenWithDeadline(session.handle, input.target);
   if (minted.kind === 'invalid_session') return { kind: 'invalid_session' };
   if (minted.kind === 'retryable') {

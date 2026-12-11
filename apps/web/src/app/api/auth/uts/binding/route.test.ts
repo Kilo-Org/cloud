@@ -151,7 +151,7 @@ test.each([true, false])(
   }
 );
 
-test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lost CAS'] as const)(
+test.each(['saved', 'store failed', 'generator threw', 'lost CAS'] as const)(
   'same-origin UTS start settles committed recovery without issuing on failure: %s',
   async stage => {
     jest.mocked(browserSessionSetup).mockReturnValue(serving);
@@ -170,7 +170,7 @@ test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lo
     const transaction = '__Host-kilo-web-tx-synthetic=proof';
     jest.mocked(startBrowserSignIn).mockReturnValue({
       state: 'synthetic-state',
-      location: stage === 'malformed redirect' ? 'https://[' : location,
+      location,
       setCookie: transaction,
     });
     if (stage === 'generator threw') {

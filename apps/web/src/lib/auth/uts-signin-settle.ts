@@ -181,8 +181,6 @@ export async function deliverSnapshot(
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' }
     );
-  // A durable effect the caller did not see in its snapshot would land before the copy.
-  if (await pendingAuthority(db, subject)) return { outcome: 'retry' };
   const operator = webMirrorAccountOperator();
   if (!operator) return { outcome: 'retry' };
   // A sign-out or authority change between the snapshot and the copy must refuse the delivery

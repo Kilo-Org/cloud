@@ -256,14 +256,18 @@ export async function handleRequest(
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
       }
-      const res = await tokenLedgerStub(env, config, parsed.data.service).mint({
-        subject,
-        service: parsed.data.service,
-        name: parsed.data.name,
-        ttlDays: parsed.data.ttlDays,
-        permissionGeneration: parsed.data.permissionGeneration,
-      });
-      return manageResponse(res);
+      try {
+        const res = await tokenLedgerStub(env, config, parsed.data.service).mint({
+          subject,
+          service: parsed.data.service,
+          name: parsed.data.name,
+          ttlDays: parsed.data.ttlDays,
+          permissionGeneration: parsed.data.permissionGeneration,
+        });
+        return manageResponse(res);
+      } catch {
+        return manageResponse(LEDGER_UNAVAILABLE);
+      }
     }
     if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensList) {
       const parsed = InternalReadProxyListRequestSchema.safeParse(bodyRead.value);
@@ -290,17 +294,20 @@ export async function handleRequest(
         return jsonResponse({ status: 'invalid_request', message: 'invalid revoke request' }, 400);
       }
       const { tokenId } = parsed.data;
-      // A token lives in exactly one service's ledger: the first ledger that knows it answers.
+      // A token lives in exactly one service's ledger: the first ledger that knows it answers. A
+      // failing ledger does not stop the search, but `not_found` is only certain when none failed.
+      let anyUnavailable = false;
       for (const service of targetServices(parsed.data.service)) {
         let res: InternalReadProxyManageResult;
         try {
           res = await tokenLedgerStub(env, config, service).revoke({ subject, tokenId, service });
         } catch {
-          return manageResponse(LEDGER_UNAVAILABLE);
+          anyUnavailable = true;
+          continue;
         }
         if (res.status !== 'not_found') return manageResponse(res);
       }
-      return manageResponse({ status: 'not_found' });
+      return manageResponse(anyUnavailable ? LEDGER_UNAVAILABLE : { status: 'not_found' });
     }
     const parsed = InternalReadProxyRevokeAllRequestSchema.safeParse(bodyRead.value);
     if (!parsed.success) {
@@ -459,7 +466,7 @@ export async function handleRequest(
     if (coverage.status !== 'ok') {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
-    const executor = await routeRequest.connect(env, deps, ctx);
+    const executor = await routeRequest.connect(env, deps, waitUntil);
     if (typeof executor !== 'function') return serviceResponse(executor);
 
     const requestAttributes = await routeRequest.buildAuditMetadata();
@@ -552,41 +559,52 @@ export async function sweepActiveTokensAgainstUtsFeed(
   let revoked = 0;
   // Sweep every known service, enabled or not, so disabling a service never strands live tokens.
   for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
-    const ledger = tokenLedgerStub(env, config, service);
-    const active = await ledger.listActiveTokensForRevocationSweep(
-      nowMs === undefined ? {} : { nowMs }
-    );
-    for (const token of active) {
-      checked += 1;
-      const feed = await authDeps.verifier.checkBrowserSession(
-        {
-          sub: token.subject,
-          sid: token.tokenId,
-          issuedAt: Math.floor(token.createdAt / 1000),
-        },
-        { waitUntil, feed: 'refresh' }
+    // One failing ledger must not stop the sweep of every other service's tokens.
+    try {
+      const ledger = tokenLedgerStub(env, config, service);
+      const active = await ledger.listActiveTokensForRevocationSweep(
+        nowMs === undefined ? {} : { nowMs }
       );
-      if (feed.ok) {
-        const coverage = await ledger.recordTokenFeedCheck({
-          tokenId: token.tokenId,
-          service,
-          ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
-          ...(nowMs === undefined ? {} : { nowMs }),
-        });
-        if (coverage.status === 'revoked_coverage_gap') revoked += 1;
-      } else if (feed.reason === 'revoked_session') {
-        const res = await ledger.revokeTokenFromFeed({
-          tokenId: token.tokenId,
-          service,
-          reason: 'revoked_session',
-          ...(nowMs === undefined ? {} : { nowMs }),
-        });
-        if (res.revoked) revoked += 1;
+      for (const token of active) {
+        checked += 1;
+        const feed = await authDeps.verifier.checkBrowserSession(
+          {
+            sub: token.subject,
+            sid: token.tokenId,
+            issuedAt: Math.floor(token.createdAt / 1000),
+          },
+          { waitUntil, feed: 'refresh' }
+        );
+        if (feed.ok) {
+          const coverage = await ledger.recordTokenFeedCheck({
+            tokenId: token.tokenId,
+            service,
+            ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
+            ...(nowMs === undefined ? {} : { nowMs }),
+          });
+          if (coverage.status === 'revoked_coverage_gap') revoked += 1;
+        } else if (feed.reason === 'revoked_session') {
+          const res = await ledger.revokeTokenFromFeed({
+            tokenId: token.tokenId,
+            service,
+            reason: 'revoked_session',
+            ...(nowMs === undefined ? {} : { nowMs }),
+          });
+          if (res.revoked) revoked += 1;
+        }
+        // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
+        // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
+        // a >60m blindness window fails closed on the next check, and stale pre-unblock
+        // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
       }
-      // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
-      // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
-      // a >60m blindness window fails closed on the next check, and stale pre-unblock
-      // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'internal_read_proxy.revocation_sweep_failed',
+          service,
+          error: error instanceof Error ? error.name : 'Error',
+        })
+      );
     }
   }
   return { checked, revoked };

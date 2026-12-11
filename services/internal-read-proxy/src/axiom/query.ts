@@ -157,7 +157,7 @@ export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
       ...(guarded.status === 'ok' ? { target: guarded.target } : {}),
     };
   },
-  async connect(env, deps, body, ctx) {
+  async connect(env, deps, body, waitUntil) {
     const { guarded } = body;
     if (guarded.status !== 'ok') return guarded;
     const end = Date.parse(body.endTime);
@@ -170,7 +170,7 @@ export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
     }
     let token: string | null;
     try {
-      token = await readProxySecret(env, 'IRP_AXIOM_QUERY_TOKEN', ctx);
+      token = await readProxySecret(env, 'IRP_AXIOM_QUERY_TOKEN', { waitUntil });
     } catch {
       return UNAVAILABLE;
     }

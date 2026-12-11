@@ -221,3 +221,23 @@ test('main dispatches data commands through COMMANDS with their own service and 
   assert.deepEqual(JSON.parse(calls[0].init.body), { sql: 'SELECT 1' });
   assert.match(writes.join(''), /"Plan"/);
 });
+
+test('main strips terminal escapes from a server error detail', async () => {
+  const prevToken = process.env.KILO_READ_TOKEN;
+  process.env.KILO_READ_TOKEN = tokenFor('db');
+  const fetchImpl = async () =>
+    new Response(
+      JSON.stringify({ status: 'query_error', message: '\u001b]0;pwned\u0007bad\u001b[31m sql' }),
+      { status: 400, headers: { 'content-type': 'application/json' } }
+    );
+  try {
+    await assert.rejects(main(['sql', 'SELECT 1'], fetchImpl, { write: () => true }), error => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'Request failed (400): bad sql');
+      return true;
+    });
+  } finally {
+    if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
+    else process.env.KILO_READ_TOKEN = prevToken;
+  }
+});

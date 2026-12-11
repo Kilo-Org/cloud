@@ -11,48 +11,83 @@ const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
 const AuthorizationHeader = /\bauthorization[ \t]*:[^\r\n]+/gi;
 
-function quotedValueEnd(text: string, start: number): number {
+function secretValueEnd(text: string, start: number): number {
   const first = text[start];
-  if (first !== '[' && first !== '"' && first !== "'") return start;
-  let quote: string | undefined;
-  let depth = 0;
-  for (let cursor = start; cursor < text.length; cursor++) {
-    const char = text[cursor];
-    if (quote !== undefined) {
-      if (char === '\r' || char === '\n') return cursor;
-      if (char === '\\' && text[cursor + 1] !== '\r' && text[cursor + 1] !== '\n') cursor++;
-      else if (char === quote) {
-        if (depth === 0) return cursor + 1;
-        quote = undefined;
+  if (first === undefined) return start;
+  if (first === '[' || first === '"' || first === "'") {
+    let quote: string | undefined;
+    let depth = 0;
+    for (let cursor = start; cursor < text.length; cursor++) {
+      const char = text[cursor];
+      if (quote !== undefined) {
+        if (char === '\r' || char === '\n') return cursor;
+        if (char === '\\' && text[cursor + 1] !== '\r' && text[cursor + 1] !== '\n') cursor++;
+        else if (char === quote) {
+          if (depth === 0) return cursor + 1;
+          quote = undefined;
+        }
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '[') {
+        depth++;
+      } else if (char === ']') {
+        if (--depth === 0) return cursor + 1;
       }
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '[') {
-      depth++;
-    } else if (char === ']') {
-      if (--depth === 0) return cursor + 1;
     }
+    return text.length;
   }
-  return text.length;
+  // Unquoted scalar credential value (e.g. `token: abc123` or `"token": 12345` or `('cookie', raw)`).
+  let cursor = start;
+  while (cursor < text.length) {
+    const char = text[cursor];
+    if (
+      char === '\r' ||
+      char === '\n' ||
+      char === ',' ||
+      char === '}' ||
+      char === ']' ||
+      char === ')' ||
+      char === ';' ||
+      char === ' ' ||
+      char === '\t'
+    ) {
+      break;
+    }
+    cursor++;
+  }
+  return cursor;
 }
 
+const SECRET_KEY_NAMES =
+  'api_key|access_token|refresh_token|client_secret|password|passwd|private_key|secret|token|cookie|set-cookie|authorization|x-api-key|x-auth-token';
+
 function redactQuotedSecrets(text: string): string {
-  const key =
-    /(\[\s*)?(["'])(?:api_key|access_token|refresh_token|client_secret|password|passwd|private_key|secret|token|cookie|set-cookie|authorization|x-api-key|x-auth-token)\2\s*([:,])\s*/gi;
+  const key = new RegExp(
+    `([\\[(]\\s*)?(?:(["'])(${SECRET_KEY_NAMES})\\2|\\b(${SECRET_KEY_NAMES})\\b)\\s*([:,=])\\s*`,
+    'gi'
+  );
   let chunks: string[] | undefined;
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
-    const pair = match[3] === ',';
+    const sep = match[5];
     const listPrefix = match[1];
-    if (pair && listPrefix === undefined) continue;
+    const isQuotedKey = match[2] !== undefined;
+    const pair = sep === ',';
+    if (pair && (listPrefix === undefined || !isQuotedKey)) continue;
+    if (!isQuotedKey && sep === ',') continue;
     const valueStart = key.lastIndex;
-    const valueEnd = quotedValueEnd(text, valueStart);
+    if (text.slice(valueStart, valueStart + 8) === '[secret]') continue;
+    const valueEnd = secretValueEnd(text, valueStart);
     if (valueEnd === valueStart) continue;
+    const openList = listPrefix?.trimStart().startsWith('(') ? '(' : '[';
     (chunks ??= []).push(
       text.slice(copiedUntil, match.index),
-      pair ? '["[redacted-header]","[secret]"' : `${listPrefix ?? ''}"[redacted-header]":"[secret]"`
+      pair
+        ? `${openList}"[redacted-header]","[secret]"`
+        : isQuotedKey
+          ? `${listPrefix ?? ''}"[redacted-header]":"[secret]"`
+          : `${listPrefix ?? ''}[redacted-header]=[secret]`
     );
-    // Resume after the consumed value, including any nested quotes or arrays.
     copiedUntil = valueEnd;
     key.lastIndex = valueEnd;
   }
@@ -61,17 +96,31 @@ function redactQuotedSecrets(text: string): string {
   return chunks.join('');
 }
 
+function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
+  if (encodedAt) return /\p{L}/u.test(domain);
+  const lower = domain.toLowerCase();
+  if (lower === 'localhost') return true;
+  const lastDot = domain.lastIndexOf('.');
+  if (lastDot <= 0) return false;
+  const tld = domain.slice(lastDot + 1);
+  // Require a letter-only 2+ char TLD (or `localhost`) for literal `@` so SHA-256 releases like
+  // `cloud-agent-wrapper@<hex>` and semver prereleases like `web@2.0.0-beta.1` stay intact.
+  return /^\p{L}{2,}$/u.test(tld);
+}
+
 const Text = z.string().transform(value =>
   redactSensitive(
-    redactQuotedSecrets(value)
-      .replace(CookieHeader, '[secret]')
-      .replace(CredentialHeader, '[secret]')
-      .replace(AuthorizationHeader, 'Authorization: [secret]')
+    redactQuotedSecrets(
+      value
+        .replace(CookieHeader, '[secret]')
+        .replace(CredentialHeader, '[secret]')
+        .replace(AuthorizationHeader, 'Authorization: [secret]')
+    )
   ).replace(Email, address => {
     const at = address.indexOf('@');
-    const domain = address.slice(at === -1 ? address.lastIndexOf('%40') + 3 : at + 1);
-    // Numeric version suffixes such as app@1.2.3 are not email domains.
-    return /\p{L}/u.test(domain) ? '[email]' : address;
+    const encodedAt = at === -1;
+    const domain = address.slice(encodedAt ? address.lastIndexOf('%40') + 3 : at + 1);
+    return isRealEmailDomain(domain, encodedAt) ? '[email]' : address;
   })
 );
 const OptionalText = Text.nullish().catch(undefined);

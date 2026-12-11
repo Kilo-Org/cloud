@@ -2,7 +2,7 @@
 
 Use the headless SDK to create a Kilo sandbox, transfer files, run commands, and
 start a chat. The SDK uses Web APIs and runs on Node.js 20+, Bun, and Cloudflare
-Workers. The CLI entry point runs on Node.js.
+Workers. Install it with `pnpm add @kilocode/sandbox`.
 
 ```ts
 import { createClient } from '@kilocode/sandbox';
@@ -62,28 +62,3 @@ revision, and scope to `sandbox.changeFile(path, revision, { scope })`.
 Environment build log cursors are numbers. Use
 `client.environments.getBuild(environmentId, buildId)` to read an immutable
 build record.
-
-## CLI
-
-The package provides the `kilo-sandbox` executable for the `kilo sandbox`
-command. Build it in this workspace with `pnpm --filter @kilocode/sandbox build`.
-
-```sh
-kilo-sandbox login
-kilo-sandbox create --json
-kilo-sandbox exec SANDBOX -- cat input.txt
-kilo-sandbox chat new SANDBOX "Summarize input.txt" --model MODEL --json
-kilo-sandbox chat wait CHAT MESSAGE --json
-kilo-sandbox rm SANDBOX --json
-```
-
-Device login requests the use scope by default. Repeat `--scope` to request
-additional grants, for example `login --scope use --scope config`.
-Set `KILO_SANDBOX_TOKEN` to run commands with a PAT or a supplied access token.
-Use `--org` or `KILO_SANDBOX_ORGANIZATION_ID` to select an organization.
-Use `--help` or a command group such as `chat --help` to see the arguments.
-
-`--json` writes a JSON result to stdout and errors to stderr. The events command
-writes one JSON object per line. File reads return base64 in JSON mode and raw
-bytes in human mode. Human exec streams stdout and stderr and returns the
-command exit code. JSON exec includes the command exit code in its result.

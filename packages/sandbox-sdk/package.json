@@ -1,16 +1,13 @@
 {
   "name": "@kilocode/sandbox",
   "version": "0.1.0",
-  "description": "Headless client and CLI for Kilo sandboxes",
+  "description": "Headless TypeScript SDK for Kilo sandboxes",
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
-  },
-  "bin": {
-    "kilo-sandbox": "./dist/bin.js"
   },
   "files": [
     "dist"

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { runCli } from '../../../../packages/sandbox-sdk/src/cli.js';
 import { routes } from '../../../../packages/sandbox-sdk/src/endpoints.js';
 import {
   bufferBody,
@@ -169,28 +168,6 @@ async function main() {
       console.log(
         'One use PAT created a sandbox, round-tripped a file and streamed exec output with exit 0.'
       );
-
-      let stdout = '';
-      const cliExit = await runCli(
-        ['sandbox', 'files', 'get', sandbox.id, 'factory-fixture.txt', '--json'],
-        {
-          env: { KILO_SANDBOX_URL: url.href, KILO_SANDBOX_TOKEN: credentials[sandboxScopes.use] },
-          fetch: localFetch,
-          signal: AbortSignal.timeout(30_000),
-          stdout(value) {
-            stdout += value.toString();
-          },
-          stderr() {
-            throw new Error('The CLI wrote to stderr.');
-          },
-        }
-      );
-      assert.equal(cliExit, 0);
-      const returned = z
-        .object({ encoding: z.literal('base64'), data: z.string() })
-        .parse(JSON.parse(stdout));
-      assert.equal(Buffer.from(returned.data, 'base64').toString(), sentinel);
-      console.log('The CLI returned the same file bytes as base64 JSON.');
 
       const model = 'kilo/fake-deterministic';
       const { chat, initialTurn } = await sandbox.chats.create({

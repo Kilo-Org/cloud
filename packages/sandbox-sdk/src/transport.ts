@@ -173,7 +173,7 @@ export function pollInterval(value = 1_000): number {
   return value;
 }
 
-export function apiOrigin(value: string): string {
+function apiOrigin(value: string): string {
   let url: URL;
   try {
     url = new URL(value);
@@ -194,7 +194,7 @@ export function apiOrigin(value: string): string {
   return url.origin;
 }
 
-export const defaultUrl = 'https://api.kilo.ai';
+const defaultUrl = 'https://api.kilo.ai';
 
 type WireRequest = {
   params?: Record<string, string>;

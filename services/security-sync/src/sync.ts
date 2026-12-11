@@ -2499,6 +2499,11 @@ export async function syncOwner(params: {
       if (repoResult.reauthRequired) {
         break;
       }
+      if (repoResult.commandResultCode !== undefined) {
+        outcome = 'error';
+        totalResult.commandResultCode = repoResult.commandResultCode;
+        break;
+      }
     } catch (error) {
       outcome = 'error';
       incompleteFailures++;
@@ -2648,7 +2653,12 @@ export async function syncOwner(params: {
 
   // Prune stale configured repositories regardless of trigger so manual and scheduled
   // sync do not disagree about owner configuration after GitHub reports permanent loss.
-  if (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0) {
+  // A denied token mint never reached GitHub, so a saved selection that is missing from the
+  // installation snapshot cannot be classified as inaccessible by this run.
+  if (
+    totalResult.commandResultCode !== 'GITHUB_TOKEN_DENIED' &&
+    (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0)
+  ) {
     try {
       await pruneSelectedRepos(database, config, totalResult.staleRepos);
     } catch (error) {
@@ -2802,12 +2812,36 @@ async function syncRepo(params: {
   } = params;
   const commandOwner = toSecurityAgentCommandOwner(owner);
   await recordSecurityAgentRepositorySyncAttempt(database, { owner: commandOwner, repoFullName });
-  const token = await gitTokenService.getToken(
-    installationId,
-    githubAppType,
-    platformIntegrationId,
-    true
-  );
+  let token: string;
+  try {
+    token = await gitTokenService.getToken(
+      installationId,
+      githubAppType,
+      platformIntegrationId,
+      true
+    );
+  } catch (error) {
+    // The token service has no usable association for this installation. Minting again for the
+    // other repositories would only repeat the denial, so record it once and stop the run.
+    if (!(error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError')) {
+      throw error;
+    }
+    console.warn('GitHub token mint was denied for this installation; skipping repo sync', {
+      error_code: 'GITHUB_TOKEN_DENIED',
+      platformIntegrationId,
+      repo_ref: redactedRepoRef(repoFullName),
+    });
+    await recordSecurityAgentRepositorySyncFailure(database, {
+      owner: commandOwner,
+      repoFullName,
+      failureCode: 'GITHUB_TOKEN_DENIED',
+    });
+    return {
+      ...createEmptySyncResult(),
+      errors: 1,
+      commandResultCode: 'GITHUB_TOKEN_DENIED',
+    };
+  }
   const result = createEmptySyncResult();
 
   const githubEgress = params.githubEgress?.() ?? null;

@@ -1131,6 +1131,14 @@ export const paidModelRequests = sqliteTable(
     index('IX_paid_model_requests_admitted_pool')
       .on(table.pool_request_id)
       .where(sql`${table.state} = 'admitted' AND ${table.platform_covered} = 0`),
+    // Admin payer-split breakdown by paying pool request across every state (not only
+    // admitted): covers pool_request_id, owner_type, owner_id, and id so payer reads
+    // drive from paid_model_requests without scanning paid_benchmark_request_cases.
+    index('IX_paid_model_requests_pool_payer')
+      .on(table.pool_request_id, table.owner_type, table.owner_id, table.id, table.platform_covered)
+      .where(
+        sql`${table.pool_request_id} IS NOT NULL AND ${table.platform_covered} = 0 AND ${table.owner_id} IS NOT NULL`
+      ),
   ]
 );
 

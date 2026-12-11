@@ -11,15 +11,21 @@ jest.mock('@/lib/trpc/utils', () => ({
 const mockStatus = { enrolled: true };
 const mockRefetchStatus = jest.fn(async () => ({}));
 const mockSetQueryData = jest.fn();
+const mockCancelQueries = jest.fn(async (_filters?: unknown) => undefined);
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
-    data: { enrolled: mockStatus.enrolled, sessionBound: true, status: { status: 'required' } },
+    data: {
+      enrolled: mockStatus.enrolled,
+      passkeyCount: mockStatus.enrolled ? 1 : 0,
+      sessionBound: true,
+      status: { status: 'required' },
+    },
     queryKey: ['step-up-status'],
     isSuccess: true,
     isLoading: false,
     refetch: mockRefetchStatus,
   }),
-  useQueryClient: () => ({ setQueryData: mockSetQueryData }),
+  useQueryClient: () => ({ setQueryData: mockSetQueryData, cancelQueries: mockCancelQueries }),
 }));
 jest.mock('@simplewebauthn/browser', () => ({
   startAuthentication: jest.fn(),
@@ -352,12 +358,73 @@ describe('StepUpDialog', () => {
     await flush();
 
     expect(mockRefetchStatus).not.toHaveBeenCalled();
-    expect(mockSetQueryData).toHaveBeenCalledWith(
-      ['step-up-status'],
-      expect.objectContaining({ enrolled: true })
-    );
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['step-up-status'] });
+    expect(mockSetQueryData).toHaveBeenCalledWith(['step-up-status'], expect.any(Function));
+    const updater = mockSetQueryData.mock.calls[0]?.[1];
+    expect(typeof updater).toBe('function');
+    if (typeof updater === 'function') {
+      expect(updater({ enrolled: false, passkeyCount: 0 })).toMatchObject({
+        enrolled: true,
+        passkeyCount: 1,
+      });
+    }
     expect(mockFetch).toHaveBeenCalledTimes(5);
     expect(onVerified).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the enrolled state published at registration when verification is cancelled and a delayed pre-enrollment status arrives', async () => {
+    mockStatus.enrolled = false;
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          emailCodeId: 'email-code-1',
+          expiresInSeconds: 600,
+          email: 'admin@example.com',
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 'r', options: {} }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ credentialId: 'credential' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 's', options: {} }) });
+    mockStartRegistration.mockResolvedValue({ id: 'new-credential' });
+    mockStartAuthentication.mockRejectedValue(
+      Object.assign(new Error('dismissed'), { name: 'NotAllowedError' })
+    );
+    mount();
+
+    act(() => button('Add a passkey')?.click());
+    await flush();
+    typeCode('123456');
+    submitCodeForm();
+    await flush();
+    await flush();
+
+    // Registration completed and published the enrolled fact; the verification that followed
+    // was cancelled, so nothing is verified yet.
+    expect(onVerified).not.toHaveBeenCalled();
+    expect(mounted!.container.querySelector('[role="alert"]')?.textContent).toContain('cancelled');
+    // The in-flight status fetch was cancelled before the publish, so its delayed
+    // pre-enrollment response cannot land afterwards and overwrite enrolled/passkeyCount.
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['step-up-status'] });
+    const cancelOrder = mockCancelQueries.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER;
+    const publishOrder = mockSetQueryData.mock.invocationCallOrder[0] ?? 0;
+    expect(cancelOrder).toBeLessThan(publishOrder);
+    // The publish is a functional updater over the cache's current value rather than a
+    // snapshot: applied to the enrolled cache it preserves the fact, and applied to a
+    // pre-enrollment value it still records enrollment instead of the stale snapshot.
+    const updater = mockSetQueryData.mock.calls[0]?.[1];
+    expect(typeof updater).toBe('function');
+    if (typeof updater === 'function') {
+      expect(updater({ enrolled: true, passkeyCount: 1 })).toMatchObject({
+        enrolled: true,
+        passkeyCount: 1,
+      });
+      expect(updater({ enrolled: false, passkeyCount: 0 })).toMatchObject({
+        enrolled: true,
+        passkeyCount: 1,
+      });
+      expect(updater(undefined)).toBeUndefined();
+    }
   });
 
   it('verifies once and reports success', async () => {

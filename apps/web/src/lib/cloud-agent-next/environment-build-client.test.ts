@@ -160,7 +160,7 @@ it.each([
         : await client.logs({ environmentId, buildId, limit: 500 });
 
     expect(result).toEqual(procedure === 'getEnvironmentBuildStatus' ? status : logs);
-    expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+    expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(mockLegacyMint).not.toHaveBeenCalled();
   }

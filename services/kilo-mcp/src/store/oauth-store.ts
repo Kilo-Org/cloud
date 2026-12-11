@@ -114,11 +114,6 @@ export class KiloMcpOAuthStore
     });
   }
 
-  async purgeExpired(nowIso: string): Promise<number> {
-    const progress = await this.purgeExpiredWithProgress(nowIso, Number.POSITIVE_INFINITY);
-    return progress.deleted;
-  }
-
   /**
    * Every expired-row delete housekeeping performs, in at most `maxBatches`
    * batches for the pending records. Reports whether expired pending rows are

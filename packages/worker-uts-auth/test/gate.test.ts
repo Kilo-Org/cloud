@@ -561,6 +561,22 @@ describe('the RFC 9728 metadata merge', () => {
     expect(await mergeProtectedResourceMetadata(malformedSts, uts)).toBe(malformedSts);
   });
 
+  it('keeps the STS document when either body is not JSON', async () => {
+    const document = {
+      resource: RESOURCE,
+      authorization_servers: ['https://uts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:things.read'],
+    };
+    const nonJsonSts = new Response('not json', { headers: { 'content-type': 'text/plain' } });
+    await expect(mergeProtectedResourceMetadata(nonJsonSts, Response.json(document))).resolves.toBe(
+      nonJsonSts
+    );
+    const sts = Response.json(document);
+    const nonJsonUts = new Response('not json', { headers: { 'content-type': 'text/plain' } });
+    await expect(mergeProtectedResourceMetadata(sts, nonJsonUts)).resolves.toBe(sts);
+  });
+
   it('merges both issuers and both scope sets on the shared resource', async () => {
     const sts = Response.json({
       resource: RESOURCE,

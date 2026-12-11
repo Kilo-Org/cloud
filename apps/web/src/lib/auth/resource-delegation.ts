@@ -354,7 +354,6 @@ export async function isModernResourceDelegationRequest(requestHeaders: Headers)
 
 async function createModernControlToken(
   authority: ResourceDelegationAuthority,
-  resource: ControlResource,
   options?: CreateControlTokenOptions
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const now = Math.floor(Date.now() / 1000);
@@ -535,7 +534,7 @@ export async function createControlTokenForRequest(
   if (!isResourceTokenIssuanceEnabled(resource)) {
     if (authority.isModern) {
       if (authority.credentialKind === 'device-access' && authority.deviceSessionId) {
-        return await createModernControlToken(authority, resource, options);
+        return await createModernControlToken(authority, options);
       }
       throw new TypedResourceDelegationError(
         503,
@@ -559,5 +558,5 @@ export async function createControlTokenForRequest(
       tokenSource: options?.tokenSource,
     };
   }
-  return await createModernControlToken(authority, resource, options);
+  return await createModernControlToken(authority, options);
 }

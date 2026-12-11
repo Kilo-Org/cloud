@@ -101,7 +101,7 @@ it('reads only the source fields of the owning session under one scoped bearer',
     return Response.json({ result: { data: session } });
   });
   await expect(readPersonalUtsStackedWorkspaceSource(ctx, sessionId)).resolves.toEqual(session);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 

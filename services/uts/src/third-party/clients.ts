@@ -62,11 +62,27 @@ export type ThirdPartyClientsDeps = {
 function remember(
   deps: ThirdPartyClientsDeps,
   clientId: string,
-  outcome: ClientResolution
+  outcome: ClientResolution,
+  expectedConsecutive: number
 ): ClientResolution {
+  const current = deps.failures.get(clientId);
+  // A concurrent request from the same retry window already recorded this failure: answering
+  // from its entry keeps the pause at one minute instead of compounding to an hour.
+  if (
+    current !== undefined &&
+    current.consecutive > expectedConsecutive &&
+    current.until > deps.now()
+  ) {
+    return current.outcome.kind === 'unavailable'
+      ? {
+          kind: 'unavailable',
+          retryAfterSeconds: Math.max(1, Math.ceil((current.until - deps.now()) / 1000)),
+        }
+      : current.outcome;
+  }
   // Each consecutive failure doubles the pause, so a host that keeps failing (or a document that
   // keeps being refused) costs one fetch in the first minute, then one in two, up to one an hour.
-  const consecutive = (deps.failures.get(clientId)?.consecutive ?? 0) + 1;
+  const consecutive = (current?.consecutive ?? 0) + 1;
   deps.failures.delete(clientId);
   if (deps.failures.size >= MAX_REMEMBERED_FAILURES) {
     const oldest = deps.failures.keys().next();
@@ -90,7 +106,8 @@ function served(cached: CachedClient): ClientResolution {
 async function refresh(
   deps: ThirdPartyClientsDeps,
   clientId: string,
-  cached: CachedClient | null
+  cached: CachedClient | null,
+  expectedConsecutive: number
 ): Promise<ClientResolution> {
   const etag = cached?.status === 'active' ? cached.etag : null;
   // The version the fetch started from: the save replaces only that row, so an answer that
@@ -100,7 +117,12 @@ async function refresh(
   switch (fetched.kind) {
     case 'not_modified': {
       if (cached?.status !== 'active') {
-        return remember(deps, clientId, { kind: 'refused', reason: 'unexpected 304' });
+        return remember(
+          deps,
+          clientId,
+          { kind: 'refused', reason: 'unexpected 304' },
+          expectedConsecutive
+        );
       }
       const extended = await deps.store(store =>
         store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
@@ -109,7 +131,12 @@ async function refresh(
       // The row the conditional extension read is authoritative: a client blocked or a document
       // replaced while this 304 was in flight answers its current status, never the stale copy.
       return extended === null
-        ? remember(deps, clientId, { kind: 'unavailable', retryAfterSeconds: 1 })
+        ? remember(
+            deps,
+            clientId,
+            { kind: 'unavailable', retryAfterSeconds: 1 },
+            expectedConsecutive
+          )
         : served(extended);
     }
     case 'document': {
@@ -129,12 +156,22 @@ async function refresh(
       console.warn(
         JSON.stringify({ event: 'uts.client_metadata.refused', reason: fetched.reason })
       );
-      return remember(deps, clientId, { kind: 'refused', reason: fetched.reason });
+      return remember(
+        deps,
+        clientId,
+        { kind: 'refused', reason: fetched.reason },
+        expectedConsecutive
+      );
     case 'unavailable':
       console.warn(
         JSON.stringify({ event: 'uts.client_metadata.unavailable', reason: fetched.reason })
       );
-      return remember(deps, clientId, { kind: 'unavailable', retryAfterSeconds: 1 });
+      return remember(
+        deps,
+        clientId,
+        { kind: 'unavailable', retryAfterSeconds: 1 },
+        expectedConsecutive
+      );
   }
 }
 
@@ -171,7 +208,8 @@ export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClient
       if (taken.status === 'spent') {
         return { kind: 'rate_limited', retryAfterSeconds: taken.retryAfterSeconds };
       }
-      return await refresh(deps, clientId, cached);
+      const expectedConsecutive = deps.failures.get(clientId)?.consecutive ?? 0;
+      return await refresh(deps, clientId, cached, expectedConsecutive);
     } catch (error) {
       classifyFailure(error, 'client_metadata');
       return { kind: 'unavailable', retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000) };

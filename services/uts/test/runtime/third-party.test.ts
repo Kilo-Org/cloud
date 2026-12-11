@@ -299,6 +299,37 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(3);
   });
 
+  it('records one consecutive failure for concurrent fetches from the same retry window', async () => {
+    let now = 1_000_000;
+    let failing = true;
+    let fetches = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        fetches += 1;
+        return failing
+          ? new Response('', { status: 503 })
+          : Response.json(metadataDocument, { headers: { 'Cache-Control': 'max-age=600' } });
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const results = await Promise.all(Array.from({ length: 7 }, () => resolve(CLIENT_ID, ADDRESS)));
+    expect(results.every(result => result.kind === 'unavailable')).toBe(true);
+    // Seven overlapping failures are one failure window, not seven compounding pauses.
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+    expect(deps.failures.get(CLIENT_ID)?.until).toBe(now + FAILED_FETCH_PAUSE_MS);
+    failing = false;
+    now += FAILED_FETCH_PAUSE_MS;
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(deps.failures.get(CLIENT_ID)).toBeUndefined();
+    expect(fetches).toBe(8);
+  });
+
   it("stops every fetch once the isolate's outbound budget is spent, whatever the address", async () => {
     let fetches = 0;
     const store = fakeStore({

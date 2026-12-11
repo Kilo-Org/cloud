@@ -1,5 +1,5 @@
 import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
 import {
@@ -11,6 +11,7 @@ import {
   stepUps,
   thirdPartyClients,
 } from '../../db/schema';
+import { touchLiveSession } from '../../bff/issuer-session';
 import { codeIssuanceAllowed, grantIssuanceAllowed } from '../../grants/limits';
 import { grantAuthority } from '../../grants/refresh-queries';
 import { createThirdPartyFamily } from '../../grants/third-party-family';
@@ -139,16 +140,7 @@ export async function readDeviceEntrySession(
   if (live.email === null) throw new Error('live browser session has no account email');
   // The entry page is activity: renew a session the issuer has not seen for 5 minutes, exactly as
   // the sign-in hand-off does (src/bff/issuer-session.ts), so a device flow keeps it alive.
-  if (live.refresh) {
-    const b = browserSessions;
-    await tx
-      .update(b)
-      .set({
-        lastSeenAt: sql`now()`,
-        idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
-      })
-      .where(and(eq(b.id, live.id), lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)));
-  }
+  await touchLiveSession(tx, live);
   const approval = await approvalContext(tx, live, rpId);
   return {
     accountId: live.accountId,

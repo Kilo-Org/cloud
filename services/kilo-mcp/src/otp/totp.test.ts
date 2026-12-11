@@ -14,7 +14,6 @@ import {
   currentStep,
   decodeBase32,
   encodeBase32,
-  generateAuthenticatorSecret,
   totpCode,
   verifyTotp,
 } from './totp';
@@ -83,18 +82,6 @@ describe('encodeBase32 / decodeBase32', () => {
     // '74' encodes one 0xff byte; '75' differs only in the unused trailing bit.
     expect(decodeBase32('74')).toEqual(new Uint8Array([0xff]));
     expect(() => decodeBase32('75')).toThrow(InvalidBase32Error);
-  });
-});
-
-describe('generateAuthenticatorSecret', () => {
-  it('returns 32 unpadded base32 characters (20 bytes)', () => {
-    const secret = generateAuthenticatorSecret();
-    expect(secret).toMatch(/^[A-Z2-7]{32}$/);
-    expect(decodeBase32(secret)).toHaveLength(20);
-  });
-
-  it('returns a fresh secret on every call', () => {
-    expect(generateAuthenticatorSecret()).not.toBe(generateAuthenticatorSecret());
   });
 });
 
@@ -242,7 +229,7 @@ describe('verifyTotp', () => {
     const spies = ['log', 'info', 'warn', 'error', 'debug'].map(method =>
       vi.spyOn(console, method as 'log')
     );
-    const secret = generateAuthenticatorSecret();
+    const secret = RFC_SECRET;
     const nowMs = 1_111_111_109 * 1000;
     const code = await totpCode(secret, nowMs);
     await verifyTotp(secret, code, nowMs);

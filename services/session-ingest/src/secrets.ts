@@ -13,10 +13,13 @@ import {
  * only. A rollback that re-admits the shared key must restore the grant first: every read goes
  * over STS.
  */
-export type SessionIngestSecretName =
-  | 'NEXTAUTH_SECRET'
-  | 'INTERNAL_API_SECRET'
-  | 'SESSION_SHARE_JWT_SECRET';
+export const BINDINGS = {
+  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET_PROD',
+  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
+  SESSION_SHARE_JWT_SECRET: 'SESSION_SHARE_JWT_SECRET_PROD',
+} as const;
+
+export type SessionIngestSecretName = keyof typeof BINDINGS;
 
 export type SessionIngestSecretsEnv = {
   STS?: BundleBinding;

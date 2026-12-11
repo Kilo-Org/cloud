@@ -7,6 +7,7 @@ import {
   CLOUD_AGENT_SESSIONS_READ_SCOPE,
   EVENT_SCOPE,
   EXA_SCOPE,
+  LATENCY_INGEST_SCOPE,
   MOBILE_STARTUP_SCOPES,
   ORGANIZATIONS_SCOPE,
   PROFILE_SCOPE,
@@ -134,6 +135,29 @@ function startupRenewalForm() {
   form.set('grant_type', 'refresh_token');
   form.set('refresh_token', refreshToken);
   return form;
+}
+
+/** The one-scope renewal form `tokenSelection` builds for a single scope. */
+function singleScopeForm(scope: string) {
+  const form = new URLSearchParams({ scope });
+  form.append('resource', `urn:kilo:service:${scope.slice(0, scope.indexOf(':'))}`);
+  form.set('grant_type', 'refresh_token');
+  form.set('refresh_token', refreshToken);
+  return form;
+}
+
+/**
+ * Simulates a grant issued before `LATENCY_INGEST_SCOPE` existed: any request naming that
+ * scope is refused `invalid_scope`; every other requested scope is minted.
+ */
+function mockGrantRefusingLatency() {
+  deps.requestUtsTokens.mockImplementation((_key: string, form: URLSearchParams) => {
+    const scopes = (form.get('scope') ?? '').split(' ');
+    if (scopes.includes(LATENCY_INGEST_SCOPE)) {
+      return Promise.reject(new MobileUtsError('invalid_scope'));
+    }
+    return Promise.resolve(issued(scopes));
+  });
 }
 
 const scopeOrigins: Record<string, string> = {
@@ -276,6 +300,70 @@ describe('mobile UTS grant ownership', () => {
     expect(refused).not.toHaveBeenCalled();
     expect(session.tokens.get(PROFILE_SCOPE)?.value).toEqual(expect.any(String));
     remove();
+  });
+
+  it('renews a concurrent sibling alone when the startup batch falls back', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    mockGrantRefusingLatency();
+
+    const [profile, organizations] = await Promise.all([
+      mobileAccessToken(PROFILE_SCOPE, origin, epoch),
+      mobileAccessToken(ORGANIZATIONS_SCOPE, origin, epoch),
+    ]);
+
+    // The sibling joined the refused batch, but its own scope was never refused: it renews
+    // alone instead of inheriting a fabricated `invalid_scope` from the initiator's fallback.
+    expect(profile).toBe(session.tokens.get(PROFILE_SCOPE)?.value);
+    expect(organizations).toBe(session.tokens.get(ORGANIZATIONS_SCOPE)?.value);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(3);
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(1, key, startupRenewalForm());
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(2, key, singleScopeForm(PROFILE_SCOPE));
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(
+      3,
+      key,
+      singleScopeForm(ORGANIZATIONS_SCOPE)
+    );
+
+    // The refused batch latches this grant to single-scope renewals: the next stale startup
+    // scope renews alone, with no wasted multi-scope batch attempt.
+    session.tokens.delete(PROFILE_SCOPE);
+    const renewedProfile = await mobileAccessToken(PROFILE_SCOPE, origin, epoch);
+    expect(renewedProfile).toBe(session.tokens.get(PROFILE_SCOPE)?.value);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(4);
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(4, key, singleScopeForm(PROFILE_SCOPE));
+  });
+
+  it('refuses an unsupported originator without failing its concurrent sibling', async () => {
+    const epoch = currentAuthEpoch();
+    const session = newSession();
+    publishMobileGrant(session, epoch);
+    mockGrantRefusingLatency();
+
+    const [originator, sibling] = await Promise.allSettled([
+      mobileAccessToken(LATENCY_INGEST_SCOPE, scopeOrigin(LATENCY_INGEST_SCOPE), epoch),
+      mobileAccessToken(PROFILE_SCOPE, origin, epoch),
+    ]);
+
+    // Only the originator's own single-scope renewal refused `invalid_scope`; the sibling's
+    // supported scope renews alone and resolves with its token.
+    if (originator.status !== 'rejected') {
+      throw new Error('unsupported originator unexpectedly resolved');
+    }
+    expect(originator.reason).toMatchObject({ code: 'invalid_scope' });
+    if (sibling.status !== 'fulfilled') {
+      throw new Error('supported sibling unexpectedly rejected');
+    }
+    expect(sibling.value).toBe(session.tokens.get(PROFILE_SCOPE)?.value);
+    expect(deps.requestUtsTokens).toHaveBeenCalledTimes(3);
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(1, key, startupRenewalForm());
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(
+      2,
+      key,
+      singleScopeForm(LATENCY_INGEST_SCOPE)
+    );
+    expect(deps.requestUtsTokens).toHaveBeenNthCalledWith(3, key, singleScopeForm(PROFILE_SCOPE));
   });
 
   it('renews a non-startup scope alone even while every startup token is stale', async () => {

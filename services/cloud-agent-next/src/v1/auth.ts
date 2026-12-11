@@ -29,10 +29,9 @@ import {
 import { STS_UTS_SANDBOX_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { decodeProtectedHeader } from 'jose';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -223,21 +222,15 @@ async function requireOrganization(
 ): Promise<void> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
   const refusal = await (async () => {
-    if (
-      !(await hasEffectiveOrganizationAccess(db, { kiloUserId: userId, organizationId: orgId }))
-    ) {
-      return 'organization_not_admitted';
-    }
-    if (
-      !(await admitsInteractiveOrganizationCredential(db, {
-        organizationId: orgId,
-        amr: credential?.amr,
-        ...(credential?.org === undefined ? {} : { tokenOrganizationId: credential.org }),
-        ...(credential?.sso_org === undefined ? {} : { ssoOrganizationId: credential.sso_org }),
-      }))
-    ) {
-      return 'sso_required';
-    }
+    const access = await readInteractiveOrganizationAccess(db, {
+      kiloUserId: userId,
+      organizationId: orgId,
+      amr: credential?.amr,
+      ...(credential?.org === undefined ? {} : { tokenOrganizationId: credential.org }),
+      ...(credential?.sso_org === undefined ? {} : { ssoOrganizationId: credential.sso_org }),
+    });
+    if (access === 'not_member') return 'organization_not_admitted';
+    if (access === 'sso_required') return 'sso_required';
     return null;
   })().catch(() => {
     throw new V1Failure(

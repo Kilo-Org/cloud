@@ -1,6 +1,7 @@
 import { STS_SECRET_CRUD_APPROVE_PATH } from '@kilocode/sts-contracts';
 
 const mockMintAccountToken = jest.fn();
+const mockWorkloadToken = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   existingBrowserSessionSetup: () => ({
@@ -10,8 +11,8 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   localStsIssuer: () => 'http://localhost:8830',
-  stsServiceToken: async () => 'workload-token',
-  stsServiceTokenFrom: async () => 'workload-token',
+  stsServiceToken: (...args: unknown[]) => mockWorkloadToken(...args),
+  stsServiceTokenFrom: (...args: unknown[]) => mockWorkloadToken(...args),
 }));
 
 import {
@@ -37,7 +38,10 @@ const approve = (approval: boolean, mintSession: RequestSessionMintSession | und
   );
 
 describe('callStsSecretCrud staff token mint failures', () => {
-  beforeEach(() => mockMintAccountToken.mockReset());
+  beforeEach(() => {
+    mockMintAccountToken.mockReset();
+    mockWorkloadToken.mockReset().mockResolvedValue('workload-token');
+  });
 
   test('an approval mint refused on a live session means the confirmation expired', async () => {
     mockMintAccountToken.mockResolvedValue({
@@ -82,6 +86,14 @@ describe('callStsSecretCrud staff token mint failures', () => {
       confirmationCode: 'code-1',
     });
   });
+
+  test('does not redeem a confirmation code when the STS workload mint fails', async () => {
+    mockWorkloadToken.mockRejectedValueOnce(new Error('sts unavailable'));
+    await expect(approve(true, session)).rejects.toMatchObject({
+      result: { status: 'unavailable', retryAfterSeconds: 30 },
+    });
+    expect(mockMintAccountToken).not.toHaveBeenCalled();
+  });
 });
 
 describe('callStsSecretCrud rejectedBySub opt-in', () => {
@@ -111,6 +123,7 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
 
   function mockFetchOk(payload: unknown) {
     mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: 'staff-token' });
+    mockWorkloadToken.mockResolvedValue('workload-token');
     let capturedInit: RequestInit | undefined;
     const fetchMock = jest.fn(async (_url: unknown, init?: RequestInit) => {
       capturedInit = init;

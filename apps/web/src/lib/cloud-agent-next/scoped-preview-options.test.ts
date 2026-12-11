@@ -111,7 +111,7 @@ it('sends only the preview-options GET, with cancellation and no browser or inte
   await expect(
     queryScopedPreviewOptions(ctx, target, unavailable, controller.signal)
   ).resolves.toEqual(answer);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 

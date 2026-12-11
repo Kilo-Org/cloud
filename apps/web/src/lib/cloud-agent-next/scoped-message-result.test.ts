@@ -110,7 +110,7 @@ it('sends one scoped getMessageResult GET without a browser or internal credenti
     return Response.json({ result: { data: answer } });
   });
   await expect(queryScopedMessageResult(ctx, input, unavailable)).resolves.toEqual(answer);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 

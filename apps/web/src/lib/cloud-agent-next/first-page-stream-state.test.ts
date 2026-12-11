@@ -140,7 +140,7 @@ it('sends one scope mint and exactly two unbatched GETs without legacy or intern
     });
   });
   await expect(readFirstPageStreamState(ctx, null, sessionId)).resolves.toEqual(result);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname).sort()).toEqual([
     '/trpc/getPreparationAttempts',
     '/trpc/getSession',
@@ -317,7 +317,7 @@ it('mints a separate scope and sends one unbatched GET for pending interactions'
     return Response.json({ result: { data: body } });
   });
   await expect(readScopedPendingInteractions(ctx, sessionId)).resolves.toEqual(body);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope: pendingScope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope: pendingScope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(mockLegacyMint).not.toHaveBeenCalled();
 });

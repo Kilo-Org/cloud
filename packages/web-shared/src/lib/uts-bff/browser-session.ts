@@ -182,6 +182,8 @@ export type MintFromRequestSessionInput = {
   target: AccountTokenTarget;
   /** The setup the caller already built; the existing-session setup is the default. */
   setup?: BrowserSessionSetup | null;
+  /** Bounds the UTS mint; defaults to the client call budget when absent. */
+  signal?: AbortSignal;
 };
 
 /**
@@ -220,7 +222,11 @@ export async function mintFromRequestSession(
   if (session === undefined || session.generation === null || session.reservationLive) {
     return { kind: 'invalid_session' };
   }
-  const minted = await setup.client.mintAccountTokenWithDeadline(session.handle, input.target);
+  const minted = await setup.client.mintAccountTokenWithDeadline(
+    session.handle,
+    input.target,
+    input.signal
+  );
   if (minted.kind === 'invalid_session') return { kind: 'invalid_session' };
   if (minted.kind === 'retryable') {
     return { kind: 'retryable', retryAfterSeconds: minted.retryAfterSeconds };

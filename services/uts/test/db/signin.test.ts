@@ -748,6 +748,67 @@ describe('passkey step-up', () => {
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
   });
 
+  it('answers session_mismatch for an ended session the page named, and renews only on a match', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId, 30);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const seenAge = async (sessionId: string) => {
+      const stored = await owner.query<{ age: number }>(
+        `SELECT extract(epoch FROM now() - last_seen_at)::int AS age
+         FROM uts.browser_sessions WHERE id = $1`,
+        [sessionId]
+      );
+      return stored.rows[0].age;
+    };
+    // The session ends and is stale enough that a renewal would move its last sighting.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+              idle_expires_at = now() + interval '13 days',
+              status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out' WHERE id = $1`,
+      [session.id]
+    );
+    expect((await challenge('step_up', session.hash, session.id)).result).toEqual({
+      outcome: 'session_mismatch',
+    });
+    expect(
+      await signIn.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: hash,
+        credentialId: passkey.credentialId,
+        sessionTokenHash: session.hash,
+        expectedSessionId: session.id,
+      })
+    ).toEqual({ outcome: 'session_mismatch' });
+    expect(await seenAge(session.id)).toBeGreaterThan(300);
+
+    // A live session the page did not name is a mismatch too, and stays untouched.
+    const other = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+              idle_expires_at = now() + interval '13 days' WHERE id = $1`,
+      [other.id]
+    );
+    expect((await challenge('step_up', other.hash, session.id)).result).toEqual({
+      outcome: 'session_mismatch',
+    });
+    expect(
+      await signIn.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: hash,
+        credentialId: passkey.credentialId,
+        sessionTokenHash: other.hash,
+        expectedSessionId: session.id,
+      })
+    ).toEqual({ outcome: 'session_mismatch' });
+    expect(await seenAge(other.id)).toBeGreaterThan(300);
+    // Naming that live session itself matches, issues the challenge, and renews it.
+    expect((await challenge('step_up', other.hash, other.id)).result).toMatchObject({
+      outcome: 'created',
+    });
+    expect(await seenAge(other.id)).toBeLessThan(60);
+  });
+
   it('folds the completed step-up into an SSO session handle as a fresh passkey proof', async () => {
     const accountId = await insertAccount(owner);
     const session = await handleBrowserSession(accountId);

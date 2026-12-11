@@ -13,8 +13,7 @@ import type { SandboxHandle } from '../../src/v1/workspaces.js';
 import type { Env } from '../../src/types.js';
 
 const mocks = vi.hoisted(() => ({
-  member: vi.fn(),
-  sso: vi.fn(),
+  access: vi.fn(),
   pepper: vi.fn(),
   serviceToken: vi.fn(),
   billing: vi.fn(),
@@ -42,11 +41,8 @@ vi.mock('@kilocode/db/client', async importOriginal => ({
   ...(await importOriginal<object>()),
   getWorkerDb: vi.fn(),
 }));
-vi.mock('@kilocode/worker-utils/organization-membership', () => ({
-  hasEffectiveOrganizationAccess: mocks.member,
-}));
 vi.mock('@kilocode/worker-utils/organization-sso', () => ({
-  admitsInteractiveOrganizationCredential: mocks.sso,
+  readInteractiveOrganizationAccess: mocks.access,
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -173,8 +169,7 @@ beforeEach(async () => {
   mocks.balance.mockResolvedValue({ success: true });
   await fixture.setRevokedSessions([]);
   await fixture.setRevokedPats([]);
-  mocks.member.mockReset().mockResolvedValue(true);
-  mocks.sso.mockReset().mockResolvedValue(true);
+  mocks.access.mockReset().mockResolvedValue('admitted');
   mocks.pepper.mockReset().mockResolvedValue({ pepper: 'fixture-pepper', blocked: false });
   mocks.serviceToken.mockReset().mockResolvedValue({ kind: 'token', token: 'fixture-caller' });
   vi.stubGlobal(
@@ -200,24 +195,21 @@ it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
     const admitted = await admit(bearer, ORG_ID);
     expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
     expect(await admitted?.revalidate()).toBe(true);
-    expect(mocks.member).toHaveBeenCalledWith(undefined, {
+    expect(mocks.access).toHaveBeenCalledWith(undefined, {
       kiloUserId: USER,
-      organizationId: ORG_ID,
-    });
-    expect(mocks.sso).toHaveBeenCalledWith(undefined, {
       organizationId: ORG_ID,
       amr: kind === 'UTS' ? ['sso'] : undefined,
       ...(kind === 'UTS' ? { tokenOrganizationId: ORG_ID } : {}),
     });
-    mocks.member.mockResolvedValue(false);
+    mocks.access.mockResolvedValue('not_member');
     expect(await admitted?.revalidate()).toBe(false);
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
       code: 'organization_not_admitted',
     });
-    mocks.member.mockResolvedValue(true);
+    mocks.access.mockResolvedValue('admitted');
     expect(await admitted?.revalidate()).toBe(true);
-    mocks.sso.mockResolvedValue(false);
+    mocks.access.mockResolvedValue('sso_required');
     expect(await admitted?.revalidate()).toBe(false);
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
@@ -227,8 +219,8 @@ it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
 );
 
 it('refuses an SSO session signed through another organization', async () => {
-  mocks.sso.mockImplementation(async (_db, params: { ssoOrganizationId?: string }) => {
-    return params.ssoOrganizationId === 'workos-own';
+  mocks.access.mockImplementation(async (_db, params: { ssoOrganizationId?: string }) => {
+    return params.ssoOrganizationId === 'workos-own' ? 'admitted' : 'sso_required';
   });
   const mint = (ssoOrg: string) =>
     fixture.mint({
@@ -244,9 +236,10 @@ it('refuses an SSO session signed through another organization', async () => {
     status: 403,
     code: 'sso_required',
   });
-  expect(mocks.sso).toHaveBeenCalledWith(
+  expect(mocks.access).toHaveBeenCalledWith(
     undefined,
     expect.objectContaining({
+      kiloUserId: USER,
       organizationId: ORG_ID,
       amr: ['sso'],
       tokenOrganizationId: ORG_ID,
@@ -257,7 +250,7 @@ it('refuses an SSO session signed through another organization', async () => {
   const admitted = await admit(await mint('workos-own'), ORG_ID);
   expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
   expect(await admitted?.revalidate()).toBe(true);
-  expect(mocks.sso).toHaveBeenLastCalledWith(
+  expect(mocks.access).toHaveBeenLastCalledWith(
     undefined,
     expect.objectContaining({ ssoOrganizationId: 'workos-own' })
   );
@@ -561,11 +554,10 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
     additionalProperties: false,
     required: ['label'],
   });
-  expect(
-    Object.keys(
-      (patch.requestBody?.content['application/json'].schema as { properties: object }).properties
-    )
-  ).toEqual(['label']);
+  const patchSchema = patch.requestBody?.content['application/json'].schema as
+    | { properties?: object }
+    | undefined;
+  expect(Object.keys(patchSchema?.properties ?? {})).toEqual(['label']);
   const organizationHeader = 'X-Kilocode-OrganizationId';
   const idempotencyHeader = 'Idempotency-Key';
   for (const operation of [create, patch, removeChat]) {

@@ -3,10 +3,10 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
 } from '@kilocode/uts-contracts';
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { deviceSessions, refreshGrants } from '../db/schema';
+import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   cliOrgAuthorityIsCurrent,
@@ -29,16 +29,6 @@ import type {
   IntrospectResult,
 } from './store';
 import { familyOrgAuthorityIsCurrent, selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
-
-const selectedOrgProof = {
-  accountId: refreshGrants.accountId,
-  orgId: refreshGrants.orgId,
-  connection: refreshGrants.selectedSsoConnection,
-  organization: refreshGrants.selectedSsoOrganization,
-  activation: refreshGrants.selectedSsoActivation,
-  clientId: refreshGrants.clientId,
-  scopes: refreshGrants.allowedScopes,
-};
 
 /**
  * Whether a stored org-bound grant's proof still names the organization's live authority. The
@@ -80,24 +70,16 @@ function grantProofIsCurrent(
  * instead of the terminal refusal that would make a client delete its credentials.
  */
 async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
-  const { rows } = await tx.execute<{
-    locked: boolean;
-    has_hold: boolean | null;
-    saved_status: string | null;
-  }>(sql`
-    select locked, hold.found as has_hold, hold.saved_status
-    from pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
-    left join lateral (
-      select true as found, saved_status
-      from uts.authority_holds
-      where locked and subject = ${subject} and state = 'prepared'
-      limit 1
-    ) as hold on true
-  `);
-  const row = rows[0];
-  if (!row?.locked) return 'temporary';
-  if (!row.has_hold) return null;
-  return row.saved_status === 'active' ? 'temporary' : 'held';
+  const { rows } = await tx.execute<{ locked: boolean }>(sql`
+    SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked`);
+  if (!rows[0]?.locked) return 'temporary';
+  const [row] = await tx
+    .select({ savedStatus: authorityHolds.savedStatus })
+    .from(authorityHolds)
+    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
+    .limit(1);
+  if (!row) return null;
+  return row.savedStatus === 'active' ? 'temporary' : 'held';
 }
 
 export async function refreshFirstParty(
@@ -273,21 +255,28 @@ export async function introspectRefresh(
     };
   }
 
-  const [source] = await tx
-    .select(selectedOrgProof)
-    .from(refreshGrants)
-    .where(
-      and(
-        sql`${refreshGrants.tokenHash} = ${input.tokenHash}`,
-        eq(refreshGrants.clientId, input.clientId),
-        sql`${refreshGrants.dpopJkt} = ${input.proof.jkt}`,
-        isNotNull(refreshGrants.orgId)
-      )
+  const grant = await readFirstPartyRefresh(
+    tx,
+    input.tokenHash,
+    authority !== null ? 'share_no_wait' : false
+  );
+  if (
+    grant &&
+    grant.clientId === input.clientId &&
+    grant.jkt.equals(input.proof.jkt) &&
+    grant.orgId !== null &&
+    !grantProofIsCurrent(
+      {
+        orgId: grant.orgId,
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+        clientId: grant.clientId,
+        scopes: grant.scopes,
+      },
+      authority
     )
-    .for('share', { noWait: true });
-  if (source && !grantProofIsCurrent(source, authority)) return { outcome: 'inactive' };
-
-  const grant = await readFirstPartyRefresh(tx, input.tokenHash);
+  )
+    return { outcome: 'inactive' };
   if (grant === undefined || grant.clientId !== input.clientId) return { outcome: 'inactive' };
   // The grant's own liveness and proof are checked before the hold answer, so an ended grant or a
   // wrong key stays terminal even while a prepared hold masks the account.

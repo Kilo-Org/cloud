@@ -159,10 +159,14 @@ export function StepUpCeremonyContent({
     try {
       // Registration just confirmed a passkey: publish that fact to the status cache so the
       // verification below runs against the enrolled state without a status round-trip.
-      const status = statusQuery.data;
-      if (status !== undefined) {
-        queryClient.setQueryData(statusQueryOptions.queryKey, { ...status, enrolled: true });
-      }
+      // Cancel any in-flight status fetch first, so a delayed pre-enrollment response cannot
+      // overwrite the enrolled fact this publish records.
+      await queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
+      queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
+        prev !== undefined
+          ? { ...prev, enrolled: true, passkeyCount: Math.max(1, prev.passkeyCount ?? 1) }
+          : prev
+      );
       await verifyWithPasskey();
     } finally {
       setIsRunning(false);

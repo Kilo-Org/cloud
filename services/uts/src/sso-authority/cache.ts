@@ -24,6 +24,25 @@ type Entry = { response: UtsSsoResolveResponse; at: number };
  */
 const entries = new Map<string, Entry>();
 
+/**
+ * The newest read started per key, as plain data only: a read that finishes after a newer read
+ * for the same key started must not overwrite the newer answer, because requests in one isolate
+ * run concurrently and can complete out of order.
+ */
+const ssoGenerations = new Map<string, number>();
+let ssoSeq = 0;
+
+/** Records `gen` as the newest read for `key`, keeping the generation store bounded. */
+function claimGeneration(generations: Map<string, number>, key: string, gen: number): void {
+  generations.delete(key);
+  generations.set(key, gen);
+  while (generations.size > MAX_CACHE_ENTRIES * 2) {
+    const oldest = generations.keys().next();
+    if (oldest.done === true) return;
+    generations.delete(oldest.value);
+  }
+}
+
 /** The cache key of a request: its kind and the one value the answer depends on. */
 function keyOf(request: UtsSsoResolveRequest): string {
   switch (request.kind) {
@@ -59,6 +78,7 @@ function remember(key: string, response: UtsSsoResolveResponse, now: number): vo
 /** Empties the cache; only a test needs it, because the store lives for the isolate. */
 export function resetSsoAuthorityCache(): void {
   entries.clear();
+  ssoGenerations.clear();
 }
 
 /**
@@ -77,7 +97,10 @@ export function memoizeSsoAuthority(inner: SsoAuthority): SsoAuthority {
       const ttl = entry.response.outcome === 'not_found' ? ABSENT_TTL_MS : POSITIVE_TTL_MS;
       if (now - entry.at < ttl) return entry.response;
     }
+    const gen = ++ssoSeq;
+    claimGeneration(ssoGenerations, key, gen);
     const response = await inner(request);
+    if (ssoGenerations.get(key) !== gen) return response;
     if (response.outcome !== 'retry') remember(key, response, Date.now());
     return response;
   };
@@ -99,6 +122,10 @@ type OrgsEntry = { response: UtsOrgsListResponse; at: number };
  */
 const orgEntries = new Map<string, OrgsEntry>();
 
+/** The newest read started per key; see `ssoGenerations`. */
+const orgGenerations = new Map<string, number>();
+let orgSeq = 0;
+
 /** Forgets every answer past its retention, then the oldest while the cache is over its cap. */
 function pruneOrgs(now: number): void {
   for (const [key, entry] of orgEntries) {
@@ -114,6 +141,7 @@ function pruneOrgs(now: number): void {
 /** Empties the membership cache; only a test needs it, because the store lives for the isolate. */
 export function resetOrgsDirectoryCache(): void {
   orgEntries.clear();
+  orgGenerations.clear();
 }
 
 /**
@@ -132,11 +160,16 @@ export function memoizeOrgsDirectory(inner: OrgsDirectory): OrgsDirectory {
     const now = Date.now();
     const entry = orgEntries.get(key);
     if (entry !== undefined && now - entry.at < ORGS_TTL_MS) return entry.response;
+    const gen = ++orgSeq;
+    claimGeneration(orgGenerations, key, gen);
     const response = await inner(request);
-    if (response.outcome === 'ok' && response.organizations.length === 1) {
+    if (orgGenerations.get(key) !== gen) return response;
+    if (response.outcome === 'ok' && response.organizations.length > 0) {
       orgEntries.delete(key);
       orgEntries.set(key, { response, at: Date.now() });
       pruneOrgs(Date.now());
+    } else if (response.outcome === 'ok') {
+      orgEntries.delete(key);
     }
     return response;
   };

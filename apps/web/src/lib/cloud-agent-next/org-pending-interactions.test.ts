@@ -127,6 +127,21 @@ it.each([
   expect(queryOrgPendingInteractionsTarget).not.toHaveBeenCalled();
 });
 
+it('throws FORBIDDEN for a stale grant even when the forward mint rejects', async () => {
+  jest.mocked(stsCallerToken).mockImplementation(async (_environment, proof) => {
+    if (proof === STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD) {
+      throw new Error('forward mint unavailable');
+    }
+    return `fixture-${proof.scope}`;
+  });
+  fetchMock.mockResolvedValueOnce(Response.json({ current: false }));
+  await expect(
+    queryOrgPendingInteractions(grant, grant.subject, authorization, input)
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(queryOrgPendingInteractionsTarget).not.toHaveBeenCalled();
+});
+
 it('checks the signed tenant before making either outbound request', async () => {
   await expect(
     queryOrgPendingInteractions(grant, grant.subject, authorization, {

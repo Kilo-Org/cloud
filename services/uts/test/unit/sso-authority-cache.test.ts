@@ -103,6 +103,26 @@ describe('memoizeSsoAuthority', () => {
     await sso({ kind: 'connection', workosConnectionId: 'conn_1024' });
     expect(inner.mock.calls.length).toBe(reads + 1);
   });
+  it('does not let a slower older read overwrite a newer policy answer', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const older = sso(request);
+    const newer = sso(request);
+    expect(inner).toHaveBeenCalledTimes(2);
+    const updated: UtsSsoResolveResponse = { ...ok, enforcement: 'optional' };
+    pending[1]?.resolve(updated);
+    expect(await newer).toEqual(updated);
+    pending[0]?.resolve(ok);
+    expect(await older).toEqual(ok);
+    // The stale answer finished last but was not stored: the newer policy still serves.
+    expect(await sso(request)).toEqual(updated);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
 });
 
 /**
@@ -189,5 +209,49 @@ describe('memoizeOrgsDirectory', () => {
     expect(inner.mock.calls.length).toBe(reads + 1);
     await orgs({ appUserId: 'account-1024', appOrganizationId: ORGS });
     expect(inner.mock.calls.length).toBe(reads + 1);
+  });
+  it('does not let a slower older read overwrite a role downgrade', async () => {
+    const pending: PromiseWithResolvers<UtsOrgsListResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const orgs = memoizeOrgsDirectory(inner);
+    const older = orgs(orgRequest);
+    const newer = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(2);
+    const downgraded: UtsOrgsListResponse = {
+      outcome: 'ok',
+      organizations: [{ id: ORGS, name: 'Acme', role: 'member', ssoEnforcement: 'required' }],
+    };
+    pending[1]?.resolve(downgraded);
+    expect(await newer).toEqual(downgraded);
+    pending[0]?.resolve(member);
+    expect(await older).toEqual(member);
+    expect(await orgs(orgRequest)).toEqual(downgraded);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not resurrect a membership removed by a newer read', async () => {
+    const pending: PromiseWithResolvers<UtsOrgsListResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const orgs = memoizeOrgsDirectory(inner);
+    const older = orgs(orgRequest);
+    const newer = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(emptyList);
+    expect(await newer).toEqual(emptyList);
+    pending[0]?.resolve(member);
+    expect(await older).toEqual(member);
+    // The removal stands: the next request asks again instead of serving the stale member.
+    const again = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(3);
+    pending[2]?.resolve(emptyList);
+    expect(await again).toEqual(emptyList);
   });
 });

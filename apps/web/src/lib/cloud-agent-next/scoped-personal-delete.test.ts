@@ -106,7 +106,7 @@ it('sends one hosted workspace delete with the personal scope and no cookie', as
   });
 
   await expect(deleteScopedHostedWorkspaceSession(ctx, input)).resolves.toEqual(data);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -122,7 +122,7 @@ it('sends one session delete with the session-delete scope', async () => {
   });
 
   await expect(deleteScopedSession(ctx, input)).resolves.toEqual({ success: true });
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 

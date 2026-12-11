@@ -511,12 +511,12 @@ async function resolveUtsBrowserSession(
       handle,
       ended: null,
       sso:
-        session.sso_connection === undefined
-          ? null
-          : {
+        session.amr.includes('sso') && session.sso_connection !== undefined
+          ? {
               connection: session.sso_connection,
               organization: session.sso_organization ?? null,
-            },
+            }
+          : null,
     };
   };
 

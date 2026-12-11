@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { totpCode, generateAuthenticatorSecret } from '../otp/totp';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { totpCode } from '../otp/totp';
 import { createMcpHandler } from '../index';
 import type { ForwardedAuth } from '../types';
 import {
@@ -69,6 +69,7 @@ function createFakeDoState(db: DatabaseSync) {
       },
       getAlarm: async () => null as number | Date | null,
       setAlarm: async (_time: number | Date | string) => {},
+      deleteAlarm: async () => {},
     },
     blockConcurrencyWhile: <T>(callback: () => Promise<T>): Promise<T> => callback(),
   };
@@ -78,6 +79,7 @@ const NOW = '2026-09-16T12:00:00.000Z';
 const NOW_MS = Date.parse(NOW);
 /** NOW + PROTECTED_REQUEST_TTL_SECONDS (5 minutes). */
 const AFTER_REQUEST_TTL = '2026-09-16T12:06:00.000Z';
+const FIXED_AUTHENTICATOR_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 
 /** A code that is guaranteed not to equal `code`, to exercise the wrong-code path. */
 function wrongCodeFor(code: string): string {
@@ -113,7 +115,7 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
    * as no authenticator at all.
    */
   function enroll(kiloUserId = 'admin-1', verified = true): string {
-    const secret = generateAuthenticatorSecret();
+    const secret = FIXED_AUTHENTICATOR_SECRET;
     db.prepare(
       `INSERT INTO mcp_admin_authenticators
         (kilo_user_id, secret, verified_at, last_used_step, failed_attempts, locked_until, created_at, updated_at)
@@ -465,10 +467,17 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
     enroll();
     const request = await createRequest();
 
-    await store.purgeExpired(NOW);
-    expect(countRows(db, 'mcp_protected_requests')).toBe(1);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW_MS);
+      await store.alarm();
+      expect(countRows(db, 'mcp_protected_requests')).toBe(1);
 
-    await store.purgeExpired(AFTER_REQUEST_TTL);
+      vi.setSystemTime(Date.parse(AFTER_REQUEST_TTL));
+      await store.alarm();
+    } finally {
+      vi.useRealTimers();
+    }
     expect(countRows(db, 'mcp_protected_requests')).toBe(0);
     expect(countRows(db, 'mcp_admin_authenticators')).toBe(1);
     expect(await store.peekProtectedRequest(request.id, 'session-1', AFTER_REQUEST_TTL)).toEqual({

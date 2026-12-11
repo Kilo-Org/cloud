@@ -164,7 +164,13 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       });
       expect(await recreated.getRefreshToken('u:g:second', NOW)).toBeNull();
       expect(await recreated.getRefreshToken(second, LATER)).toBeNull();
-      await recreated.purgeExpired('2026-09-09T12:06:00.000Z');
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse('2026-09-09T12:06:00.000Z'));
+        await recreated.alarm();
+      } finally {
+        vi.useRealTimers();
+      }
       expect(db.prepare('SELECT count(*) AS n FROM oauth_refresh_token_history').get()?.n).toBe(0);
     });
 

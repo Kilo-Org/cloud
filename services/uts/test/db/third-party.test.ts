@@ -2140,6 +2140,47 @@ describe('selected organization MCP delegation', () => {
     // Re-enabling keeps the same connection ids, so the live authority still names the proof.
     await expect(current()).resolves.toBe(true);
     await expect(exchange()).resolves.toMatchObject({ outcome: 'issued' });
+    // Rotating the token moves the old hash to the rotated table. Presenting it again without
+    // the MCP selection must keep its exact refusal and must not revoke the family as reuse.
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: refreshTokenHash,
+        clientId,
+        newTokenHash: sha256(token()),
+        selectedMcpEnabled: true,
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', familyId: grantId });
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: refreshTokenHash,
+        clientId,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toEqual({ outcome: 'invalid_scope', feedEntries: [] });
+    await expect(
+      owner.query('SELECT status FROM uts.third_party_grant_families WHERE id = $1', [grantId])
+    ).resolves.toMatchObject({ rows: [{ status: 'active' }] });
+    // The same rotated token presented with the selection enabled is reuse and revokes it.
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: refreshTokenHash,
+        clientId,
+        newTokenHash: sha256(token()),
+        selectedMcpEnabled: true,
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'reuse_detected' });
+    await expect(
+      owner.query('SELECT status FROM uts.third_party_grant_families WHERE id = $1', [grantId])
+    ).resolves.toMatchObject({ rows: [{ status: 'revoked' }] });
 
     const freshBrowserId = randomUUID();
     const freshBrowserToken = sha256(token());

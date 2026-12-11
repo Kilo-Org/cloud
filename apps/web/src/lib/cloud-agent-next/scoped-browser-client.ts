@@ -106,6 +106,7 @@ export async function createScopedCloudAgentClient(
       webSessionId,
       target,
       setup,
+      signal,
     }),
     signal,
     unavailable

@@ -47,8 +47,9 @@ const mockGetSessionIfPresent = jest.fn<
 const mockGetPendingInteractions =
   jest.fn<(sessionId: string) => Promise<{ questions: unknown[]; permissions: unknown[] }>>();
 const mockBrowserSetup = jest.fn<(...args: unknown[]) => unknown>();
-const mockReadBrowserAuthority = jest.fn<(...args: unknown[]) => Promise<unknown>>();
-type FixtureMint = { kind: 'ok'; value: string } | { kind: 'invalid_session' };
+type FixtureMint =
+  | { kind: 'ok'; value: { token: string; sessionDeadline: number | null } }
+  | { kind: 'invalid_session' };
 const mockMint = jest.fn<() => Promise<FixtureMint>>();
 const mockLegacyMint = jest
   .fn<(...args: unknown[]) => Promise<{ token: string }>>()
@@ -60,10 +61,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
   existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
-}));
-
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
@@ -500,6 +497,13 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       user,
       browserSessionFamily: 'uts',
       scopedUtsBrowserSession: true,
+      utsBrowserSession: {
+        handle,
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        generation: 'gen-1',
+        reservationLive: false,
+        sso: null,
+      },
       webSessionId: sid,
       webSessionPepper: null,
       headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
@@ -542,14 +546,12 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     mockBrowserSetup.mockReturnValue({
       issuer,
       environment: 'development',
-      client: { mintAccountToken: mockMint },
+      client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
     });
-    mockReadBrowserAuthority.mockResolvedValue({
-      kind: 'current',
-      authority: { family: 'uts', user_id: USER_ID },
-      credential: `${handle}.none`,
+    mockMint.mockResolvedValue({
+      kind: 'ok',
+      value: { token: await tokenFor(scope), sessionDeadline: null },
     });
-    mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(scope) });
     mockGetSession.mockResolvedValue(payload);
     mockGetPendingInteractions.mockResolvedValue(pending);
   });
@@ -575,7 +577,7 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       expect(headers.has('x-internal-api-key')).toBe(false);
       const minted = (await mockMint.mock.results.at(-1)?.value) as FixtureMint | undefined;
       expect(
-        minted?.kind === 'ok' && headers.get('authorization') === `Bearer ${minted.value}`
+        minted?.kind === 'ok' && headers.get('authorization') === `Bearer ${minted.value.token}`
       ).toBe(true);
       return Response.json({ result: { data: payload } });
     });
@@ -592,9 +594,9 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     expect(session).toEqual(payload);
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(mockMint.mock.calls).toEqual([
-      [handle, { scope }],
-      [handle, { scope }],
-      [handle, { scope }],
+      [handle, { scope }, expect.any(AbortSignal)],
+      [handle, { scope }, expect.any(AbortSignal)],
+      [handle, { scope }, expect.any(AbortSignal)],
     ]);
     expect(mockLegacyMint).not.toHaveBeenCalled();
 
@@ -611,12 +613,12 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     );
     expect(fetch).toHaveBeenCalledTimes(6);
     expect(mockMint.mock.calls).toEqual([
-      [handle, { scope }],
-      [handle, { scope }],
-      [handle, { scope }],
-      [handle, { scope }],
-      [handle, { scope }],
-      [handle, { scope }],
+      [handle, { scope }, expect.any(AbortSignal)],
+      [handle, { scope }, expect.any(AbortSignal)],
+      [handle, { scope }, expect.any(AbortSignal)],
+      [handle, { scope }, expect.any(AbortSignal)],
+      [handle, { scope }, expect.any(AbortSignal)],
+      [handle, { scope }, expect.any(AbortSignal)],
     ]);
     expect(mockGetSession).not.toHaveBeenCalled();
   });
@@ -797,7 +799,7 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       ]);
       await unavailable;
     } finally {
-      minted.resolve({ kind: 'ok', value: token });
+      minted.resolve({ kind: 'ok', value: { token, sessionDeadline: null } });
     }
     await setImmediate();
     expect(fetch).not.toHaveBeenCalled();
@@ -828,7 +830,10 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
 
   it('selects a separate pending-interactions scope and does not downgrade on denial', async () => {
     await insertAnchor();
-    mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(pendingScope) });
+    mockMint.mockResolvedValue({
+      kind: 'ok',
+      value: { token: await tokenFor(pendingScope), sessionDeadline: null },
+    });
     const fetch = jest
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(Response.json({ result: { data: pending } }))
@@ -842,8 +847,8 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       caller.getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
     expect(mockMint.mock.calls).toEqual([
-      [handle, { scope: pendingScope }],
-      [handle, { scope: pendingScope }],
+      [handle, { scope: pendingScope }, expect.any(AbortSignal)],
+      [handle, { scope: pendingScope }, expect.any(AbortSignal)],
     ]);
     expect(
       fetch.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method])

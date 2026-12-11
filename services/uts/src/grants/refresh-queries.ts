@@ -111,7 +111,7 @@ export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Pro
 export async function readFirstPartyRefresh(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  lock: false | 'update' | 'no_wait' = false
+  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false
 ) {
   const query = tx
     .select({
@@ -170,7 +170,9 @@ export async function readFirstPartyRefresh(
     ? query
     : lock === 'update'
       ? query.for('no key update', { of: refreshGrants })
-      : query.for('no key update', { of: refreshGrants, noWait: true }));
+      : lock === 'share_no_wait'
+        ? query.for('share', { of: refreshGrants, noWait: true })
+        : query.for('no key update', { of: refreshGrants, noWait: true }));
   return row;
 }
 

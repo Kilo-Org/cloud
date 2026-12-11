@@ -205,23 +205,27 @@ export async function mergeProtectedResourceMetadata(
   if (!uts.ok) return sts;
   if (sts === null) return uts;
 
-  const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
-  const user = ProtectedResourceMetadata.safeParse(await uts.json());
-  if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
+  try {
+    const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
+    const user = ProtectedResourceMetadata.safeParse(await uts.json());
+    if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
+      return sts;
+    }
+    return Response.json(
+      {
+        ...internal.data,
+        authorization_servers: [
+          ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
+        ],
+        scopes_supported: [
+          ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
+        ],
+      },
+      { headers: { 'cache-control': 'public, max-age=300' } }
+    );
+  } catch {
     return sts;
   }
-  return Response.json(
-    {
-      ...internal.data,
-      authorization_servers: [
-        ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
-      ],
-      scopes_supported: [
-        ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
-      ],
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
-  );
 }
 
 const NO_STORE = { 'cache-control': 'no-store' };

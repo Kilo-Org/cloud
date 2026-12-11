@@ -37,6 +37,7 @@ import {
   type VercelByokPlanStep,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 import { InvalidByokPrivateProviderCredentialsError } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { shouldRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
@@ -1148,34 +1149,46 @@ async function selectProvider(
     const refusal = fallback.atKiloRoute();
     if (refusal) return refusal;
     const { kiloIgnoredProviders = [], boundedSpending = false } = input;
-    const kiloRoute = await kiloGatewayRoute();
-    const kiloStep = {
-      step: 'kilo',
-      outcome: 'selected',
-      gateway: await kiloGatewayOf(),
-      bounded_spending: boundedSpending,
-      kilo_ignored_providers: kiloIgnoredProviders,
-    } as const;
     // A `~` latest alias reaches the partner of the catalog model it currently points at.
     const partner = await findPartnerCustomLlm(served.id);
-    if (!partner) {
-      decision.step(kiloStep);
-      return servedBy(kiloRoute);
-    }
-    const inferenceProvider = partner.definition.partner.inference_provider;
-    const partnerRoute = await resolvePartnerRoute(partner, input, isFree);
-    if (typeof partnerRoute === 'string') {
+    if (partner) {
+      const inferenceProvider = partner.definition.partner.inference_provider;
+      const partnerRoute = await resolvePartnerRoute(partner, input, isFree);
+      if (typeof partnerRoute !== 'string') {
+        let gateway: 'vercel' | 'openrouter' = 'openrouter';
+        try {
+          gateway = await kiloGatewayOf();
+        } catch (error) {
+          if (!(error instanceof GatewayRoutingConfigUnavailableError)) throw error;
+        }
+        decision.step({
+          step: 'kilo',
+          outcome: 'selected',
+          gateway,
+          bounded_spending: boundedSpending,
+          kilo_ignored_providers: kiloIgnoredProviders,
+          partner_inference_provider: inferenceProvider,
+        });
+        // Defer Kilo's gateway route to failover so a partner route still serves when gateway
+        // routing metadata has not yet loaded on a cold server.
+        return { kind: 'provider', routes: [async () => partnerRoute, () => kiloGatewayRoute()] };
+      }
       decision.step({
         step: 'partner',
         outcome: 'skipped',
         partner_inference_provider: inferenceProvider,
         reason: partnerRoute,
       });
-      decision.step(kiloStep);
-      return servedBy(kiloRoute);
     }
-    decision.step({ ...kiloStep, partner_inference_provider: inferenceProvider });
-    return { kind: 'provider', routes: [async () => partnerRoute, async () => kiloRoute] };
+    const kiloRoute = await kiloGatewayRoute();
+    decision.step({
+      step: 'kilo',
+      outcome: 'selected',
+      gateway: await kiloGatewayOf(),
+      bounded_spending: boundedSpending,
+      kilo_ignored_providers: kiloIgnoredProviders,
+    });
+    return servedBy(kiloRoute);
   };
 
   for (const [planIndex, step] of plan.entries()) {
@@ -1376,7 +1389,21 @@ async function previewStep(
           kiloServesApiKind,
         },
       ];
-    case 'kilo':
+    case 'kilo': {
+      // The preview explains the unrestricted route, so no request can carry a spend ceiling here.
+      // Degrade to 'openrouter' if gateway routing metadata failed cold so the settings preview
+      // does not throw INTERNAL_SERVER_ERROR.
+      let gateway: 'vercel' | 'openrouter' = 'openrouter';
+      try {
+        gateway = (await shouldRouteToVercel(
+          { requestedModel, boundedSpending: false },
+          async () => undefined
+        ))
+          ? 'vercel'
+          : 'openrouter';
+      } catch (error) {
+        if (!(error instanceof GatewayRoutingConfigUnavailableError)) throw error;
+      }
       return [
         {
           route: 'kilo',
@@ -1387,15 +1414,10 @@ async function previewStep(
               : 'used',
           byokFallback,
           servesApiKind: kiloServesApiKind,
-          // The preview explains the unrestricted route, so no request can carry a spend ceiling here.
-          gateway: (await shouldRouteToVercel(
-            { requestedModel, boundedSpending: false },
-            async () => undefined
-          ))
-            ? 'vercel'
-            : 'openrouter',
+          gateway,
         },
       ];
+    }
   }
 }
 

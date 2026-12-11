@@ -2011,20 +2011,16 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
   it('throws GatewayRoutingConfigUnavailableError when Vercel model metadata failed cold', async () => {
     jest.resetModules();
     const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
-    const coldVercelModels = createCachedFetch(
+    const coldVercelModelIds = createCachedFetch<ReadonlySet<string>>(
       async () => {
         throw new Error('STS unavailable');
       },
       300_000,
-      {},
+      new Set<string>(),
       { name: 'gatewayModels[vercel]' }
     );
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
-      getVercelModelsMetadataFromDatabase: coldVercelModels,
-      getVercelLanguageModelIdsFromDatabase: async () => {
-        await coldVercelModels();
-        return new Set<string>();
-      },
+      getVercelLanguageModelIdsFromDatabase: coldVercelModelIds,
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => null),
       getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
@@ -2095,5 +2091,47 @@ describe('shouldRouteToVercel cold-default fail-closed', () => {
         async () => undefined
       )
     ).rejects.toBeInstanceOf(GatewayRoutingConfigUnavailableError);
+  });
+
+  it('keeps opted-out models on OpenRouter without provider filters even when Vercel metadata failed cold', async () => {
+    jest.resetModules();
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldVercelModelIds = createCachedFetch<ReadonlySet<string>>(
+      async () => {
+        throw new Error('Vercel catalog unavailable');
+      },
+      300_000,
+      new Set<string>(),
+      { name: 'gatewayModels[vercel]' }
+    );
+    await coldVercelModelIds();
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => {
+      const actual = jest.requireActual<typeof RoutingConfigModule>(
+        '@kilocode/web-shared/lib/ai-gateway/providers/routing-config'
+      );
+      return {
+        ...actual,
+        getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
+          vercelOptOutModels: new Set(['meta/muse-ember-1.1']),
+        })),
+      };
+    });
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+      getVercelLanguageModelIdsFromDatabase: coldVercelModelIds,
+      getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => null),
+      getCachedVercelLanguageModelEndpointsForModel: jest.fn(async () => null),
+      getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
+      isValidOpenRouterModelId: jest.fn(async () => true),
+      resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
+    }));
+    const { shouldRouteToVercel } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
+
+    await expect(
+      shouldRouteToVercel(
+        { requestedModel: 'meta/muse-ember-1.1', boundedSpending: false },
+        async () => undefined
+      )
+    ).resolves.toBe(false);
   });
 });

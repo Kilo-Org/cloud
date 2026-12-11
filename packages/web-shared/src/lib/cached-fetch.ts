@@ -25,16 +25,29 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 export const FAILURE_BACKOFF_MS = 30_000;
 
-const coldDefaultGetters = new WeakSet<(...args: never[]) => unknown>();
+/** One awaited read from a `createCachedFetch` getter paired with whether it served a cold default. */
+export type CachedFetchResult<T> = {
+  value: T;
+  /** True only when no fetch has succeeded yet and this read served the cold-start default fallback. */
+  coldDefault: boolean;
+};
+
+export type CachedFetchGetter<T> = (() => Promise<T>) & {
+  getWithSource?: () => Promise<CachedFetchResult<T>>;
+};
 
 /**
- * Whether `getter` (created by `createCachedFetch`) is currently serving its
- * default fallback because no fetch has succeeded yet. Returns `false` once a
- * fetch succeeds (even if a later refresh fails and serves the last-known-good
- * value) and for plain test doubles.
+ * Reads a `createCachedFetch` getter and returns both its value and whether this exact
+ * read served the cold-start default fallback (no TOCTOU across concurrent recoveries).
+ * Plain test doubles without `getWithSource` report `coldDefault: false`.
  */
-export function isCachedFetchColdDefault(getter: (...args: never[]) => unknown): boolean {
-  return coldDefaultGetters.has(getter);
+export async function readCachedWithSource<T>(
+  getter: CachedFetchGetter<T>
+): Promise<CachedFetchResult<T>> {
+  if (getter.getWithSource) {
+    return await getter.getWithSource();
+  }
+  return { value: await getter(), coldDefault: false };
 }
 
 /**
@@ -100,26 +113,25 @@ export function createCachedFetch<T>(
   // observing a `Date.now` that is replaced after it was created.
   const now = () => (options.now ?? Date.now)();
   let cached: CacheWrite<T> | null = null;
-  let inFlight: Promise<T> | null = null;
+  let inFlight: Promise<CachedFetchResult<T>> | null = null;
 
-  async function get(): Promise<T> {
+  async function getWithSource(): Promise<CachedFetchResult<T>> {
     const nowMs = now();
     if (cached?.state === 'fresh' && nowMs - cached.at < ttlMs) {
-      return cached.value;
+      return { value: cached.value, coldDefault: false };
     }
     if (cached?.state === 'failed' && nowMs < cached.retryAfterMs) {
-      return cached.value;
+      return { value: cached.value, coldDefault: cached.served === 'default' };
     }
     if (inFlight) {
       return await inFlight;
     }
 
-    const refresh = (async (): Promise<T> => {
+    const refresh = (async (): Promise<CachedFetchResult<T>> => {
       try {
         const value = await fetcher();
         cached = { value, state: 'fresh', at: now() };
-        coldDefaultGetters.delete(get);
-        return value;
+        return { value, coldDefault: false };
       } catch (error) {
         // A failure keeps serving what the entry already served: a value a
         // successful fetch stored is the last-known-good one, and a previous
@@ -146,9 +158,6 @@ export function createCachedFetch<T>(
           retryAfterMs: now() + failureBackoffMs,
           served,
         };
-        if (served === 'default') {
-          coldDefaultGetters.add(get);
-        }
         if (onRefreshFailure) {
           try {
             // The fallback is already stored, so a report that throws or rejects
@@ -161,7 +170,7 @@ export function createCachedFetch<T>(
             // A synchronous throw is swallowed for the same reason.
           }
         }
-        return value;
+        return { value, coldDefault: served === 'default' };
       }
     })();
 
@@ -172,6 +181,11 @@ export function createCachedFetch<T>(
       inFlight = null;
     }
   }
+
+  const get: CachedFetchGetter<T> = async function get(): Promise<T> {
+    return (await getWithSource()).value;
+  };
+  get.getWithSource = getWithSource;
 
   return get;
 }

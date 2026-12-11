@@ -3,7 +3,7 @@ import { describe, test, expect, jest } from '@jest/globals';
 import {
   createCachedFetch,
   FAILURE_BACKOFF_MS,
-  isCachedFetchColdDefault,
+  readCachedWithSource,
   type RefreshFailureInfo,
 } from './cached-fetch';
 
@@ -380,20 +380,31 @@ describe('createCachedFetch', () => {
       now: clock.now,
     });
 
-    expect(isCachedFetchColdDefault(get)).toBe(false);
-    // Cold failure marks the getter as serving its default fallback.
-    await expect(get()).resolves.toBe('default');
-    expect(isCachedFetchColdDefault(get)).toBe(true);
+    // Cold failure reports coldDefault: true on the returned snapshot.
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'default',
+      coldDefault: true,
+    });
 
-    // After the backoff window, a successful fetch clears cold-default state.
+    // Cached backoff hit also reports coldDefault: true.
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'default',
+      coldDefault: true,
+    });
+
+    // After the backoff window, a successful fetch reports coldDefault: false.
     clock.advanceBy(FAILURE_BACKOFF_MS);
-    await expect(get()).resolves.toBe('loaded');
-    expect(isCachedFetchColdDefault(get)).toBe(false);
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'loaded',
+      coldDefault: false,
+    });
 
     // A later refresh failure serves the warm last-known-good value, not a cold default.
     clock.advanceBy(60_000);
-    await expect(get()).resolves.toBe('loaded');
-    expect(isCachedFetchColdDefault(get)).toBe(false);
+    await expect(readCachedWithSource(get)).resolves.toEqual({
+      value: 'loaded',
+      coldDefault: false,
+    });
   });
 
   test('does not mark cold-default when the first fetch succeeds with an empty value', async () => {
@@ -404,7 +415,6 @@ describe('createCachedFetch', () => {
       now: clock.now,
     });
 
-    await expect(get()).resolves.toBe('');
-    expect(isCachedFetchColdDefault(get)).toBe(false);
+    await expect(readCachedWithSource(get)).resolves.toEqual({ value: '', coldDefault: false });
   });
 });

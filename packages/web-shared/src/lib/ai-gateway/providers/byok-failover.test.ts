@@ -7,6 +7,7 @@ import { NextResponse } from 'next/server';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { ProviderRoute } from './get-provider';
 import type { UserByokProviderId } from './openrouter/inference-provider-id';
+import { GatewayRoutingConfigUnavailableError } from './routing-config';
 import type { ByokFailoverAttempt } from './routing-decision';
 import type { Provider, ProviderType } from './types';
 import { sendUpstreamAttemptWithByokFailover } from './byok-failover';
@@ -965,5 +966,23 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     expect((await failoverAttemptsOf(result)).map(attempt => attempt.duration_ms)).toEqual([
       250, 751,
     ]);
+  });
+
+  it('returns retryable 503 with notInvoked when lazy Kilo failover fails closed on cold routing config', async () => {
+    answerAfter(100, upstreamJsonFailure(500, { error: { code: 'server_error' } }));
+    const failover = jest.fn(async () => {
+      throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+    });
+
+    const result = await sendUpstreamAttemptWithByokFailover(input(route('primary-key')), [
+      failover,
+    ]);
+
+    expect(result.attempt.type).toBe('error');
+    if (result.attempt.type === 'error') {
+      expect(result.attempt.response.status).toBe(503);
+      expect(result.attempt.notInvoked).toBe(true);
+    }
+    expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(1);
   });
 });

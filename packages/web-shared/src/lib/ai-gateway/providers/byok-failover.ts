@@ -8,6 +8,8 @@ import {
   type SendUpstreamAttemptResult,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
 const MIN_FAILOVER_BUDGET_MS = 30_000;
@@ -145,7 +147,28 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'budget-exhausted';
       break;
     }
-    const next = await firstUsable(remainingRoutes);
+    let next: ProviderRoute | null;
+    try {
+      next = await firstUsable(remainingRoutes);
+    } catch (error) {
+      if (error instanceof GatewayRoutingConfigUnavailableError) {
+        pending.push({
+          ...attemptRoute(providerContext),
+          status: failed.status,
+          errorCode: readErrorCode(failed),
+          duration_ms: attemptDurationMs,
+          outcome: 'failed-over',
+        });
+        attempt = {
+          type: 'error',
+          response: temporarilyUnavailableResponse(),
+          notInvoked: true,
+        };
+        stopReason = 'no-keys-left';
+        break;
+      }
+      throw error;
+    }
     if (!next) {
       stopReason = 'no-keys-left';
       break;

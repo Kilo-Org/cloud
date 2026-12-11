@@ -956,9 +956,9 @@ describe('getVercelLanguageModelIdsFromDatabase cold-failure recovery', () => {
 
     const emptyIds = await coldCache.getVercelLanguageModelIdsFromDatabase();
     expect(emptyIds.size).toBe(0);
-    expect(
-      coldCachedFetch.isCachedFetchColdDefault(coldCache.getVercelModelsMetadataFromDatabase)
-    ).toBe(true);
+    await expect(
+      coldCachedFetch.readCachedWithSource(coldCache.getVercelModelsMetadataFromDatabase)
+    ).resolves.toMatchObject({ coldDefault: true });
 
     // Populate Vercel models and advance past the 30s failure backoff (well short of the 5m TTL).
     await clearStoredMetadata();
@@ -967,8 +967,8 @@ describe('getVercelLanguageModelIdsFromDatabase cold-failure recovery', () => {
 
     const recoveredIds = await coldCache.getVercelLanguageModelIdsFromDatabase();
     expect(recoveredIds.has('google/gemini-4-neon')).toBe(true);
-    expect(
-      coldCachedFetch.isCachedFetchColdDefault(coldCache.getVercelModelsMetadataFromDatabase)
-    ).toBe(false);
+    await expect(
+      coldCachedFetch.readCachedWithSource(coldCache.getVercelModelsMetadataFromDatabase)
+    ).resolves.toMatchObject({ coldDefault: false });
   });
 });

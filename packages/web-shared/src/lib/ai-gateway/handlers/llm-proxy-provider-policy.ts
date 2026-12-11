@@ -554,6 +554,7 @@ export async function resolveProviderAndPolicy(
       try {
         failoverRoute = await resolveRoute();
       } catch (error) {
+        if (error instanceof GatewayRoutingConfigUnavailableError) throw error;
         console.error('[byok-failover] Skipping a failover route that could not be resolved', {
           errorType: error instanceof Error ? error.name : 'unknown',
         });

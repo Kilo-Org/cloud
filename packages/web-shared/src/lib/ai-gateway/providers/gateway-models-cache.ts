@@ -2,7 +2,12 @@ import {
   OrganizationDataRegionSchema,
   type OrganizationDataRegion,
 } from '@kilocode/db/schema-types';
-import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
+import {
+  createCachedFetch,
+  readCachedWithSource,
+  type CachedFetchGetter,
+  type CachedFetchResult,
+} from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
@@ -222,19 +227,23 @@ export async function getCachedVercelLanguageModelEndpointsForModel(
 // Derived per metadata snapshot like `vercelInferenceProviderIdsByModel` so a cold-start failure's
 // empty fallback is never cached in a second TTL window past the underlying 30s failure backoff.
 function createModelIdsFetcher(
-  fetchModels: () => Promise<GatewayModelMap>,
+  fetchModels: CachedFetchGetter<GatewayModelMap>,
   selectModelIds: (models: GatewayModelMap) => string[]
-) {
+): CachedFetchGetter<ReadonlySet<string>> {
   const idsBySnapshot = new WeakMap<GatewayModelMap, ReadonlySet<string>>();
-  return async function getModelIds(): Promise<ReadonlySet<string>> {
-    const models = await fetchModels();
+  async function getWithSource(): Promise<CachedFetchResult<ReadonlySet<string>>> {
+    const { value: models, coldDefault } = await readCachedWithSource(fetchModels);
     let ids = idsBySnapshot.get(models);
     if (ids === undefined) {
       ids = new Set(selectModelIds(models));
       idsBySnapshot.set(models, ids);
     }
-    return ids;
-  };
+    return { value: ids, coldDefault };
+  }
+  const getModelIds: CachedFetchGetter<ReadonlySet<string>> = async () =>
+    (await getWithSource()).value;
+  getModelIds.getWithSource = getWithSource;
+  return getModelIds;
 }
 
 export const getVercelLanguageModelIdsFromDatabase = createModelIdsFetcher(

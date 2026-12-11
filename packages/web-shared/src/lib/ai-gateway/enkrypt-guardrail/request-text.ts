@@ -788,10 +788,12 @@ function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
   }
   if (part.functionResponse) {
     const name = part.functionResponse.name;
+    const header = name ? `tool result: ${name}` : 'tool result';
     return [
-      piece(name ? `tool result: ${name}` : 'tool result', [
-        jsonText(part.functionResponse.response),
-      ]),
+      piece(header, [jsonText(part.functionResponse.response)]),
+      ...(part.functionResponse.parts ?? []).flatMap(resultPart =>
+        geminiPartPieces(header, resultPart)
+      ),
     ];
   }
   if (part.inlineData) return [omitted(`${role} ${geminiFileKind(part.inlineData.mimeType)}`)];

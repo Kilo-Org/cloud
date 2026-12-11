@@ -2110,6 +2110,30 @@ describe('generate_content', () => {
     );
   });
 
+  it('scans the parts of a function response', () => {
+    const { conversation } = render(
+      generateContent({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  name: 'read',
+                  response: { ok: true },
+                  parts: [{ text: 'result text' }, { inlineData: { mimeType: 'image/png' } }],
+                },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(conversation).toContain('result text');
+    expect(conversation).toContain('[tool result: read image omitted]');
+  });
+
   it('scans a JSON response schema before the Gemini one', () => {
     const { tools } = render(
       generateContent({ generationConfig: { responseJsonSchema: { description: 'json schema' } } })

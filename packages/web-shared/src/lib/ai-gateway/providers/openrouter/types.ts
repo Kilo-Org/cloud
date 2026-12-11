@@ -170,7 +170,13 @@ export type GeminiPart = {
   inlineData?: { mimeType?: string; data?: string };
   fileData?: { mimeType?: string; fileUri?: string };
   functionCall?: { id?: string; name?: string; args?: Record<string, unknown> };
-  functionResponse?: { id?: string; name?: string; response?: Record<string, unknown> };
+  functionResponse?: {
+    id?: string;
+    name?: string;
+    response?: Record<string, unknown>;
+    /** Multimodal tool results, such as an image the tool returned. */
+    parts?: GeminiPart[];
+  };
   [key: string]: unknown;
 };
 

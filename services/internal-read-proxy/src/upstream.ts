@@ -140,8 +140,6 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/sk-[A-Za-z0-9_-]{16,}/g, SECRET],
   [/ghp_[A-Za-z0-9]{20,}/g, SECRET],
   [/github_pat_[A-Za-z0-9_]{20,}/g, SECRET],
-  // Bounded segments and a word boundary keep this linear on adversarial input (`eyJeyJeyJ…`).
-  [/\beyJ[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{0,2048}/g, SECRET],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${SECRET}`],
   [/postgres(?:ql)?:\/\/[^\s'"]+/gi, SECRET],
   // Sentry DSN: `https://<public key>@<host>/<project id>`.
@@ -159,9 +157,32 @@ const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 ];
 
+// Linear-time JWT redactor: scans each `eyJ…` run once (no backtracking on adversarial input and
+// no payload-length cap) and redacts 3-segment `header.payload.signature` tokens, including
+// unsigned `header.payload.` tokens, while preserving trailing sentence punctuation.
+const JWT_RUN_RE = /\beyJ[A-Za-z0-9_.-]+/g;
+
+function redactJwts(text: string): string {
+  return text.replace(JWT_RUN_RE, run => {
+    let end = run.length;
+    while (end > 0 && run[end - 1] === '.') end -= 1;
+    const candidate = run.slice(0, end);
+    const trailing = run.slice(end);
+    const firstDot = candidate.indexOf('.');
+    if (firstDot < 4) return run;
+    const secondDot = candidate.indexOf('.', firstDot + 1);
+    if (secondDot === -1) {
+      // Unsigned `alg: none` JWT (`header.payload.`) with a single trailing dot.
+      return trailing === '.' && candidate.length > firstDot + 1 ? SECRET : run;
+    }
+    if (secondDot < firstDot + 2 || candidate.indexOf('.', secondDot + 1) !== -1) return run;
+    return `${SECRET}${trailing}`;
+  });
+}
+
 /** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
 export function redactSensitive(text: string): string {
-  let out = text;
+  let out = redactJwts(text);
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
@@ -195,7 +216,8 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
 
 // Verbatim (`@'…'`, `@"…"`) and obfuscated (`h'…'`) literals, then quoted strings, then numbers.
 // A literal left open (a truncated or malformed request) runs to the end of the text.
-const STRING_LITERAL_RE = /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\.|'')*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$))/g;
+const STRING_LITERAL_RE =
+  /(?:\b[hH]|@)?(?:'(?:[^'\\]|\\[\s\S]|'')*(?:'|\\?$)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$))/g;
 const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
 
 /**

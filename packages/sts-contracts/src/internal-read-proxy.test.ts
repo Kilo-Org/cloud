@@ -75,7 +75,6 @@ describe('internal-read-proxy contracts', () => {
     }
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('posthog'))).toBe(false);
 
-    // A known but not yet enabled service parses so the Worker can refuse it explicitly.
     expect(
       InternalReadProxyMintRequestSchema.safeParse({
         service: 'axiom',
@@ -84,7 +83,7 @@ describe('internal-read-proxy contracts', () => {
       }).success
     ).toBe(true);
     expect(isInternalReadProxyServiceEnabled('db')).toBe(true);
-    expect(isInternalReadProxyServiceEnabled('axiom')).toBe(false);
+    expect(isInternalReadProxyServiceEnabled('axiom')).toBe(true);
     expect(
       InternalReadProxyMintRequestSchema.safeParse({
         service: 'posthog',

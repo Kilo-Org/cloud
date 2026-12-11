@@ -57,7 +57,12 @@ type RevealedToken = {
 // shell history. Every enabled service needs one.
 const CLI_QUICKSTART: Readonly<Record<InternalReadProxyService, string>> = {
   db: 'node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"',
+  axiom: `node scripts/kilo-read.mjs login --service axiom && node scripts/kilo-read.mjs apl "['vercel'] | count" --since 1h`,
+  sentry:
+    'node scripts/kilo-read.mjs login --service sentry && node scripts/kilo-read.mjs sentry projects',
   r2: 'node scripts/kilo-read.mjs login --service r2 && node scripts/kilo-read.mjs r2 ls',
+  'analytics-engine':
+    'node scripts/kilo-read.mjs login --service analytics-engine && node scripts/kilo-read.mjs ae "SELECT count() FROM o11y_api_metrics"',
 };
 
 function formatIso(iso: string | null): string {

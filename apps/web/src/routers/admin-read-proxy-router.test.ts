@@ -111,7 +111,7 @@ describe('admin.readProxy router', () => {
     });
   });
 
-  it('lists every service by default, refuses services that are not enabled, and revokes in any service', async () => {
+  it('lists every service by default, refuses unknown services, and revokes in any service', async () => {
     const user = await createUser({
       is_admin: true,
       can_use_internal_read_proxy: true,
@@ -126,7 +126,7 @@ describe('admin.readProxy router', () => {
     expect(mockList).toHaveBeenLastCalledWith({ service: 'axiom' });
 
     await expect(
-      caller.admin.readProxy.mintToken({ service: 'axiom' as 'db', name: 'Too early', ttlDays: 7 })
+      caller.admin.readProxy.mintToken({ service: 'posthog' as 'db', name: 'Unknown', ttlDays: 7 })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockMint).not.toHaveBeenCalled();
 

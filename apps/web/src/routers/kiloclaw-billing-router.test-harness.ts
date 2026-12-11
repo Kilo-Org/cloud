@@ -34,6 +34,10 @@ type KiloclawInternalClientMockShape = {
 
 jest.setTimeout(15_000);
 
+jest.mock('@kilocode/db/kiloclaw-paid-hosting', () => ({
+  isKiloClawPaidHostingAvailable: jest.fn(() => true),
+}));
+
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
@@ -60,7 +64,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     prices: { retrieve: jest.fn() },
     errors,
   };
-  return { client: stripeMock, __stripeMock: stripeMock };
+  return { getStripeClient: async () => stripeMock, __stripeMock: stripeMock };
 });
 
 jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({

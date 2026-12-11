@@ -1,3 +1,6 @@
+import type * as StripeClientModule from '@kilocode/web-shared/lib/stripe-client';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
 jest.mock('stripe', () => {
   const list = jest.fn();
   const del = jest.fn();
@@ -10,7 +13,7 @@ jest.mock('stripe', () => {
 
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
 
-let client: Awaited<ReturnType<typeof loadStripeClient>>;
+let client: typeof StripeClientModule;
 let mockList: jest.Mock;
 let mockDel: jest.Mock;
 let mockCaptureMessage: jest.Mock;
@@ -20,6 +23,7 @@ let mockCaptureMessage: jest.Mock;
 // calls enabled, so the Stripe answers below are the ones under test.
 async function loadStripeClient() {
   process.env.SKIP_STRIPE_API = 'false';
+  process.env.STRIPE_SECRET_KEY = 'sk_test_fixture_one';
   jest.resetModules();
   const stripeModule = await import('@kilocode/web-shared/lib/stripe-client');
   ({ list: mockList, del: mockDel } = (
@@ -34,6 +38,14 @@ beforeEach(async () => {
   client = await loadStripeClient();
 });
 
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
+
+function stripeConstructor(): jest.Mock {
+  return jest.requireMock<{ default: jest.Mock }>('stripe').default;
+}
+
 /** What Stripe throws for an id its account does not contain. */
 function noSuchCustomer(customerId: string): Error {
   return Object.assign(new Error(`No such customer: '${customerId}'`), {
@@ -43,14 +55,50 @@ function noSuchCustomer(customerId: string): Error {
   });
 }
 
-describe('client', () => {
-  it('retries transient Stripe failures more than the SDK default, within a bound', () => {
-    const StripeConstructor = (jest.requireMock('stripe') as { default: jest.Mock }).default;
+describe('getStripeClient', () => {
+  it('builds no client when the module loads', () => {
+    expect(stripeConstructor()).not.toHaveBeenCalled();
+  });
 
-    expect(StripeConstructor).toHaveBeenCalledWith(
-      expect.any(String),
+  it('retries transient Stripe failures more than the SDK default, within a bound', async () => {
+    await client.getStripeClient();
+
+    expect(stripeConstructor()).toHaveBeenCalledWith(
+      'sk_test_fixture_one',
       expect.objectContaining({ apiVersion: '2026-09-30.endive', maxNetworkRetries: 4 })
     );
+  });
+
+  it('reuses the client until the key changes', async () => {
+    const first = await client.getStripeClient();
+    expect(await client.getStripeClient()).toBe(first);
+    expect(stripeConstructor()).toHaveBeenCalledTimes(1);
+
+    process.env.STRIPE_SECRET_KEY = 'sk_test_fixture_two';
+    expect(await client.getStripeClient()).not.toBe(first);
+    expect(stripeConstructor()).toHaveBeenCalledTimes(2);
+    expect(stripeConstructor()).toHaveBeenLastCalledWith('sk_test_fixture_two', expect.anything());
+  });
+
+  it('rejects when the key is unset, at first use', async () => {
+    process.env.STRIPE_SECRET_KEY = '';
+
+    await expect(client.getStripeClient()).rejects.toThrow(
+      'STRIPE_SECRET_KEY environment variable is not set'
+    );
+    expect(stripeConstructor()).not.toHaveBeenCalled();
+  });
+
+  it('reads the key through the installed read and fails closed when it rejects', async () => {
+    const read = jest.fn(async () => {
+      throw new Error('sts unavailable');
+    });
+    installServerSecretRead(read);
+
+    await expect(client.getStripeClient()).rejects.toThrow('sts unavailable');
+    expect(read).toHaveBeenCalledWith('STRIPE_SECRET_KEY', 'sk_test_fixture_one');
+    // The environment still holds a key; a failed read must not fall back to it.
+    expect(stripeConstructor()).not.toHaveBeenCalled();
   });
 });
 

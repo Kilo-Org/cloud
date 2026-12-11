@@ -190,6 +190,17 @@ export type PermissionState = {
 };
 
 /**
+ * A question request that is still pending for the CLI while this app cannot
+ * read it: its payload did not satisfy the question schema, or it carried no
+ * questions at all. No answer card can stand for it — there is nothing to show
+ * and nothing to answer — so the surfaces show a notice that names the request
+ * and points the user at the CLI.
+ */
+export type UnreadableQuestionState = {
+  requestId: string;
+};
+
+/**
  * A permission request that is still pending for the CLI while this app cannot
  * read its scope. No consent card can be offered for it, so the surfaces show a
  * notice that names the request and points the user at the CLI.
@@ -340,6 +351,8 @@ export type ServiceStateSnapshot = {
   sessionInfo: SessionInfo | null;
   question: QuestionState | null;
   permission: PermissionState | null;
+  /** Pending question requests this app could not read, oldest first. */
+  unreadableQuestions: readonly UnreadableQuestionState[];
   /** Pending permission requests this app could not read, oldest first. */
   unreadablePermissions: readonly UnreadablePermissionState[];
   suggestion: SuggestionState | null;
@@ -393,10 +406,6 @@ export type SessionSnapshotPage = {
   totalCostMicrodollars?: number | null | undefined;
   /** The preparation rows the stream replays first, so the first page can show them. */
   preparationAttempts?: readonly PreparationAttempt[] | undefined;
-  /**
-   * The run's queued and failed turns the socket replays on connect, so a page
-   * opened without a socket still shows the question row and its failure.
-   */
   queuedMessages?: readonly QueuedMessageSnapshot[] | undefined;
 };
 
@@ -426,6 +435,56 @@ export type SessionConfig = {
         variant?: string | undefined;
       }>
     | undefined;
+};
+
+export type AssociatedPrData = {
+  url: string;
+  number: number;
+  state: string;
+  title: string | null;
+  headSha: string | null;
+  lastSyncedAt: string;
+  /** PR host (`github`, `gitlab`, …). Populated from `cli_sessions_v2.platform`. */
+  platform?: string | undefined;
+  reviewDecision: 'approved' | 'changes_requested' | 'review_required' | null;
+  reviewDecisionPending: boolean;
+};
+
+export type FetchedSessionData = {
+  kiloSessionId: KiloSessionId;
+  cloudAgentSessionId: CloudAgentSessionId | null;
+  title: string | null;
+  organizationId: string | null;
+  gitUrl: string | null;
+  gitBranch: string | null;
+  worktreeId?: string | null;
+  mode: string | null;
+  environmentId?: string | null;
+  model: string | null;
+  variant: string | null;
+  repository: string | null;
+  isInitiated: boolean;
+  isPreparingAsync: boolean;
+  /**
+   * Whether the session currently has a ready route that can own a terminal.
+   * Undefined when the adapter cannot resolve route state. Persisted
+   * `preparedAt`/`initiatedAt` are NOT readiness: a stopped sandbox clears the
+   * route while leaving both set.
+   */
+  routeReady?: boolean;
+  prompt: string | null;
+  initialMessageId: string | null;
+  runtimeAgents?: SessionConfig['runtimeAgents'];
+  associatedPr: AssociatedPrData | null;
+  totalCostMicrodollars?: number | null;
+  /** Origin platform (`created_on_platform`). Populated by the mobile adapter only. */
+  createdOnPlatform?: string | null;
+  /**
+   * The profile the session was prepared with, as recorded on the session row.
+   * Null for a session created before profile recording, or one whose create
+   * origin resolved no profile. Populated by the mobile and extension adapters.
+   */
+  profileId?: string | null;
 };
 
 /**

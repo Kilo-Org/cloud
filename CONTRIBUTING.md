@@ -35,36 +35,21 @@ pnpm install
 
 ### 2. Set up environment variables
 
-Run the interactive setup CLI to bootstrap `.env.local` from the example:
+Generate a local-only `.env.local` from the example:
 
 ```bash
 pnpm dev:setup-env
 ```
 
-This prompts for the 8 required env vars only, generates secrets automatically where appropriate, then writes `.env.local`. If you already have a `.env.local` (e.g., from Vercel pull or a previous setup), the CLI warns you before overwriting anything.
-
-After it completes, run:
-
-```bash
-pnpm dev:env
-```
+The command needs no Vercel account and leaves an existing file unchanged.
+Add sandbox credentials to `.env.local` only for the integration you are testing.
 
 For the full list of environment variables, see [ENVIRONMENT.md](./ENVIRONMENT.md).
 
-Kilo employees adding or rotating shared web env vars should use `pnpm web:env set <VARIABLE>` instead of editing Vercel projects or tracked dotenv defaults independently. The helper coordinates tracked dotenv files, Vercel deployments, and 1Password where needed.
-
-### 3. Start the database
+### 3. Prepare the local database
 
 ```bash
-docker compose -f dev/docker-compose.yml up -d
-```
-
-This starts PostgreSQL on `localhost:5432` with user `postgres` / password `postgres`.
-
-### 4. Run database migrations
-
-```bash
-pnpm drizzle migrate
+pnpm test:db
 ```
 
 Re-run this after pulling new migrations. To fully reset:
@@ -74,13 +59,17 @@ pnpm dev:db:reset
 pnpm drizzle migrate
 ```
 
+The reset empties `POSTGRES_SCRIPT_URL`'s database and the migrate step recreates `POSTGRES_URL`'s,
+so both variables must name the same database. `pnpm dev:infra-env` writes the local database to
+both, and the reset refuses to run when the two disagree.
+
 To smoke-test migrations from a fresh database:
 
 ```bash
 pnpm drizzle:verify-bootstrap
 ```
 
-### 5. Start the development server
+### 4. Start the development server
 
 ```bash
 KILO_PORT_OFFSET=auto pnpm dev:start
@@ -137,7 +126,6 @@ Resets do not restore assignments that an earlier reset removed.
 
 - `pnpm dev:seed kiloclaw:fake-instance <user-id> [options]` — creates a fake personal KiloClaw instance + subscription in the database only (no real container or Worker). Before creating, it retires any prior fake personal instances for that user. Supports `--plan=trial|standard|commit` and `--days=<n>`. For paid plans, it also grants enough credits to cover the plan cost and then deducts the subscription cost.
 - `pnpm dev:seed kiloclaw:fake-org-instance <user-id> <org-id> [options]` — same as above, but creates an instance belonging to an organization rather than a personal account.
-- `pnpm dev:seed kiloclaw-billing:inactive-trials` — seeds inactive-trial billing fixtures. One user is provisioned through the real KiloClaw worker endpoint (`/api/platform/provision`), while others are DB-only rows representing users in recently-started, support-marked, or eligible inactive-trial states.
 
 ## Common Development Commands
 
@@ -148,13 +136,12 @@ Resets do not restore assignments that an earlier reset removed.
 | `pnpm dev:status` | Live status of running services |
 | `pnpm dev:restart` | Restart a running service |
 | `pnpm dev:env` | Sync `.dev.vars` files from `.env.local` |
-| `pnpm web:env set <VARIABLE>` | Add or rotate shared web env vars across dotenv defaults, Vercel, and 1Password |
-| `pnpm test` | Run web, web environment, and local development-tool tests |
+| `pnpm test` | Run web and local development-tool tests |
 | `pnpm test:e2e` | Run Playwright end-to-end tests |
 | `pnpm typecheck` | Run TypeScript type checking |
 | `pnpm lint` | Lint all source files |
 | `pnpm format` | Auto-format all supported files with oxfmt |
-| `pnpm validate` | Run the root typecheck, lint, and test scripts |
+| `pnpm validate` | Run the shared chain: typecheck, lint, test, and the dependency cycle check |
 | `pnpm drizzle migrate` | Apply pending database migrations |
 | `pnpm drizzle generate` | Generate a new migration after schema changes |
 

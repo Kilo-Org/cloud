@@ -1,0 +1,148 @@
+import { createElement } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { useSessionChangesData } from '@/components/session-changes/use-session-changes-data';
+import { SessionDiffReauthorizationRequiredError } from '@/lib/session-ingest-diff-errors';
+import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+
+// A signed-in app holds `session-ingest:sessions.diff`, so the change view reads Session Ingest
+// itself and never runs the Web procedure. The session read still runs to tell a personal
+// session from one with a Cloud Agent.
+const requests = vi.hoisted(() => ({
+  fetchDiff: vi.fn(),
+  webDiff: vi.fn(),
+}));
+const auth = vi.hoisted(() => ({ utsUserId: 'fixture-user' as string | undefined }));
+
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ utsUserId: auth.utsUserId, signInWithUts: vi.fn(() => Promise.resolve()) }),
+}));
+
+vi.mock('@/lib/session-ingest-diff', () => ({
+  personalSessionDiffQuery: (userId: string | undefined, sessionId: string) => ({
+    queryKey: ['session-changes', 'session-ingest-diff', userId, sessionId],
+    queryFn: () => requests.fetchDiff(sessionId),
+  }),
+}));
+
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {},
+  useTRPC: () => ({
+    cliSessionsV2: {
+      get: {
+        queryOptions: () => ({
+          queryKey: ['cliSessionsV2', 'get'],
+          queryFn: () => Promise.resolve({ cloud_agent_session_id: null, organization_id: null }),
+        }),
+      },
+      getSessionDiff: {
+        queryOptions: () => ({
+          queryKey: ['cliSessionsV2', 'diff'],
+          queryFn: () => requests.webDiff(),
+        }),
+      },
+    },
+  }),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+type HookSnapshot = {
+  legacyFiles: unknown[] | null;
+  legacyDiffQuery: { isSuccess: boolean; isError: boolean; data: unknown };
+  legacyReauthorizationRequired: boolean;
+};
+
+function Probe({ holder }: { holder: { current: HookSnapshot | null } }) {
+  holder.current = useSessionChangesData('ses-1');
+  return null;
+}
+
+const FILE = { file: 'src/a.ts', additions: 2, deletions: 1, status: 'modified', patch: '@@' };
+
+async function renderChanges(): Promise<{ current: HookSnapshot | null }> {
+  const holder: { current: HookSnapshot | null } = { current: null };
+  await renderWithProviders(createElement(Probe, { holder }));
+  return holder;
+}
+
+beforeEach(() => {
+  auth.utsUserId = 'fixture-user';
+  requests.fetchDiff.mockReset();
+  requests.webDiff.mockReset();
+});
+
+describe('the change view of a personal session', () => {
+  it('reads the personal diff from Session Ingest and never runs the Web procedure', async () => {
+    requests.fetchDiff.mockResolvedValue({ kind: 'files', files: [FILE] });
+
+    const holder = await renderChanges();
+    await waitFor(() => holder.current?.legacyFiles !== null);
+    const value = holder.current;
+    if (value === null) {
+      throw new Error('probe did not render');
+    }
+
+    expect(requests.fetchDiff).toHaveBeenCalledWith('ses-1');
+    expect(requests.webDiff).not.toHaveBeenCalled();
+    expect(value.legacyFiles).toEqual([
+      {
+        path: 'src/a.ts',
+        previousPath: null,
+        status: 'modified',
+        additions: 2,
+        deletions: 1,
+        patch: '@@',
+        patchMissing: false,
+      },
+    ]);
+  });
+
+  it('keeps the oversized answer as the typed result rather than a failure', async () => {
+    requests.fetchDiff.mockResolvedValue({ kind: 'too_large' });
+
+    const holder = await renderChanges();
+    await waitFor(() => holder.current?.legacyDiffQuery.isSuccess === true);
+    const value = holder.current;
+    if (value === null) {
+      throw new Error('probe did not render');
+    }
+
+    expect(value.legacyDiffQuery.data).toEqual({ kind: 'too_large' });
+    expect(value.legacyFiles).toBeNull();
+    expect(requests.webDiff).not.toHaveBeenCalled();
+  });
+
+  it('reports an unpublished diff as unavailable, not as a failure', async () => {
+    requests.fetchDiff.mockResolvedValue({ kind: 'unavailable' });
+
+    const holder = await renderChanges();
+    await waitFor(() => holder.current?.legacyDiffQuery.isSuccess === true);
+
+    expect(holder.current?.legacyDiffQuery.data).toEqual({ kind: 'unavailable' });
+    expect(requests.webDiff).not.toHaveBeenCalled();
+  });
+
+  it('marks a grant that lacks the diff scope as needing a new authorization', async () => {
+    requests.fetchDiff.mockRejectedValue(new SessionDiffReauthorizationRequiredError());
+
+    const holder = await renderChanges();
+    await waitFor(() => holder.current?.legacyDiffQuery.isError === true);
+
+    expect(holder.current?.legacyReauthorizationRequired).toBe(true);
+    expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the Web read for a build without a UTS identity', async () => {
+    auth.utsUserId = undefined;
+    requests.webDiff.mockResolvedValue({ kind: 'files', files: [FILE] });
+
+    const holder = await renderChanges();
+    await waitFor(() => holder.current?.legacyDiffQuery.isSuccess === true);
+
+    expect(requests.webDiff).toHaveBeenCalledTimes(1);
+    expect(requests.fetchDiff).not.toHaveBeenCalled();
+  });
+});

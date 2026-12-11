@@ -1,4 +1,6 @@
 import { after, NextRequest } from 'next/server';
+import type { PlatformIntegration } from '@kilocode/db';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { processDiscordBotMessage } from '@/lib/discord-bot';
 import {
   addDiscordReaction,
@@ -10,23 +12,27 @@ import type { ForwardedGatewayEvent } from '@/lib/discord-bot/forwarded-gateway-
 import { POST } from './route';
 
 const mockRedisSet = jest.fn<Promise<'OK' | null>, [string, string, { nx: boolean; ex: number }]>();
+const mockGetInstallationByGuildId = jest.fn(
+  async (_guildId: string): Promise<PlatformIntegration | null> => null
+);
 
 jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
   after: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'test-bot-token',
   DISCORD_PUBLIC_KEY: 'test-public-key',
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     set: (key: string, value: string, options: { nx: boolean; ex: number }) =>
       mockRedisSet(key, value, options),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 jest.mock('@/lib/discord-bot', () => ({ processDiscordBotMessage: jest.fn() }));
 jest.mock('@/lib/integrations/discord-service', () => ({
+  getInstallationByGuildId: (guildId: string) => mockGetInstallationByGuildId(guildId),
   addDiscordReaction: jest.fn(),
   postDiscordMessage: jest.fn(),
   removeDiscordReaction: jest.fn(),
@@ -77,6 +83,19 @@ function expectNoEffects() {
   expect(postDiscordMessage).not.toHaveBeenCalled();
 }
 
+function discordInstallation(
+  overrides: { integration_status: string; suspended_at?: string | null } = {
+    integration_status: 'active',
+  }
+): PlatformIntegration {
+  return {
+    platform: 'discord',
+    platform_installation_id: GUILD_ID,
+    integration_status: overrides.integration_status,
+    suspended_at: overrides.suspended_at ?? null,
+  } as PlatformIntegration;
+}
+
 function expectCompletedMessages(messageIds: string[]) {
   expect(processDiscordBotMessage).toHaveBeenCalledTimes(messageIds.length);
   expect(postDiscordMessage).toHaveBeenCalledTimes(messageIds.length);
@@ -102,6 +121,7 @@ describe('Discord forwarded message admission', () => {
   const acceptedUntil = new Map<string, number>();
   const afterCallbacks: Array<() => unknown> = [];
   let nowMs = 0;
+  const originalSecretReader = globalThis.__kilocodeServerSecretRead;
 
   async function finishBackgroundWork() {
     await Promise.all(afterCallbacks.splice(0).map(callback => callback()));
@@ -109,6 +129,7 @@ describe('Discord forwarded message admission', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', { ...process.env, DISCORD_BOT_TOKEN: 'test-bot-token' });
     acceptedUntil.clear();
     afterCallbacks.length = 0;
     nowMs = 0;
@@ -127,6 +148,8 @@ describe('Discord forwarded message admission', () => {
       acceptedUntil.set(key, nowMs + options.ex * 1000);
       return 'OK';
     });
+    mockGetInstallationByGuildId.mockReset();
+    mockGetInstallationByGuildId.mockResolvedValue(discordInstallation());
     jest.mocked(processDiscordBotMessage).mockReset();
     jest.mocked(processDiscordBotMessage).mockResolvedValue({
       response: 'Test reply',
@@ -141,7 +164,35 @@ describe('Discord forwarded message admission', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = originalSecretReader;
     jest.restoreAllMocks();
+  });
+
+  it('authenticates forwarded events with the selected token instead of the env token', async () => {
+    const selectedToken = 'fixture-selected-bot';
+    installServerSecretRead(Object.assign(async () => selectedToken, { fromSts: () => true }));
+
+    expect((await deliver(makeEvent())).status).toBe(401);
+    expect(mockRedisSet).not.toHaveBeenCalled();
+    expect((await deliver(makeEvent(), selectedToken)).status).toBe(200);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a forwarded event without claiming it when the selected token is unavailable', async () => {
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('fixture access denied');
+        },
+        { fromSts: () => true }
+      )
+    );
+
+    const response = await deliver(makeEvent());
+    expect(response.status).toBe(503);
+    await expect(response.text()).resolves.toBe('Service unavailable');
+    expect(mockRedisSet).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
   });
 
   it('processes and replies once for repeated accepted deliveries', async () => {
@@ -162,6 +213,98 @@ describe('Discord forwarded message admission', () => {
       { nx: true, ex: 900 }
     );
     expect(verifyDiscordRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'a suspended connection', state: { integration_status: 'suspended' } },
+    {
+      label: 'a connection carrying a suspension marker',
+      state: { integration_status: 'active', suspended_at: new Date().toISOString() },
+    },
+  ])('leaves $label without a reaction, reply, or session', async ({ state }) => {
+    mockGetInstallationByGuildId.mockResolvedValue(discordInstallation(state));
+
+    expect((await deliver(makeEvent())).status).toBe(200);
+    await finishBackgroundWork();
+
+    expect(mockGetInstallationByGuildId).toHaveBeenCalledWith(GUILD_ID);
+    expectNoEffects();
+    expect(console.log).toHaveBeenCalledWith(
+      '[DiscordBot:Webhook] Refused gateway message for inactive installation',
+      expect.objectContaining({ guildId: GUILD_ID, integrationStatus: state.integration_status })
+    );
+  });
+
+  it('leaves a message for an unknown installation without effects', async () => {
+    mockGetInstallationByGuildId.mockResolvedValue(null);
+
+    expect((await deliver(makeEvent())).status).toBe(200);
+    await finishBackgroundWork();
+
+    expectNoEffects();
+  });
+
+  it('skips the reply when the bot reports an inactive installation', async () => {
+    jest.mocked(processDiscordBotMessage).mockResolvedValueOnce({
+      response: '',
+      modelUsed: '',
+      toolCallsMade: [],
+      error: 'installation_not_active',
+      installation: discordInstallation(),
+    });
+
+    expect((await deliver(makeEvent())).status).toBe(200);
+    await finishBackgroundWork();
+
+    expect(addDiscordReaction).toHaveBeenCalledTimes(1);
+    expect(addDiscordReaction).toHaveBeenCalledWith(CHANNEL_ID, MESSAGE_ID, '\u23f3');
+    expect(postDiscordMessage).not.toHaveBeenCalled();
+    // The hourglass is removed, so the message is not left processing forever.
+    expect(removeDiscordReaction).toHaveBeenCalledTimes(1);
+    expect(removeDiscordReaction).toHaveBeenCalledWith(CHANNEL_ID, MESSAGE_ID, '\u23f3');
+  });
+
+  it('retries the hourglass removal once when the bot reports an inactive installation', async () => {
+    jest.mocked(processDiscordBotMessage).mockResolvedValueOnce({
+      response: '',
+      modelUsed: '',
+      toolCallsMade: [],
+      error: 'installation_not_active',
+      installation: discordInstallation(),
+    });
+    jest
+      .mocked(removeDiscordReaction)
+      .mockResolvedValueOnce({ ok: false, error: 'rate limited' })
+      .mockResolvedValueOnce({ ok: true });
+
+    expect((await deliver(makeEvent())).status).toBe(200);
+    await finishBackgroundWork();
+
+    expect(removeDiscordReaction).toHaveBeenCalledTimes(2);
+    expect(removeDiscordReaction).toHaveBeenCalledWith(CHANNEL_ID, MESSAGE_ID, '\u23f3');
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('reports the hourglass that stayed when the retry also fails', async () => {
+    jest.mocked(processDiscordBotMessage).mockResolvedValueOnce({
+      response: '',
+      modelUsed: '',
+      toolCallsMade: [],
+      error: 'installation_not_active',
+      installation: discordInstallation(),
+    });
+    jest.mocked(removeDiscordReaction).mockResolvedValue({ ok: false, error: 'rate limited' });
+
+    expect((await deliver(makeEvent())).status).toBe(200);
+    await finishBackgroundWork();
+
+    expect(removeDiscordReaction).toHaveBeenCalledTimes(2);
+    // Nothing replaces the hourglass, so the failed removal is the operator's
+    // only record of it.
+    expect(console.error).toHaveBeenCalledWith(
+      '[DiscordBot:Webhook] Failed to remove processing reaction',
+      { guildId: GUILD_ID, messageId: MESSAGE_ID, error: 'rate limited' }
+    );
   });
 
   it('processes concurrent deliveries of one message only once', async () => {

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import type {
-  ControlPlanePromptPayload,
-  ControlPlaneRouteSpec,
-  ControlPlaneWrapperFrame,
+import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  type ControlPlanePromptPayload,
+  type ControlPlaneRouteSpec,
+  type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import { DrainSessionError, type WrapperKiloClient } from '../kilo-api.js';
@@ -11,6 +12,7 @@ import type { Harness } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
 import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
+import { nativeTurnError } from './kilo2-native-error.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
 import { runtimeKey } from './prepare.js';
@@ -534,6 +536,38 @@ describe('turn manager submission', () => {
     expect(h.manager.hasPendingWork()).toBe(false);
     expect(h.manager.activeTurnCount()).toBe(0);
     expect(h.client(spec).prompts).toHaveLength(1);
+  });
+
+  it('fails a turn as a user configuration error when the v2 execution reports a missing agent', async () => {
+    const h = createHarness();
+    const spec = routeSpec({ createdOnPlatform: 'scheduled' });
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m1'),
+      agent: { mode: 'foreman', model: 'test/model' },
+    });
+    await settle();
+    // Kilo v2 admits the selection, starts the execution, then reports the
+    // refusal on the turn-close event without the v1 trailing period.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'UnknownError',
+          data: { message: 'Agent not found: "foreman"' },
+        },
+      })
+    );
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      {
+        status: 'failed',
+        reason: 'Agent "foreman" was not found in the repository or profile',
+        assistantReason: 'invalid_request',
+        lastMessageId: 'm1',
+      },
+    ]);
+    expect(h.manager.hasPendingWork()).toBe(false);
   });
 
   it('does not fail an unobserved prompt for an unrelated missing-agent event', async () => {
@@ -1789,6 +1823,48 @@ describe('turn resubmission', () => {
     expect(outcomeFrames(h.frames)[0]).toMatchObject({ status: 'completed', lastMessageId: 'm1' });
   });
 
+  it('reports the completion gate of the root session only', async () => {
+    const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(
+      kiloEvent('session.created', { info: { id: childId, parentID: KILO_SESSION } })
+    );
+    h.manager.observeKiloEvent(
+      kiloEvent('session.status', {
+        sessionID: childId,
+        status: { type: 'idle' },
+        gateResult: 'fail',
+      })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    const [outcome] = outcomeFrames(h.frames);
+    expect(outcome).toMatchObject({ status: 'completed', lastMessageId: 'm1' });
+    expect(outcome).not.toHaveProperty('gateResult');
+  });
+
+  it('reports a gate the root session itself carries', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(
+      kiloEvent('session.status', {
+        sessionID: KILO_SESSION,
+        status: { type: 'idle' },
+        gateResult: 'pass',
+      })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'completed', lastMessageId: 'm1', gateResult: 'pass' },
+    ]);
+  });
+
   it('retains child routing across turns, but drops it on deletion or root release', async () => {
     const h = createHarness();
     const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -1914,7 +1990,7 @@ describe('turn resubmission', () => {
     expect(frames[0]).toMatchObject({ sessionId: SESSION_ID });
   });
 
-  it('attributes an unknown descendant to the only active turn in a shared runtime', async () => {
+  it('drops a descendant whose parent no route knows', async () => {
     const childId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
     const h = createHarness();
     h.registerRoute(routeSpec());
@@ -1932,9 +2008,69 @@ describe('turn resubmission', () => {
         DIRECTORY
       )
     );
-    const frames = h.frames.filter(frame => frame.type === 'session.events');
+    // Nothing in the runtime knows that parent, so the announcement is not an
+    // adoption: its events belong to another owner.
+    expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
+    expect(h.logs.some(line => line.includes('child of an unknown parent'))).toBe(true);
+  });
+
+  it('relays a runtime-level event to the only turn on that runtime', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.frames.length = 0;
+
+    // No native session named: a runtime-level event has no other owner.
+    h.manager.observeKiloEvent(
+      kiloEvent('file.edited', { file: '/workspace/session/notes.txt' }, DIRECTORY)
+    );
+    await settle();
+
+    const frames = h.frames.filter(
+      frame => frame.type === 'session.events' && frame.sessionId === SESSION_ID
+    );
     expect(frames).toHaveLength(1);
-    expect(frames[0]).toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it('keeps an interaction of an unrelated native session out of the route', async () => {
+    const h = createHarness();
+    const routeA = routeSpec({ sessionId: 'workspace_a', kiloSessionId: 'ses_kilo_a' });
+    const routeB = routeSpec({ sessionId: 'workspace_b', kiloSessionId: 'ses_kilo_b' });
+    h.registerRoute(routeA);
+    h.registerRoute(routeB);
+    h.manager.submit(routeA.sessionId, promptPayload('m1'));
+    await settle();
+    h.frames.length = 0;
+
+    // A native session neither route registered and no `session.created` named.
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'permission.asked',
+        { sessionID: 'ses_foreign', id: 'perm_foreign', permission: 'bash', metadata: {} },
+        DIRECTORY
+      )
+    );
+    h.manager.observeKiloEvent(
+      kiloEvent(
+        'question.asked',
+        { sessionID: 'ses_foreign', id: 'question_foreign', questions: [] },
+        DIRECTORY
+      )
+    );
+    await settle();
+
+    expect(h.client(routeA).permissionAnswers).toHaveLength(0);
+    expect(h.client(routeB).permissionAnswers).toHaveLength(0);
+    expect(h.client(routeA).questionRejections).toHaveLength(0);
+    expect(h.client(routeB).questionRejections).toHaveLength(0);
+    expect(h.frames.filter(frame => frame.type === 'session.events')).toHaveLength(0);
+    expect(
+      h.logs.filter(line => line.includes('dropped unattributed permission.asked'))
+    ).toHaveLength(1);
+    expect(
+      h.logs.filter(line => line.includes('dropped unattributed question.asked'))
+    ).toHaveLength(1);
   });
 
   it('fails agent_restarted after real tool progress', async () => {
@@ -3733,6 +3869,10 @@ describe('GitHub review publication recovery', () => {
     manager.observeKiloEvent(assistantMessage(sessionID));
     manager.observeKiloEvent(publicationPart({ status: 'completed', output }, sessionID));
   };
+  const publicationResults = (frames: ControlPlaneWrapperFrame[]) =>
+    eventFrames(frames)
+      .filter(event => event.type === CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT)
+      .map(event => event.properties);
 
   it.each(['success', 'reject', 'timeout'] as const)(
     'keeps the recovery HTTP boundary through its native close: %s',
@@ -3931,14 +4071,240 @@ describe('GitHub review publication recovery', () => {
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
   });
 
+  it('reports a verified publication once without its comment id', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    publish(h.manager, '{"verified":true,"commentId":99}');
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'verified', recovery: 'sealed' }]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain('99');
+  });
+
+  it('reports prompted then sealed when the publish tool was never called', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a terminal publish tool error by its code only', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'error', error: 'rate_limited: provider detail' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'rate_limited', recovery: 'sealed' },
+    ]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain('provider detail');
+  });
+
+  it('reports an unknown tool error as unverified and prompts once', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'error', error: 'transport closed unexpectedly' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+    expect(JSON.stringify(publicationResults(h.frames))).not.toContain(
+      'transport closed unexpectedly'
+    );
+  });
+
+  it('reports a completed call without a usable result as unverified, not absent', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(
+      publicationPart({ status: 'completed', output: '{"verified":false}' })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+  });
+
+  it('reports an observed call without a terminal result as unverified, not absent', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(assistantMessage());
+    h.manager.observeKiloEvent(publicationPart({ status: 'running' }));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+  });
+
+  it('reports an interrupted observation as unverified when no result is known', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.onFeedInterrupted('rt', runtimeKey(spec));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+    ]);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'error', errorCode: 'unverified', recovery: 'prompted' },
+      { signal: 'error', errorCode: 'unverified', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a final sealed result when the recovery turn fails', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'absent', recovery: 'prompted' }]);
+
+    const errored = kilo2MessageActivity(
+      KILO_SESSION,
+      kilo2MessageSchema.parse({
+        id: 'msg_failed',
+        type: 'assistant',
+        time: { created: 1, completed: 2 },
+        error: { type: 'provider.unknown', message: 'Request failed' },
+      })
+    );
+    if (!errored) throw new Error('Expected assistant activity');
+    h.manager.observeActivity({
+      activity: { type: 'message', message: errored },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('reports a final sealed result when a v1 recovery turn fails', async () => {
+    const h = createHarness({ nativeDrain: false });
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'absent', recovery: 'prompted' }]);
+
+    h.manager.observeKiloEvent(
+      kiloEvent('message.updated', {
+        info: {
+          sessionID: KILO_SESSION,
+          id: 'msg_failed',
+          role: 'assistant',
+          error: {
+            name: 'APIError',
+            data: { statusCode: 503, message: 'Assistant service is unavailable' },
+          },
+        },
+      })
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([
+      { signal: 'absent', recovery: 'prompted' },
+      { signal: 'absent', recovery: 'sealed' },
+    ]);
+  });
+
+  it('keeps a verified signal when the turn settles as failed before recovery', async () => {
+    const h = createHarness();
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    publish(h.manager, '{"verified":true,"commentId":99}');
+    const errored = kilo2MessageActivity(
+      KILO_SESSION,
+      kilo2MessageSchema.parse({
+        id: 'msg_failed',
+        type: 'assistant',
+        time: { created: 3, completed: 4 },
+        error: { type: 'provider.unknown', message: 'Request failed' },
+      })
+    );
+    if (!errored) throw new Error('Expected assistant activity');
+    h.manager.observeActivity({
+      activity: { type: 'message', message: errored },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    expect(publicationResults(h.frames)).toEqual([{ signal: 'verified', recovery: 'sealed' }]);
+  });
+
   it.each([
-    [{ type: 'provider.quota', message: 'Request failed', status: 402 }, 'insufficient_credits'],
-    [{ type: 'provider.quota', message: 'Request failed', status: 402.5 }, 'insufficient_credits'],
-    [{ type: 'provider.rate-limit', message: 'Request failed' }, 'rate_limited'],
-    [{ type: 'provider.future-error', message: 'Request failed' }, 'unknown'],
+    [
+      { type: 'provider.quota', message: 'Request failed', status: 402 },
+      'insufficient_credits',
+      undefined,
+    ],
+    [
+      { type: 'provider.quota', message: 'Request failed', status: 402.5 },
+      'insufficient_credits',
+      undefined,
+    ],
+    [{ type: 'provider.rate-limit', message: 'Request failed' }, 'rate_limited', undefined],
+    [
+      { type: 'provider.future-error', message: 'Request failed' },
+      'unknown',
+      'provider.future-error',
+    ],
   ] as const)(
     'reports Kilo v2 assistant error %j as %s when the root closes completed',
-    async (error, assistantReason) => {
+    async (error, assistantReason, assistantUnknownSubtype) => {
       const h = createHarness();
       const spec = reviewSpec();
       h.registerRoute(spec);
@@ -3963,12 +4329,43 @@ describe('GitHub review publication recovery', () => {
       h.manager.observeKiloEvent(completedKiloTurn());
       await settle();
 
-      expect(outcomeFrames(h.frames)).toMatchObject([
-        { status: 'failed', assistantReason, lastMessageId: 'm1' },
+      const frames = outcomeFrames(h.frames);
+      expect(frames).toMatchObject([
+        {
+          status: 'failed',
+          assistantReason,
+          lastMessageId: 'm1',
+          ...(assistantUnknownSubtype === undefined ? {} : { assistantUnknownSubtype }),
+        },
       ]);
+      if (assistantUnknownSubtype === undefined)
+        expect(frames[0]).not.toHaveProperty('assistantUnknownSubtype');
       expect(h.client(spec).prompts).toHaveLength(1);
     }
   );
+
+  it('reports the native subtype when a turn closes with an unclassified Kilo error', async () => {
+    const h = createHarness();
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: nativeTurnError({ type: 'tool.input-incomplete', message: 'Request failed' }),
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      {
+        status: 'failed',
+        assistantReason: 'unknown',
+        assistantUnknownSubtype: 'tool.input-incomplete',
+        lastMessageId: 'm1',
+      },
+    ]);
+  });
 
   it.each(['none', 'older message update', 'older text delta'] as const)(
     'completes after assistant recovery with late activity: %s',
@@ -4403,6 +4800,588 @@ describe('GitHub review publication recovery', () => {
   });
 });
 
+describe('GitLab review publication recovery', () => {
+  function recoveryWarnings(frames: ControlPlaneWrapperFrame[]) {
+    return eventFrames(frames).filter(
+      event => event.properties.gitLabReviewRecoveryWarning !== undefined
+    );
+  }
+  const gitlabReviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      runtimeIsolation: 'per-session',
+      reviewPublicationTarget: {
+        platform: 'gitlab',
+        projectPath: 'acme/widgets',
+        mergeRequestIid: 7,
+      },
+    });
+  const glabPost = (command: string, exit: number, key: string) => ({
+    activity: {
+      type: 'part' as const,
+      part: {
+        sessionId: KILO_SESSION,
+        messageId: 'msg_assistant',
+        id: 'prt_glab',
+        kind: 'tool' as const,
+        tool: {
+          callId: 'call_glab',
+          name: 'bash',
+          status: 'completed' as const,
+          interactive: false,
+          command,
+          exit,
+        },
+      },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+  const assistantActivity = (key: string) => ({
+    activity: {
+      type: 'message' as const,
+      message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' as const },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+  /** A true assistant turn: the message, then the text parts the harness streams. */
+  const replayAssistantText = (key: string, texts: string[]) => [
+    assistantActivity(key),
+    ...texts.map((text, index) => ({
+      activity: {
+        type: 'part' as const,
+        part: {
+          sessionId: KILO_SESSION,
+          messageId: 'msg_assistant',
+          id: `prt_text_${index}`,
+          kind: 'text' as const,
+          text,
+        },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: key,
+    })),
+  ];
+
+  it('sends one GitLab nudge with no GitHub wording, then seals on the next close', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toEqual([]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    const nudge = h.client(spec).prompts[1];
+    expect(nudge.prompt).toContain('The turn ended before the review finished');
+    expect(nudge.prompt).not.toContain('code_review_publish_review_summary');
+    expect(nudge.messageId).toMatch(/^msg_/);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(recoveryWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'gitlab',
+        },
+      },
+    ]);
+    expect(
+      eventFrames(h.frames).filter(
+        event => event.type === CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT
+      )
+    ).toEqual([]);
+  });
+
+  it('suppresses the nudge on the canonical prompt here-doc post after a text-only turn', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    for (const activity of replayAssistantText(runtimeKey(spec), [
+      'Publishing the review summary.',
+    ]))
+      h.manager.observeActivity(activity);
+    const post = [
+      'glab api --method POST "projects/acme%2Fwidgets/merge_requests/7/notes" \\',
+      '  -H "Content-Type: application/json" --input - << \'EOF\'',
+      '{"body":"<!-- kilo-review -->\\n## Code Review Summary"}',
+      'EOF',
+    ].join('\n');
+    h.manager.observeActivity(glabPost(post, 0, runtimeKey(spec)));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+  });
+
+  it('does not nudge a failed GitLab turn whose text-only output reports no actionable output', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    for (const activity of replayAssistantText(runtimeKey(spec), [
+      'The model reached its output limit. No actionable output was produced.',
+    ]))
+      h.manager.observeActivity(activity);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', lastMessageId: 'm1' }]);
+  });
+
+  it('keeps the nudge when the glab post targets another merge request', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity(assistantActivity(runtimeKey(spec)));
+    h.manager.observeActivity(
+      glabPost(
+        'glab api --method POST projects/acme/widgets/merge_requests/8/notes --input /tmp/n.json',
+        0,
+        runtimeKey(spec)
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+
+  it.each(['reject', 'timeout'] as const)(
+    'does not retry a failed GitLab recovery: %s',
+    async result => {
+      const h = createHarness();
+      const spec = gitlabReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      const submission = Promise.withResolvers<void>();
+      h.client(spec).setPromptImpl(opts =>
+        opts.messageId === 'm1' ? Promise.resolve() : submission.promise
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      if (result === 'reject') submission.reject(new Error('provider response fixture'));
+      else h.fireTimeout(15_000);
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+      expect(h.client(spec).prompts).toHaveLength(2);
+      expect(recoveryWarnings(h.frames)).toEqual([
+        {
+          type: 'error',
+          properties: {
+            error:
+              result === 'reject'
+                ? 'Review publication recovery submission failed'
+                : 'Review publication recovery submission timed out',
+            fatal: false,
+            gitLabReviewRecoveryWarning:
+              result === 'reject' ? 'submission_rejected' : 'submission_timeout',
+            reviewPublicationRecoveryProvider: 'gitlab',
+          },
+        },
+      ]);
+    }
+  );
+});
+
+describe('Bitbucket review publication recovery', () => {
+  const SCRATCH = '/tmp/bb-00000000-0000-4000-8000-000000000001/input.json';
+  const bitbucketReviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      runtimeIsolation: 'per-session',
+      env: {
+        KILO_BITBUCKET_REVIEW_TARGET: JSON.stringify({
+          pullRequestId: 42,
+          expectedHeadSha: 'a'.repeat(40),
+        }),
+      },
+    });
+  const SUMMARY_RESPONSE = JSON.stringify({
+    id: 501,
+    content: { raw: '## Code Review Summary\n\n**Status:** No Issues Found' },
+    user: { kind: 'workspace_access_token' },
+  });
+  const INLINE_RESPONSE = JSON.stringify({
+    id: 502,
+    content: { raw: '**WARNING:** Changed line' },
+    inline: { path: 'src/widget.ts', to: 42 },
+    user: { kind: 'workspace_access_token' },
+  });
+  const bitbucketPost = (command: string, exit: number, key: string, output?: string) => ({
+    activity: {
+      type: 'part' as const,
+      part: {
+        sessionId: KILO_SESSION,
+        messageId: 'msg_assistant',
+        id: 'prt_bb',
+        kind: 'tool' as const,
+        tool: {
+          callId: 'call_bb',
+          name: 'bash',
+          status: 'completed' as const,
+          interactive: false,
+          command,
+          exit,
+          ...(output === undefined ? {} : { output }),
+        },
+      },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+
+  const bitbucketWarnings = (frames: ControlPlaneWrapperFrame[]) =>
+    eventFrames(frames).filter(
+      event => event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+    );
+  const recoveryFailedWarning = {
+    type: 'error',
+    properties: {
+      error: 'Review publication recovery failed',
+      fatal: false,
+      gitLabReviewRecoveryWarning: 'recovery_failed',
+      reviewPublicationRecoveryProvider: 'bitbucket',
+    },
+  };
+
+  it('sends one Bitbucket summary nudge, then seals on the next close', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toEqual([]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    const nudge = h.client(spec).prompts[1];
+    expect(nudge.prompt).toContain('The turn ended before the review summary was published');
+    expect(nudge.prompt).toContain('run the instructed summary command exactly once');
+    expect(nudge.prompt).not.toContain('code_review_publish_review_summary');
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+        },
+      },
+    ]);
+  });
+
+  it('suppresses the nudge on a completed summary create and update', async () => {
+    for (const command of [
+      `bb comments create 42 --input - < ${SCRATCH}`,
+      `bb comments update 42 99 --input - < ${SCRATCH}`,
+    ]) {
+      const h = createHarness();
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeActivity({
+        activity: {
+          type: 'message',
+          message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+        },
+        nativeRuntimeId: 'rt',
+        runtimeKey: runtimeKey(spec),
+      });
+      h.manager.observeActivity(bitbucketPost(command, 0, runtimeKey(spec), SUMMARY_RESPONSE));
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(1);
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    }
+  });
+
+  it('keeps the nudge when the create response is an inline finding', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        INLINE_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+
+  it('fails the review when its own turn reports an assistant error', async () => {
+    for (const nativeDrain of [true, false]) {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(
+        kiloEvent('message.updated', {
+          info: {
+            sessionID: KILO_SESSION,
+            id: 'msg_failed',
+            role: 'assistant',
+            error: {
+              name: 'APIError',
+              data: { statusCode: 503, message: 'Assistant service is unavailable' },
+            },
+          },
+        })
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(1);
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    }
+  });
+
+  it.each([true, false])(
+    'keeps the completed review when the recovery turn reports an assistant error (nativeDrain=%s)',
+    async nativeDrain => {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      h.manager.observeKiloEvent(
+        kiloEvent('message.updated', {
+          info: {
+            sessionID: KILO_SESSION,
+            id: 'msg_recovery',
+            role: 'assistant',
+            error: {
+              name: 'APIError',
+              data: { statusCode: 503, message: 'Assistant service is unavailable' },
+            },
+          },
+        })
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+      expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+    }
+  );
+
+  it.each([true, false])(
+    'keeps the completed review when the recovery turn reports a native error (nativeDrain=%s)',
+    async nativeDrain => {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      const error = {
+        name: 'APIError',
+        data: { statusCode: 503, message: 'Assistant service is unavailable' },
+      };
+      // Kilo v2 settles a native failure on the turn close; v1 emits a session error.
+      h.manager.observeKiloEvent(
+        nativeDrain
+          ? kiloEvent('session.turn.close', {
+              sessionID: KILO_SESSION,
+              reason: 'error',
+              error,
+            })
+          : kiloEvent('session.error', { sessionID: KILO_SESSION, error })
+      );
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+      expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+    }
+  );
+
+  it('keeps the completed review when the recovery prompt hits a native deadline', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    h.manager.onNativeDeadline(
+      runningState,
+      'no_progress',
+      undefined,
+      runtimeKey(spec),
+      Promise.resolve(true)
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+  });
+
+  it('fails the review when its own turn hits a native deadline before recovery', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.onNativeDeadline(
+      runningState,
+      'no_progress',
+      undefined,
+      runtimeKey(spec),
+      Promise.resolve(true)
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'no_progress' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
+  it('keeps the completed review when the recovery completion drain fails', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(client.prompts).toHaveLength(2);
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.fireTimeout(SESSION_TIMERS.noProgressMs);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(client.aborts).toContain(KILO_SESSION);
+    expect(bitbucketWarnings(h.frames)).toEqual([recoveryFailedWarning]);
+  });
+
+  it('fails the review when its own completion drain fails before recovery', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.fireTimeout(SESSION_TIMERS.noProgressMs);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'completion_quiet_drain' },
+    ]);
+    expect(client.prompts).toHaveLength(1);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
+  it('fails a follow-up prompt accepted after the recovery prompt', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(client.prompts).toHaveLength(2);
+    // The recovery turn closes but its completion drain never confirms, so the
+    // live turn is spent while a later prompt is accepted.
+    client.setAutomaticDrainMarker(false);
+    client.setDrainImpl(() => new Promise(() => undefined));
+    h.setExecutionTree(KILO_SESSION, []);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    // Kilo v2 settles a native failure on the turn close.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'APIError',
+          data: { statusCode: 503, message: 'Assistant service is unavailable' },
+        },
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', lastMessageId: 'm2' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([]);
+  });
+
+  it('keeps the nudge when the summary write targets another pull request', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 43 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+});
+
 describe('non-interactive review questions', () => {
   it('ignores cancellation aftershocks before a newer review has native execution evidence', async () => {
     const h = createHarness();
@@ -4646,6 +5625,148 @@ describe('turn route identity', () => {
     await settle();
     expect(h.client(routeSpec()).drains).toHaveLength(1);
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+  });
+
+  it('settles a live turn instead of dispatching it to a replaced native session', async () => {
+    const h = createHarness();
+    const first = routeSpec({ runtimeIsolation: 'per-session' });
+    h.registerRoute(first);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    const client = h.client(first);
+    expect(client.prompts.map(call => call.sessionId)).toEqual([KILO_SESSION]);
+
+    // The Cloud session moves to another native session mid-turn, so the live turn
+    // settles and the next prompt uses the registration that is current.
+    h.registerRoute({ ...first, kiloSessionId: 'ses_replaced' });
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'agent_restarted' },
+    ]);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    expect(client.prompts.map(call => call.messageId)).toEqual(['m1', 'm2']);
+    expect(client.prompts.at(-1)?.sessionId).toBe('ses_replaced');
+  });
+
+  it('settles a live turn instead of dispatching it to a replaced checkout', async () => {
+    const h = createHarness();
+    const first = routeSpec();
+    h.registerRoute(first);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    const replaced = { ...first, directory: '/workspace/moved' };
+    h.registerRoute(replaced);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'agent_restarted' },
+    ]);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    // The turn that was live stays on its own checkout and takes nothing new; the
+    // next prompt is dispatched through the registration that is current.
+    expect(h.client(first).prompts.map(call => call.messageId)).toEqual(['m1']);
+    expect(h.client(replaced).prompts.map(call => call.messageId)).toEqual(['m2']);
+  });
+
+  it('settles a live turn when the review target it would publish to changes', async () => {
+    const h = createHarness();
+    const first = routeSpec({
+      createdOnPlatform: 'code-review',
+      githubReviewTarget: {
+        repo: 'acme/widgets',
+        pullRequestNumber: 42,
+        appType: 'standard',
+        botUserId: '123',
+      },
+    });
+    h.registerRoute(first);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    const target = first.githubReviewTarget;
+    if (target === undefined) throw new Error('Missing review target');
+    h.registerRoute({ ...first, githubReviewTarget: { ...target, pullRequestNumber: 43 } });
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'agent_restarted' },
+    ]);
+  });
+
+  it('keeps a live turn through a re-registration of the same binding', async () => {
+    const h = createHarness();
+    const first = routeSpec();
+    h.registerRoute(first);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.registerRoute({ ...first, attemptId: 'attempt-2' });
+    await settle();
+    expect(outcomeFrames(h.frames)).toHaveLength(0);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+  });
+
+  it('applies the current route policy to a replaced native session after a binding change', async () => {
+    const h = createHarness();
+    const first = routeSpec({ createdOnPlatform: 'code-review' });
+    h.registerRoute(first);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.registerRoute({ ...first, kiloSessionId: 'ses_replaced', createdOnPlatform: 'web' });
+    await settle();
+    h.frames.length = 0;
+    h.manager.observeKiloEvent(
+      kiloEvent('question.asked', { sessionID: 'ses_replaced', id: 'q1', questions: [] })
+    );
+    await settle();
+    // Each route applies its own policy to the session it serves, so this question
+    // reaches the person.
+    expect(h.client(first).questionRejections).toHaveLength(0);
+    expect(eventFrames(h.frames).filter(event => event.type === 'question.asked')).toHaveLength(1);
+  });
+
+  it('stops a running finalization step when the binding moves', async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    const h = createHarness({
+      runAutoCommit: async options => {
+        started.resolve();
+        const finished = Promise.withResolvers<void>();
+        options.signal?.addEventListener('abort', () => {
+          aborted.resolve();
+          finished.resolve();
+        });
+        void release.promise.then(finished.resolve);
+        await finished.promise;
+        return { success: true } as never;
+      },
+    });
+    const first = routeSpec();
+    h.registerRoute(first);
+    h.manager.submit(SESSION_ID, {
+      ...promptPayload('m1'),
+      finalization: { autoCommit: true },
+    });
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await started.promise;
+
+    // The Cloud session moves to another native session while its finalization
+    // is still running.
+    h.registerRoute({ ...first, kiloSessionId: 'ses_replaced' });
+    await aborted.promise;
+    await settle();
+
+    expect(outcomeFrames(h.frames)).toMatchObject([
+      { status: 'failed', reason: 'agent_restarted' },
+    ]);
+    release.resolve();
+    await settle();
+    // The turn's prompts stay with the registration they were accepted on.
+    expect(h.client(first).prompts.map(call => call.messageId)).toEqual(['m1']);
   });
 });
 

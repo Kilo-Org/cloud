@@ -15,7 +15,7 @@ const CURRENT_KILOCLAW_STANDARD_PRICE_ID =
 const CURRENT_KILO_PASS_TIER_19_MONTHLY_PRICE_ID =
   process.env.STRIPE_KILO_PASS_TIER_19_MONTHLY_PRICE_ID ?? 'price_test_kilo_pass_tier_19_monthly';
 
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeAll, beforeEach, afterEach } from '@jest/globals';
 import type * as creditsModule from '@kilocode/web-shared/lib/credits';
 import type * as organizationBillingModule from '@/lib/organizations/organization-billing';
 import type * as bouncerClientModule from '@kilocode/web-shared/lib/bouncer/client';
@@ -88,7 +88,7 @@ import {
   KNOWN_SEAT_PRICE_IDS,
   getStripeSeatsCheckoutUrl,
 } from '@/lib/stripe';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { chargeDecide, deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import * as kiloPassOrgStripe from '@/lib/kilo-pass-org/stripe-adapter';
@@ -513,6 +513,11 @@ function sampleEarlyFraudWarningEvent(params: {
   } as unknown as Stripe.Event;
 }
 
+let client: Stripe;
+beforeAll(async () => {
+  client = await getStripeClient();
+});
+
 describe('ensurePaymentMethodStored', () => {
   let testUser: User;
   let mockStripePaymentMethod: Stripe.PaymentMethod;
@@ -888,7 +893,6 @@ describe('processStripePaymentEventHook', () => {
   test('radar.early_fraud_warning.created persists a personal observation', async () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
       sampleStripeChargeResponse(
         sampleStripeCharge({
@@ -939,7 +943,6 @@ describe('processStripePaymentEventHook', () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();
     await softDeleteUser(testUser.id);
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
       sampleStripeChargeResponse(
         sampleStripeCharge({
@@ -975,7 +978,6 @@ describe('processStripePaymentEventHook', () => {
   test('radar.early_fraud_warning.created does not link a case during concurrent soft deletion', async () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
       sampleStripeChargeResponse(
         sampleStripeCharge({
@@ -1023,7 +1025,6 @@ describe('processStripePaymentEventHook', () => {
   test('radar.early_fraud_warning.created does not link a case during concurrent deletion-in-progress', async () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
       sampleStripeChargeResponse(
         sampleStripeCharge({
@@ -1071,7 +1072,6 @@ describe('processStripePaymentEventHook', () => {
   test('radar.early_fraud_warning.created deduplicates repeated delivery without creating actions', async () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest
       .spyOn(client.charges, 'retrieve')
       .mockResolvedValue(
@@ -1117,7 +1117,6 @@ describe('processStripePaymentEventHook', () => {
       .insert(organizations)
       .values({ name: 'Warning Review Organization', stripe_customer_id: 'cus_efw_organization' })
       .returning();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest
       .spyOn(client.charges, 'retrieve')
       .mockResolvedValue(
@@ -1155,7 +1154,6 @@ describe('processStripePaymentEventHook', () => {
     await db
       .insert(organizations)
       .values({ name: 'Shared Customer Organization', stripe_customer_id: 'cus_efw_shared' });
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest
       .spyOn(client.charges, 'retrieve')
       .mockResolvedValue(
@@ -1190,7 +1188,6 @@ describe('processStripePaymentEventHook', () => {
   test('radar.early_fraud_warning.created retains an already disputed charge for manual review', async () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
       sampleStripeChargeResponse(
         sampleStripeCharge({
@@ -1225,7 +1222,6 @@ describe('processStripePaymentEventHook', () => {
 
   test('radar.early_fraud_warning.created retains unmatched and malformed warnings for review', async () => {
     await cleanupDbForTest();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest
       .spyOn(client.charges, 'retrieve')
       .mockResolvedValue(
@@ -1277,7 +1273,6 @@ describe('processStripePaymentEventHook', () => {
 
   test('radar.early_fraud_warning.created records retrieval failures as safe review cases', async () => {
     await cleanupDbForTest();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest
       .spyOn(client.charges, 'retrieve')
       .mockRejectedValue(new Error('Temporary Stripe retrieval failure'));
@@ -1363,7 +1358,6 @@ describe('processStripePaymentEventHook', () => {
   test('charge.dispute.created persists dispute case when charge enrichment fails', async () => {
     await cleanupDbForTest();
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest
       .spyOn(client.charges, 'retrieve')
       .mockRejectedValue(new Error('charge retrieve failed'));
@@ -1419,7 +1413,6 @@ describe('processStripePaymentEventHook', () => {
       stripe_status: 'needs_response',
     });
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
       sampleStripeChargeResponse(
         sampleStripeCharge({
@@ -2106,7 +2099,6 @@ describe('processStripePaymentEventHook', () => {
       impact_action_id: '1000.2000.3000',
     });
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest.spyOn(client.charges, 'retrieve').mockResolvedValue(
       sampleStripeChargeResponse(
         sampleStripeCharge({
@@ -2223,7 +2215,6 @@ describe('processStripePaymentEventHook', () => {
     await cleanupDbForTest();
     testUser = await insertTestUser();
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const retrieveSpy = jest
       .spyOn(client.charges, 'retrieve')
       .mockRejectedValue(new Error('Stripe API unavailable'));
@@ -2944,7 +2935,6 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
 
   beforeEach(async () => {
     jest.mocked(warnExceptInTest).mockClear();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     listCheckoutSessionsSpy = jest.spyOn(client.checkout.sessions, 'list').mockResolvedValue({
       object: 'list',
       data: [],
@@ -3436,7 +3426,6 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
 
     // This flow stores an org payment method by fetching it from Stripe.
     // Mock it to keep the test hermetic.
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const stripePaymentMethod = sampleStripePaymentMethod();
 
     const stripePaymentMethodResponse = {
@@ -3532,7 +3521,6 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     const user = await insertTestUser();
     const org = await createOrganization('Org CreatedBy Test', user.id);
 
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const stripePaymentMethod = sampleStripePaymentMethod();
 
     const stripePaymentMethodResponse = {
@@ -3857,7 +3845,6 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
   });
 
   test('invoice.created skips kilo-owned auto-top-up invoices and leaves seats/KiloClaw fee-free', async () => {
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const createInvoiceItem = jest.spyOn(client.invoiceItems, 'create');
 
     try {
@@ -3940,7 +3927,6 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
   test('invoice.created assesses an eligible personal Kilo Pass draft without attaching a second auto-top-up fee', async () => {
     await cleanupDbForTest();
     const user = await insertTestUser();
-    const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     const createInvoiceItem = jest.spyOn(client.invoiceItems, 'create').mockResolvedValue({
       id: 'ii_kilo_pass_fee',
       amount: 245,
@@ -4604,7 +4590,9 @@ describe('getStripeInvoicesPage', () => {
       jest.resetModules();
       await jest.isolateModulesAsync(async () => {
         const stripe = await import('@/lib/stripe');
-        const { client } = await import('@kilocode/web-shared/lib/stripe-client');
+        const client = await (
+          await import('@kilocode/web-shared/lib/stripe-client')
+        ).getStripeClient();
 
         const listSpy = jest.spyOn(client.invoices, 'list').mockResolvedValue({
           data: invoices,
@@ -4647,7 +4635,9 @@ describe('getStripeInvoicesPage', () => {
       jest.resetModules();
       await jest.isolateModulesAsync(async () => {
         const stripe = await import('@/lib/stripe');
-        const { client } = await import('@kilocode/web-shared/lib/stripe-client');
+        const client = await (
+          await import('@kilocode/web-shared/lib/stripe-client')
+        ).getStripeClient();
 
         const listSpy = jest.spyOn(client.invoices, 'list').mockResolvedValue({
           data: invoices,
@@ -4672,7 +4662,9 @@ describe('getStripeInvoicesPage', () => {
       jest.resetModules();
       await jest.isolateModulesAsync(async () => {
         const stripe = await import('@/lib/stripe');
-        const { client } = await import('@kilocode/web-shared/lib/stripe-client');
+        const client = await (
+          await import('@kilocode/web-shared/lib/stripe-client')
+        ).getStripeClient();
 
         const listSpy = jest.spyOn(client.invoices, 'list').mockResolvedValue({
           data: [],

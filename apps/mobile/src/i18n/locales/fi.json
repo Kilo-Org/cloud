@@ -19,7 +19,9 @@
     "presenceStatus": "Isännät: {{connection}}",
     "commandStatus": "Komennon toimitus: {{status}}",
     "delivered": "Toimitettu",
-    "expired": "Vanhentunut"
+    "expired": "Vanhentunut",
+    "recoveryGaps_one": "{{displayCount}} osa tästä litteroinnista puuttuu.",
+    "recoveryGaps_other": "{{displayCount}} osaa tästä litteroinnista puuttuu."
   },
   "common": {
     "manageOnWeb": "Hallinnoi verkossa",
@@ -57,6 +59,7 @@
     "link": "linkki",
     "takingLonger": "Tämä kestää odotettua kauemmin. Voit sulkea tämän ja tarkistaa myöhemmin.",
     "model": "Malli",
+    "notSelected": "Ei valittu",
     "accessDenied": "Pääsy evätty",
     "allRepositories": "Kaikki koodivarastot",
     "personal": "Henkilökohtainen",
@@ -87,7 +90,9 @@
     "details": "Tiedot",
     "draft": "Luonnos",
     "enabled": "Käytössä",
+    "fileUnavailable": "Tiedosto ei ole enää ladattavissa",
     "github": "GitHub",
+    "image": "Kuva",
     "imageUnavailable": "Kuva ei ole saatavilla",
     "loading": "Ladataan…",
     "loadMore": "Lataa lisää",
@@ -119,10 +124,10 @@
     "connectProvider": "Yhdistä palveluntarjoaja",
     "contentTruncated": "Sisältö katkaistu",
     "copyLink": "Kopioi linkki",
+    "couldNotLoad": "Ei voitu ladata.",
+    "couldNotLoadMore": "Lisää ei voitu ladata.",
     "couldNotLoadOrganizations": "Organisaatioiden lataaminen epäonnistui.",
     "couldNotLoadSessions": "Istuntojen lataaminen epäonnistui.",
-    "couldnTLoad": "Ei voitu ladata.",
-    "couldnTLoadMore": "Lisää ei voitu ladata.",
     "deviceSessions": "Laiteistunnot",
     "disabled": "Ei käytössä",
     "email": "Sähköposti",
@@ -137,6 +142,7 @@
     "keepRunning": "Jatka suoritusta",
     "newSession": "Uusi istunto",
     "noModelsAvailable": "Ei malleja saatavilla",
+    "modelRetires": "Poistuu {{date}}",
     "notFound": "Kohdetta ei löytynyt",
     "online": "Verkossa",
     "open": "Avaa {{name}}",
@@ -147,6 +153,7 @@
     "performance": "Suorituskyky",
     "preferences": "Asetukset",
     "privacyPolicy": "Tietosuojakäytäntö",
+    "termsOfService": "Käyttöehdot",
     "profile": "Profiili",
     "reactions": "Reaktiot",
     "recent": "Viimeisimmät",
@@ -170,6 +177,7 @@
     "generating": "Luodaan…",
     "working": "Työn alla",
     "yourOwnRepositories": "Omat koodivarastosi",
+    "organizationRepositories": "Organisaation koodivarastot",
     "dismissed": "Sivuutettu",
     "agent": "Agentti",
     "durationMinuteShort": "min",
@@ -178,7 +186,32 @@
     "organizationTrialEnded": "Organisaation kokeilujakso on päättynyt, eikä sillä ole aktiivista suunnitelmaa. Organisaation omistaja voi päivittää laskutuksen osoitteessa kilo.ai ja yrittää sitten uudelleen.",
     "privateRepositoryA11y": "{{name}}, yksityinen tietovarasto",
     "legalDocumentEnglishOnly": "Tämä asiakirja on saatavilla vain englanniksi.",
-    "organizationTrialEndedBilling": "Organisaation kokeilujakso on päättynyt, eikä sillä ole aktiivista suunnitelmaa. Voit päivittää laskutuksen ja yrittää sitten uudelleen."
+    "organizationTrialEndedBilling": "Organisaation kokeilujakso on päättynyt, eikä sillä ole aktiivista suunnitelmaa. Voit päivittää laskutuksen ja yrittää sitten uudelleen.",
+    "organizationTrialEndedBillingAtKiloAi": "Organisaation kokeilujakso on päättynyt, eikä sillä ole aktiivista suunnitelmaa. Voit päivittää laskutuksen osoitteessa kilo.ai ja yrittää sitten uudelleen.",
+    "viewOnGitHub": "Katso PR GitHubissa",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "Luettelomerkki",
+        "nestedBulletPoint": "Sisennetty luettelomerkki",
+        "orderedItem": "Luettelon kohta {n}",
+        "nestedOrderedItem": "Sisennetty luettelon kohta {n}"
+      },
+      "blockquote": {
+        "quote": "Lainaus",
+        "nestedQuote": "Sisennetty lainaus"
+      },
+      "table": {
+        "row": "Rivi {n}: {content}"
+      },
+      "math": {
+        "equation": "Matematiikka: {latex}"
+      },
+      "rotor": {
+        "headings": "Otsikot",
+        "links": "Linkit",
+        "images": "Kuvat"
+      }
+    }
   },
   "language": {
     "restarting": "Käynnistetään uudelleen kielen vaihtamiseksi",
@@ -193,15 +226,8 @@
   },
   "login": {
     "welcome": "Tervetuloa",
-    "retrySignIn": "Yritä kirjautumista uudelleen",
     "logo": "Kilo-logo",
-    "continuingSignIn": "Jatketaan kirjautumista.",
-    "signInCode": "Kirjautumiskoodisi:",
-    "signInCodeAccessibility": "Kirjautumiskoodi: {{code}}",
     "openSignInPageInBrowser": "Avaa kirjautumissivu selaimessa",
-    "copySignInLink": "Kopioi kirjautumislinkki",
-    "cancelSignIn": "Peruuta kirjautuminen",
-    "startingSignIn": "Aloitetaan kirjautumista…",
     "organizationUsesSso": "Organisaatiosi käyttää kertakirjautumista.",
     "continueWithSso": "Jatka kertakirjautumisella",
     "useDifferentEmail": "Käytä eri sähköpostiosoitetta",
@@ -216,8 +242,8 @@
     "verifyCode": "Vahvista koodi",
     "resendCode": "Lähetä koodi uudelleen",
     "termsPrefix": "Jatkamalla hyväksyt ",
+    "termsInSentence": "Palveluehdot",
     "terms": "Käyttöehdot",
-    "termsInSentence": "Käyttöehdot",
     "termsConnector": " ja ",
     "termsSuffix": ".",
     "moreSignInOptions": "Lisää kirjautumisvaihtoehtoja",
@@ -230,7 +256,6 @@
     "signInCodeExpired": "Kirjautumiskoodisi on vanhentunut. Yritä uudelleen.",
     "accessDenied": "Pääsy evättiin.",
     "codeSent": "Koodi lähetetty",
-    "accountCreated": "Tili luotu. Tervetuloa Kiloon.",
     "pleaseEnterEmail": "Anna sähköpostiosoitteesi.",
     "signInCodeField": "Kirjautumiskoodi",
     "or": "tai"
@@ -272,9 +297,13 @@
     "credits": "Krediitit",
     "failedToLoadBalance": "Saldoa ei voitu ladata. Yritä uudelleen napauttamalla.",
     "balanceLoadFailed": "Saldoa ei voitu ladata",
+    "balanceUnreachable": "Palvelimeen ei saatu yhteyttä. Yritä uudelleen.",
+    "balanceAccessDenied": "Sinulla ei ole oikeutta nähdä tätä saldoa.",
+    "balanceUnavailable": "Saldon lataaminen epäonnistui.",
     "hideBalance": "Piilota saldo",
     "showBalance": "Näytä saldo",
     "balanceHidden": "Saldo piilotettu",
+    "availableToSpendInOrganization": "Kulutettavissa tässä organisaatiossa",
     "signOutTitle": "Kirjaudutaanko ulos?",
     "signOutMessage": "Pääset takaisin työtilaasi kirjautumalla uudelleen sisään.",
     "deleteAccountTitle": "Poistetaanko tili?",
@@ -364,7 +393,7 @@
       "title": "Palveluntarjoajien avaimet",
       "rowSubtitle": "Käytä palveluntarjoajasi omaa laskutusta",
       "orgDescription": "Nämä avaimet jaetaan kaikille organisaation jäsenille, ja käyttö laskutetaan organisaation palveluntarjoajatileiltä.",
-      "viewOnly": "Vain organisaation omistaja, ylläpitäjä tai laskutuksen hallinnoija voi muuttaa sen avaimia.",
+      "viewOnly": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi muuttaa sen avaimia.",
       "description": "Näiden avainten kautta tehdyt pyynnöt laskutetaan palveluntarjoajasi tililtä Kilo-saldon sijaan.",
       "managedByPlan": "Hallitaan koodaustilauksesi kautta",
       "enableKey": "Ota palvelun {{provider}} avain käyttöön",
@@ -416,6 +445,15 @@
       "location": "Vertex-sijainti",
       "clientEmail": "Palvelutilin sähköpostiosoite",
       "privateKey": "Palvelutilin yksityinen avain",
+      "privateKeyBlockRequired": "Liitä koko avainlohko BEGIN-riviltä END-riville.",
+      "privateKeyEncrypted": "Tämä avainlohko on suojattu salalauseella. Liitä palvelutilin avain, jossa ei ole salalausetta.",
+      "names": {
+        "codestral": "Vain vanha Codestral",
+        "openai": "OpenAI-API",
+        "openaiChatgpt": "OpenAI (Kirjaudu ChatGPT-tilillä)",
+        "xiaomi": "Xiaomi (käytön mukaan)",
+        "zai": "Z.ai (käytön mukaan)"
+      },
       "modelMappings": "Mallien vastaavuudet",
       "modelMappingsDescription": "Ohjaa yhdyskäytävän malli mukautettuun käyttöönoton nimeen.",
       "mappingTitle": "Vastaavuus {{number}}",
@@ -446,7 +484,7 @@
       "download": "Lataa tiedosto",
       "downloadFailed": "Vientiä ei voitu ladata. Tarkista yhteys ja yritä uudelleen.",
       "unavailableTitle": "Tietojen vienti ei ole vielä saatavilla",
-      "unavailableDescription": "Tietojen vienti otetaan käyttöön vaiheittain. Tarkista pian uudelleen."
+      "unavailableDescription": "Ominaisuus otetaan käyttöön vaiheittain. Tarkista pian uudelleen."
     },
     "blockedPeople": {
       "title": "Estetyt ja mykistetyt henkilöt",
@@ -476,14 +514,15 @@
       "receiptLabel": "Kuitti",
       "copyReceiptId": "Kopioi kuitin tunnus",
       "appealLabel": "Valitus",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "Vastaanotettu",
       "triageOpen": "Käsittelyssä",
       "triageActioned": "Hyväksytty",
       "triageRejected": "Hylätty",
       "appealNone": "Ei tehty",
       "appealSubmitted": "Käsiteltävänä",
-      "appealAccepted": "Hyväksytty",
-      "appealRejected": "Hylätty",
+      "appealAccepted": "Valitus hyväksytty",
+      "appealRejected": "Valitus hylätty",
       "appeal": "Valita päätöksestä",
       "appealTitle": "Valitetaanko päätöksestä?",
       "appealMessage": "Valituksen voi tehdä vain kerran, eikä sitä voi perua.",
@@ -493,7 +532,25 @@
       "nextStepInReview": "Lopputulos näkyy tällä näytöllä, ja voit valittaa päätöksen jälkeen.",
       "nextStepAppeal": "Valituksen lopputulos näkyy tällä näytöllä.",
       "nextStepFinal": "Valituspäätös on lopullinen. Uutta valitusta ei voi tehdä.",
-      "viewReceipt": "Näytä kuitti"
+      "viewReceipt": "Näytä kuitti",
+      "targetLabel": "Ilmoitettu kohde",
+      "reasonLabel": "Ilmoituksen syy",
+      "targetMessage": "Tekoälyn vastaus",
+      "targetComment": "Muutospyynnön kommentti",
+      "targetUser": "Käyttäjä",
+      "reasonHarmful": "Haitallinen sisältö",
+      "reasonIllegal": "Laiton sisältö",
+      "reasonHarassment": "Häirintä",
+      "reasonSpam": "Roskaposti",
+      "reasonOther": "Muu syy"
+    },
+    "reportReceipts": {
+      "title": "Ilmoitukset",
+      "rowSubtitle": "Tekemäsi ilmoitukset ja niiden lopputulokset",
+      "emptyTitle": "Ei vielä ilmoituksia",
+      "emptyDescription": "Kommentista pull request -keskustelussa tai tekoälyvastauksesta agentin istunnossa tekemäsi ilmoitukset näkyvät tässä lopputuloksineen.",
+      "couldNotLoad": "Ilmoituksiasi ei voitu ladata",
+      "capped": "Näytetään uusimmat ilmoituksesi."
     },
     "changelog": "Mitä uutta",
     "changelogVersionPending": "Version {{version}} julkaisutiedot tulevat sovelluksen seuraavan päivityksen mukana.",
@@ -501,8 +558,11 @@
     "changelogFixesIn": "Korjauksia ja parannuksia seuraaviin osioihin: {{areas}}.",
     "changelogFixesPolish": "Korjauksia ja parannuksia koko sovellukseen.",
     "changelogAreas": {
-      "signIn": "Kirjautuminen",
-      "profileOrganizations": "Profiili ja organisaatiot"
+      "signIn": "kirjautuminen",
+      "profileOrganizations": "profiili & organisaatiot",
+      "chat": "keskustelu",
+      "notifications": "ilmoitukset",
+      "integrations": "integraatiot"
     }
   },
   "preferences": {
@@ -521,6 +581,7 @@
     "appearanceDark": "Tumma",
     "account": "Tili",
     "accountSubtitle": "Kieli, luotetut verkkotunnukset ja laiteistunnot",
+    "accountNotifications": "Tili ja ilmoitukset",
     "prReviewAttribution": "Lisää maininta sovelluksesta PR-katselmointeihin",
     "prReviewAttributionSubtitle": "Lisää lähetettävän katselmoinnin loppuun maininta, että katselmointi tehtiin Kilolla.",
     "returnSendsMessage": "Enter-näppäin lähettää viestin",
@@ -564,11 +625,30 @@
       "viewedOfListed": "Luettelon tiedostoista {{viewed}}/{{total}} katsottu",
       "viewedOfListed_one": "Luettelon tiedostoista {{viewed}}/{{total}} katsottu",
       "viewedOfListed_other": "Luettelon tiedostoista {{viewed}}/{{total}} katsottu",
-      "loadingFiles": "Ladataan {{loaded}}/{{total}}…",
+      "loadingFilesProgress": "Ladataan {{loaded}}/{{total}}…",
       "failedToLoadAllFiles": "Kaikkia tiedostoja ei voitu ladata.",
       "couldNotLoadMoreFiles": "Lisää tiedostoja ei voitu ladata.",
       "retryLoadingAllFiles": "Yritä ladata kaikki tiedostot uudelleen",
       "retryLoadingMoreFiles": "Yritä ladata lisää tiedostoja uudelleen",
+      "loadingMoreFiles": "Ladataan lisää tiedostoja…",
+      "failedToLoadMoreFiles": "Lisää tiedostoja ei voitu ladata – yritä uudelleen napauttamalla",
+      "retryLoadingNextPage": "Yritä ladata seuraava sivu uudelleen",
+      "loadingAllFiles": "Ladataan kaikkia tiedostoja – {{loaded}}…",
+      "loadingAllFilesOf": "Ladataan kaikkia tiedostoja – {{loaded}}/{{total}}…",
+      "loadedOfTotalFiles": "Ladatut tiedostot: {{loaded}}/{{total}}",
+      "loadedOfTotalFiles_one": "Ladatut tiedostot: {{loaded}}/{{total}}",
+      "loadedOfTotalFiles_other": "Ladatut tiedostot: {{loaded}}/{{total}}",
+      "loadAllFiles": "Lataa kaikki tiedostot",
+      "loadAll": "Lataa kaikki",
+      "fileLoadedCount": "{{displayCount}} tiedostoa ladattu",
+      "fileLoadedCount_one": "{{displayCount}} tiedosto ladattu",
+      "fileLoadedCount_other": "{{displayCount}} tiedostoa ladattu",
+      "fileLoadedOfTotalCount": "{{displayCount}}/{{total}} tiedostoa ladattu",
+      "fileLoadedOfTotalCount_one": "{{displayCount}}/{{total}} tiedostoa ladattu",
+      "fileLoadedOfTotalCount_other": "{{displayCount}}/{{total}} tiedostoa ladattu",
+      "filesStillLoading": "Tiedostoja ladataan vielä. Päivitä vetämällä alaspäin.",
+      "goToOverview": "Siirry Yleiskatsaukseen",
+      "goToOverviewTab": "Siirry Yleiskatsaus-välilehdelle",
       "noMatches": "Hakua ”{{query}}” vastaavia tiedostoja ei löytynyt.",
       "diffTooLarge": "muutosvertailu on liian suuri",
       "openFile": "Avaa {{path}}",
@@ -607,23 +687,6 @@
       "expandLinesOfContext": "Näytä {{displayCount}} ympäröivää riviä",
       "expandAll": "Näytä kaikki",
       "expandAllLines": "Näytä kaikki {{displayCount}} riviä",
-      "loadingMoreFiles": "Ladataan lisää tiedostoja…",
-      "retryLoadingNextPage": "Yritä ladata seuraava sivu uudelleen",
-      "failedToLoadMoreFiles": "Lisää tiedostoja ei voitu ladata – yritä uudelleen napauttamalla",
-      "loadingAllFiles": "Ladataan kaikkia tiedostoja – {{loaded}}…",
-      "loadingAllFilesOf": "Ladataan kaikkia tiedostoja – {{loaded}}/{{total}}…",
-      "loadedOfTotalFiles": "Ladatut tiedostot: {{loaded}}/{{total}}",
-      "loadAllFiles": "Lataa kaikki tiedostot",
-      "loadAll": "Lataa kaikki",
-      "fileLoadedCount_one": "{{displayCount}} tiedosto ladattu",
-      "fileLoadedCount": "{{displayCount}} tiedostoa ladattu",
-      "fileLoadedCount_other": "{{displayCount}} tiedostoa ladattu",
-      "fileLoadedOfTotalCount_one": "{{displayCount}}/{{total}} tiedostoa ladattu",
-      "fileLoadedOfTotalCount": "{{displayCount}}/{{total}} tiedostoa ladattu",
-      "fileLoadedOfTotalCount_other": "{{displayCount}}/{{total}} tiedostoa ladattu",
-      "filesStillLoading": "Tiedostoja ladataan vielä. Päivitä vetämällä alaspäin.",
-      "goToOverview": "Siirry Yleiskatsaukseen",
-      "goToOverviewTab": "Siirry Yleiskatsaus-välilehdelle",
       "expandAllLines_one": "Näytä kaikki {{displayCount}} rivi",
       "expandAllLines_other": "Näytä kaikki {{displayCount}} riviä",
       "expandLines_one": "Näytä {{displayCount}} rivi ({{start}}–{{end}})",
@@ -631,9 +694,7 @@
       "expandLinesOfContext_one": "Näytä {{displayCount}} ympäröivä rivi",
       "expandLinesOfContext_other": "Näytä {{displayCount}} ympäröivää riviä",
       "expandMoreLines_one": "Näytä vielä {{displayCount}} rivi ({{start}}–{{end}})",
-      "expandMoreLines_other": "Näytä vielä {{displayCount}} riviä ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "Ladatut tiedostot: {{loaded}}/{{total}}",
-      "loadedOfTotalFiles_other": "Ladatut tiedostot: {{loaded}}/{{total}}"
+      "expandMoreLines_other": "Näytä vielä {{displayCount}} riviä ({{start}}–{{end}})"
     },
     "sideBySide": {
       "noNewlineAtEndOfFile": "⚠️ tiedoston lopusta puuttuu rivinvaihto",
@@ -747,6 +808,9 @@
       "couldNotLoadMore": "Lisää kommentteja ei voitu ladata.",
       "retryLoadingMore": "Yritä ladata lisää kommentteja uudelleen",
       "loadMoreComments": "Lataa lisää kommentteja",
+      "conversationTruncated": "Näytetään vain {{displayCount}} ensimmäistä kommenttia.",
+      "conversationTruncated_one": "Näytetään vain {{displayCount}} ensimmäistä kommenttia.",
+      "conversationTruncated_other": "Näytetään vain {{displayCount}} ensimmäistä kommenttia.",
       "addReaction": "Lisää reaktio",
       "reactionPill": "Reaktio {{emoji}}, {{displayCount}} {{countLabel}}",
       "reaction_one": "reaktio",
@@ -762,7 +826,6 @@
       "replyPlaceholder": "Vastaus…",
       "replyBody": "Vastauksen sisältö",
       "submitReply": "Lähetä vastaus",
-      "termsTitle": "Käyttöehdot",
       "termsCopy": "Voit julkaista sisältöä vain, jos olet vähintään 13-vuotias.",
       "termsAcceptRetry": "Käyttöehtoja ei voitu hyväksyä. Tarkista yhteys ja yritä uudelleen.",
       "viewTerms": "Näytä käyttöehdot",
@@ -877,7 +940,6 @@
       "noAccess": "Sinulla ei ole oikeutta tarkastella tämän koodivaraston tarkistuksia.",
       "couldNotLoad": "Tarkistuksia ei voitu ladata.",
       "retryChecks": "Yritä uudelleen ladata tarkistukset",
-      "viewOnGitHub": "Katso PR GitHubissa",
       "noChecksReported": "Ei raportoituja tarkistuksia",
       "passed": "{{displayCount}} onnistui",
       "passed_one": "{{displayCount}} onnistui",
@@ -942,8 +1004,9 @@
       "checkActiveConnection": "Yhteys on aktiivinen, mutta tätä kohdetta ei vieläkään voi ladata.",
       "bitbucketOrgOnlyDescription": "Vaihda yllä oleva tili organisaatioon, niin voit katselmoida sen Bitbucket-muutospyyntöjä.",
       "bitbucketOrgOnlyNoOrganizationDescription": "Tällä tilillä ei ole vielä organisaatioita. Voit katselmoida Bitbucket-muutospyyntöjä, kun luot organisaation tai liityt sellaiseen.",
-      "gitlabReconnectAdminOnlyDescription": "Pyydä organisaation omistajaa, ylläpitäjää tai laskutusvastaavaa yhdistämään se.",
+      "reconnectAdminOnlyDescription": "Pyydä organisaation omistajaa, ylläpitäjää tai laskutusvastaavaa yhdistämään se.",
       "bitbucketNotConnectedTitle": "Bitbucketia ei ole yhdistetty",
+      "bitbucketAdminOnlyDescription": "Pyydä organisaation omistajaa, ylläpitäjää tai laskutusvastaavaa yhdistämään se.",
       "adminOnlyConnectDescription": "Vain organisaation omistajat, ylläpitäjät ja laskutusvastaavat voivat yhdistää sen.",
       "contextLine": "{{organization}}-organisaatiolle",
       "contextLinePersonal": "Henkilökohtaiselle tilillesi"
@@ -961,6 +1024,8 @@
       "pendingComment": "lähettämätöntä kommenttia",
       "pendingComment_other": "lähettämätöntä kommenttia",
       "submitCountOfTotal": "Lähetä {{displayFreshCount}}/{{displayTotalCount}} kommenttia",
+      "submitCountOfTotal_one": "Lähetä {{displayFreshCount}}/{{displayTotalCount}} kommenttia",
+      "submitCountOfTotal_other": "Lähetä {{displayFreshCount}}/{{displayTotalCount}} kommenttia",
       "submitReview": "Lähetä katselmointi",
       "partialPostedFresh": "Julkaistuja kommentteja: {{displayFreshCount}}. ",
       "partialPostedFresh_one": "Julkaistuja kommentteja: {{displayFreshCount}}. ",
@@ -1025,7 +1090,10 @@
     "tabs": {
       "overview": "Yleiskatsaus",
       "files": "Tiedostot",
-      "discussion": "Keskustelu"
+      "discussion": "Keskustelu",
+      "discussionAccessibility_one": "{{title}}: 1 kommentti",
+      "discussionAccessibility": "{{title}}: {{displayCount}} kommenttia",
+      "discussionAccessibility_other": "{{title}}: {{displayCount}} kommenttia"
     },
     "fileStatus": {
       "modified": "Muokattu",
@@ -1131,16 +1199,16 @@
     },
     "category": {
       "agentAttentionTitle": "Agentti tarvitsee sinua",
-      "agentAttentionSubtitle": "kysymykset, lupapyynnöt ja vastausta vaativat tilanteet",
+      "agentAttentionSubtitle": "Kysymykset, lupapyynnöt ja vastausta vaativat tilanteet",
       "agentUpdatesTitle": "Agentin tilannepäivitykset",
-      "agentUpdatesSubtitle": "agentin viestit tehtävän aikana",
+      "agentUpdatesSubtitle": "Agentin viestit tehtävän aikana",
       "sessionStatusTitle": "Istunnon tila",
-      "sessionStatusSubtitle": "valmis / epäonnistui / valmis hallittavaksi",
-      "balanceAlertsSubtitle": "varoitukset organisaation alhaisesta saldosta",
+      "sessionStatusSubtitle": "Valmis / epäonnistui / valmis hallittavaksi",
+      "balanceAlertsSubtitle": "Varoitukset organisaation alhaisesta saldosta",
       "balanceAlertsUnavailable": "Liity organisaatioon saadaksesi saldovaroituksia.",
-      "securityFindingsSubtitle": "uudet löydökset ja SLA-muistutukset",
+      "securityFindingsSubtitle": "Uudet löydökset ja SLA-muistutukset",
       "securityFindingsUnavailable": "Ota Kilo-tietoturva-agentti käyttöön laajuudessa saadaksesi tietoturvalöydöksiä.",
-      "spendAlertsSubtitle": "raja-arvojen ylitykset ja tunneittaiset piikit",
+      "spendAlertsSubtitle": "Raja-arvojen ylitykset ja tunneittaiset piikit",
       "spendAlertsToggle": "Kulutusvaroitusten luokka"
     },
     "history": {
@@ -1151,6 +1219,8 @@
       "emptyTitle": "Ei vielä ilmoituksia",
       "emptyCategoryTitle": "Ei ilmoituksia tässä kategoriassa",
       "emptyBody": "Tämän tilin vastaanottamat ilmoitukset näkyvät täällä. Ne säilytetään {{days}} päivää.",
+      "emptyBody_one": "Tämän tilin vastaanottamat ilmoitukset näkyvät täällä. Ne säilytetään {{days}} päivää.",
+      "emptyBody_other": "Tämän tilin vastaanottamat ilmoitukset näkyvät täällä. Ne säilytetään {{days}} päivää.",
       "capped": "Näytetään uusimmat ilmoitukset.",
       "loadError": "Ilmoitushistoriaa ei voitu ladata.",
       "openFailed": "Tämä ilmoitus ei enää avaudu missään."
@@ -1161,6 +1231,7 @@
     "needsInputAction": {
       "approved": "Pyyntö hyväksytty",
       "replied": "Vastaus lähetetty",
+      "empty": "Kirjoita vastaus ja lähetä se.",
       "failed": "Vastaaminen ei onnistunut. Yritä uudelleen napauttamalla.",
       "unavailable": "Tämä pyyntö ei ole enää odottamassa."
     }
@@ -1222,7 +1293,7 @@
     },
     "instructions": {
       "title": "Mukautetut ohjeet",
-      "deprecation": "Mukautetut ohjeet on tarkoitus poistaa käytöstä. Siirrä nämä ohjeet koodivarastosi REVIEW.md-tiedostoon.",
+      "deprecation": "Mukautetut ohjeet poistetaan. Siirrä nämä ohjeet koodivarastosi REVIEW.md-tiedostoon.",
       "placeholder": "esim. noudata virheenkäsittelykäytäntöjämme…",
       "clearTitle": "Poistetaanko mukautetut ohjeet?",
       "clearMessage": "Tyhjän kentän tallentaminen poistaa tälle koodikatselmoijalle tallennetut mukautetut ohjeet."
@@ -1231,6 +1302,7 @@
       "manageAccess": "Hallinnoi käyttöoikeuksia",
       "bitbucketNoRepositoriesDescription": "Tässä Bitbucket-työtilassa ei ole saatavilla koodivarastoja.",
       "gitlabNoRepositoriesDescription": "Sinun on ehkä myönnettävä käyttöoikeus useampiin ryhmiin tai projekteihin GitLabissa.",
+      "githubNoRepositoriesDescription": "Tarkista Kilon GitHub-sovelluksen käyttöoikeudet koodivarastoihin ja päivitä sitten luettelo.",
       "installGithubApp": "Asenna GitHub-sovellus koodivarastoihin",
       "installGithubAppDescription": "Anna Kilon GitHub-sovellukselle käyttöoikeus koodivarastoihin, jotka haluat katselmoida.",
       "repositoryAccess": "koodivaraston käyttöoikeus",
@@ -1260,11 +1332,11 @@
       "couldNotGetLatest": "Uusimpia tietoja ei voitu hakea.",
       "byline": "#{{number}}, tekijä {{author}}",
       "noFindings": "Havaintoja ei ole.",
-      "findingsUnavailable": "Tulokset eivät ole saatavilla, koska tämä katselmointi epäonnistui.",
+      "findingsUnavailable": "Tulokset eivät ole saatavilla.",
       "findingsInProgress": "Tämä katselmointi on vielä kesken. Havainnot näkyvät tässä, kun se valmistuu.",
       "findingsEndedWithoutResults": "Tämä katselmointi päättyi ennen kuin se tuotti havaintoja.",
       "serviceUnavailable": "Koodin katselmointipalveluun ei saatu yhteyttä. Yritä katselmointia uudelleen, kun palvelu on käytettävissä.",
-      "reviewFailed": "Katselmointi epäonnistui. Yritä uudelleen.",
+      "reviewFailed": "Katselmointi epäonnistui.",
       "showMore": "Näytä lisää",
       "created": "Luotu",
       "started": "Aloitettu",
@@ -1382,12 +1454,19 @@
     "followReviewMd": "Noudata REVIEW.md-ohjeita",
     "followReviewMdSubtitle": "Noudata koodivarastokohtaisia REVIEW.md-ohjeita",
     "bitbucket": {
-      "notConnectedReadOnly": "Bitbucketia ei ole yhdistetty. Vain organisaation omistajat, ylläpitäjät ja laskutusvastaavat voivat yhdistää sen."
+      "notConnectedReadOnlyPlan": "Organisaation kokeilujakso on päättynyt, joten omistajan on päivitettävä laskutus osoitteessa kilo.ai."
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-organisaation Bitbucket-yhteyttä hallitaan verkossa tietokoneella.",
+      "deniedManagedByOwner": "Pyydä {{organization}}-organisaation omistajaa muuttamaan yhteyttä, jota et voi muuttaa.",
+      "deniedConnectRole": "Vain {{organization}}-organisaation omistajat, ylläpitäjät ja laskutusvastaavat voivat yhdistää sen.",
+      "deniedReconnectRole": "Pyydä {{organization}}-organisaation omistajaa, ylläpitäjää tai laskutusvastaavaa yhdistämään se.",
+      "managedOnWebTitle": "Hallitaan verkossa",
+      "managedOnWebShort": "Tätä yhteyttä hallitaan verkossa tietokoneella.",
+      "managedOnWebRepositories": "Valitse {{organization}}-organisaation repositoriot verkossa tietokoneella.",
       "description": "Luo työtilan käyttöoikeustunnus {{organization}}-organisaatiolle ja liitä se alla olevaan kenttään.",
       "descriptionReconnect": "Luo uusi työtilan käyttöoikeustunnus {{organization}}-organisaatiolle ja liitä se alla olevaan kenttään.",
+      "descriptionOverview": "Luo työtilan käyttöoikeustunnus ja liitä se seuraavalla näytöllä.",
       "scopes": "Tili: luku · Koodivarastot: luku/kirjoitus · Muutospyynnöt: luku · Webhookit: luku/kirjoitus",
       "tokenPlaceholder": "Työtilan käyttöoikeustunnus",
       "tokenRefused": "Bitbucket ei hyväksynyt tätä työtilan käyttöoikeustunnusta. Tarkista, että siinä on yllä olevat oikeudet, ja yritä sitten uudelleen."
@@ -1408,6 +1487,7 @@
     "platformList": {
       "checking": "Tarkistetaan…",
       "statusUnavailable": "Tilaa ei ole saatavilla",
+      "needsAttention": "Vaatii huomiota",
       "platforms": "Alustat",
       "activity": "Tapahtumat"
     },
@@ -1416,7 +1496,9 @@
       "githubError": "GitHubin käyttöönottoa ei voitu avata. Yritä uudelleen.",
       "gitlabAccount": "GitLab-tili",
       "gitlabError": "GitLabin käyttöönottoa ei voitu avata. Yritä uudelleen.",
-      "description": "Yhdistä {{label}} Kiloon, niin muutospyynnöt katselmoidaan automaattisesti."
+      "description": "Yhdistä {{label}} Kiloon, niin muutospyynnöt katselmoidaan automaattisesti.",
+      "notConnectedTitle": "{{platform}}ia ei ole yhdistetty",
+      "githubAdminOnlyDescription": "Vain organisaation omistajat ja ylläpitäjät voivat yhdistää sen."
     },
     "overview": {
       "allAreas": "Kaikki osa-alueet",
@@ -1518,7 +1600,9 @@
       "unavailablePersonallySwitchAction": "Vaihda organisaatio",
       "unavailableOrganizationTitle": "Neuvostokatselmointi ei ole saatavilla juuri nyt",
       "unavailableForOrganization": "Neuvostokatselmointi vaatii Enterprise-tilauksen, jossa on aktiivinen tilaus tai kokeilujakso. Tällä organisaatiolla ei ole sitä juuri nyt.",
-      "unavailableForOrganizationNeutral": "Neuvostokatselmointi ei ole saatavilla tälle organisaatiolle juuri nyt. Yritä uudelleen myöhemmin.",
+      "unavailablePlanCheck": "Neuvostokatselmointi ei voinut tarkistaa tämän organisaation suunnitelmaa. Yritä uudelleen, jotta tarkistus voidaan suorittaa uudelleen.",
+      "unavailableFlagRollout": "Neuvostokatselmointi ei ole vielä saatavilla tälle organisaatiolle. Päivitä sovellus uusimpaan versioon saadaksesi sen.",
+      "unavailableForOrganizationMember": "Neuvostokatselmointi vaatii Enterprise-suunnitelman, jossa on aktiivinen tilaus tai kokeilujakso. Organisaation omistaja voi vaihtaa suunnitelman.",
       "unavailableOnBitbucket": "Neuvostokatselmointi ei ole käytettävissä Bitbucket-koodivarastoille.",
       "noRepositories": "Koodivarastoja ei ole vielä valittu. Valitse ensin koodivarastot koodivarastoasetuksista.",
       "specialists": "Asiantuntijat",
@@ -1919,12 +2003,11 @@
       "githubAppSettings": "GitHub-sovelluksen asetukset",
       "manageAccess": "Hallinnoi GitHub-sovelluksen käyttöoikeuksia",
       "noRepositories": "Ei koodivarastoja",
-      "noRepositoriesDescription": "Anna Kilon GitHub-sovellukselle käyttöoikeus koodivarastoihin",
+      "noRepositoriesDescription": "Anna Kilon GitHub-sovellukselle käyttöoikeus koodivarastoihin.",
       "selectAtLeastOne": "Valitse vähintään yksi koodivarasto."
     },
     "scopeEntry": {
       "connectDescription": "Asenna Kilon GitHub-sovellus, niin voit synkronoida Dependabot-hälytykset automaattisesti ja hallinnoida koodivarastojesi tietoturvahavaintoja.",
-      "connectOwnerOnly": "Pyydä organisaation omistajaa tai ylläpitäjää yhdistämään {{platform}}.",
       "connectTitle": "Aloita yhdistämällä GitHub",
       "couldNotLoad": "Tietoturva-agenttia ei voitu ladata",
       "installApp": "Asenna GitHub-sovellus",
@@ -2088,7 +2171,8 @@
       "sectionAccessibility_other": "{{title}}: {{displayCount}} istuntoa",
       "sectionAccessibility": "{{title}}: {{displayCount}} istuntoa",
       "live": "REAALIAJASSA",
-      "updating": "Päivitetään"
+      "updating": "Päivitetään",
+      "retentionLimit": "Näytetään uusimmat istunnot."
     },
     "sessionRow": {
       "deleteTitle": "Poistetaanko istunto?",
@@ -2102,6 +2186,8 @@
       "actions": "Istunnon toiminnot",
       "sessionDeleted": "Istunto poistettu",
       "needsInput": "odottaa vastausta",
+      "needsInputBadge": "ODOTTAA VASTAUSTA",
+      "scheduledBadge": "AJASTETTU",
       "fromPlatform": "alustalta {{platform}}",
       "cent_one": "sentti",
       "cent": "senttiä",
@@ -2158,11 +2244,11 @@
       "scrollToBottom": "Vieritä alareunaan",
       "emptyTitle": "Ei vielä viestejä",
       "emptyReadOnlyTitle": "Tässä istunnossa ei ole viestejä",
-      "renameAccessibility": "Nimeä istunto uudelleen: {{title}}",
       "cloningSession": "Kloonataan istuntoa",
       "couldNotLoadThisSession": "Tätä istuntoa ei voitu ladata",
       "historyTooLarge": "Tämän istunnon keskustelutallenne on liian suuri ladattavaksi.",
       "historyUnavailable": "Tämän istunnon keskustelutallennetta ei voi lukea.",
+      "historyTemporarilyUnavailable": "Tämän istunnon keskustelutallenne ei ole tilapäisesti saatavilla.",
       "cloneFailedRetry": "Tätä istuntoa ei voitu kloonata. Yritä uudelleen.",
       "notEnoughCredits": "Krediitit eivät riitä tähän pyyntöön. Lisää krediittejä ja yritä uudelleen.",
       "previousTaskFinishing": "Edellistä tehtävää viimeistellään vielä. Odota hetki.",
@@ -2493,8 +2579,7 @@
       "searchPlaceholder": "Hae koodivarastoja",
       "noMatches": "Ei osumia",
       "noRepositories": "Ei koodivarastoja käytettävissä",
-      "noRepositoriesDescription": "Tiliisi ei ole yhdistetty koodivarastoja.",
-      "loading": "Ladataan…",
+      "noRepositoriesDescription": "Yhdistä GitHub tai GitLab, jotta voit ladata koodivarastoja.",
       "accessibility": "Koodivarasto: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2526,6 +2611,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "Tiedot eivät ole käytettävissä.",
+      "detailsUnavailableDescription": "Tämä kohde ei ole enää istunnossa.",
       "textDisplay": "Tekstinäkymä",
       "thinking": "Päätellään",
       "thought": "Päättely",
@@ -2569,6 +2655,7 @@
     "filePart": {
       "loadingImage": "Ladataan kuvaa",
       "imageUnavailableRetry": "Kuva ei ole käytettävissä. Yritä ladata se uudelleen",
+      "imageUnavailableRetryWithAlt": "Kuva ei ole käytettävissä. {{alt}}. Yritä ladata se uudelleen",
       "imagePreviewUnavailableInSession": "Kuvan esikatselu ei ole käytettävissä tässä istunnossa.",
       "viewImage": "Näytä kuva",
       "viewImageWithAlt": "Näytä kuva {{alt}}",
@@ -2700,7 +2787,9 @@
       "skip": "Ohita",
       "retrySkip": "Yritä ohittaa uudelleen",
       "submitting": "Lähetetään…",
-      "sendAnswers": "Lähetä vastaukset"
+      "sendAnswers": "Lähetä vastaukset",
+      "unreadableTitle": "Kysymystä ei voitu näyttää",
+      "unreadableBody": "Agentti odottaa kysymystä, jota tämä sovellus ei voi näyttää. Vastaa kysymykseen CLI:ssä jatkaaksesi."
     },
     "blockingCard": {
       "questionUnavailable": "Tämä kysymys ei ole enää käytettävissä.",
@@ -2727,6 +2816,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "Aliagentin istuntoa ei voitu ladata",
+      "historyTooLarge": "Tämän aliagentin historia on liian suuri ladattavaksi.",
+      "historyUnavailable": "Tämän aliagentin historia ei ole saatavilla.",
+      "historyTemporarilyUnavailable": "Tämän aliagentin historia ei ole tilapäisesti saatavilla.",
       "failed": "Aliagentin istunto epäonnistui",
       "noMessages": "Ei aliagentin viestejä",
       "noMessagesDescription": "Tämä aliagentin istunto päättyi ilman viestihistoriaa.",
@@ -2778,6 +2870,8 @@
     "modelPicker": {
       "title": "Valitse malli",
       "noModelsDescription": "Valittavissa ei ole malleja.",
+      "allUnavailableTitle": "Yhtään mallia ei voi käyttää",
+      "allUnavailableDescription": "Lisää palveluntarjoajan avain ja yritä uudelleen.",
       "favorites": "Suosikit"
     },
     "modelSelector": {
@@ -2894,7 +2988,7 @@
       "windowUnavailable": "Konteksti-ikkunan koko ei ole saatavilla",
       "tapToViewDetails": " Näytä kontekstin tiedot napauttamalla.",
       "costClause": ", kustannus {{cost}}",
-      "loadingCostSpoken": "kustannus {{cost}}.",
+      "loadingCostSpoken": "kustannus tähän mennessä {{cost}}.",
       "tokensWindowUnavailable": "Kontekstissa {{used}} tokenia, konteksti-ikkunan koko ei ole saatavilla{{costClause}}.",
       "tokensUsage": "Kontekstissa {{used}} tokenia {{window}} tokenista, {{percentage}} käytetty{{costClause}}.",
       "title": "Kontekstin käyttö",
@@ -3006,6 +3100,12 @@
     "retryLoadingAccount": "Yritä ladata tili uudelleen",
     "retryLoadingPrivacy": "Yritä ladata yksityisyysasetukset uudelleen"
   },
+  "accountBlocked": {
+    "title": "Tili estetty",
+    "description": "Kilo esti tämän tilin, eikä uudelleenkirjautuminen poista estoa. Tuki voi tarkistaa eston pyynnöstä.",
+    "domainDescription": "Kilo estää tilit tällä sähköpostiverkkotunnuksella, eikä uudelleenkirjautuminen muuta sitä. Tuki voi tarkistaa sähköpostiverkkotunnuksen pyynnöstä.",
+    "contactSupport": "Ota yhteyttä tukeen"
+  },
   "addCredits": {
     "cta": "Lisää krediittejä",
     "billingPage": "laskutussivu"
@@ -3020,6 +3120,7 @@
     "noSessions": "Ei aktiivisia istuntoja",
     "noSessionsDescription": "Kirjaudu Kilo-sovellukseen toisella laitteella, niin laite näkyy tässä.",
     "signedIn": "Kirjautunut {{signedIn}} · Viimeksi käytössä {{lastSeen}}",
+    "signedInThisDevice": "Kirjautunut {{signedIn}} · {{thisDevice}}",
     "signInScopeNote": "Täällä näkyvät Kilo-sovelluksen, Kilo CLI:n ja verkkoselaimen kirjautumiset. Editorin kirjautumisia ei luetella.",
     "thisDevice": "Tämä laite",
     "viewProfile": "Näytä profiili",
@@ -3077,16 +3178,11 @@
     "timeoutDescription": "Pyyntö ei valmistunut ajassa. Yritä uudelleen."
   },
   "screenHeader": {
-    "openMenu": "Avaa valikko",
-    "openMenuFor": "Avaa valikko: {{title}}"
+    "openMenu": "Avaa valikko"
   },
   "picker": {
     "optionsExpired": "Vaihtoehdot vanhentuneet",
     "optionsExpiredDescription": "Palaa takaisin ja avaa tämä valitsin uudelleen edellisestä näkymästä."
-  },
-  "sessionRow": {
-    "needsInput": "ODOTTAA VASTAUSTA",
-    "scheduled": "AJASTETTU"
   },
   "voiceInput": {
     "listening": "Kuunnellaan…",
@@ -3151,6 +3247,11 @@
       "billingHistory": "Laskutushistoria",
       "billingHistoryEmpty": "Ei vielä laskutushistoriaa.",
       "billingHistoryError": "Laskutushistoriaa ei voitu ladata",
+      "billingRowInitial": "Ensimmäinen veloitus · {{tier}}",
+      "billingRowRenewal": "Uusinta · {{tier}}",
+      "billingRowSubscription": "Tilaus · {{tier}}",
+      "billingRowTrial": "Ilmainen kokeilu · {{tier}}",
+      "billingRowUpgrade": "Suunnitelman vaihto · {{tier}}",
       "cancel": "Peru tilaus",
       "cancelDescription": "Kilo Pass pysyy voimassa laskutuskauden loppuun asti, eikä sitä uusita.",
       "cancelScheduled": "Päättyy {{date}}",
@@ -3176,6 +3277,8 @@
     "retryHint": "Yrittää hakea Kilo Passin tilan uudelleen.",
     "endedOn": "Päättynyt {{date}}",
     "notAvailableInApp": "Kilo Pass ei ole saatavilla sovelluksessa.",
+    "notAvailableTitle": "Kilo Pass ei ole sovelluksessa",
+    "noPassDescription": "Tällä tilillä ei ole Kilo Passia.",
     "statusActive": "Aktiivinen",
     "statusTrialing": "Kokeilujakso",
     "statusPastDue": "Maksu erääntynyt",
@@ -3246,6 +3349,7 @@
     "revokeConsent": "Poista suostumus",
     "revokeConsentTitle": "Peruutetaanko suostumus tietojen jakamiseen?",
     "acceptAndContinue": "Hyväksy ja jatka",
+    "loadingConsentSettings": "Suostumusasetuksiasi ladataan…",
     "decline": "Hylkää",
     "declineAndSignOut": "Hylkää ja kirjaudu ulos",
     "declineTitle": "Hylätäänkö tietojen jakaminen?",
@@ -3289,6 +3393,8 @@
     "voiceTranscriptionWho": "Laitteesi, Kilo Gateway valitsemallasi puheentunnistusmallilla tai Apple tai Google verkkotunnistusta varten.",
     "installAttributionPromptTitle": "Sallitaanko asennuslähteen tunnistus?",
     "installAttributionPromptMessage": "Kilo käyttää Applen seurantalupaa vain selvittääkseen, mistä kanavasta löysit sovelluksen. Kehotteitasi ja keskustelujasi ei koskaan käytetä tähän.",
+    "installAttributionRequestFailedTitle": "Seurantakehotetta ei voitu näyttää",
+    "installAttributionRequestFailedMessage": "Kilo ei voinut näyttää järjestelmäkehotetta, joten asennuslähteen tunnistus pysyy poissa päältä.",
     "what": "Mitä",
     "why": "Miksi",
     "who": "Kenelle"
@@ -3304,7 +3410,7 @@
   "organization": {
     "auditLog": {
       "title": "Tarkastusloki",
-      "permissionDenied": "Vain Enterprise-paketin organisaation omistaja, ylläpitäjä tai laskutusvastaava voi lukea organisaation tarkastuslokia.",
+      "permissionDenied": "Vain Enterprise-paketin organisaation omistaja, ylläpitäjä tai laskutusvastaava voi lukea organisaation tarkastuslokia. $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "Ei tarkastustapahtumia",
       "emptyDescription": "Tässä organisaatiossa tehdyt toiminnot näkyvät täällä.",
       "truncated": "Näytetään viimeisimmät tapahtumat.",
@@ -3354,11 +3460,147 @@
         "guardrailUpdate": "Suojakaide päivitetty",
         "guardrailRemove": "Suojakaide poistettu",
         "unknown": "Tarkastustapahtuma"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "Tila \"{{name}}\" (tunniste: {{slug}})",
+        "modeUpdate": "Tila \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "Automaattinen reititys",
+          "defaultModel": "Oletusmalli"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "Lisätty {{email}} roolilla {{role}}",
+        "memberRemoved": "Poistettu {{email}}",
+        "memberParentAdded": "Lisätty {{email}} emo-organisaatiosta {{parent}}",
+        "memberParentRemoved": "Poistettu {{email}} emo-organisaatiosta {{parent}}",
+        "inviteSent": "{{email}} roolilla {{role}}",
+        "inviteRevoked": "Peruutettu kutsu: {{email}}",
+        "inviteAccepted": "Hyväksytty kutsu: {{email}}",
+        "groupIdentity": "Ryhmä \"{{name}}\"",
+        "groupMembers": "Ryhmä \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} ryhmää",
+        "groupMemberGroups_one": "{{displayCount}} ryhmä",
+        "groupMemberGroups_other": "{{displayCount}} ryhmää",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} ryhmää",
+        "groupMemberGroupsOf_one": "{{email}}: {{displayCount}} ryhmä",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} ryhmää",
+        "groupPolicySet": "Ryhmä \"{{name}}\": {{policy}}-käytäntö asetettu",
+        "groupPolicyRemoved": "Ryhmä \"{{name}}\": {{policy}}-käytäntö poistettu",
+        "groupDefaultPolicySet": "{{policy}}-oletuskäytäntö asetettu",
+        "groupDefaultPolicyRemoved": "{{policy}}-oletuskäytäntö poistettu",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "AI-suojakaiteet {{state}}",
+        "guardrailConfigGroup": "{{state}} ryhmälle \"{{group}}\"",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "SSO-verkkotunnus {{domain}}",
+        "ssoDomainChanged": "{{domain}} (aiemmin {{previous}})",
+        "ssoDomainRemoved": "SSO-verkkotunnus {{domain}} tyhjennetty",
+        "fundsPurchased": "{{amount}} maksutavalla {{method}}",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{amount}} {{displayCount}} aliorganisaatiolle",
+        "fundsDistributed_one": "{{amount}} {{displayCount}} aliorganisaatiolle",
+        "fundsDistributed_other": "{{amount}} {{displayCount}} aliorganisaatiolle",
+        "fundsReceived": "{{amount}} emo-organisaatiolta {{parent}}",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "{{platform}}-konfiguraatio",
+        "reviewAgentConfigStyle": "{{platform}}: tyyli {{style}}",
+        "reviewAgentSecretsUpdated": "{{displayCount}} päivitetty",
+        "reviewAgentSecretsUpdated_one": "{{displayCount}} päivitetty",
+        "reviewAgentSecretsUpdated_other": "{{displayCount}} päivitetty",
+        "reviewAgentSecretsFailed": "{{displayCount}} virhettä",
+        "reviewAgentSecretsFailed_one": "{{displayCount}} virhettä",
+        "reviewAgentSecretsFailed_other": "{{displayCount}} virhettä",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "Päättelyalue: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "Tila \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "Yleinen oletus",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "Sallittu",
+          "denied": "Kielletty",
+          "followSetting": "Noudattaa laajennuksen asetusta"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "Projects-käyttöliittymä {{state}}",
+        "settingMinimumBalanceOn": "{{threshold}} vastaanottajille {{emails}}",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "Suositusten yhteenveto {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: ei sallittuja alkuperejä",
+        "settingName": "Nimetty uudelleen: {{previous}} → {{next}}",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "Skannaus ennen käyttöä päällä",
+        "scanBeforeUseOff": "Skannaus ennen käyttöä pois päältä",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "Poistettu: {{models}}",
+        "browserPolicyOff": "Selaimen käyttö estetty",
+        "browserPolicyAllow": "Vain sallitut alkuperät",
+        "browserPolicyPlaywrightOnly": "Vain sisäänrakennettu selain",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "Mallit muutettu: {{values}}",
+        "integrationConnected": "{{integration}} yhdistetty",
+        "integrationDisconnected": "{{integration}} katkaistu",
+        "integrationRefreshed": "{{integration}} päivitetty",
+        "integrationCancelled": "{{integration}} peruttu",
+        "integrationModelUpdated": "{{integration}}: malli {{model}}",
+        "integrationKeyAdded": "Avain lisätty palveluntarjoajalle {{provider}}",
+        "integrationKeyUpdated": "Avain päivitetty palveluntarjoajalle {{provider}}",
+        "integrationKeyDeleted": "Avain poistettu palveluntarjoajalta {{provider}}",
+        "integrationKeyToggled": "Palveluntarjoajan {{provider}} avain: {{state}}",
+        "namedPolicyCreated": "Luotu {{kind}}-käytäntö {{id}}",
+        "namedPolicyUpdated": "Päivitetty {{kind}}-käytäntö {{id}}",
+        "namedPolicyDeleted": "Poistettu {{kind}}-käytäntö {{id}}",
+        "namedPolicyLinked": "Linkitetty {{kind}}-käytäntö {{next}}",
+        "webhookTriggerUpdated": "Laukaisin {{trigger}}",
+        "organizationRenamed": "Organisaatio nimetty uudelleen: {{previous}} → {{next}}",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "Oma API-avain"
+        }
       }
     },
     "billing": {
       "title": "Laskutus",
-      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi nähdä organisaation laskutuksen.",
+      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi nähdä organisaation laskutuksen. $t(organization.boundary.accessDeniedDescription)",
       "subscription": "Tilaus",
       "state": "Tila",
       "stateNone": "Ei tilausta",
@@ -3376,7 +3618,7 @@
       "manageOnWeb": "Laskutusasetukset verkossa",
       "changePlan": "Vaihda pakettia",
       "buySeats": "Osta käyttäjäpaikkoja",
-      "managedOnWeb": "Pakettia, käyttäjäpaikkoja ja automaattista täydennystä hallitaan verkossa.",
+      "managedOnWeb": "Pakettia, käyttäjäpaikkoja ja automaattista täydennystä hallitaan osoitteessa kilo.ai.",
       "setupAutoTopUp": "Ota automaattinen täydennys käyttöön",
       "manageAutoTopUp": "Hallinnoi automaattista täydennystä",
       "opensOnWeb": "Avautuu verkossa"
@@ -3436,11 +3678,12 @@
       "pendingInvitation": "Tällä sähköpostiosoitteella on jo odottava kutsu.",
       "alreadyMember": "Tämä henkilö on jo tämän organisaation jäsen.",
       "seatsFull": "Kaikki paikat ovat käytössä ({{used}}/{{total}}). Pyydä organisaation omistajaa lisäämään paikkoja ennen kuin kutsut lisää jäseniä.",
-      "seatsFullCanInviteBilling": "Kaikki paikat ovat käytössä ({{used}}/{{total}}). Voit edelleen kutsua laskutuksen hallinnoijia, sillä he eivät vie paikkaa.",
-      "noSeatsAvailable": "Kaikki paikat ovat käytössä. Pyydä organisaation omistajaa lisäämään paikkoja ennen kuin kutsut lisää jäseniä."
+      "seatsFullCanInviteBilling": "Kaikki paikat ovat käytössä ({{used}}/{{total}}). Voit edelleen kutsua laskutusvastaavia, sillä he eivät vie paikkaa.",
+      "noSeatsAvailable": "Kaikki paikat ovat käytössä. Pyydä organisaation omistajaa lisäämään paikkoja ennen kuin kutsut lisää jäseniä.",
+      "oneTimeLinkNote": "Jaa tai kopioi tämä kutsulinkki ennen sulkemista."
     },
     "invoices": {
-      "downloadA11y": "Lataa lasku {{number}}",
+      "downloadA11y": "Lataa lasku {{number}}, {{amount}}, {{date}}, {{status}}",
       "emptyDescription": "Laskut luodaan automaattisesti joka laskutusjaksolla. Ne näkyvät tässä, kun organisaatiotasi on laskutettu.",
       "emptyTitle": "Ei laskuja",
       "invoiceFallback": "Lasku",
@@ -3457,7 +3700,7 @@
       "retentionLimit": "Näytetään uusimmat laskut."
     },
     "lowBalanceAlert": {
-      "enableA11y": "Ota saldohälytys käyttöön",
+      "subtitle": "Lähetä sähköpostivaroitus antamiisi osoitteisiin, kun tämän organisaation saldo laskee asettamasi summan alle.",
       "notifyEmailsLabel": "Vastaanottajien sähköpostiosoitteet",
       "permissionDenied": "Sinulla ei ole oikeutta hallita laskutushälytyksiä.",
       "separateEmailsHint": "Erota sähköpostiosoitteet pilkuilla.",
@@ -3520,7 +3763,6 @@
       "usageDetails": "Käytön tiedot",
       "providersAndModels": "Palveluntarjoajat ja mallit",
       "groups": "Ryhmät",
-      "guardrails": "Suojakaiteet",
       "byok": "Oma avain",
       "ssoAndDomain": "SSO ja verkkotunnus",
       "dataCollection": "Tiedonkeruu",
@@ -3533,8 +3775,9 @@
       "truncated": "Tällä tunnilla on enemmän pyyntöjä kuin luettelossa näytetään.",
       "emptyTitle": "Ei pyyntöjä tällä tunnilla",
       "emptyDescription": "Näytä aiemmat pyynnöt painamalla Edellinen tunti.",
+      "emptyBoundDescription": "Pyyntölokit eivät ulotu tätä pidemmälle taaksepäin.",
       "loadError": "Pyyntölokien lataaminen epäonnistui.",
-      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi lukea organisaation pyyntölokeja.",
+      "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi lukea organisaation pyyntölokeja. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} sisään · {{output}} ulos",
       "byok": "BYOK"
     },
@@ -3557,13 +3800,14 @@
       "identifierLabel": "Tunniste",
       "identifierRequired": "Anna tunniste.",
       "identifierTaken": "Toinen tila käyttää jo tätä tunnistetta.",
+      "identifierTooLong": "Pidä tunniste enintään {{max}} merkin mittaisena.",
       "nameLabel": "Tilan nimi",
       "nameRequired": "Anna tilalle nimi.",
       "notFound": "Tätä tilaa ei enää ole.",
-      "restrictionHint": "Vain tähän kaavaan sopivia tiedostoja voi muokata. Jätä tyhjäksi, jos sallit kaikki tiedostot.",
-      "restrictionInvalid": "Anna kelvollinen kaava.",
+      "restrictionHint": "Säännöllinen lauseke valitsee, mitä tiedostoja tämä tila voi muokata, esimerkiksi `\\.md$` vain markdown-tiedostoille. Jätä tyhjäksi, jos sallit kaikki tiedostot.",
+      "restrictionInvalid": "Anna kelvollinen säännöllinen lauseke.",
       "restrictionLabel": "Rajoituksen nimi",
-      "restrictionPattern": "Tiedostokaava",
+      "restrictionPattern": "Tiedostorajoitus",
       "roleLabel": "Roolin määritelmä",
       "roleRequired": "Kuvaile, mitä tämä tila tekee.",
       "tool": {
@@ -3601,10 +3845,9 @@
     },
     "hub": {
       "renameTitle": "Nimeä organisaatio uudelleen",
-      "renamePlaceholder": "Organisaation nimi",
+      "renamePlaceholder": "Anna organisaation nimi",
       "balance": "Saldo",
-      "organizationSeats": "Organisaation käyttäjäpaikat",
-      "plan": "Organisaation paketti",
+      "plan": "Paketti",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · Päättynyt",
@@ -3632,13 +3875,15 @@
   },
   "authErrors": {
     "differentOauth": "Tällä sähköpostiosoitteella on jo tili, joka käyttää eri kirjautumistapaa. Kokeile toista tapaa tai valitse ”$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Vahvista tilisi sähköpostiosoite kirjautumalla sähköpostilla tai selaimessa, jotta tilisi siirto voidaan viimeistellä.",
     "ssoError": "Organisaatiosi edellyttää kertakirjautumista (SSO). Valitse ”$t(login.moreSignInOptions)”.",
     "blocked": "Tämä tili on estetty. Ota yhteyttä tukeen.",
     "signupRateLimited": "Liian monta yritystä. Yritä myöhemmin uudelleen.",
     "signupStepUp": "Viimeistele tilin luominen valitsemalla ”$t(login.moreSignInOptions)”.",
     "signupStepUpApple": "Viimeistele tilin luominen valitsemalla ”$t(login.signInWithApple)”.",
     "signupStepUpGoogle": "Viimeistele tilin luominen valitsemalla ”$t(login.signInWithGoogle)”.",
-    "invalidCode": "Koodi on virheellinen. Yritä uudelleen.",
+    "signupStepUpBack": "Palaa takaisin ja viimeistele tilin luominen valitsemalla ”$t(login.moreSignInOptions)”.",
+    "invalidCode": "Koodi on virheellinen tai vanhentunut. Käytä ”$t(login.resendCode)” tai valitse ”$t(login.moreSignInOptions)”.",
     "codeInProgress": "Koodiasi käsitellään. Odota hetki ja yritä uudelleen.",
     "tooManyAttempts": "Liian monta yritystä. Pyydä uusi koodi.",
     "invalidToken": "Kirjautuminen epäonnistui. Yritä uudelleen.",
@@ -3647,14 +3892,12 @@
     "emailDeliveryFailed": "Sähköpostin lähetys ei onnistu juuri nyt. Yritä myöhemmin uudelleen.",
     "admissionRequired": "Laitettasi ei voida todentaa. Valitse ”$t(login.moreSignInOptions)” ja kirjaudu toisella laitteella tai verkkosivustolla.",
     "default": "Jokin meni pieleen. Yritä uudelleen.",
-    "retryableAdmission": "Laitetta ei voitu todentaa. Tarkista yhteys ja yritä uudelleen.",
-    "startSignInFailed": "Kirjautumisen aloittaminen epäonnistui. Yritä uudelleen.",
+    "retryableAdmission": "Laitetta ei voitu vahvistaa. Yritä uudelleen.",
     "couldNotOpenBrowser": "Selaimen avaaminen epäonnistui. Yritä uudelleen.",
     "signInTimedOut": "Kirjautuminen aikakatkaistiin. Yritä uudelleen.",
-    "networkError": "Verkkovirhe. Yritä uudelleen.",
-    "accessDeniedByUser": "Käyttäjä ei antanut käyttöoikeutta.",
-    "codeExpired": "Koodi on vanhentunut.",
-    "tooManySignInAttempts": "Liian monta kirjautumisyritystä. Odota hetki ja yritä uudelleen."
+    "tooManySignInAttempts": "Liian monta kirjautumisyritystä. Odota hetki ja yritä uudelleen.",
+    "emailLinkSent": "Lähetimme kirjautumislinkin sähköpostiisi. Avaa se kirjautuaksesi sisään tai valitse ”$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Kirjautumiskoodit eivät ole tilapäisesti käytettävissä tälle sähköpostille. Käytä saapuneissa olevaa kirjautumislinkkiä tai valitse ”$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {
@@ -3719,6 +3962,34 @@
     "nextScheduled": "Seuraavaksi ajastetut",
     "answerNeeded": "Odottaa vastausta",
     "waitingToRetry": "Odottaa uutta yritystä",
+    "countNoun": {
+      "needsInput_one": "Odottaa vastausta",
+      "needsInput_other": "Odottaa vastausta",
+      "running_one": "Työn alla",
+      "running_other": "Työn alla",
+      "scheduled_one": "Ajastettu",
+      "scheduled_other": "Ajastettu",
+      "idle_one": "Valmiina",
+      "idle_other": "Valmiina"
+    },
+    "count": {
+      "needsInput_one": "{{displayCount}} Odottaa vastausta",
+      "needsInput_other": "{{displayCount}} Odottaa vastausta",
+      "running_one": "{{displayCount}} Työn alla",
+      "running_other": "{{displayCount}} Työn alla",
+      "scheduled_one": "{{displayCount}} Ajastettu",
+      "scheduled_other": "{{displayCount}} Ajastettu",
+      "idle_one": "{{displayCount}} Valmiina",
+      "idle_other": "{{displayCount}} Valmiina"
+    },
+    "footer": {
+      "checked": "Tarkistettu {{time}}",
+      "lastKnown": "Viimeisin tiedossa oleva · {{time}}"
+    },
+    "wake": {
+      "nextRun": "Seuraava ajo {{time}}",
+      "wasDue": "Odotettiin {{time}}"
+    },
     "step": {
       "editing": "Muokkaus",
       "reading": "Lukeminen",
@@ -3767,6 +4038,7 @@
   },
   "modelChat": {
     "offlineFailure": "Tämä malli tarvitsee internetyhteyden. Muodosta yhteys ja yritä uudelleen tai vaihda tällä laitteella toimivaan malliin.",
+    "connectionLost": "Yhteys malliin katkesi. Tarkista yhteys ja yritä uudelleen.",
     "empty": {
       "title": "Aloita keskustelu",
       "description": "Lähetä viesti keskustellaksesi mallin kanssa."
@@ -3774,7 +4046,10 @@
     "list": {
       "loadFailed": "Keskusteluhistoriaa ei voitu ladata.",
       "new": "Uusi keskustelu",
-      "deleteTitle": "Poistetaanko tämä keskustelu?"
+      "deleteTitle": "Poistetaanko tämä keskustelu?",
+      "resetNoticeTitle": "Laitteen keskustelut ja luonnokset poistettu",
+      "resetNoticeBody": "Kilo ei voinut avata tähän laitteeseen tallennettuja keskusteluja. Pilvessä olevat istuntosi ovat tallessa.",
+      "resetNoticeDismiss": "Sivuuta ilmoitus"
     },
     "rename": {
       "title": "Nimeä keskustelu uudelleen",
@@ -3824,6 +4099,9 @@
       "fieldName": "Näyttönimi",
       "fieldUrl": "Palvelimen URL",
       "fieldUrlInvalid": "Anna kelvollinen palvelimen URL.",
+      "fieldUrlCredentials": "Poista käyttäjätunnus ja salasana URL:stä.",
+      "fieldUrlFragment": "Poista #-osa URL:stä.",
+      "fieldUrlInsecure": "Anna https-URL tai http vain localhostille.",
       "duplicateUrl": "Tämä URL on jo tallennettu.",
       "serverNotFound": "Tätä palvelinta ei ole enää tallennettu.",
       "enableServer": "Ota tämä palvelin käyttöön: {{name}}",
@@ -3849,6 +4127,7 @@
       "app": {
         "label": "Työkalun käyttöliittymä",
         "failed": "Tämän työkalun käyttöliittymää ei voitu ladata.",
+        "tooLarge": "Tämän työkalun käyttöliittymä on suurempi kuin {{size}}:n raja.",
         "empty": "Tämän työkalun käyttöliittymässä ei ole näytettävää."
       }
     },
@@ -3906,7 +4185,18 @@
       "checkHelp": "Painike ”$t(modelChat.backends.checkConnection)” lähettää tähän päätepisteeseen lyhyen päättelypyynnön valittua protokollaa ja mallia käyttäen. Palveluntarjoaja saattaa veloittaa siitä.",
       "connectionSucceeded": "Malli suoritti pyynnön tällä protokollalla.",
       "connectionFailed": "Malli ei voinut suorittaa pyyntöä. Tarkista API:n juuriosoite, protokolla, tunnistetiedot ja mallin tunniste.",
+      "requestTimedOut": "Päätepiste ei vastannut ajoissa. Tarkista API:n juuriosoite ja yhteytesi ja yritä sitten uudelleen.",
+      "requestUnauthorized": "Päätepiste hylkäsi tunnistetiedot. Tarkista API-avain ja mukautetut otsakkeet ja yritä sitten uudelleen.",
+      "requestNotFound": "Päätepistettä tai mallia ei löytynyt. Tarkista API:n juuriosoite ja mallin tunniste.",
+      "requestRateLimited": "Päätepiste rajoittaa pyyntöjä. Odota hetki ja yritä uudelleen.",
+      "requestUnavailable": "Päätepiste ei ole juuri nyt käytettävissä. Yritä uudelleen hetken kuluttua.",
+      "requestUnreachable": "Päätepisteeseen ei saatu yhteyttä. Tarkista API:n juuriosoite ja yhteytesi.",
+      "requestInvalidResponse": "Päätepiste vastasi, mutta vastaus ei ole odotetussa muodossa. Tarkista, että API:n juuriosoite ja protokolla vastaavat palvelinta, ja yritä uudelleen.",
+      "discoveryNoModels": "Päätepiste ei luetellut malleja. Lisää mallit käsin.",
+      "connectionIncomplete": "Malli vastasi mutta ei suorittanut pyyntöä loppuun. Yritä uudelleen tai tarkista mallin tunniste ja protokolla.",
       "invalidInput": "Anna taustapalvelun nimi, kelvolliset otsakkeet ja vähintään yksi malli, jolla on yksilöllinen tunniste ja nimi. Tokenrajojen on oltava positiivisia kokonaislukuja.",
+      "invalidApiKey": "API-avain sisältää merkin, jota ei voi lähettää. Käytä vain kirjaimia, numeroita ja tavallisia symboleja ilman rivinvaihtoja.",
+      "invalidHeaders": "Mukautettua otsaketta ei voi lähettää. Tarkista sen nimi ja käytä vain kirjaimia, numeroita ja tavallisia symboleja ilman rivinvaihtoja.",
       "invalidUrl": "Anna API:n HTTP- tai HTTPS-juuriosoite ilman tunnistetietoja, kyselyä tai fragmenttia.",
       "publicHttp": "Julkisia HTTP-päätepisteitä ei sallita. Käytä HTTPS-yhteyttä tai yksityistä paikallista päätepistettä.",
       "httpApprovalRequired": "Hyväksy tämä paikallinen HTTP-päätepiste ennen tallentamista tai yhteyden muodostamista.",
@@ -3954,7 +4244,9 @@
         "space": "Laitteessa ei ole tarpeeksi vapaata tallennustilaa tälle mallille. Vapauta tilaa ja yritä uudelleen.",
         "network": "Lataus ei valmistunut. Tarkista yhteytesi ja yritä uudelleen.",
         "invalidFile": "Ladattu tiedosto ei ole malli, jota tämä sovellus voi ajaa, joten se poistettiin.",
-        "checksum": "Ladattu tiedosto ei vastaa julkaistua tarkistussummaansa, joten se poistettiin. Yritä latausta uudelleen."
+        "checksum": "Ladattu tiedosto ei vastaa julkaistua tarkistussummaansa, joten se poistettiin. Yritä latausta uudelleen.",
+        "unreadable": "Tämä laite ei voinut tarkistaa ladattua tiedostoa, joten se poistettiin. Yritä latausta uudelleen.",
+        "writeFailed": "Tämä laite ei voinut tallentaa mallia. Yritä latausta uudelleen."
       }
     },
     "catalog": {
@@ -4039,15 +4331,33 @@
       "download": "Lataa laitteessa toimiva malli",
       "downloading": "Ladataan…",
       "downloadProgress": "Ladataan… {{percent}} %",
-      "downloadFailed": "Lataus ei valmistunut. Tarkista verkkoyhteys ja vapaa tallennustila ja yritä sitten uudelleen."
+      "downloadFailed": "Lataus ei valmistunut. Tarkista verkkoyhteys ja vapaa tallennustila ja yritä sitten uudelleen.",
+      "cannotUse": "Ei voi suorittaa: {{items}}.",
+      "cannotUseOptions": "Ei voi täyttää: joitakin työkalun valintoja.",
+      "limitations": "Rajoitukset",
+      "tools": {
+        "time": "Aika",
+        "settingsList": "Näytä asetukset",
+        "settingsSet": "Muuta asetuksia"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "Tämä malli tukee päättelyn tasoa"
     },
-    "creditsRequired": "Krediitit eivät riitä tämän viestin lähettämiseen."
+    "creditsRequired": "Krediitit eivät riitä tämän viestin lähettämiseen.",
+    "providerKeyRefused": "Palveluntarjoaja hylkäsi tunnistetiedot. Tarkista sen API-avain ja lähetä sitten uudelleen.",
+    "providerModelMissing": "Tämä taustapalvelu ei enää tarjoa tätä mallia. Valitse toinen.",
+    "providerRateLimited": "Palveluntarjoaja rajoittaa pyyntöjä. Odota hetki ja lähetä uudelleen.",
+    "providerUnavailable": "Palveluntarjoaja ei ole juuri nyt käytettävissä. Lähetä uudelleen pian."
   },
   "settingsTools": {
-    "confirmTitle": "Vahvistetaanko tämä muutos?"
+    "confirmTitle": "Vahvistetaanko tämä muutos?",
+    "guarded": {
+      "spendAlertsOff": "Poistetaanko kuluhälytykset käytöstä? Et enää saisi ilmoituksia kulutusrajojen ylityksistä etkä tunneittaisista piikeistä.",
+      "balanceAlertsOff": "Poistetaanko saldohälytykset käytöstä? Et enää saisi ilmoituksia, kun kredittisi käyvät vähiin.",
+      "securityFindingsOff": "Poistetaanko tietoturvahavainnot käytöstä? Et enää saisi ilmoituksia uusista tietoturvahavainnoista.",
+      "hideBalanceOn": "Piilotetaanko saldosi? Kredittisaldot eivät enää näkyisi profiilinäytöillä ja organisaation keskusnäkymässä."
+    }
   },
   "appActions": {
     "start": {
@@ -4122,7 +4432,7 @@
     "personalDefaultDescription": "Ladataan automaattisesti, kun missään koodivarastossa ei ole kiinnitettyä profiilia.",
     "organizationDefaultDescription": "Ladataan automaattisesti jäsenille, joilla ei ole henkilökohtaista oletusprofiilia.",
     "setAsDefault": "Aseta oletusprofiiliksi",
-    "saveFailed": "Profiilia ei voitu tallentaa",
+    "saveFailed": "Profiilia ei voitu tallentaa. Yritä uudelleen.",
     "organizationRoleRequired": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa organisaation profiilia.",
     "deleteTitle": "Poista profiili",
     "deleteMessage": "Tämä poistaa profiilin ja sen asetukset pysyvästi. Tätä ei voi kumota.",
@@ -4192,6 +4502,7 @@
     "instructionsHint": "Sääntöjen markdown, jota käytetään jokaisessa tämän profiilin istunnossa.",
     "instructionsEmpty": "Ei vielä ohjetiedostoja",
     "instructionsEmptyDescription": "Lisää sääntötiedostot, joita jokainen tätä profiilia käyttävä istunto soveltaa.",
+    "instructionsEmptyDescriptionReadOnly": "Tähän lisätyt sääntötiedostot koskevat jokaista tätä profiilia käyttävää istuntoa.",
     "instructionNameRequired": "Anna tiedoston nimi",
     "instructionNameTooLong": "Tiedoston nimi saa olla enintään {{max}} merkkiä",
     "instructionNameInvalid": "Aloita kirjaimella tai numerolla ja käytä vain pieniä kirjaimia, numeroita ja viivoja",
@@ -4207,6 +4518,7 @@
     "instructionSaveFailed": "Ohjeen tallennus epäonnistui",
     "instructionDeleteFailed": "Ohjeen poisto epäonnistui",
     "instructionToggleFailed": "Ohjetta ei voitu päivittää",
+    "instructionViewTitle": "Ohjetiedosto",
     "instructionLimitReached": "Profiiliin mahtuu enintään {{max}} ohjetta. Poista yksi lisätäksesi toisen.",
     "mcp": {
       "title": "MCP-palvelimet",
@@ -4270,6 +4582,7 @@
       "promptPlaceholder": "Olet…",
       "tools": "Työkalut",
       "wholeToolRule": "Tämä agentti soveltaa yhtä sääntöä kaikkiin työkaluihin kerralla: {{rule}}. Nämä kytkimet ovat vain luku -tilassa.",
+      "toolRule": "Tallennettu sääntö: {{rule}}",
       "visibility": "Näkyvyys",
       "visibilityPrimary": "Ensisijainen — näkyy valitsimessa",
       "visibilitySubagent": "Aliagentti — vain muiden kutsuttavissa",
@@ -4376,22 +4689,48 @@
     "history": {
       "activityUnavailable": "Krediittitapahtumia ei voitu ladata.",
       "appStoreReceipt": "Kuitti App Storessa",
+      "deduction": {
+        "adminCancel": "Ylläpitäjän sulkema saldo",
+        "adminDebit": "Ylläpitäjän poistamat krediitit",
+        "codingPlan": "Koodaustilaus: {{plan}}",
+        "correction": "Saldon oikaisu",
+        "dispute": "Maksukiista",
+        "refundAppStore": "Krediittipaketin hyvitys App Storesta",
+        "refundGooglePlay": "Krediittipaketin hyvitys Google Playsta"
+      },
       "deductionFallback": "Krediittien veloitus",
       "emptyDescription": "Krediittien ostot, kuitit ja käyttö näkyvät täällä.",
       "emptyTitle": "Ei krediittihistoriaa",
+      "expiredGrant": "Vanhentunut: {{description}}",
+      "expiredStatus": "Vanhentunut",
       "googlePlayReceipt": "Kuitti Google Playssa",
       "kind": {
         "adjustment": "Oikaisu",
         "balanceNeutral": "Ei vaikuta saldoon",
         "deduction": "Veloitus",
         "grant": "Myönnetyt krediitit",
+        "promotionalCredits": "Promootiokrediitit",
+        "welcomeCredits": "Tervetulokrediitit",
         "purchase": "Osto"
+      },
+      "program": {
+        "adminBulkGrant": "Ylläpitäjän krediittimyönnös",
+        "contributorChampion": "Avustajamestarikrediitit",
+        "feedback": "Palautekrediitit",
+        "influencer": "Vaikuttajakrediitit",
+        "ossMonthlyReset": "Avoimen lähdekoodin krediittien kuukausittainen nollaus",
+        "ossSponsorship": "Avoimen lähdekoodin sponsorointikrediitit",
+        "pullRequest": "Pull request -krediitit",
+        "usageIssue": "Käyttöongelmakrediitit",
+        "vibeDay": "Vibe Day -krediitit"
       },
       "purchaseFallback": "Krediittiosto",
       "receipt": "Kuitti",
       "receiptA11y": "Avaa kuitti: {{description}}, {{amount}}, {{date}}",
       "receiptUnavailable": "Tälle ostolle ei ole saatavilla kuittia.",
-      "retentionLimit": "Näytetään uusin krediittihistoria."
+      "retentionLimit": "Näytetään uusin krediittihistoria.",
+      "voidedGrant": "Mitätöity: {{description}}",
+      "voidedStatus": "Mitätöity"
     },
     "title": "Osta krediittejä",
     "description": "Krediitit ovat kertaostos, joka lisätään Kilo-saldoosi AI-koodausistuntojen ajamista varten Kilo-sovelluksessa. Kauppa veloittaa tiliäsi ja krediitit lisätään, kun kauppa vahvistaa maksun.",
@@ -4418,6 +4757,7 @@
     "pickPackToBuyAgain": "Aloita uusi osto valitsemalla paketti yläpuolelta.",
     "purchasePending": "Kauppa käsittelee tätä maksua vielä. Krediitit saapuvat, kun kauppa hyväksyy veloituksen.",
     "buyAgain": "Osta uudelleen",
+    "checkPurchase": "Tarkista osto",
     "purchaseOwnedByAnotherAccount": "Tämän Apple-tilin krediitit kuuluvat toiselle Kilo-tilille. Käytä niitä kirjautumalla kyseiselle Kilo-tilille.",
     "purchaseOwnedByAnotherAccountPlay": "Tämän Google Play -tilin krediitit kuuluvat toiselle Kilo-tilille. Käytä niitä kirjautumalla kyseiselle Kilo-tilille."
   },
@@ -4511,7 +4851,9 @@
     },
     "saveSheet": {
       "title": "Tallenna listalle",
-      "saved": "Tallennettu listalle {{list}}"
+      "saved": "Tallennettu listalle {{list}}",
+      "saveFailed": "Tehtävää ei voitu tallentaa. Tarkista yhteytesi ja yritä uudelleen.",
+      "saveRefused": "Tehtävää ei voitu tallentaa tälle listalle. Valitse toinen lista."
     }
   },
   "agentBriefing": {
@@ -4523,6 +4865,7 @@
     "empty": "Ei toimintaa tässä katsausikkunassa",
     "emptyHint": "Pilvi- ja CLI-koodausistuntosi näkyvät täällä, kun ajastetussa katsauksessa on toimintaa.",
     "loadError": "Katsauksia ei voitu ladata",
+    "estimateLoadError": "Arviota ei voitu ladata.",
     "view": "Lue katsaus",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4531,11 +4874,16 @@
     "contextAll": "Kaikki kontekstit",
     "dismiss": "Sivuuta katsaus",
     "dismissFailed": "Tätä katsausta ei voitu vielä sivuuttaa. Yritämme uudelleen taustalla.",
+    "readMarkFailed": "Tätä katsausta ei voitu merkitä luetuksi. Yritämme uudelleen, kun katsaus latautuu uudelleen.",
     "offline": "Offline · tallennettu katsaus",
     "cached": "Tallennettu katsaus · päivitys ei käytettävissä",
     "summary": "AI-yhteenveto",
     "summaryPending": "AI-yhteenvetoa luodaan. Se liitetään tähän, kun se on valmis.",
+    "summaryPendingBody": "Valmisteilla. Se liitetään tähän, kun se on valmis.",
     "summaryUnavailable": "AI-yhteenveto ei ole saatavilla. Jäsennelty katsauksesi on edelleen käytettävissä.",
+    "summaryUnavailableBody": "Ei saatavilla. Jäsennelty katsauksesi on edelleen käytettävissä.",
+    "summaryNotAdmitted": "AI-yhteenvetoa ei luotu tälle katsaukselle. Jäsennelty katsauksesi on edelleen käytettävissä.",
+    "summaryNotAdmittedBody": "Ei luotu tälle katsaukselle. Jäsennelty katsauksesi on edelleen käytettävissä.",
     "summaryCharge": "AI veloitti {{cost}}",
     "summaryChargePending": "AI-veloitus odottaa täsmäytystä",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4549,12 +4897,15 @@
     "morningEnd": "Katsauksen saatavuus päättyy",
     "timeHint": "Kotikortti palauttaa reaaliaikaisen tilan, kun katsausikkuna päättyy, myös offline-tilassa.",
     "invalidSchedule": "Valitse kelvollinen aikavyöhyke ja ei-tyhjä katsausikkuna.",
+    "scheduleEmptyNight": "Katsausikkuna on tyhjä. Valitse valmiusaika, joka on ikkunan alkua myöhempi.",
+    "scheduleEmptyMorning": "Valmiusaika ja saatavuuden päättymisaika ovat samat. Valitse, kuinka kauan katsaus pysyy saatavilla.",
+    "scheduleFullDay": "Kaksi ikkunaa kattaa koko päivän. Jätä osa päivästä katsauksen ulkopuolelle.",
     "notificationsHint": "Yksi yleinen ilmoitus ajastettua katsausta kohden. Riippumaton maksullisista AI-yhteenvedoista.",
     "notificationPermission": "Ota push-ilmoitukset käyttöön saadaksesi katsauksesi.",
     "defaultModel": "Käytä Kilon oletusmallia",
     "duration": "Aikaraja (minuuttia)",
     "spendLimit": "Kuluraja (USD)",
-    "invalidSafeguards": "Anna positiiviset, äärelliset aika- ja kulurajat.",
+    "invalidSafeguards": "Anna positiivinen luku sallitulla alueella.",
     "estimate": "Arvio {{estimate}} · enintään {{maximum}}",
     "estimateUnavailable": "Maksullinen yhteenveto ei ole saatavilla näillä asetuksilla. Muuta mallia tai rajoja, tai yritä myöhemmin uudelleen.",
     "estimatePricingUnavailable": "Tämän mallin hinnoittelu ei ole käytettävissä. Valitse toinen malli.",
@@ -4562,6 +4913,8 @@
     "estimateModelNotAllowed": "Tämä malli ei ole sallittu tässä kontekstissa. Valitse toinen malli.",
     "estimateSpendLimitTooLow": "Nosta kulurajaa salliaksesi tämän yhteenvedon.",
     "confirmPaid": "Otetaanko maksulliset yhteenvedot käyttöön kontekstissa {{context}}?",
+    "paidDisclosure_one": "Arvio {{estimate}}, enintään {{maximum}}, aikaraja {{minutes}} min. Veloitus tehdään, vaikka luonti epäonnistuisi.",
+    "paidDisclosure_other": "Arvio {{estimate}}, enintään {{maximum}}, aikaraja {{minutes}} min. Veloitus tehdään, vaikka luonti epäonnistuisi.",
     "paidDisclosure": "Arvio {{estimate}}, enintään {{maximum}}, aikaraja {{minutes}} min. Veloitus tehdään, vaikka luonti epäonnistuisi.",
     "enable": "Ota maksulliset yhteenvedot käyttöön",
     "allContexts": "Henkilökohtaiset ja organisaation katsaukset pidetään erillään.",
@@ -4569,12 +4922,13 @@
     "estimatePermissionUnavailable": "Sinulla ei ole oikeutta käyttää tämän kontekstin saldoa. Pyydä organisaation omistajaa ottamaan se käyttöön.",
     "saved": "Katsauksen asetukset tallennettu",
     "selectedSessions": "Valitut istunnot",
-    "snapshotPullRequests": "PR:t valituissa istunnoissa",
-    "snapshotBlockers": "Esteet valituissa istunnoissa",
+    "snapshotPullRequests": "PR:t",
+    "snapshotBlockers": "Esteet",
     "capturedAt": "Tallennettu {{time}}",
     "snapshotHint": "Ajastettuna aamuaikana tallennettu katsaus istuntojen viimeisimpään saatavilla olevaan tilaan. Tiedot voivat olla puutteellisia. Luvut kuvaavat valittuja istuntoja, eivät kaikkea yön aikaista toimintaa.",
     "snapshotTruncated": "Osa istunnoista tai aineistosta jätettiin pois katsauksen koon rajaamiseksi.",
     "snapshotSummaryFailed": "AI-yhteenveto epäonnistui. Jäsennelty katsauksesi on edelleen käytettävissä.",
+    "snapshotSummaryFailedBody": "Epäonnistui. Jäsennelty katsauksesi on edelleen käytettävissä.",
     "scheduledContextEnabled": "Ajastetut katsaukset",
     "scheduledContextSettings": "Ajastetut katsaukset · {{context}}",
     "scheduledContextHint": "Ota ajastettu tallennus ja maksulliset AI-yhteenvedot käyttöön vain tässä kontekstissa. Valitut otteet, joista arkaluonteiset tiedot on poistettu, ja jäsennellyt tiedot lähetetään mallillesi. Yhteenvedoissa käytetään sovelluksen kieltä, joka tallennetaan, kun muutat katsauksen asetuksia. Veloitukset käyttävät tämän kontekstin saldoa. Hiljaisissa katsauksissa ei käytetä AI:ta.",
@@ -4601,7 +4955,7 @@
     "sourceActivity": "Nimetön aktiviteetti",
     "metadataFailureProvider": "palveluntarjoajan virhe",
     "metadataFailureTool": "työkalun virhe",
-    "metadataFailureCancelled": "Peruttu",
+    "metadataStopped": "Viimeisin vuoro pysäytettiin",
     "metadataFailureOther": "määrittämätön virhe"
   },
   "systemSearch": {
@@ -4609,6 +4963,7 @@
   },
   "usage": {
     "title": "Käyttö",
+    "personalTitle": "Henkilökohtaisen tilin käyttö",
     "orgTitle": "Organisaation käyttö",
     "entrySubtitle": "Kulut, pyynnöt ja tokenit",
     "rangePicker": "Aikaväli",
@@ -4619,22 +4974,25 @@
     "topModels": "Käytetyimmät mallit",
     "topFeatures": "Käytetyimmät ominaisuudet",
     "emptyTitle": "Ei käyttöä tällä aikavälillä",
-    "unavailableTitle": "Käyttö ei ole saatavilla",
-    "unavailableDescription": "Tämä työtila ei raportoi käyttöä. Uudelleen yrittäminen ei auta.",
     "orgSelfNotice": "Näet oman käyttösi tässä organisaatiossa.",
-    "viewDetails": "Näytä käytön tiedot"
+    "historyPartialNotice": "Käyttö ennen päivämäärää {{date}} ei ole vielä saatavilla, joten nämä summat voivat olla puutteellisia.",
+    "historyNotBuiltNotice": "Käyttöhistoria ei ole vielä saatavilla.",
+    "viewDetails": "Näytä käytön tiedot",
+    "orgSelfEntryTitle": "Sinun käyttösi"
   },
   "integrations": {
     "title": "Integraatiot",
     "sectionTitle": "Yhdistetyt palvelut",
     "entrySubtitle": "GitHub, Slack, Linear ja muita",
-    "subtitle": "Yhdistä kehitystyökalusi ja työnkulkusi Kiloon",
+    "subtitle": "Yhdistä kehitystyökalusi ja työnkulkusi Kiloon.",
     "disconnect": "Katkaise yhteys",
     "disconnectTitle": "Katkaistaanko yhteys palveluun {{provider}}?",
     "disconnectMessage": "Kilo lakkaa vastaamasta palvelussa {{provider}}. Voit yhdistää uudelleen milloin tahansa.",
     "connectedTo": "Yhdistetty: {{account}}",
     "disconnected": "Yhteys palveluun {{provider}} katkaistu",
     "disconnectFailed": "Yhteyttä palveluun {{provider}} ei voitu katkaista",
+    "disconnectRetry": "Slack ei voinut vahvistaa yhteyden katkaisua. Yritä uudelleen.",
+    "disconnectNeedsSupport": "Kilo ei voinut lukea tälle yhteydelle tallennettua Slack-käyttöoikeutta. Ota yhteyttä tukeen, jotta yhteyden katkaisu saadaan päätökseen.",
     "couldNotLoad": "Integraatioita ei voitu ladata",
     "permissionDenied": "Sinulla ei ole oikeutta hallita näitä integraatioita.",
     "managedByOwner": "Pyydä organisaation omistajaa muuttamaan yhteyttä, jota et voi muuttaa.",
@@ -4700,7 +5058,6 @@
       "nameLocked": "Nimeä ei voi muuttaa, kun liipaisin on luotu.",
       "repositoryLocked": "Tietovarastoa ei voi muuttaa, kun liipaisin on luotu.",
       "environmentAutomatic": "Automaattinen tietovaraston mukaan",
-      "notSelected": "Ei valittu",
       "profileDefaults": "Käytä oletuksia",
       "profileHelp": "Profiilin asetukset ovat voimassa, kun liipaisin suoritetaan. Sen salaisuudet selvitetään silloin.",
       "customAgent": "Mukautettu agentti",
@@ -4717,10 +5074,15 @@
       "autoCommit": "Vahvista muutokset, kun ajo päättyy",
       "condenseOnComplete": "Tiivistä konteksti, kun ajo päättyy",
       "activeTitle": "Liipaisin aktiivinen",
+      "activeSwitchA11y": "Liipaisin aktiivinen: {{name}}",
+      "copyLinkA11y": "Kopioi linkki: {{name}}",
       "activeDescription": "Keskeytetyt verkkokoukut vastaavat 404:llä.",
       "runAsCreator": "Suorita minuna",
       "runAsCreatorDescription": "Jokainen ajo käyttää tiliäsi, joten salainen otsake vaaditaan.",
       "saveFailedTitle": "Liipaisimen tallennus epäonnistui",
+      "nameTaken": "Liipaisin nimeltä ”{{name}}” on jo olemassa.",
+      "saveFailedRetry": "Palvelimeen ei saatu yhteyttä. Tarkista verkkoyhteys ja yritä uudelleen.",
+      "saveFailedCheck": "Tarkista lomakkeen tiedot ja yritä uudelleen.",
       "deleteTitle": "Poistetaanko tämä liipaisin?",
       "deleteMessage": "Kutsut kohteeseen {{name}} epäonnistuvat. Tätä ei voi kumota.",
       "deleteMessageScheduled": "Liipaisimen {{name}} ajastetut suoritukset pysähtyvät. Tätä ei voi kumota.",
@@ -4790,7 +5152,7 @@
   },
   "organizationGuardrails": {
     "title": "AI-suojakaiteet",
-    "permissionDenied": "Vain organisaation omistajat ja ylläpitäjät voivat hallita AI-suojakaiteita.",
+    "permissionDenied": "Vain organisaation omistajat ja ylläpitäjät voivat hallita AI-suojakaiteita. $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "AI-suojakaiteet eivät ole käytössä",
     "unavailable": "Kilo ottaa AI-suojakaiteet käyttöön organisaatiolle pyynnöstä. Ota yhteyttä osoitteeseen {{supportEmail}}, ja Kilo-tiimi ottaa ne käyttöön organisaatiollesi.",
     "contactSupport": "Ota yhteyttä tukeen",
@@ -4800,87 +5162,23 @@
     "statusFailed": "Tallennus epäonnistui.",
     "inputTitle": "Syötteen suojakaiteet",
     "inputDescription": "Tarkistaa jokaisen syötteen Enkrypt AI:lla, myös työkalujen tulokset. Kun Enkrypt ei ole käytettävissä, pyynnöt lähetetään tarkistamatta sen sijaan, että ne hylättäisiin.",
-    "outputTitle": "Tulosteen suojakaiteet",
-    "outputDescription": "Tarkistaa vastaukset Enkrypt AI:lla ennen kuin jäsenet saavat ne. Ei käytössä, ellet ota sitä käyttöön.",
     "detectorsHint": "Estä hylkää merkityn pyynnön. Vain kirjaus tallentaa sen viivästyttämättä pyyntöä.",
-    "detectorsHintOutput": "Estä hylkää merkityn vastauksen. Vain kirjaus tallentaa sen viivästyttämättä vastausta.",
+    "blockingDelayNotice": "Enkryptin nopeus ja kapasiteetti ovat rajallisia, joten estävät tarkistukset voivat viivästyttää suuria pyyntöjä tai ruuhka-aikoina lähetettyjä pyyntöjä.",
     "choiceLog": "Vain kirjaus",
     "applyTo": "Koskee",
     "applyToAllMembers": "Kaikki jäsenet",
-    "applyKiloDefault": "Käytä Kilo-oletusta",
     "invalidSavedTitle": "Tallennettuja syötetunnistimien asetuksia ei voi lukea",
-    "invalidSavedBody": "Pyynnöt estetään, kunnes syötetunnistimet tallennetaan uudelleen. Alla olevat tunnistimet perustuvat Kilo-oletukseen.",
-    "invalidSavedOutputTitle": "Tallennettuja tulostetunnistimien asetuksia ei voi lukea",
-    "invalidSavedOutputBody": "Vastaukset pidätetään, kunnes tulostetunnistimet tallennetaan uudelleen. Valitse tulostetunnistimet alta.",
-    "blockingOutputNote": "Estävä tulostetunnistin pidättää vastauksen, kunnes Enkrypt on tarkistanut sen kokonaan. Vältä viive valitsemalla Vain kirjaus.",
+    "invalidSavedBody": "Pyynnöt estetään, kunnes syötetunnistimet tallennetaan uudelleen.",
     "inputDetectorRequired": "Ota käyttöön vähintään yksi syötetunnistin.",
-    "outputDetectorRequired": "Ota käyttöön vähintään yksi tulostetunnistin.",
-    "rulesTooMany": "Lisää enintään {{max}} sääntöä.",
-    "ruleIdRequired": "Anna säännön tunnus.",
-    "ruleIdInvalid": "Säännön tunnuksessa voi käyttää vain kirjaimia, numeroita, pisteitä, yhdysmerkkejä ja alaviivoja.",
-    "ruleTextRequired": "Kuvaa, mitä sääntö kieltää tai edellyttää.",
-    "keywordTooLong": "Kunkin avainsanan enimmäispituus on {{max}} merkkiä.",
-    "topicTooLong": "Kunkin aiheen enimmäispituus on {{max}} merkkiä.",
-    "keywordsTooMany": "Lisää enintään {{max}} avainsanaa.",
-    "topicsTooMany": "Lisää enintään {{max}} aihetta.",
     "piiEntityRequired": "Valitse vähintään yksi tunnistettava tietotyyppi.",
-    "keywordRequired": "Lisää vähintään yksi avainsana.",
-    "topicRequired": "Lisää vähintään yksi aihe.",
-    "policyTextRequired": "Syötä käytäntöteksti.",
-    "ruleRequired": "Lisää vähintään yksi sääntö.",
-    "ruleIdDuplicate": "Jokaisella säännöllä on oltava oma sääntö-ID.",
     "piiEntities": "Tunnistettavat tiedot",
-    "keywordsLabel": "Avainsanat",
-    "keywordsHint": "Yksi avainsana riviä kohden.",
-    "topicsHint": "Yksi aihe riviä kohden.",
-    "policyFormat": "Käytännön muoto",
-    "policyFormatRules": "Jäsennellyt säännöt",
-    "policyFormatRulesDescription": "Yksi sääntö kutakin vaatimusta kohden, luokan ja vakavuuden kera. Suositeltu.",
-    "policyFormatText": "Käytäntöteksti",
-    "policyFormatTextDescription": "Liitä olemassa oleva käytäntö pelkkänä tekstinä.",
-    "rulesEmpty": "Ei vielä sääntöjä. Kukin sääntö kuvaa yhden asian, jota syötteet eivät saa sisältää tai pyytää.",
-    "addRule": "Lisää sääntö",
-    "ruleNumber": "Sääntö {{number}}",
-    "ruleRemove": "Poista sääntö {{number}}",
-    "ruleIdLabel": "Säännön tunnus",
-    "ruleNameLabel": "Nimi (valinnainen)",
-    "ruleTextLabel": "Sääntö",
-    "ruleRiskCategory": "Riskiluokka",
-    "ruleApplicability": "Soveltamisala",
-    "ruleFrameworks": "Viitekehykset",
     "detector": {
       "promptInjection": {
         "label": "Kehoteinjektio",
         "description": "Tunnistaa yritykset ohittaa ohjeet tai murtaa mallin rajoitukset (jailbreak)."
       },
-      "policyViolation": {
-        "label": "Käytäntörikkomus",
-        "description": "Merkitsee syötteet, jotka rikkovat organisaatiosi tekstinä tai sääntöinä kirjoitettua käytäntöä.",
-        "descriptionOutput": "Merkitsee vastaukset, jotka rikkovat organisaatiosi tekstinä tai sääntöinä kirjoitettua käytäntöä."
-      },
       "pii": {
-        "label": "Henkilötiedot ja salaisuudet",
-        "description": "Tunnistaa henkilötiedot, kirjautumistiedot, IP-osoitteet ja URL-osoitteet."
-      },
-      "keywords": {
-        "label": "Kielletyt avainsanat",
-        "descriptionOutput": "Tunnistaa vastaukset, jotka sisältävät jonkin luettelemistasi avainsanoista."
-      },
-      "topics": {
-        "label": "Aiheet",
-        "descriptionOutput": "Merkitsee vastaukset, jotka käsittelevät jotakin luettelemistasi aiheista."
-      },
-      "toxicity": {
-        "label": "Toksisuus",
-        "description": "Tunnistaa toksisen, loukkaavan, uhkaavan tai vihamielisen kielen."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Tunnistaa seksuaalisen tai muuten työympäristöön sopimattoman sisällön."
-      },
-      "bias": {
-        "label": "Puolueellisuus",
-        "description": "Tunnistaa puolueellisen tai syrjivän kielen."
+        "label": "Henkilötiedot ja salaisuudet"
       }
     },
     "pii": {
@@ -4891,44 +5189,12 @@
       "secrets": {
         "label": "Salaisuudet",
         "description": "API-avaimet, tokenit, salasanat."
-      },
-      "ipAddress": {
-        "label": "IP-osoitteet",
-        "description": "IPv4- ja IPv6-osoitteet."
-      },
-      "url": {
-        "label": "URL-osoitteet",
-        "description": "Verkko-osoitteet."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Tietoturva ja petokset",
-      "safetyHarm": "Turvallisuus ja vahingot",
-      "privacyDataProtection": "Yksityisyys ja tietosuoja",
-      "brandReputationTrust": "Brändi ja maine",
-      "biasFairnessEthical": "Puolueellisuus ja reiluus",
-      "legalIpLiability": "Oikeudellinen vastuu ja immateriaalioikeudet",
-      "productMisuse": "Tuotteen väärinkäyttö",
-      "performanceQuality": "Suorituskyky ja laatu"
-    },
-    "applicability": {
-      "user": "Käyttäjän syöte",
-      "userAssistant": "Käyttäjän syöte ja vastaukset"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU:n tekoälysäädös",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise-ominaisuus",
-    "enterpriseOnly": "Tämä ominaisuus on saatavilla vain Enterprise-tilauksessa.",
+    "enterpriseOnly": "Palveluntarjoajat ja mallit ovat saatavilla Enterprise-paketissa.",
     "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa näitä asetuksia.",
     "loadError": "Palveluntarjoajia ja malleja ei voitu ladata",
     "tabModels": "Mallit",
@@ -4942,6 +5208,8 @@
     "providersDescription": "Poista palveluntarjoaja käytöstä, niin Kilo ei enää reititä pyyntöjä sille tässä organisaatiossa.",
     "providersNeedCatalog": "Palveluntarjoajien kytkimet ovat vain luku -tilassa, kunnes koko mallikatalogi on ladattu. Muokkaa niitä napauttamalla yllä Yritä uudelleen.",
     "providersEmpty": "Haulla ei löytynyt palveluntarjoajia.",
+    "providersNone": "Tälle organisaatiolle ei ole saatavilla palveluntarjoajia.",
+    "providersUnavailable": "Palveluntarjoajien luetteloa ei voitu ladata.",
     "allowAllShown": "Salli kaikki näytetyt",
     "denyAllShown": "Estä kaikki näytetyt",
     "gatewaysDescription": "Kilo reitittää mallipyynnöt Vercel AI Gatewayn tai OpenRouterin kautta. Jos yhdyskäytävä on poistettu käytöstä, sen kautta kulkevat pyynnöt epäonnistuvat.",
@@ -4960,6 +5228,20 @@
       "eu": "Euroopan unioni",
       "au": "Australia",
       "jp": "Japani"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "Hae asetuksia",
+    "noMatches": "Ei vastaavia asetuksia",
+    "emptyDescription": "Kokeile toista asetuksen nimeä tai hakusanaa.",
+    "resultsStatus": "Asetuksia löytyi: {{resultCount}}",
+    "keywords": {
+      "signOut": "kirjaudu ulos|uloskirjautuminen",
+      "appearance": "teema|värimaailma",
+      "appUnlock": "biometrinen tunnistus|kasvojentunnistus|sormenjälki",
+      "language": "kieli|käännös",
+      "notifications": "ilmoitukset|hälytykset|push-ilmoitukset",
+      "privacy": "analytiikka|seuranta"
     }
   }
 }

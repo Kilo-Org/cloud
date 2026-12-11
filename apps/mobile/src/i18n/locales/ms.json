@@ -19,7 +19,8 @@
     "presenceStatus": "Hos: {{connection}}",
     "commandStatus": "Penghantaran arahan: {{status}}",
     "delivered": "Dihantar",
-    "expired": "Tamat tempoh"
+    "expired": "Tamat tempoh",
+    "recoveryGaps_other": "{{displayCount}} bahagian transkrip ini tiada."
   },
   "common": {
     "manageOnWeb": "Urus di web",
@@ -57,6 +58,7 @@
     "link": "pautan",
     "takingLonger": "Proses ini mengambil masa lebih lama daripada jangkaan. Anda boleh menutup skrin ini dan menyemak semula kemudian.",
     "model": "Model AI",
+    "notSelected": "Tidak dipilih",
     "accessDenied": "Akses ditolak.",
     "allRepositories": "Semua repositori",
     "personal": "Peribadi",
@@ -87,7 +89,9 @@
     "details": "Butiran",
     "draft": "Draf",
     "enabled": "Aktif",
+    "fileUnavailable": "Fail ini tidak lagi tersedia untuk dimuat turun",
     "github": "GitHub",
+    "image": "Imej",
     "imageUnavailable": "Imej tidak tersedia.",
     "loading": "Memuatkan…",
     "loadMore": "Muatkan lagi",
@@ -119,10 +123,10 @@
     "connectProvider": "Sambungkan penyedia",
     "contentTruncated": "Kandungan dipotong",
     "copyLink": "Salin pautan",
+    "couldNotLoad": "Tidak dapat memuatkan.",
+    "couldNotLoadMore": "Tidak dapat memuatkan lebih banyak item.",
     "couldNotLoadOrganizations": "Tidak dapat memuatkan organisasi.",
     "couldNotLoadSessions": "Tidak dapat memuatkan sesi.",
-    "couldnTLoad": "Tidak dapat memuatkan.",
-    "couldnTLoadMore": "Tidak dapat memuatkan lebih banyak item.",
     "deviceSessions": "Sesi peranti",
     "disabled": "Tidak aktif",
     "email": "E-mel",
@@ -137,6 +141,7 @@
     "keepRunning": "Teruskan proses",
     "newSession": "Sesi baharu",
     "noModelsAvailable": "Tiada model tersedia",
+    "modelRetires": "Bersara pada {{date}}",
     "notFound": "Tidak ditemui.",
     "online": "Dalam talian",
     "open": "Buka {{name}}",
@@ -147,6 +152,7 @@
     "performance": "Prestasi",
     "preferences": "Keutamaan",
     "privacyPolicy": "Dasar privasi",
+    "termsOfService": "Terma perkhidmatan",
     "profile": "Profil",
     "reactions": "Reaksi",
     "recent": "Terkini",
@@ -170,6 +176,7 @@
     "generating": "Menjana…",
     "working": "Memproses…",
     "yourOwnRepositories": "Repositori anda sendiri",
+    "organizationRepositories": "Repositori organisasi",
     "dismissed": "Diketepikan",
     "agent": "ejen",
     "durationMinuteShort": "min",
@@ -178,7 +185,32 @@
     "organizationTrialEnded": "Percubaan organisasi telah tamat dan ia tidak mempunyai pelan aktif. Pemilik organisasi boleh mengemas kini bil di kilo.ai, kemudian cuba lagi.",
     "privateRepositoryA11y": "{{name}}, repositori persendirian",
     "legalDocumentEnglishOnly": "Dokumen ini hanya tersedia dalam bahasa Inggeris.",
-    "organizationTrialEndedBilling": "Percubaan organisasi telah tamat dan ia tidak mempunyai pelan aktif. Anda boleh mengemas kini bil, kemudian cuba lagi."
+    "organizationTrialEndedBilling": "Percubaan organisasi telah tamat dan ia tidak mempunyai pelan aktif. Anda boleh mengemas kini bil, kemudian cuba lagi.",
+    "organizationTrialEndedBillingAtKiloAi": "Percubaan organisasi telah tamat dan ia tidak mempunyai pelan aktif. Anda boleh mengemas kini bil di kilo.ai, kemudian cuba lagi.",
+    "viewOnGitHub": "Lihat PR di GitHub",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "Poin bulet",
+        "nestedBulletPoint": "Poin bulet bersarang",
+        "orderedItem": "Item senarai {n}",
+        "nestedOrderedItem": "Item senarai bersarang {n}"
+      },
+      "blockquote": {
+        "quote": "Petikan",
+        "nestedQuote": "Petikan bersarang"
+      },
+      "table": {
+        "row": "Baris {n}: {content}"
+      },
+      "math": {
+        "equation": "Matematik: {latex}"
+      },
+      "rotor": {
+        "headings": "Tajuk",
+        "links": "Pautan",
+        "images": "Imej"
+      }
+    }
   },
   "language": {
     "restarting": "Memulakan semula apl untuk menukar bahasa",
@@ -193,15 +225,8 @@
   },
   "login": {
     "welcome": "Selamat datang",
-    "retrySignIn": "Cuba log masuk semula",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Proses log masuk anda sedang diteruskan.",
-    "signInCode": "Kod log masuk anda:",
-    "signInCodeAccessibility": "Kod log masuk: {{code}}",
     "openSignInPageInBrowser": "Buka halaman log masuk dalam penyemak imbas",
-    "copySignInLink": "Salin pautan log masuk",
-    "cancelSignIn": "Batalkan log masuk",
-    "startingSignIn": "Memulakan log masuk…",
     "organizationUsesSso": "Organisasi anda menggunakan log masuk tunggal (SSO).",
     "continueWithSso": "Teruskan dengan SSO",
     "useDifferentEmail": "Guna e-mel lain",
@@ -216,8 +241,8 @@
     "verifyCode": "Sahkan kod",
     "resendCode": "Hantar semula kod",
     "termsPrefix": "Dengan meneruskan, anda bersetuju dengan ",
+    "termsInSentence": "Terma perkhidmatan",
     "terms": "Terma",
-    "termsInSentence": "Terma",
     "termsConnector": " dan ",
     "termsSuffix": ".",
     "moreSignInOptions": "Pilihan log masuk lain",
@@ -230,7 +255,6 @@
     "signInCodeExpired": "Kod log masuk anda telah tamat tempoh. Sila cuba lagi.",
     "accessDenied": "Akses ditolak.",
     "codeSent": "Kod dihantar",
-    "accountCreated": "Akaun dicipta. Selamat datang ke Kilo.",
     "pleaseEnterEmail": "Sila masukkan alamat e-mel anda.",
     "signInCodeField": "Kod log masuk",
     "or": "atau"
@@ -272,9 +296,13 @@
     "credits": "Kredit",
     "failedToLoadBalance": "Gagal memuatkan baki. Ketik untuk mencuba semula.",
     "balanceLoadFailed": "Gagal memuatkan baki",
+    "balanceUnreachable": "Tidak dapat menghubungi pelayan. Cuba lagi.",
+    "balanceAccessDenied": "Anda tiada kebenaran untuk melihat baki ini.",
+    "balanceUnavailable": "Baki tidak dapat dimuatkan.",
     "hideBalance": "Sembunyikan baki",
     "showBalance": "Tunjukkan baki",
     "balanceHidden": "Baki disembunyikan",
+    "availableToSpendInOrganization": "Tersedia untuk dibelanjakan dalam organisasi ini",
     "signOutTitle": "Log keluar?",
     "signOutMessage": "Anda perlu log masuk semula untuk mengakses ruang kerja anda.",
     "deleteAccountTitle": "Padam akaun?",
@@ -416,6 +444,15 @@
       "location": "Lokasi Vertex",
       "clientEmail": "E-mel akaun perkhidmatan",
       "privateKey": "Kunci peribadi akaun perkhidmatan",
+      "privateKeyBlockRequired": "Tampal seluruh blok kunci, dari baris BEGIN hingga baris END.",
+      "privateKeyEncrypted": "Blok kunci ini dilindungi frasa laluan. Tampal kunci akaun perkhidmatan yang tiada frasa laluan.",
+      "names": {
+        "codestral": "Codestral legasi sahaja",
+        "openai": "OpenAI API",
+        "openaiChatgpt": "OpenAI (Log masuk dengan ChatGPT)",
+        "xiaomi": "Xiaomi (bayar mengikut penggunaan)",
+        "zai": "Z.ai (bayar mengikut penggunaan)"
+      },
       "modelMappings": "Pemetaan model",
       "modelMappingsDescription": "Halakan model gateway kepada nama deployment tersuai.",
       "mappingTitle": "Pemetaan {{number}}",
@@ -446,7 +483,7 @@
       "download": "Muat turun fail",
       "downloadFailed": "Tidak dapat memuat turun eksport. Semak sambungan anda dan cuba lagi.",
       "unavailableTitle": "Eksport data belum tersedia",
-      "unavailableDescription": "Eksport data sedang dilancarkan secara berperingkat. Sila semak semula tidak lama lagi."
+      "unavailableDescription": "Ciri ini sedang dilancarkan secara berperingkat. Sila semak semula tidak lama lagi."
     },
     "blockedPeople": {
       "title": "Orang yang disekat dan disenyapkan",
@@ -476,13 +513,14 @@
       "receiptLabel": "Resit",
       "copyReceiptId": "Salin ID resit",
       "appealLabel": "Rayuan",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "Diterima",
       "triageOpen": "Dalam semakan",
       "triageActioned": "Disahkan",
       "triageRejected": "Tidak disahkan",
       "appealNone": "Tiada yang diserahkan",
       "appealSubmitted": "Sedang disemak",
-      "appealAccepted": "Diterima",
+      "appealAccepted": "Rayuan diterima",
       "appealRejected": "Ditolak",
       "appeal": "Rayu keputusan ini",
       "appealTitle": "Rayu keputusan ini?",
@@ -493,7 +531,25 @@
       "nextStepInReview": "Hasil semakan akan dipaparkan pada skrin ini, dan anda boleh merayu selepas keputusan dibuat.",
       "nextStepAppeal": "Hasil rayuan akan dipaparkan pada skrin ini.",
       "nextStepFinal": "Keputusan rayuan adalah muktamad. Tiada rayuan selanjutnya boleh diserahkan.",
-      "viewReceipt": "Lihat resit"
+      "viewReceipt": "Lihat resit",
+      "targetLabel": "Perkara dilaporkan",
+      "reasonLabel": "Sebab laporan",
+      "targetMessage": "Balasan AI",
+      "targetComment": "Komen permintaan tarik",
+      "targetUser": "Pengguna",
+      "reasonHarmful": "Kandungan berbahaya",
+      "reasonIllegal": "Kandungan menyalahi undang-undang",
+      "reasonHarassment": "Gangguan",
+      "reasonSpam": "Iklan tidak diingini",
+      "reasonOther": "Sebab lain"
+    },
+    "reportReceipts": {
+      "title": "Laporan",
+      "rowSubtitle": "Laporan yang anda failkan dan hasilnya",
+      "emptyTitle": "Belum ada laporan",
+      "emptyDescription": "Laporan yang anda failkan daripada ulasan dalam perbincangan pull request, atau daripada respons AI dalam sesi ejen, akan dipaparkan di sini bersama hasilnya.",
+      "couldNotLoad": "Tidak dapat memuatkan laporan anda",
+      "capped": "Memaparkan laporan terkini anda."
     },
     "changelog": "Yang baharu",
     "changelogVersionPending": "Nota untuk versi {{version}} akan tiba bersama kemas kini apl seterusnya.",
@@ -501,8 +557,11 @@
     "changelogFixesIn": "Pembetulan dan penambahbaikan dalam {{areas}}.",
     "changelogFixesPolish": "Pembetulan dan penambahbaikan di seluruh aplikasi.",
     "changelogAreas": {
-      "signIn": "Log masuk",
-      "profileOrganizations": "Profil dan organisasi"
+      "signIn": "log masuk",
+      "profileOrganizations": "profil & organisasi",
+      "chat": "sembang",
+      "notifications": "pemberitahuan",
+      "integrations": "integrasi"
     }
   },
   "preferences": {
@@ -521,6 +580,7 @@
     "appearanceDark": "Gelap",
     "account": "Akaun",
     "accountSubtitle": "Bahasa, hos yang dipercayai dan sesi peranti",
+    "accountNotifications": "Akaun dan pemberitahuan",
     "prReviewAttribution": "Nyatakan apl dalam semakan PR",
     "prReviewAttributionSubtitle": "Tambahkan pengaki Disemak melalui Kilo apabila anda menghantar semakan.",
     "returnSendsMessage": "Kekunci baris baharu menghantar mesej",
@@ -559,16 +619,32 @@
       "retryLoadingFiles": "Cuba memuatkan fail semula",
       "filterPlaceholder": "Laluan fail untuk ditapis",
       "viewedCount": "{{viewed}} daripada {{total}} sudah dilihat",
-      "viewedCount_one": "{{viewed}} daripada {{total}} sudah dilihat",
       "viewedCount_other": "{{viewed}} daripada {{total}} sudah dilihat",
       "viewedOfListed": "{{viewed}} daripada {{total}} fail yang disenaraikan sudah dilihat",
-      "viewedOfListed_one": "{{viewed}} daripada {{total}} fail yang disenaraikan sudah dilihat",
       "viewedOfListed_other": "{{viewed}} daripada {{total}} fail yang disenaraikan sudah dilihat",
-      "loadingFiles": "Memuatkan {{loaded}} daripada {{total}}…",
+      "loadingFilesProgress": "Memuatkan {{loaded}} daripada {{total}}…",
       "failedToLoadAllFiles": "Gagal memuatkan semua fail.",
       "couldNotLoadMoreFiles": "Tidak dapat memuatkan lebih banyak fail.",
       "retryLoadingAllFiles": "Cuba memuatkan semua fail semula",
       "retryLoadingMoreFiles": "Cuba memuatkan lebih banyak fail semula",
+      "loadingMoreFiles": "Memuatkan lebih banyak fail…",
+      "failedToLoadMoreFiles": "Gagal memuatkan lebih banyak fail — ketik untuk mencuba semula",
+      "retryLoadingNextPage": "Cuba memuatkan halaman seterusnya semula",
+      "loadingAllFiles": "Memuatkan semua fail — {{loaded}}…",
+      "loadingAllFilesOf": "Memuatkan semua fail — {{loaded}} daripada {{total}}…",
+      "loadedOfTotalFiles": "{{loaded}} daripada {{total}} fail sudah dimuatkan",
+      "loadedOfTotalFiles_other": "{{loaded}} daripada {{total}} fail sudah dimuatkan",
+      "loadAllFiles": "Muatkan semua fail",
+      "loadAll": "Muatkan semua",
+      "fileLoadedCount": "{{displayCount}} fail dimuatkan",
+      "fileLoadedCount_one": "{{displayCount}} fail sudah dimuatkan",
+      "fileLoadedCount_other": "{{displayCount}} fail dimuatkan",
+      "fileLoadedOfTotalCount": "{{displayCount}} daripada {{total}} fail dimuatkan",
+      "fileLoadedOfTotalCount_one": "{{displayCount}} daripada {{total}} fail sudah dimuatkan",
+      "fileLoadedOfTotalCount_other": "{{displayCount}} daripada {{total}} fail dimuatkan",
+      "filesStillLoading": "Fail masih dimuatkan. Tarik untuk memuat semula.",
+      "goToOverview": "Pergi ke gambaran keseluruhan",
+      "goToOverviewTab": "Pergi ke tab gambaran keseluruhan",
       "noMatches": "Tiada fail yang sepadan dengan \"{{query}}\".",
       "diffTooLarge": "perbezaan kod terlalu besar",
       "openFile": "Buka {{path}}",
@@ -607,33 +683,10 @@
       "expandLinesOfContext": "Paparkan {{displayCount}} baris konteks",
       "expandAll": "Paparkan semua",
       "expandAllLines": "Paparkan kesemua {{displayCount}} baris",
-      "loadingMoreFiles": "Memuatkan lebih banyak fail…",
-      "retryLoadingNextPage": "Cuba memuatkan halaman seterusnya semula",
-      "failedToLoadMoreFiles": "Gagal memuatkan lebih banyak fail — ketik untuk mencuba semula",
-      "loadingAllFiles": "Memuatkan semua fail — {{loaded}}…",
-      "loadingAllFilesOf": "Memuatkan semua fail — {{loaded}} daripada {{total}}…",
-      "loadedOfTotalFiles": "{{loaded}} daripada {{total}} fail sudah dimuatkan",
-      "loadAllFiles": "Muatkan semua fail",
-      "loadAll": "Muatkan semua",
-      "fileLoadedCount_one": "{{displayCount}} fail sudah dimuatkan",
-      "fileLoadedCount": "{{displayCount}} fail dimuatkan",
-      "fileLoadedCount_other": "{{displayCount}} fail dimuatkan",
-      "fileLoadedOfTotalCount_one": "{{displayCount}} daripada {{total}} fail sudah dimuatkan",
-      "fileLoadedOfTotalCount": "{{displayCount}} daripada {{total}} fail dimuatkan",
-      "fileLoadedOfTotalCount_other": "{{displayCount}} daripada {{total}} fail dimuatkan",
-      "filesStillLoading": "Fail masih dimuatkan. Tarik untuk memuat semula.",
-      "goToOverview": "Pergi ke gambaran keseluruhan",
-      "goToOverviewTab": "Pergi ke tab gambaran keseluruhan",
-      "expandAllLines_one": "Paparkan kesemua {{displayCount}} baris",
       "expandAllLines_other": "Paparkan kesemua {{displayCount}} baris",
-      "expandLines_one": "Paparkan {{displayCount}} baris ({{start}}–{{end}})",
       "expandLines_other": "Paparkan {{displayCount}} baris ({{start}}–{{end}})",
-      "expandLinesOfContext_one": "Paparkan {{displayCount}} baris konteks",
       "expandLinesOfContext_other": "Paparkan {{displayCount}} baris konteks",
-      "expandMoreLines_one": "Paparkan {{displayCount}} baris lagi ({{start}}–{{end}})",
-      "expandMoreLines_other": "Paparkan {{displayCount}} baris lagi ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "{{loaded}} daripada {{total}} fail sudah dimuatkan",
-      "loadedOfTotalFiles_other": "{{loaded}} daripada {{total}} fail sudah dimuatkan"
+      "expandMoreLines_other": "Paparkan {{displayCount}} baris lagi ({{start}}–{{end}})"
     },
     "sideBySide": {
       "noNewlineAtEndOfFile": "⚠️ tiada baris baharu di hujung fail",
@@ -712,7 +765,6 @@
       },
       "restrictions": {
         "title": "Sekatan penggabungan",
-        "approvalsRequired_one": "{{displayCount}} kelulusan diperlukan",
         "approvalsRequired_other": "{{displayCount}} kelulusan diperlukan",
         "pipelineMustSucceed": "Pipeline mesti berjaya sebelum penggabungan."
       },
@@ -740,16 +792,16 @@
       "unresolveThread": "Buka semula rantaian perbincangan",
       "resolved": "Selesai",
       "outdated": "Usang",
-      "comment_one": "1 komen",
       "comment": "{{displayCount}} komen",
       "comment_other": "{{displayCount}} komen",
       "startedRelative": " · bermula {{relative}}",
       "couldNotLoadMore": "Tidak dapat memuatkan lebih banyak komen.",
       "retryLoadingMore": "Cuba memuatkan lebih banyak komen semula",
       "loadMoreComments": "Muatkan lebih banyak komen",
+      "conversationTruncated": "Memaparkan {{displayCount}} komen pertama sahaja.",
+      "conversationTruncated_other": "Memaparkan {{displayCount}} komen pertama sahaja.",
       "addReaction": "Tambah reaksi",
       "reactionPill": "reaksi {{emoji}}, {{displayCount}} {{countLabel}}",
-      "reaction_one": "reaksi",
       "reaction": "reaksi",
       "reaction_other": "reaksi",
       "commentActions": "Tindakan komen",
@@ -762,7 +814,6 @@
       "replyPlaceholder": "Balasan…",
       "replyBody": "Isi balasan",
       "submitReply": "Hantar balasan",
-      "termsTitle": "Terma perkhidmatan",
       "termsCopy": "Anda mesti berumur sekurang-kurangnya 13 tahun untuk menyiarkan kandungan.",
       "termsAcceptRetry": "Tidak dapat menerima terma. Semak sambungan anda dan cuba lagi.",
       "viewTerms": "Lihat terma",
@@ -836,7 +887,6 @@
       },
       "deletedUser": "pengguna yang telah dipadam",
       "replyForbiddenTerm": "Anda tidak mempunyai kebenaran untuk membalas {{term}} ini.",
-      "moreLinesAbove_one": "… {{displayCount}} baris lagi di atas",
       "moreLinesAbove_other": "… {{displayCount}} baris lagi di atas",
       "deleteComment": "Padam komen",
       "deleteCommentTitle": "Padam komen?",
@@ -844,7 +894,8 @@
       "commentEditFailed": "Tidak dapat menyimpan komen anda. Semak sambungan anda dan cuba lagi.",
       "commentEditUnavailable": "Komen ini tidak boleh disunting. Ia mungkin telah dipadamkan.",
       "commentDeleteFailed": "Tidak dapat memadamkan komen anda. Semak sambungan anda dan cuba lagi.",
-      "commentDeleteUnavailable": "Komen ini tidak boleh dipadamkan."
+      "commentDeleteUnavailable": "Komen ini tidak boleh dipadamkan.",
+      "comment_one": "1 komen"
     },
     "couldNotOpenGitHubAppSettings": "Tidak dapat membuka tetapan apl GitHub.",
     "installKiloGitHubApp": "Pasang apl GitHub Kilo",
@@ -877,20 +928,15 @@
       "noAccess": "Anda tidak mempunyai akses kepada pemeriksaan untuk repositori ini.",
       "couldNotLoad": "Tidak dapat memuatkan pemeriksaan.",
       "retryChecks": "Cuba pemeriksaan semula",
-      "viewOnGitHub": "Lihat PR di GitHub",
       "noChecksReported": "Tiada pemeriksaan dilaporkan",
       "passed": "{{displayCount}} lulus",
-      "passed_one": "{{displayCount}} lulus",
       "passed_other": "{{displayCount}} lulus",
       "failed": "{{displayCount}} gagal",
-      "failed_one": "{{displayCount}} gagal",
       "failed_other": "{{displayCount}} gagal",
       "pending": "{{displayCount}} belum selesai",
       "skipped": "{{displayCount}} dilangkau",
-      "skipped_one": "{{displayCount}} dilangkau",
       "skipped_other": "{{displayCount}} dilangkau",
       "checksCount": "{{displayCount}} pemeriksaan",
-      "checksCount_one": "{{displayCount}} pemeriksaan",
       "checksCount_other": "{{displayCount}} pemeriksaan",
       "checkDetails": "butiran pemeriksaan"
     },
@@ -942,8 +988,9 @@
       "checkActiveConnection": "Sambungan aktif, tetapi item ini masih tidak dapat dimuatkan.",
       "bitbucketOrgOnlyDescription": "Tukar akaun di atas kepada organisasi untuk menyemak permintaan tarik Bitbucket-nya.",
       "bitbucketOrgOnlyNoOrganizationDescription": "Akaun ini belum mempunyai sebarang organisasi. Permintaan tarik Bitbucket boleh disemak setelah anda mencipta atau menyertai sebuah organisasi.",
-      "gitlabReconnectAdminOnlyDescription": "Minta pemilik organisasi, pentadbir atau pengurus pengebilan untuk menyambungkannya.",
+      "reconnectAdminOnlyDescription": "Minta pemilik organisasi, pentadbir atau pengurus pengebilan untuk menyambungkannya.",
       "bitbucketNotConnectedTitle": "Bitbucket tidak disambungkan",
+      "bitbucketAdminOnlyDescription": "Minta pemilik organisasi, pentadbir atau pengurus pengebilan untuk menyambungkannya.",
       "adminOnlyConnectDescription": "Hanya pemilik organisasi, pentadbir dan pengurus pengebilan boleh menyambungkannya.",
       "contextLine": "Untuk {{organization}}",
       "contextLinePersonal": "Untuk akaun peribadi anda"
@@ -957,16 +1004,14 @@
       "deletePendingTitle": "Padam komen yang belum dihantar?",
       "deletePendingMessage": "Komen ini akan dialih keluar daripada senarai menunggu semakan.",
       "summaryOptional": "Ringkasan (pilihan)",
-      "pendingComment_one": "komen belum dihantar",
       "pendingComment": "komen belum dihantar",
       "pendingComment_other": "komen belum dihantar",
       "submitCountOfTotal": "Hantar {{displayFreshCount}} daripada {{displayTotalCount}} komen",
+      "submitCountOfTotal_other": "Hantar {{displayFreshCount}} daripada {{displayTotalCount}} komen",
       "submitReview": "Hantar semakan",
       "partialPostedFresh": "{{displayFreshCount}} komen telah disiarkan. ",
-      "partialPostedFresh_one": "{{displayFreshCount}} komen telah disiarkan. ",
       "partialPostedFresh_other": "{{displayFreshCount}} komen telah disiarkan. ",
       "partialPostedStale": "{{displayStaleCount}} komen merujuk kepada komit lama dan kekal dalam senarai menunggu anda.",
-      "partialPostedStale_one": "{{displayStaleCount}} komen merujuk kepada komit lama dan kekal dalam senarai menunggu anda.",
       "partialPostedStale_other": "{{displayStaleCount}} komen merujuk kepada komit lama dan kekal dalam senarai menunggu anda.",
       "blockedRequestChanges": "Tambah ringkasan atau sekurang-kurangnya satu komen untuk meminta perubahan.",
       "blockedComment": "Tambah ringkasan atau sekurang-kurangnya satu komen untuk menghantar semakan berbentuk komen."
@@ -989,10 +1034,8 @@
       "stateOpenReviewRequired": "Terbuka · Semakan diperlukan",
       "stateOpen": "Buka",
       "unknownAuthor": "Pengarang tidak diketahui",
-      "commit_one": "komit",
       "commit": "komit",
       "commit_other": "komit",
-      "file_one": "fail",
       "file": "fail",
       "file_other": "fail",
       "openedAgo": "Dibuka {{time}}",
@@ -1025,7 +1068,10 @@
     "tabs": {
       "overview": "Gambaran keseluruhan",
       "files": "Fail",
-      "discussion": "Perbincangan"
+      "discussion": "Perbincangan",
+      "discussionAccessibility": "{{title}}: {{displayCount}} komen",
+      "discussionAccessibility_other": "{{title}}: {{displayCount}} komen",
+      "discussionAccessibility_one": "{{title}}: 1 komen"
     },
     "fileStatus": {
       "modified": "Diubah suai",
@@ -1041,7 +1087,6 @@
       "lineLabel": "baris {{line}}, {{status}}: {{text}}",
       "lineLabelNoNumber": "{{status}}: teks {{text}}",
       "emptyLine": "(kosong)",
-      "truncationBanner_one": "Memaparkan {{limit}} fail pertama daripada {{total}} fail yang diubah — had API GitHub.",
       "truncationBanner_other": "Memaparkan {{limit}} fail pertama daripada {{total}} fail yang diubah — had API GitHub."
     },
     "linkPasteClipboardEmpty": "Papan keratan kosong.",
@@ -1131,16 +1176,16 @@
     },
     "category": {
       "agentAttentionTitle": "Ejen memerlukan tindakan anda",
-      "agentAttentionSubtitle": "soalan, permintaan kebenaran dan maklumat yang diperlukan",
+      "agentAttentionSubtitle": "Soalan, permintaan kebenaran dan maklumat yang diperlukan",
       "agentUpdatesTitle": "Kemas kini ejen",
-      "agentUpdatesSubtitle": "mesej daripada ejen semasa tugasan berjalan",
+      "agentUpdatesSubtitle": "Mesej daripada ejen semasa tugasan berjalan",
       "sessionStatusTitle": "Status sesi",
-      "sessionStatusSubtitle": "selesai / gagal / sedia untuk dikawal",
-      "balanceAlertsSubtitle": "amaran baki rendah untuk organisasi",
+      "sessionStatusSubtitle": "Selesai / gagal / sedia untuk dikawal",
+      "balanceAlertsSubtitle": "Amaran baki rendah untuk organisasi",
       "balanceAlertsUnavailable": "Sertai organisasi untuk mendapatkan amaran baki.",
-      "securityFindingsSubtitle": "penemuan baharu dan peringatan SLA",
+      "securityFindingsSubtitle": "Penemuan baharu dan peringatan SLA",
       "securityFindingsUnavailable": "Dayakan Ejen keselamatan Kilo pada skop untuk mendapatkan penemuan keselamatan.",
-      "spendAlertsSubtitle": "melepasi ambang dan lonjakan setiap jam",
+      "spendAlertsSubtitle": "Melepasi ambang dan lonjakan setiap jam",
       "spendAlertsToggle": "Kategori amaran perbelanjaan"
     },
     "history": {
@@ -1151,6 +1196,7 @@
       "emptyTitle": "Belum ada pemberitahuan",
       "emptyCategoryTitle": "Tiada pemberitahuan dalam kategori ini",
       "emptyBody": "Pemberitahuan yang diterima oleh akaun ini muncul di sini. Ia disimpan selama {{days}} hari.",
+      "emptyBody_other": "Pemberitahuan yang diterima oleh akaun ini muncul di sini. Ia disimpan selama {{days}} hari.",
       "capped": "Memaparkan pemberitahuan terkini.",
       "loadError": "Tidak dapat memuatkan sejarah pemberitahuan.",
       "openFailed": "Pemberitahuan ini tidak lagi boleh dibuka di mana-mana."
@@ -1161,6 +1207,7 @@
     "needsInputAction": {
       "approved": "Permintaan diluluskan",
       "replied": "Balasan dihantar",
+      "empty": "Tulis balasan kemudian hantar.",
       "failed": "Tidak dapat menjawab. Ketik semula untuk mencuba lagi.",
       "unavailable": "Permintaan ini tidak lagi menunggu."
     }
@@ -1222,7 +1269,7 @@
     },
     "instructions": {
       "title": "Arahan tersuai",
-      "deprecation": "Ciri arahan tersuai akan dihentikan. Pindahkan garis panduan ini ke dalam fail REVIEW.md dalam repositori anda.",
+      "deprecation": "Ciri arahan tersuai akan dialih keluar. Pindahkan garis panduan ini ke dalam fail REVIEW.md dalam repositori anda.",
       "placeholder": "contohnya, pastikan kod mematuhi konvensyen pengendalian ralat kami…",
       "clearTitle": "Buang arahan tersuai?",
       "clearMessage": "Menyimpan medan kosong akan memadamkan arahan tersuai yang disimpan untuk pengulas ini."
@@ -1231,6 +1278,7 @@
       "manageAccess": "Urus akses",
       "bitbucketNoRepositoriesDescription": "Tiada repositori tersedia dalam ruang kerja Bitbucket ini.",
       "gitlabNoRepositoriesDescription": "Anda mungkin perlu memberikan akses kepada lebih banyak kumpulan atau projek di GitLab.",
+      "githubNoRepositoriesDescription": "Semak akses repositori untuk apl GitHub Kilo, kemudian muat semula.",
       "installGithubApp": "Pasang apl GitHub pada repositori",
       "installGithubAppDescription": "Benarkan apl GitHub Kilo mengakses repositori yang anda mahu disemak.",
       "repositoryAccess": "akses repositori",
@@ -1260,11 +1308,11 @@
       "couldNotGetLatest": "Tidak dapat mendapatkan maklumat terkini.",
       "byline": "#{{number}} oleh {{author}}",
       "noFindings": "Tiada penemuan.",
-      "findingsUnavailable": "Keputusan tidak tersedia kerana semakan ini gagal.",
+      "findingsUnavailable": "Keputusan tidak tersedia.",
       "findingsInProgress": "Semakan ini masih dijalankan. Penemuan akan dipaparkan di sini apabila ia selesai.",
       "findingsEndedWithoutResults": "Semakan ini tamat sebelum menghasilkan sebarang penemuan.",
       "serviceUnavailable": "Tidak dapat menghubungi perkhidmatan semakan kod. Cuba semakan semula apabila perkhidmatan tersedia.",
-      "reviewFailed": "Semakan gagal. Sila cuba lagi.",
+      "reviewFailed": "Semakan gagal.",
       "showMore": "Tunjukkan lebih banyak",
       "created": "Dicipta",
       "started": "Dimulakan",
@@ -1382,12 +1430,19 @@
     "followReviewMd": "Ikuti REVIEW.md",
     "followReviewMdSubtitle": "Patuhi fail arahan REVIEW.md dalam setiap repositori",
     "bitbucket": {
-      "notConnectedReadOnly": "Bitbucket tidak disambungkan. Hanya pemilik organisasi, pentadbir dan pengurus pengebilan boleh menyambungkannya."
+      "notConnectedReadOnlyPlan": "Percubaan organisasi telah tamat, jadi pemilik mesti mengemas kini bil di kilo.ai."
     },
     "bitbucketConnect": {
       "managedOnWeb": "Sambungan Bitbucket untuk {{organization}} diurus di web melalui komputer.",
+      "deniedManagedByOwner": "Minta pemilik {{organization}} untuk menukar sambungan yang anda tidak boleh tukar.",
+      "deniedConnectRole": "Hanya pemilik, pentadbir dan pengurus pengebilan bagi {{organization}} boleh menyambungkannya.",
+      "deniedReconnectRole": "Minta pemilik, pentadbir atau pengurus pengebilan bagi {{organization}} untuk menyambungkannya semula.",
+      "managedOnWebTitle": "Diurus di web",
+      "managedOnWebShort": "Sambungan ini diurus di web melalui komputer.",
+      "managedOnWebRepositories": "Pilih repositori untuk {{organization}} di web melalui komputer.",
       "description": "Cipta token akses ruang kerja untuk {{organization}} dan tampalkannya di bawah.",
       "descriptionReconnect": "Cipta token akses ruang kerja baharu untuk {{organization}} dan tampalkannya di bawah.",
+      "descriptionOverview": "Cipta token akses ruang kerja dan tampalkannya pada skrin seterusnya.",
       "scopes": "Akaun: baca · Repositori: baca/tulis · Permintaan penarikan: baca · Webhook: baca/tulis",
       "tokenPlaceholder": "Token akses ruang kerja",
       "tokenRefused": "Bitbucket tidak menerima token ruang kerja ini. Semak bahawa ia mempunyai skop di atas, kemudian cuba lagi."
@@ -1408,22 +1463,24 @@
     "platformList": {
       "checking": "Menyemak…",
       "statusUnavailable": "Status tidak tersedia",
+      "needsAttention": "Perlu perhatian",
       "platforms": "Platform",
       "activity": "Aktiviti"
     },
     "providerConnect": {
-      "githubApp": "Apl GitHub",
+      "githubApp": "apl GitHub",
       "githubError": "Tidak dapat membuka persediaan GitHub. Sila cuba lagi.",
-      "gitlabAccount": "Akaun GitLab",
+      "gitlabAccount": "akaun GitLab",
       "gitlabError": "Tidak dapat membuka persediaan GitLab. Sila cuba lagi.",
-      "description": "Sambungkan {{label}} Kilo untuk menyemak permintaan penarikan secara automatik."
+      "description": "Sambungkan {{label}} Kilo untuk menyemak permintaan penarikan secara automatik.",
+      "notConnectedTitle": "{{platform}} tidak disambungkan",
+      "githubAdminOnlyDescription": "Hanya pemilik organisasi dan pentadbir boleh menyambungkannya."
     },
     "overview": {
       "allAreas": "Semua bidang",
       "set": "Ditetapkan",
       "notSet": "Tidak ditetapkan",
       "nSelected": "{{displayCount}} dipilih",
-      "nSelected_one": "{{displayCount}} dipilih",
       "nSelected_other": "{{displayCount}} dipilih",
       "proposedReviewMdGuidance": "Cadangan panduan REVIEW.md"
     },
@@ -1506,7 +1563,6 @@
       "couldNotLoad": "Tidak dapat memuatkan analitik",
       "trackedReviewsCaption": "Semakan yang selesai dalam tempoh ini semasa analitik dihidupkan. Semakan yang sedang berjalan dan yang gagal tidak pernah dikira.",
       "trackedReviewsUncounted": "Tidak dikira: {{displayCount}} daripada {{displayTotal}} semakan yang selesai milik organisasi, hasilnya tidak direkodkan.",
-      "trackedReviewsUncounted_one": "Tidak dikira: {{displayCount}} daripada {{displayTotal}} semakan yang selesai milik organisasi, hasilnya tidak direkodkan.",
       "trackedReviewsUncounted_other": "Tidak dikira: {{displayCount}} daripada {{displayTotal}} semakan yang selesai milik organisasi, hasilnya tidak direkodkan."
     },
     "council": {
@@ -1518,7 +1574,9 @@
       "unavailablePersonallySwitchAction": "Tukar organisasi",
       "unavailableOrganizationTitle": "Semakan panel tidak tersedia",
       "unavailableForOrganization": "Semakan panel memerlukan pelan Enterprise dengan langganan atau percubaan yang aktif. Organisasi ini tidak memilikinya sekarang.",
-      "unavailableForOrganizationNeutral": "Semakan panel tidak tersedia untuk organisasi ini sekarang. Cuba lagi kemudian.",
+      "unavailablePlanCheck": "Semakan panel tidak dapat menyemak pelan organisasi ini. Cuba lagi untuk menyemak semula.",
+      "unavailableFlagRollout": "Semakan panel belum tersedia untuk organisasi ini. Kemas kini aplikasi kepada versi terkini untuk mendapatkannya.",
+      "unavailableForOrganizationMember": "Semakan panel memerlukan pelan Enterprise dengan langganan atau percubaan yang aktif. Pemilik organisasi boleh menukar pelan.",
       "unavailableOnBitbucket": "Semakan panel tidak tersedia untuk repositori Bitbucket.",
       "noRepositories": "Belum ada repositori dipilih. Pilih repositori dalam tetapan repositori dahulu.",
       "specialists": "Pakar",
@@ -1593,7 +1651,6 @@
       "enableAutoRemediationConfirmTitle": "Dayakan pemulihan automatik?",
       "enableAutoRemediationConfirmMessage": "Ejen Keselamatan akan membuka PR pemulihan secara automatik untuk penemuan yang layak dan boleh dieksploitasi.",
       "enable": "Dayakan",
-      "queued_one": "{{displayCount}} penemuan sedia ada dimasukkan ke dalam baris gilir untuk dianalisis.",
       "queued": "{{displayCount}} dapatan sedia ada telah dimasukkan ke dalam baris gilir untuk dianalisis.",
       "queued_other": "{{displayCount}} dapatan sedia ada telah dimasukkan ke dalam baris gilir untuk dianalisis.",
       "severityCriticalOnly": "Kritikal sahaja",
@@ -1602,7 +1659,8 @@
       "severityAll": "Semua tahap keterukan",
       "confidenceHighOnly": "Keyakinan tinggi sahaja",
       "confidenceMediumOrHigher": "Sederhana ke atas",
-      "confidenceAny": "Sebarang keyakinan"
+      "confidenceAny": "Sebarang keyakinan",
+      "queued_one": "{{displayCount}} penemuan sedia ada dimasukkan ke dalam baris gilir untuk dianalisis."
     },
     "analysis": {
       "couldNotLoad": "Tidak dapat memuatkan analisis.",
@@ -1627,7 +1685,6 @@
       "exploitabilityReasoning": "Rasional penilaian keboleheksploitan",
       "suggestedFix": "Pembetulan yang dicadangkan",
       "whereFound": "Lokasi penemuan ({{displayCount}})",
-      "whereFound_one": "Lokasi penemuan ({{displayCount}})",
       "whereFound_other": "Lokasi penemuan ({{displayCount}})",
       "fullReport": "Laporan penuh yang dijana",
       "yes": "Ya",
@@ -1660,13 +1717,10 @@
       "noRepositoryDataDescription": "Keutamaan repositori akan muncul selepas penemuan disegerakkan.",
       "repoSummary": "{{open}} · {{critical}} · {{high}}",
       "repoSummaryOpen": "{{displayCount}} terbuka",
-      "repoSummaryOpen_one": "{{displayCount}} terbuka",
       "repoSummaryOpen_other": "{{displayCount}} terbuka",
       "repoSummaryCritical": "{{displayCount}} kritikal",
-      "repoSummaryCritical_one": "{{displayCount}} kritikal",
       "repoSummaryCritical_other": "{{displayCount}} kritikal",
       "repoSummaryHigh": "{{displayCount}} tinggi",
-      "repoSummaryHigh_one": "{{displayCount}} tinggi",
       "repoSummaryHigh_other": "{{displayCount}} tinggi",
       "couldNotLoad": "Tidak dapat memuatkan data papan pemuka.",
       "filterByRepository": "Tapis mengikut repositori",
@@ -1680,9 +1734,7 @@
       "syncNow": "Segerakkan sekarang",
       "syncQueued": "Penyegerakan dimasukkan ke dalam baris gilir",
       "syncStatusUnavailable": "Status penyegerakan tidak tersedia.",
-      "daysOverdue_one": "Lewat {{displayCount}} hari",
       "daysOverdue_other": "Lewat {{displayCount}} hari",
-      "findingsCount_one": "{{displayCount}} penemuan",
       "findingsCount_other": "{{displayCount}} penemuan"
     },
     "dashboardMetrics": {
@@ -1697,17 +1749,13 @@
       "deadlinePassedDetail": "{{critical}}, {{high}}",
       "deadlinePassedDetailWithMediumLow": "{{critical}}, {{high}}, {{mediumLow}}",
       "breakdownCritical": "{{displayCount}} kritikal",
-      "breakdownCritical_one": "{{displayCount}} kritikal",
       "breakdownCritical_other": "{{displayCount}} kritikal",
       "breakdownHigh": "{{displayCount}} tinggi",
-      "breakdownHigh_one": "{{displayCount}} tinggi",
       "breakdownHigh_other": "{{displayCount}} tinggi",
       "breakdownMediumLow": "{{displayCount}} sederhana atau rendah",
-      "breakdownMediumLow_one": "{{displayCount}} sederhana atau rendah",
       "breakdownMediumLow_other": "{{displayCount}} sederhana atau rendah",
       "dueThisWeek": "Tarikh akhir minggu ini",
       "dueThisWeekDetail": "{{exploitable}} daripada ini disahkan boleh dieksploitasi",
-      "dueThisWeekDetail_one": "{{exploitable}} daripada ini disahkan boleh dieksploitasi",
       "dueThisWeekDetail_other": "{{exploitable}} daripada ini disahkan boleh dieksploitasi",
       "noDeadline": "Tiada tarikh akhir",
       "reviewSlaAssignment": "Semak penetapan SLA",
@@ -1758,7 +1806,6 @@
       "couldNotLoadSettings": "Tidak dapat memuatkan tetapan Ejen Keselamatan.",
       "couldNotLoadPermissions": "Tidak dapat memuatkan kebenaran.",
       "on": "Didayakan",
-      "repositoriesCount_one": "{{displayCount}} repositori dipilih",
       "repositoriesCount": "{{displayCount}} repositori dipilih",
       "repositoriesCount_other": "{{displayCount}} repositori dipilih",
       "analysisModeSubtitle": "Analisis {{mode}}",
@@ -1867,7 +1914,6 @@
       "eventReason": "Sebab: {{reason}}",
       "eventSeverityChange": "$t(securityAgent.filter.severity): {{previous}} → {{next}}",
       "eventStatusChange": "$t(common.status): {{previous}} → {{next}}",
-      "eventsCount_one": "{{displayCount}} peristiwa",
       "eventsCount_other": "{{displayCount}} peristiwa",
       "generated": "Laporan dijana pada {{generatedAt}}.",
       "noActivity": "Tiada aktiviti direkodkan",
@@ -1875,7 +1921,6 @@
       "repositoryNotRecorded": "Repositori tidak direkodkan",
       "reasonUnknown": "Sebab tidak dikenali",
       "severityCount": "{{displayCount}} {{label}}",
-      "severityCount_one": "{{displayCount}} {{label}}",
       "severityCount_other": "{{displayCount}} {{label}}",
       "summary": "Ringkasan laporan",
       "title": "Laporan audit",
@@ -1924,7 +1969,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Pasang apl GitHub Kilo untuk menyegerakkan amaran Dependabot secara automatik dan mengurus penemuan keselamatan dalam semua repositori anda.",
-      "connectOwnerOnly": "Minta pemilik atau pentadbir organisasi menyambungkan {{platform}}.",
       "connectTitle": "Sambungkan GitHub untuk bermula",
       "couldNotLoad": "Tidak dapat memuatkan Ejen Keselamatan.",
       "installApp": "Pasang apl GitHub",
@@ -2000,9 +2044,7 @@
       "dueTomorrow": "Tarikh akhir esok",
       "dueInDays_other": "Tarikh akhir dalam {{count}} hari",
       "overdue": "Lewat {{count}} hari",
-      "overdue_one": "Lewat {{count}} hari",
-      "dueInDays": "Tarikh akhir dalam {{count}} hari",
-      "dueInDays_one": "Tarikh akhir dalam {{count}} hari"
+      "dueInDays": "Tarikh akhir dalam {{count}} hari"
     },
     "remediationStatus": {
       "notStarted": "Belum dimulakan",
@@ -2084,11 +2126,11 @@
       "completedWillAppear": "Sesi yang selesai akan muncul di sini.",
       "noPastSessions": "Tiada sesi terdahulu",
       "pastSessions": "Sesi terdahulu",
-      "sectionAccessibility_one": "{{title}}: {{displayCount}} sesi",
       "sectionAccessibility_other": "{{title}}: {{displayCount}} sesi",
       "sectionAccessibility": "{{title}}: {{displayCount}} sesi",
       "live": "LANGSUNG",
-      "updating": "Mengemas kini"
+      "updating": "Mengemas kini",
+      "retentionLimit": "Memaparkan sesi terkini."
     },
     "sessionRow": {
       "deleteTitle": "Padam sesi?",
@@ -2102,11 +2144,11 @@
       "actions": "Tindakan sesi",
       "sessionDeleted": "Sesi dipadam",
       "needsInput": "perlu input",
+      "needsInputBadge": "PERLU INPUT",
+      "scheduledBadge": "DIJADUALKAN",
       "fromPlatform": "daripada {{platform}}",
-      "cent_one": "sen",
       "cent": "sen",
       "cent_other": "sen",
-      "dollar_one": "dolar",
       "dollar": "dolar",
       "dollar_other": "dolar",
       "costSpoken": "kos {{cost}}",
@@ -2158,11 +2200,11 @@
       "scrollToBottom": "Tatal ke bawah",
       "emptyTitle": "Belum ada mesej",
       "emptyReadOnlyTitle": "Tiada mesej dalam sesi ini",
-      "renameAccessibility": "Namakan semula sesi: {{title}}",
       "cloningSession": "Mengklon sesi",
       "couldNotLoadThisSession": "Tidak dapat memuatkan sesi ini.",
       "historyTooLarge": "Transkrip sesi ini terlalu besar untuk dimuatkan.",
       "historyUnavailable": "Transkrip sesi ini tidak dapat dibaca.",
+      "historyTemporarilyUnavailable": "Transkrip sesi ini buat sementara waktu tidak tersedia.",
       "cloneFailedRetry": "Tidak dapat mengklon sesi ini. Cuba semula.",
       "notEnoughCredits": "Kredit tidak mencukupi untuk permintaan ini. Tambah kredit dan cuba semula.",
       "previousTaskFinishing": "Tugasan sebelumnya masih dalam proses penyelesaian. Sila tunggu sebentar.",
@@ -2292,7 +2334,7 @@
       "manageProfiles": "Urus profil",
       "advancedConfig": "Konfigurasi Lanjutan",
       "advancedConfigDescription": "Terpakai untuk sesi ini. Menyimpannya sebagai profil mengekalkannya untuk kali seterusnya.",
-      "saveAsProfile": "Simpan sebagai Profil",
+      "saveAsProfile": "Simpan sebagai profil",
       "saveProfileDescription": "Simpan pembolehubah persekitaran semasa dan arahan persediaan sebagai profil boleh guna semula.",
       "profileSaved": "Profil \"{{name}}\" disimpan",
       "organizationProfiles": "Profil Organisasi",
@@ -2396,7 +2438,6 @@
       "snapshotCaptured": "Syot kilat ruang kerja ditangkap {{when}}"
     },
     "partRenderer": {
-      "updatedFileCount_one": "{{displayCount}} fail telah dikemas kini.",
       "updatedFileCount": "{{displayCount}} fail telah dikemas kini.",
       "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini."
     },
@@ -2435,11 +2476,8 @@
       "linesBadge": "{{displayCount}} baris",
       "filesBadge": "{{displayCount}} fail",
       "matchesBadge": "{{displayCount}} padanan",
-      "filesBadge_one": "{{displayCount}} fail",
       "filesBadge_other": "{{displayCount}} fail",
-      "linesBadge_one": "{{displayCount}} baris",
       "linesBadge_other": "{{displayCount}} baris",
-      "matchesBadge_one": "{{displayCount}} padanan",
       "matchesBadge_other": "{{displayCount}} padanan",
       "noOutput": "Tiada keluaran.",
       "translationFailed": "Terjemahan gagal"
@@ -2493,8 +2531,7 @@
       "searchPlaceholder": "Cari repositori",
       "noMatches": "Tiada padanan",
       "noRepositories": "Tiada repositori tersedia",
-      "noRepositoriesDescription": "Tiada repositori disambungkan ke akaun anda.",
-      "loading": "Memuatkan…",
+      "noRepositoriesDescription": "Untuk memuatkan repositori, sambungkan akaun GitHub atau GitLab.",
       "accessibility": "Repositori: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2526,6 +2563,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "Butiran tidak tersedia.",
+      "detailsUnavailableDescription": "Item ini tiada lagi dalam sesi.",
       "textDisplay": "Paparan teks",
       "thinking": "Berfikir",
       "thought": "Pemikiran",
@@ -2569,6 +2607,7 @@
     "filePart": {
       "loadingImage": "Memuatkan imej",
       "imageUnavailableRetry": "Imej tidak tersedia, cuba muatkan semula",
+      "imageUnavailableRetryWithAlt": "Imej tidak tersedia, {{alt}}, cuba muatkan semula",
       "imagePreviewUnavailableInSession": "Pratonton imej tidak tersedia dalam sesi ini.",
       "viewImage": "Lihat imej",
       "viewImageWithAlt": "Lihat imej {{alt}}",
@@ -2700,7 +2739,9 @@
       "skip": "Langkau",
       "retrySkip": "Cuba langkau semula",
       "submitting": "Menghantar…",
-      "sendAnswers": "Hantar jawapan"
+      "sendAnswers": "Hantar jawapan",
+      "unreadableTitle": "Soalan ini tidak dapat dipaparkan",
+      "unreadableBody": "Ejen sedang menunggu soalan yang tidak dapat ditunjukkan oleh aplikasi ini. Jawab soalan itu dalam CLI untuk meneruskan."
     },
     "blockingCard": {
       "questionUnavailable": "Soalan ini tidak lagi tersedia.",
@@ -2727,6 +2768,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "Tidak dapat memuatkan sesi subejen.",
+      "historyTooLarge": "Sejarah subejen ini terlalu besar untuk dimuatkan.",
+      "historyUnavailable": "Sejarah subejen ini tidak tersedia.",
+      "historyTemporarilyUnavailable": "Sejarah subejen ini buat sementara waktu tidak tersedia.",
       "failed": "Sesi subejen gagal.",
       "noMessages": "Tiada mesej subejen",
       "noMessagesDescription": "Sesi subejen ini selesai tanpa menghasilkan transkrip.",
@@ -2750,12 +2794,12 @@
     "olderMessages": {
       "arrived": "Mesej terdahulu dimuatkan",
       "retryHint": "Mencuba untuk memuatkan semula mesej terdahulu bagi sesi ini.",
-      "omitted_one": "Beberapa item terdahulu dalam sesi ini tidak dapat dipaparkan.",
       "omitted": "{{displayCount}} item terdahulu dalam sesi ini tidak dapat dipaparkan.",
       "omitted_other": "{{displayCount}} item terdahulu dalam sesi ini tidak dapat dipaparkan.",
       "couldNotLoad": "Tidak dapat memuatkan mesej terdahulu.",
       "unavailable": "Mesej terdahulu tidak tersedia.",
-      "tooLarge": "Mesej terdahulu terlalu besar untuk dimuatkan."
+      "tooLarge": "Mesej terdahulu terlalu besar untuk dimuatkan.",
+      "omitted_one": "Beberapa item terdahulu dalam sesi ini tidak dapat dipaparkan."
     },
     "sessionFilter": {
       "title": "Tapis sesi",
@@ -2778,6 +2822,8 @@
     "modelPicker": {
       "title": "Pilih model",
       "noModelsDescription": "Tiada model tersedia untuk dipilih.",
+      "allUnavailableTitle": "Tiada model yang boleh digunakan",
+      "allUnavailableDescription": "Tambah kunci pembekal dan cuba semula.",
       "favorites": "Kegemaran"
     },
     "modelSelector": {
@@ -2811,9 +2857,7 @@
       "couldNotOpenPhotoPicker": "Tidak dapat membuka pemilih foto. Mulakan semula Kilo dan cuba semula.",
       "maxFilesAllowed": "Maksimum {{displayCount}} fail dibenarkan.",
       "onlyAddingFiles": "Hanya menambah {{accepted}} daripada {{total}} fail (maks {{max}})",
-      "maxFilesAllowed_one": "Maksimum {{displayCount}} fail dibenarkan.",
       "maxFilesAllowed_other": "Maksimum {{displayCount}} fail dibenarkan.",
-      "onlyAddingFiles_one": "Hanya menambah {{accepted}} daripada {{total}} fail (maks {{max}})",
       "onlyAddingFiles_other": "Hanya menambah {{accepted}} daripada {{total}} fail (maks {{max}})"
     },
     "composer": {
@@ -2838,7 +2882,6 @@
       "discardAttachmentsTitle": "Buang lampiran?",
       "charactersRemaining": "{{count}} aksara berbaki",
       "insertNewline": "Sisipkan baris baharu",
-      "charactersRemaining_one": "{{count}} aksara berbaki",
       "charactersRemaining_other": "{{count}} aksara berbaki"
     },
     "chatLink": {
@@ -2894,7 +2937,7 @@
       "windowUnavailable": "Saiz tetingkap konteks tidak tersedia",
       "tapToViewDetails": " Ketik untuk melihat butiran konteks.",
       "costClause": ", kos {{cost}}",
-      "loadingCostSpoken": "kos {{cost}}.",
+      "loadingCostSpoken": "kos setakat ini {{cost}}.",
       "tokensWindowUnavailable": "Konteks menggunakan {{used}} token, saiz tetingkap tidak tersedia{{costClause}}.",
       "tokensUsage": "Konteks menggunakan {{used}} daripada {{window}} token, {{percentage}} digunakan{{costClause}}.",
       "title": "Penggunaan konteks",
@@ -2914,13 +2957,10 @@
       "ofWindowTokens": "daripada {{window}} token",
       "tokens": "token",
       "tokens_other": "token",
-      "tokens_one": "token",
       "tokensWithPercentage": "token ({{percentage}})",
-      "stepsCount_one": "{{steps}} langkah",
       "stepsCount": "{{steps}} langkah",
       "stepsCount_other": "{{steps}} langkah",
       "modelAccessibilityLabel": "{{name}}, {{provider}}, {{steps}}, {{cost}}",
-      "modelsCount_one": "Model ({{displayCount}})",
       "modelsCount_other": "Model ({{displayCount}})"
     },
     "sessionChanges": {
@@ -2994,8 +3034,8 @@
     "toolRun": {
       "sheetTitle": "Panggilan alat",
       "condensedLabel": "{{itemCount}} item; {{last}}",
-      "condensedLabel_one": "{{itemCount}} elemen; {{last}}",
-      "condensedLabel_other": "{{itemCount}} item; {{last}}"
+      "condensedLabel_other": "{{itemCount}} item; {{last}}",
+      "condensedLabel_one": "{{itemCount}} elemen; {{last}}"
     }
   },
   "bootstrap": {
@@ -3005,6 +3045,12 @@
     "contentReady": "Kandungan sedia",
     "retryLoadingAccount": "Cuba memuatkan akaun semula",
     "retryLoadingPrivacy": "Cuba memuatkan pilihan privasi semula"
+  },
+  "accountBlocked": {
+    "title": "Akaun disekat",
+    "description": "Kilo telah menyekat akaun ini, dan log masuk semula tidak akan membatalkan sekatan itu. Sokongan boleh menyemak sekatan itu atas permintaan.",
+    "domainDescription": "Kilo menyekat akaun pada domain e-mel ini, dan log masuk semula tidak akan mengubahnya. Sokongan boleh menyemak domain itu atas permintaan.",
+    "contactSupport": "Hubungi sokongan"
   },
   "addCredits": {
     "cta": "Tambah kredit",
@@ -3020,6 +3066,7 @@
     "noSessions": "Tiada sesi aktif",
     "noSessionsDescription": "Log masuk dengan apl Kilo pada peranti lain dan ia akan muncul di sini.",
     "signedIn": "Log masuk {{signedIn}} · Terakhir dilihat {{lastSeen}}",
+    "signedInThisDevice": "Log masuk {{signedIn}} · {{thisDevice}}",
     "signInScopeNote": "Sesi log masuk daripada apl Kilo, Kilo CLI dan pelayar web dipaparkan di sini. Sesi log masuk penyunting tidak disenaraikan.",
     "thisDevice": "Peranti ini",
     "viewProfile": "Lihat profil",
@@ -3077,16 +3124,11 @@
     "timeoutDescription": "Permintaan tamat masa sebelum selesai. Sila cuba lagi."
   },
   "screenHeader": {
-    "openMenu": "Buka menu",
-    "openMenuFor": "Buka menu untuk {{title}}"
+    "openMenu": "Buka menu"
   },
   "picker": {
     "optionsExpired": "Pilihan tamat tempoh",
     "optionsExpiredDescription": "Kembali dan buka semula pemilih ini daripada skrin sebelumnya."
-  },
-  "sessionRow": {
-    "needsInput": "PERLU INPUT",
-    "scheduled": "DIJADUALKAN"
   },
   "voiceInput": {
     "listening": "Mendengar…",
@@ -3127,7 +3169,6 @@
     "reviewPrSubtitle": "{{owner}}/{{repo}} #{{number}}",
     "searchPlaceholder": "Carian sesi terkini",
     "connectedCli": "Pada CLI yang bersambung",
-    "connectedCliAccessibility_one": "{{title}}: {{displayCount}} instans",
     "connectedCliAccessibility_other": "{{title}}: {{displayCount}} instans",
     "connectedCliAccessibility": "{{title}}: {{displayCount}} instans",
     "newSessionOn": "Sesi baharu pada {{name}}",
@@ -3143,7 +3184,6 @@
     "cliCantReceiveFilesMessage": "CLI Kilo yang menjalankan sesi ini tidak boleh menerima fail. Kemas kini CLI pada mesin itu atau kongsi kandungan ke sesi baharu.",
     "contentlessMessage": "Tiada kandungan untuk dikongsi — tiada teks atau fail disertakan.",
     "couldNotReadContent": "Tidak dapat membaca kandungan yang dikongsi.",
-    "onlyFirstFilesAttached_one": "Hanya {{displayCount}} fail pertama akan dilampirkan.",
     "onlyFirstFilesAttached_other": "Hanya {{displayCount}} fail pertama akan dilampirkan."
   },
   "kiloPass": {
@@ -3151,6 +3191,11 @@
       "billingHistory": "Sejarah pengebilan",
       "billingHistoryEmpty": "Belum ada sejarah pengebilan.",
       "billingHistoryError": "Tidak dapat memuatkan sejarah pengebilan",
+      "billingRowInitial": "Caj pertama · {{tier}}",
+      "billingRowRenewal": "Pembaharuan · {{tier}}",
+      "billingRowSubscription": "Langganan · {{tier}}",
+      "billingRowTrial": "Percubaan percuma · {{tier}}",
+      "billingRowUpgrade": "Pertukaran pelan · {{tier}}",
       "cancel": "Batalkan langganan",
       "cancelDescription": "Kilo Pass anda kekal aktif sehingga akhir tempoh pengebilan dan tidak akan diperbaharui.",
       "cancelScheduled": "Dibatalkan pada {{date}}",
@@ -3176,6 +3221,8 @@
     "retryHint": "Mencuba semula untuk mendapatkan status Kilo Pass.",
     "endedOn": "Berakhir pada {{date}}",
     "notAvailableInApp": "Kilo Pass tidak tersedia dalam aplikasi.",
+    "notAvailableTitle": "Kilo Pass tiada dalam aplikasi",
+    "noPassDescription": "Akaun ini tidak mempunyai Kilo Pass.",
     "statusActive": "Aktif",
     "statusTrialing": "Dalam percubaan",
     "statusPastDue": "Pembayaran tertunggak",
@@ -3246,6 +3293,7 @@
     "revokeConsent": "Tarik balik persetujuan",
     "revokeConsentTitle": "Tarik balik persetujuan perkongsian data?",
     "acceptAndContinue": "Terima dan teruskan",
+    "loadingConsentSettings": "Memuatkan tetapan persetujuan anda…",
     "decline": "Tolak",
     "declineAndSignOut": "Tolak dan log keluar",
     "declineTitle": "Tolak perkongsian data?",
@@ -3289,6 +3337,8 @@
     "voiceTranscriptionWho": "Peranti anda, Kilo Gateway dengan model transkripsi pilihan anda, atau Apple atau Google untuk pengecaman dalam talian.",
     "installAttributionPromptTitle": "Benarkan penjejakan sumber pemasangan?",
     "installAttributionPromptMessage": "Kilo menggunakan kebenaran penjejakan Apple hanya untuk mengetahui saluran mana yang membawa anda ke sini. Gesaan dan perbualan anda tidak pernah digunakan.",
+    "installAttributionRequestFailedTitle": "Gesaan penjejakan tidak dapat dipaparkan",
+    "installAttributionRequestFailedMessage": "Kilo tidak dapat memaparkan gesaan sistem, jadi penjejakan sumber pemasangan kekal tidak aktif.",
     "what": "Apa",
     "why": "Mengapa",
     "who": "Siapa"
@@ -3304,7 +3354,7 @@
   "organization": {
     "auditLog": {
       "title": "Log audit",
-      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi pada pelan Enterprise boleh membaca log auditnya.",
+      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi pada pelan Enterprise boleh membaca log auditnya. $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "Tiada peristiwa audit",
       "emptyDescription": "Tindakan yang diambil dalam organisasi ini dipaparkan di sini.",
       "truncated": "Memaparkan peristiwa terkini.",
@@ -3354,11 +3404,142 @@
         "guardrailUpdate": "Kawalan keselamatan dikemas kini",
         "guardrailRemove": "Kawalan keselamatan dibuang",
         "unknown": "Peristiwa audit"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "mod \"{{name}}\" (pengecam: {{slug}})",
+        "modeUpdate": "mod \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "penghalaan automatik",
+          "defaultModel": "Model AI lalai"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "{{email}} ditambah sebagai {{role}}",
+        "memberRemoved": "{{email}} dikeluarkan",
+        "memberParentAdded": "{{email}} ditambah daripada organisasi induk {{parent}}",
+        "memberParentRemoved": "{{email}} dikeluarkan daripada organisasi induk {{parent}}",
+        "inviteSent": "{{email}} sebagai {{role}}",
+        "inviteRevoked": "jemputan untuk {{email}} dibatalkan",
+        "inviteAccepted": "{{email}} diterima",
+        "groupIdentity": "kumpulan \"{{name}}\"",
+        "groupMembers": "kumpulan \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} kumpulan",
+        "groupMemberGroups_other": "{{displayCount}} kumpulan",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} kumpulan",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} kumpulan",
+        "groupPolicySet": "kumpulan \"{{name}}\": dasar {{policy}} ditetapkan",
+        "groupPolicyRemoved": "kumpulan \"{{name}}\": dasar {{policy}} dibuang",
+        "groupDefaultPolicySet": "dasar lalai {{policy}} ditetapkan",
+        "groupDefaultPolicyRemoved": "dasar lalai {{policy}} dibuang",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "kawalan keselamatan AI {{state}}",
+        "guardrailConfigGroup": "{{state}} untuk kumpulan \"{{group}}\"",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "domain SSO {{domain}}",
+        "ssoDomainChanged": "{{domain}} (dahulunya {{previous}})",
+        "ssoDomainRemoved": "domain SSO {{domain}} dikosongkan",
+        "fundsPurchased": "{{amount}} melalui {{method}}",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{amount}} kepada {{displayCount}} organisasi anak",
+        "fundsDistributed_other": "{{amount}} kepada {{displayCount}} organisasi anak",
+        "fundsReceived": "{{amount}} daripada {{parent}}",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "konfigurasi {{platform}}",
+        "reviewAgentConfigStyle": "{{platform}}: gaya {{style}}",
+        "reviewAgentSecretsUpdated": "{{displayCount}} dikemas kini",
+        "reviewAgentSecretsUpdated_other": "{{displayCount}} dikemas kini",
+        "reviewAgentSecretsFailed": "{{displayCount}} ralat",
+        "reviewAgentSecretsFailed_other": "{{displayCount}} ralat",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "wilayah inferens: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "mod \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "Lalai global",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "dibenarkan",
+          "denied": "ditolak",
+          "followSetting": "mengikut tetapan sambungan"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "Projek UI {{state}}",
+        "settingMinimumBalanceOn": "{{threshold}} kepada {{emails}}",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "ringkasan cadangan {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: tiada asal yang dibenarkan",
+        "settingName": "dinamakan semula daripada {{previous}} kepada {{next}}",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "imbas sebelum guna aktif",
+        "scanBeforeUseOff": "imbas sebelum guna tidak aktif",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "dibuang: {{models}}",
+        "browserPolicyOff": "penggunaan pelayar disekat",
+        "browserPolicyAllow": "hanya asal yang dibenarkan",
+        "browserPolicyPlaywrightOnly": "penggunaan pelayar sahaja",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "Model AI diubah: {{values}}",
+        "integrationConnected": "{{integration}} disambungkan",
+        "integrationDisconnected": "{{integration}} diputuskan sambungan",
+        "integrationRefreshed": "{{integration}} diperbaharui",
+        "integrationCancelled": "{{integration}} dibatalkan",
+        "integrationModelUpdated": "{{integration}}: model AI {{model}}",
+        "integrationKeyAdded": "Kunci ditambah untuk {{provider}}",
+        "integrationKeyUpdated": "Kunci dikemas kini untuk {{provider}}",
+        "integrationKeyDeleted": "Kunci dibuang untuk {{provider}}",
+        "integrationKeyToggled": "Kunci untuk {{provider}}: {{state}}",
+        "namedPolicyCreated": "Dasar {{kind}} {{id}} dicipta",
+        "namedPolicyUpdated": "Dasar {{kind}} {{id}} dikemas kini",
+        "namedPolicyDeleted": "Dasar {{kind}} {{id}} dibuang",
+        "namedPolicyLinked": "Dasar {{kind}} {{next}} dipautkan",
+        "webhookTriggerUpdated": "Pencetus {{trigger}}",
+        "organizationRenamed": "Organisasi dinamakan semula daripada {{previous}} kepada {{next}}",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "Kunci API anda sendiri"
+        }
       }
     },
     "billing": {
       "title": "Pengebilan",
-      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh melihat pengebilannya.",
+      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh melihat pengebilannya. $t(organization.boundary.accessDeniedDescription)",
       "subscription": "Langganan",
       "state": "Status",
       "stateNone": "Tiada langganan",
@@ -3376,7 +3557,7 @@
       "manageOnWeb": "Tetapan pengebilan di web",
       "changePlan": "Tukar pelan",
       "buySeats": "Beli slot pengguna",
-      "managedOnWeb": "Pelan, slot pengguna dan tambah nilai automatik diurus di web.",
+      "managedOnWeb": "Pelan, slot pengguna dan tambah nilai automatik diurus di kilo.ai.",
       "setupAutoTopUp": "Sediakan tambah nilai automatik",
       "manageAutoTopUp": "Urus tambah nilai automatik",
       "opensOnWeb": "Dibuka di web"
@@ -3437,10 +3618,11 @@
       "alreadyMember": "Orang ini sudah menjadi ahli organisasi ini.",
       "seatsFull": "Semua tempat duduk sedang digunakan ({{used}}/{{total}}). Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli.",
       "seatsFullCanInviteBilling": "Semua tempat duduk sedang digunakan ({{used}}/{{total}}). Anda masih boleh menjemput pengurus pengebilan, yang tidak menggunakan tempat duduk.",
-      "noSeatsAvailable": "Semua tempat duduk sedang digunakan. Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli."
+      "noSeatsAvailable": "Semua tempat duduk sedang digunakan. Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli.",
+      "oneTimeLinkNote": "Kongsi atau salin pautan jemputan ini sebelum menutup."
     },
     "invoices": {
-      "downloadA11y": "Muat turun invois {{number}}",
+      "downloadA11y": "Muat turun invois {{number}}, {{amount}}, {{date}}, {{status}}",
       "emptyDescription": "Invois dijana secara automatik setiap kitaran pengebilan dan akan muncul di sini setelah organisasi anda dibilkan.",
       "emptyTitle": "Tiada invois",
       "invoiceFallback": "Invois",
@@ -3457,7 +3639,7 @@
       "retentionLimit": "Memaparkan invois terkini."
     },
     "lowBalanceAlert": {
-      "enableA11y": "Dayakan amaran baki rendah",
+      "subtitle": "Hantar amaran melalui e-mel kepada alamat yang anda senaraikan apabila baki organisasi ini jatuh di bawah jumlah yang anda tetapkan.",
       "notifyEmailsLabel": "Alamat e-mel penerima",
       "permissionDenied": "Anda tidak mempunyai kebenaran untuk mengurus amaran pengebilan.",
       "separateEmailsHint": "Pisahkan alamat e-mel dengan koma.",
@@ -3520,7 +3702,6 @@
       "usageDetails": "Butiran penggunaan",
       "providersAndModels": "Penyedia dan model",
       "groups": "Kumpulan",
-      "guardrails": "Kawalan keselamatan",
       "byok": "Bawa kunci anda sendiri",
       "ssoAndDomain": "SSO dan domain",
       "dataCollection": "Pengumpulan data",
@@ -3533,8 +3714,9 @@
       "truncated": "Jam ini ada lebih banyak permintaan daripada yang dipaparkan.",
       "emptyTitle": "Tiada permintaan dalam jam ini",
       "emptyDescription": "Gunakan Jam sebelumnya untuk melihat permintaan yang lebih awal",
+      "emptyBoundDescription": "Log permintaan tidak tersedia lebih awal daripada ini",
       "loadError": "Tidak dapat memuatkan log permintaan.",
-      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh membaca log permintaannya.",
+      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh membaca log permintaannya. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} masuk · {{output}} keluar",
       "byok": "BYOK"
     },
@@ -3557,13 +3739,14 @@
       "identifierLabel": "Pengecam",
       "identifierRequired": "Masukkan pengecam.",
       "identifierTaken": "Mod lain sudah menggunakan pengecam ini.",
+      "identifierTooLong": "Kekalkan pengecam kepada {{max}} aksara atau kurang.",
       "nameLabel": "Nama mod",
       "nameRequired": "Masukkan nama mod.",
       "notFound": "Mod ini tidak lagi wujud.",
-      "restrictionHint": "Hanya fail yang sepadan dengan corak ini boleh disunting. Biarkan kosong untuk membenarkan semua fail.",
-      "restrictionInvalid": "Masukkan corak yang sah.",
+      "restrictionHint": "Ungkapan nalar biasa memilih fail yang boleh disunting oleh mod ini, contohnya `\\.md$` untuk fail markdown sahaja. Biarkan kosong untuk membenarkan semua fail.",
+      "restrictionInvalid": "Masukkan ungkapan nalar biasa yang sah.",
       "restrictionLabel": "Label sekatan",
-      "restrictionPattern": "Corak fail",
+      "restrictionPattern": "Sekatan fail",
       "roleLabel": "Definisi peranan",
       "roleRequired": "Terangkan fungsi mod ini.",
       "tool": {
@@ -3585,7 +3768,6 @@
       "emptyTitle": "Belum ada kumpulan",
       "enterpriseOnly": "Kumpulan tersedia pada pelan Enterprise.",
       "memberCount": "{{displayCount}} ahli",
-      "memberCount_one": "{{displayCount}} ahli",
       "memberCount_other": "{{displayCount}} ahli",
       "memberViewEmpty": "Anda tidak berada dalam mana-mana kumpulan organisasi ini.",
       "memberViewTitle": "Kumpulan anda",
@@ -3601,10 +3783,9 @@
     },
     "hub": {
       "renameTitle": "Namakan semula organisasi",
-      "renamePlaceholder": "Nama organisasi",
+      "renamePlaceholder": "Masukkan nama organisasi",
       "balance": "Baki",
-      "organizationSeats": "Slot pengguna organisasi",
-      "plan": "Pelan organisasi",
+      "plan": "Pelan",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · Tamat",
@@ -3620,25 +3801,27 @@
       "ended": "Berakhir",
       "notSubscribed": "Tidak melanggan",
       "overallocated": "Peruntukan pas melebihi slot pengguna berbayar",
-      "paidSeat_one": "{{displayCount}} slot pengguna berbayar",
       "paidSeat": "{{displayCount}} lesen pengguna berbayar",
       "paidSeat_other": "{{displayCount}} lesen pengguna berbayar",
       "paymentNeedsAttention": "Pembayaran memerlukan perhatian",
       "paymentPending": "Pembayaran belum selesai",
       "processingBlocked": "Pemprosesan disekat",
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
-      "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass."
+      "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
+      "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
     }
   },
   "authErrors": {
     "differentOauth": "Akaun dengan alamat e-mel ini sudah wujud dan menggunakan kaedah log masuk lain. Cuba kaedah lain atau gunakan '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Untuk menyelesaikan pemindahan akaun anda, sahkan alamat e-mel akaun dengan log masuk menggunakan e-mel atau melalui pelayar anda.",
     "ssoError": "Organisasi anda memerlukan SSO. Gunakan '$t(login.moreSignInOptions)'.",
     "blocked": "Akaun ini telah disekat. Sila hubungi sokongan.",
     "signupRateLimited": "Terlalu banyak percubaan. Sila cuba lagi kemudian.",
     "signupStepUp": "Untuk melengkapkan penciptaan akaun anda, gunakan '$t(login.moreSignInOptions)'.",
     "signupStepUpApple": "Untuk melengkapkan penciptaan akaun anda, gunakan '$t(login.signInWithApple)'.",
     "signupStepUpGoogle": "Untuk melengkapkan penciptaan akaun anda, gunakan '$t(login.signInWithGoogle)'.",
-    "invalidCode": "Kod itu tidak betul. Sila cuba lagi.",
+    "signupStepUpBack": "Untuk melengkapkan penciptaan akaun anda, kembali dan gunakan '$t(login.moreSignInOptions)'.",
+    "invalidCode": "Kod itu tidak betul atau telah tamat tempoh. Gunakan '$t(login.resendCode)' atau '$t(login.moreSignInOptions)'.",
     "codeInProgress": "Kod anda sedang diproses. Tunggu seketika dan cuba lagi.",
     "tooManyAttempts": "Terlalu banyak percubaan. Sila minta kod baharu.",
     "invalidToken": "Log masuk gagal. Sila cuba lagi.",
@@ -3647,14 +3830,12 @@
     "emailDeliveryFailed": "E-mel tidak dapat dihantar buat sementara waktu. Sila cuba lagi kemudian.",
     "admissionRequired": "Peranti anda tidak dapat disahkan. Gunakan '$t(login.moreSignInOptions)' untuk log masuk pada peranti lain atau melalui web.",
     "default": "Berlaku ralat. Sila cuba lagi.",
-    "retryableAdmission": "Kami tidak dapat mengesahkan peranti ini. Semak sambungan anda dan cuba lagi.",
-    "startSignInFailed": "Gagal memulakan log masuk. Sila cuba lagi.",
+    "retryableAdmission": "Peranti ini tidak dapat disahkan. Cuba lagi.",
     "couldNotOpenBrowser": "Tidak dapat membuka penyemak imbas. Sila cuba lagi.",
     "signInTimedOut": "Masa untuk log masuk telah tamat. Sila cuba lagi.",
-    "networkError": "Ralat rangkaian. Sila cuba lagi.",
-    "accessDeniedByUser": "Akses ditolak oleh pengguna.",
-    "codeExpired": "Kod telah tamat tempoh.",
-    "tooManySignInAttempts": "Terlalu banyak percubaan log masuk. Sila tunggu dan cuba lagi."
+    "tooManySignInAttempts": "Terlalu banyak percubaan log masuk. Sila tunggu dan cuba lagi.",
+    "emailLinkSent": "Kami telah menghantar pautan log masuk ke e-mel anda. Buka pautan itu untuk log masuk, atau gunakan '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kod log masuk tidak tersedia buat sementara waktu untuk e-mel ini. Gunakan pautan log masuk dalam peti masuk anda atau '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {
@@ -3719,6 +3900,26 @@
     "nextScheduled": "Jadual seterusnya",
     "answerNeeded": "Perlu jawapan",
     "waitingToRetry": "Menunggu cubaan semula",
+    "countNoun": {
+      "needsInput_other": "Perlu input",
+      "running_other": "Memproses…",
+      "scheduled_other": "Dijadualkan",
+      "idle_other": "Melahu"
+    },
+    "count": {
+      "needsInput_other": "{{displayCount}} Perlu input",
+      "running_other": "{{displayCount}} Memproses…",
+      "scheduled_other": "{{displayCount}} Dijadualkan",
+      "idle_other": "{{displayCount}} Melahu"
+    },
+    "footer": {
+      "checked": "Disemak {{time}}",
+      "lastKnown": "Terakhir diketahui · {{time}}"
+    },
+    "wake": {
+      "nextRun": "Pelaksanaan seterusnya {{time}}",
+      "wasDue": "Sepatutnya {{time}}"
+    },
     "step": {
       "editing": "Menyunting",
       "reading": "Membaca",
@@ -3767,6 +3968,7 @@
   },
   "modelChat": {
     "offlineFailure": "Model ini memerlukan sambungan internet. Sambung dan cuba lagi, atau tukar kepada model pada peranti ini.",
+    "connectionLost": "Sambungan kepada model terputus. Semak sambungan anda dan cuba semula.",
     "empty": {
       "title": "Mulakan sembang",
       "description": "Hantar mesej untuk bercakap dengan model."
@@ -3774,7 +3976,10 @@
     "list": {
       "loadFailed": "Tidak dapat memuatkan sejarah sembang.",
       "new": "Sembang baharu",
-      "deleteTitle": "Padam sembang ini?"
+      "deleteTitle": "Padam sembang ini?",
+      "resetNoticeTitle": "Sembang dan draf setempat telah dikosongkan",
+      "resetNoticeBody": "Kilo tidak dapat membuka sembang yang disimpan pada peranti ini. Sesi awan anda tidak terjejas.",
+      "resetNoticeDismiss": "Ketepikan notis"
     },
     "rename": {
       "title": "Namakan semula sembang",
@@ -3824,6 +4029,9 @@
       "fieldName": "Nama paparan",
       "fieldUrl": "URL pelayan",
       "fieldUrlInvalid": "Masukkan URL pelayan yang sah.",
+      "fieldUrlCredentials": "Buang nama pengguna dan kata laluan daripada URL itu.",
+      "fieldUrlFragment": "Buang bahagian # daripada URL itu.",
+      "fieldUrlInsecure": "Masukkan URL https, atau http hanya untuk localhost.",
       "duplicateUrl": "URL pelayan itu sudah disimpan.",
       "serverNotFound": "Pelayan ini tidak lagi disimpan.",
       "enableServer": "Dayakan pelayan ini: {{name}}",
@@ -3842,13 +4050,13 @@
       "settingsToolsOn": "Hidup — alat tetapan dihantar kepada model",
       "settingsToolsOff": "Mati — tiada alat tetapan dihantar kepada model",
       "serverChecking": "Menyemak pelayan ini…",
-      "serverToolCount_one": "{{count}} alat",
       "serverToolCount_other": "{{count}} alat",
       "serverUnreachable": "Tidak dapat menghubungi pelayan ini",
       "serverOff": "Pelayan ini dimatikan",
       "app": {
         "label": "Antara muka alat",
         "failed": "Antara muka alat ini tidak dapat dimuatkan.",
+        "tooLarge": "Antara muka alat ini lebih besar daripada had {{size}}.",
         "empty": "Antara muka alat ini tiada apa-apa untuk dipaparkan."
       }
     },
@@ -3906,7 +4114,18 @@
       "checkHelp": "$t(modelChat.backends.checkConnection) menghantar permintaan inferens ringkas ke titik akhir ini menggunakan protokol dan model yang dipilih. Penyedia mungkin mengenakan caj untuk permintaan ini.",
       "connectionSucceeded": "Model berjaya menyelesaikan permintaan menggunakan protokol ini.",
       "connectionFailed": "Model tidak dapat menyelesaikan permintaan. Periksa URL akar API, protokol, bukti kelayakan dan ID model.",
+      "requestTimedOut": "Titik akhir tidak menjawab dalam masa yang ditetapkan. Periksa URL akar API dan sambungan anda, kemudian cuba lagi.",
+      "requestUnauthorized": "Titik akhir menolak bukti kelayakan. Periksa kunci API dan pengepala tersuai, kemudian cuba lagi.",
+      "requestNotFound": "Titik akhir atau model tidak ditemui. Periksa URL akar API dan ID model.",
+      "requestRateLimited": "Titik akhir sedang mengehadkan permintaan. Tunggu sebentar dan cuba lagi.",
+      "requestUnavailable": "Titik akhir tidak tersedia buat masa ini. Cuba lagi sebentar lagi.",
+      "requestUnreachable": "Titik akhir tidak dapat dihubungi. Periksa URL akar API dan sambungan anda.",
+      "requestInvalidResponse": "Titik akhir menjawab dengan format yang tidak dijangka. Periksa URL akar API dan protokol sepadan dengan pelayan, kemudian cuba lagi.",
+      "discoveryNoModels": "Titik akhir tidak menyenaraikan sebarang model. Masukkan model secara manual.",
+      "connectionIncomplete": "Model menjawab tetapi tidak selesai. Cuba lagi, atau periksa ID model dan protokol.",
       "invalidInput": "Masukkan nama sistem pelayan, pengepala yang sah dan sekurang-kurangnya satu model dengan ID dan nama yang unik. Had token mestilah nombor bulat positif.",
+      "invalidApiKey": "Kunci API mengandungi aksara yang tidak boleh dihantar. Gunakan huruf, digit dan simbol standard sahaja, tanpa pemisah baris.",
+      "invalidHeaders": "Pengepala tersuai tidak boleh dihantar. Semak namanya dan gunakan huruf, digit dan simbol standard sahaja, tanpa pemisah baris.",
       "invalidUrl": "Masukkan URL akar API HTTP atau HTTPS tanpa bukti kelayakan, pertanyaan atau fragmen.",
       "publicHttp": "Titik akhir HTTP awam tidak dibenarkan. Gunakan HTTPS atau titik akhir setempat persendirian.",
       "httpApprovalRequired": "Luluskan titik akhir HTTP setempat ini sebelum menyimpan atau menyambung.",
@@ -3954,7 +4173,9 @@
         "space": "Ruang storan kosong tidak mencukupi untuk model ini. Kosongkan ruang dan cuba lagi.",
         "network": "Muat turun tidak selesai. Semak sambungan anda dan cuba lagi.",
         "invalidFile": "Fail yang dimuat turun bukan model yang boleh dijalankan oleh aplikasi ini, jadi ia telah dibuang.",
-        "checksum": "Fail yang dimuat turun tidak sepadan dengan checksum yang diterbitkan, jadi ia telah dibuang. Cuba muat turun sekali lagi."
+        "checksum": "Fail yang dimuat turun tidak sepadan dengan checksum yang diterbitkan, jadi ia telah dibuang. Cuba muat turun sekali lagi.",
+        "unreadable": "Peranti ini tidak dapat menyemak fail yang dimuat turun, jadi ia telah dibuang. Cuba muat turun sekali lagi.",
+        "writeFailed": "Peranti ini tidak dapat menyimpan model. Cuba muat turun sekali lagi."
       }
     },
     "catalog": {
@@ -4039,15 +4260,33 @@
       "download": "Muat turun model pada peranti",
       "downloading": "Memuat turun…",
       "downloadProgress": "Memuat turun… {{percent}}%",
-      "downloadFailed": "Muat turun tidak selesai. Semak sambungan dan ruang storan kosong anda, kemudian cuba lagi."
+      "downloadFailed": "Muat turun tidak selesai. Semak sambungan dan ruang storan kosong anda, kemudian cuba lagi.",
+      "cannotUse": "Tidak boleh dijalankan: {{items}}.",
+      "cannotUseOptions": "Tidak boleh diisi: sesetengah pilihan alat.",
+      "limitations": "Had",
+      "tools": {
+        "time": "Masa",
+        "settingsList": "Tunjuk tetapan",
+        "settingsSet": "Ubah tetapan"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "Model ini menyokong tahap pemikiran"
     },
-    "creditsRequired": "Kredit tidak mencukupi untuk menghantar mesej ini."
+    "creditsRequired": "Kredit tidak mencukupi untuk menghantar mesej ini.",
+    "providerKeyRefused": "Penyedia menolak bukti kelayakan. Periksa kunci API-nya, kemudian hantar semula.",
+    "providerModelMissing": "Backend ini tidak lagi menyediakan model ini. Pilih yang lain.",
+    "providerRateLimited": "Penyedia sedang mengehadkan permintaan. Tunggu sebentar dan hantar semula.",
+    "providerUnavailable": "Penyedia tidak tersedia buat masa ini. Hantar semula sebentar lagi."
   },
   "settingsTools": {
-    "confirmTitle": "Sahkan perubahan ini?"
+    "confirmTitle": "Sahkan perubahan ini?",
+    "guarded": {
+      "spendAlertsOff": "Matikan makluman perbelanjaan? Anda tidak lagi akan menerima pemberitahuan tentang melepasi ambang perbelanjaan dan lonjakan setiap jam.",
+      "balanceAlertsOff": "Matikan makluman baki? Anda tidak lagi akan menerima pemberitahuan apabila kredit anda hampir habis.",
+      "securityFindingsOff": "Matikan penemuan keselamatan? Anda tidak lagi akan menerima pemberitahuan tentang penemuan keselamatan baharu.",
+      "hideBalanceOn": "Sembunyikan baki anda? Baki kredit tidak lagi akan dipaparkan pada skrin profil dan hab organisasi."
+    }
   },
   "appActions": {
     "start": {
@@ -4096,16 +4335,11 @@
     "emptyDescription": "Buat profil untuk menggunakan semula pembolehubah persekitaran, arahan persediaan dan kemahiran merentas sesi.",
     "loadFailed": "Tidak dapat memuatkan profil",
     "counts": {
-      "vars_one": "{{count}} pembolehubah",
       "vars_other": "{{count}} pembolehubah",
       "mcp": "{{count}} MCP",
-      "skills_one": "{{count}} kemahiran",
       "skills_other": "{{count}} kemahiran",
-      "commands_one": "{{count}} perintah",
       "commands_other": "{{count}} perintah",
-      "setupCommands_one": "{{count}} arahan persediaan",
       "setupCommands_other": "{{count}} arahan persediaan",
-      "agents_one": "{{count}} ejen",
       "agents_other": "{{count}} ejen"
     },
     "nameLabel": "Nama profil",
@@ -4122,7 +4356,7 @@
     "personalDefaultDescription": "Auto-muat apabila tiada repositori mempunyai profil yang disematkan.",
     "organizationDefaultDescription": "Dimuat secara automatik untuk ahli yang tidak mempunyai lalai peribadi.",
     "setAsDefault": "Tetapkan sebagai lalai",
-    "saveFailed": "Tidak dapat menyimpan profil",
+    "saveFailed": "Tidak dapat menyimpan profil. Cuba lagi.",
     "organizationRoleRequired": "Hanya pemilik organisasi dan pentadbir boleh mengubah profil organisasi.",
     "deleteTitle": "Padam profil",
     "deleteMessage": "Ini mengalih keluar profil dan tetapannya secara kekal. Ini tidak boleh dibuat asal.",
@@ -4192,6 +4426,7 @@
     "instructionsHint": "Markdown peraturan digunakan pada setiap sesi yang menggunakan profil ini.",
     "instructionsEmpty": "Belum ada fail arahan",
     "instructionsEmptyDescription": "Tambah fail peraturan yang digunakan oleh setiap sesi dengan profil ini.",
+    "instructionsEmptyDescriptionReadOnly": "Fail peraturan yang ditambahkan di sini digunakan pada setiap sesi yang menggunakan profil ini.",
     "instructionNameRequired": "Masukkan nama fail",
     "instructionNameTooLong": "Nama fail mesti {{max}} aksara atau kurang",
     "instructionNameInvalid": "Mulakan dengan huruf atau digit dan gunakan hanya huruf kecil, digit dan sengkang",
@@ -4207,6 +4442,7 @@
     "instructionSaveFailed": "Tidak dapat menyimpan arahan",
     "instructionDeleteFailed": "Tidak dapat memadam arahan",
     "instructionToggleFailed": "Tidak dapat mengemas kini arahan",
+    "instructionViewTitle": "Fail arahan",
     "instructionLimitReached": "Profil boleh memuatkan sehingga {{max}} arahan. Padam satu untuk menambah yang lain.",
     "mcp": {
       "title": "pelayan MCP",
@@ -4221,7 +4457,6 @@
       "environment": "Persekitaran (JSON)",
       "headers": "Pengepala (JSON)",
       "timeout": "tamat masa",
-      "secretCount_one": "{{count}} rahsia",
       "secretCount_other": "{{count}} rahsia",
       "namePlaceholder": "my-server",
       "commandPlaceholder": "npx @example/mcp-server",
@@ -4270,6 +4505,7 @@
       "promptPlaceholder": "Anda seorang…",
       "tools": "Alatan",
       "wholeToolRule": "Ejen ini menggunakan satu peraturan pada setiap alat sekali gus: {{rule}}. Suis ini adalah baca sahaja.",
+      "toolRule": "Peraturan tersimpan: {{rule}}",
       "visibility": "Keterlihatan",
       "visibilityPrimary": "Utama — ditunjukkan dalam pemilih",
       "visibilitySubagent": "Subagen — hanya boleh dipanggil daripada orang lain",
@@ -4376,22 +4612,48 @@
     "history": {
       "activityUnavailable": "Aktiviti kredit tidak dapat dimuatkan.",
       "appStoreReceipt": "Resit daripada App Store",
+      "deduction": {
+        "adminCancel": "Baki ditutup oleh pentadbir",
+        "adminDebit": "Kredit dialih keluar oleh pentadbir",
+        "codingPlan": "Pelan pengekodan: {{plan}}",
+        "correction": "Pembetulan baki",
+        "dispute": "Pertikaian pembayaran",
+        "refundAppStore": "Bayaran balik pek kredit daripada App Store",
+        "refundGooglePlay": "Bayaran balik pek kredit daripada Google Play"
+      },
       "deductionFallback": "Potongan kredit",
       "emptyDescription": "Pembelian kredit, resit dan penggunaan akan dipaparkan di sini.",
       "emptyTitle": "Tiada sejarah kredit",
+      "expiredGrant": "Tamat tempoh: {{description}}",
+      "expiredStatus": "Tamat tempoh",
       "googlePlayReceipt": "Resit daripada Google Play",
       "kind": {
         "adjustment": "Pelarasan",
         "balanceNeutral": "Neutral baki",
         "deduction": "Potongan",
         "grant": "Pemberian kredit",
+        "promotionalCredits": "Kredit promosi",
+        "welcomeCredits": "Kredit selamat datang",
         "purchase": "Pembelian"
+      },
+      "program": {
+        "adminBulkGrant": "Pemberian kredit pentadbir",
+        "contributorChampion": "Kredit juara penyumbang",
+        "feedback": "Kredit maklum balas",
+        "influencer": "Kredit pempengaruh",
+        "ossMonthlyReset": "Pembaharuan penajaan OSS",
+        "ossSponsorship": "Kredit penajaan OSS",
+        "pullRequest": "Kredit PR",
+        "usageIssue": "Kredit isu penggunaan",
+        "vibeDay": "Kredit Vibe Day"
       },
       "purchaseFallback": "Pembelian kredit",
       "receipt": "Resit",
       "receiptA11y": "Buka resit untuk {{description}}, {{amount}}, dari {{date}}",
       "receiptUnavailable": "Resit tidak tersedia untuk pembelian ini.",
-      "retentionLimit": "Memaparkan sejarah kredit terkini."
+      "retentionLimit": "Memaparkan sejarah kredit terkini.",
+      "voidedGrant": "Dibatalkan: {{description}}",
+      "voidedStatus": "Dibatalkan"
     },
     "title": "Beli kredit",
     "description": "Kredit ialah pembelian sekali sahaja yang ditambah pada baki Kilo anda untuk menjalankan sesi pengekodan AI dalam Apl Kilo. Kedai mengenakan caj pada akaun anda dan kredit ditambah selepas kedai mengesahkan pembayaran.",
@@ -4418,6 +4680,7 @@
     "pickPackToBuyAgain": "Pilih pek di atas untuk memulakan pembelian baharu.",
     "purchasePending": "Kedai masih memproses pembayaran ini. Kredit anda akan tiba sebaik sahaja kedai meluluskan caj tersebut.",
     "buyAgain": "Beli sekali lagi",
+    "checkPurchase": "Semak pembelian",
     "purchaseOwnedByAnotherAccount": "Kredit dalam Apple Account ini milik akaun Kilo yang lain. Log masuk ke akaun Kilo itu untuk menggunakannya.",
     "purchaseOwnedByAnotherAccountPlay": "Kredit pada Akaun Google Play ini kepunyaan akaun Kilo yang berbeza. Log masuk ke akaun Kilo itu untuk menggunakannya."
   },
@@ -4434,9 +4697,7 @@
       "couldNotLoad": "Tidak dapat memuatkan senarai",
       "noRepository": "Tiada repositori",
       "rowA11y": "{{name}}, {{openCount}}",
-      "openCount_one": "{{count}} terbuka",
       "openCount_other": "{{count}} terbuka",
-      "archived_one": "Diarkibkan ({{count}})",
       "archived_other": "Diarkibkan ({{count}})",
       "archive": "Arkibkan",
       "unarchive": "Nyaharkib",
@@ -4459,7 +4720,6 @@
       "addFailed": "Tugasan tidak dapat ditambah. Semak sambungan anda dan cuba lagi.",
       "empty": "Belum ada tugasan",
       "setDefaults": "Tetapkan repositori, mod dan model",
-      "completed_one": "Selesai ({{count}})",
       "completed_other": "Selesai ({{count}})"
     },
     "item": {
@@ -4468,7 +4728,6 @@
       "markDonePrompt": "Tandakan selesai?",
       "deleted": "Tugasan dipadam",
       "undo": "Buat asal",
-      "runCount_one": "{{count}} pelaksanaan",
       "runCount_other": "{{count}} pelaksanaan",
       "startNow": "Mulakan tanpa semakan",
       "startNowHint": "Tekan lama untuk mulakan tanpa semakan",
@@ -4511,7 +4770,9 @@
     },
     "saveSheet": {
       "title": "Simpan ke senarai",
-      "saved": "Disimpan ke {{list}}"
+      "saved": "Disimpan ke {{list}}",
+      "saveFailed": "Tugasan tidak dapat disimpan. Semak sambungan anda dan cuba lagi.",
+      "saveRefused": "Tugasan tidak dapat disimpan ke senarai ini. Pilih senarai lain."
     }
   },
   "agentBriefing": {
@@ -4523,6 +4784,7 @@
     "empty": "Tiada aktiviti dalam tempoh laporan ini",
     "emptyHint": "Sesi pengekodan awan dan CLI anda muncul di sini apabila laporan berjadual mempunyai aktiviti.",
     "loadError": "Tidak dapat memuatkan laporan",
+    "estimateLoadError": "Tidak dapat memuatkan anggaran.",
     "view": "Baca laporan",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4531,11 +4793,16 @@
     "contextAll": "Semua konteks",
     "dismiss": "Ketepikan laporan",
     "dismissFailed": "Laporan ini masih belum dapat diketepikan. Ia akan dicuba semula di latar belakang.",
+    "readMarkFailed": "Laporan ini tidak dapat ditanda sebagai dibaca. Ia akan dicuba semula apabila laporan dimuat semula.",
     "offline": "Luar talian · laporan disimpan",
     "cached": "Laporan disimpan · muat semula tidak tersedia",
     "summary": "Ringkasan AI",
     "summaryPending": "Ringkasan AI sedang diproses. Ia akan dilampirkan di sini apabila sedia.",
+    "summaryPendingBody": "Sedang diproses. Akan dilampirkan di sini apabila sedia.",
     "summaryUnavailable": "Ringkasan AI tidak tersedia. Laporan berstruktur anda masih tersedia.",
+    "summaryUnavailableBody": "Tidak tersedia. Laporan berstruktur anda masih tersedia.",
+    "summaryNotAdmitted": "Ringkasan AI tidak dijana untuk laporan ini. Laporan berstruktur anda masih tersedia.",
+    "summaryNotAdmittedBody": "Tidak dijana untuk laporan ini. Laporan berstruktur anda masih tersedia.",
     "summaryCharge": "Caj AI {{cost}}",
     "summaryChargePending": "Caj AI menunggu penyelarasan",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4549,16 +4816,20 @@
     "morningEnd": "Laporan tersedia sehingga",
     "timeHint": "Kad Utama memulihkan status langsung apabila tempoh laporan tamat, walaupun luar talian.",
     "invalidSchedule": "Pilih zon waktu yang sah dan tempoh laporan yang tidak kosong.",
+    "scheduleEmptyNight": "Tempoh laporan kosong. Pilih masa sedia yang lebih lewat daripada permulaan tempoh.",
+    "scheduleEmptyMorning": "Masa sedia dan masa tersedia sehingga adalah sama. Pilih berapa lama laporan kekal tersedia.",
+    "scheduleFullDay": "Kedua-dua tempoh meliputi satu hari penuh. Biarkan sebahagian hari di luar tempoh laporan.",
     "notificationsHint": "Satu pemberitahuan umum setiap laporan berjadual. Bebas daripada ringkasan AI berbayar.",
     "notificationPermission": "Hidupkan pemberitahuan push untuk menerima laporan anda.",
     "defaultModel": "Guna model lalai Kilo",
     "duration": "Had masa (minit)",
     "spendLimit": "Had perbelanjaan (USD)",
-    "invalidSafeguards": "Masukkan had masa dan perbelanjaan yang positif dan terhingga.",
+    "invalidSafeguards": "Masukkan nombor positif dalam julat yang dibenarkan.",
     "estimate": "Anggaran {{estimate}} · maksimum {{maximum}}",
     "estimateUnavailable": "Ringkasan berbayar tidak tersedia untuk tetapan ini. Tukar model atau had, atau cuba lagi nanti.",
     "confirmPaid": "Dayakan ringkasan berbayar untuk {{context}}?",
     "paidDisclosure": "Anggaran {{estimate}}, sehingga {{maximum}}, dengan had {{minutes}} minit. Caj dikenakan walaupun penjanaan gagal.",
+    "paidDisclosure_other": "Anggaran {{estimate}}, sehingga {{maximum}}, dengan had {{minutes}} minit. Caj dikenakan walaupun penjanaan gagal.",
     "enable": "Dayakan ringkasan berbayar",
     "allContexts": "Laporan peribadi dan organisasi kekal berasingan.",
     "emptyHistory": "Tiada laporan tersimpan",
@@ -4569,12 +4840,13 @@
     "estimateSpendLimitTooLow": "Naikkan had perbelanjaan untuk membenarkan ringkasan ini.",
     "saved": "Tetapan laporan disimpan",
     "selectedSessions": "Sesi terpilih",
-    "snapshotPullRequests": "PRs dalam sesi terpilih",
-    "snapshotBlockers": "Penghalang dalam sesi terpilih",
+    "snapshotPullRequests": "PRs",
+    "snapshotBlockers": "Penghalang",
     "capturedAt": "Dirakam {{time}}",
     "snapshotHint": "Syot kilat keadaan sesi terkini yang tersedia, dirakam sebaik mungkin pada waktu pagi yang dijadualkan. Bilangan merujuk kepada sesi terpilih, bukan keseluruhan aktiviti semalaman.",
     "snapshotTruncated": "Sesetengah sesi atau bukti tidak disertakan untuk mengehadkan saiz syot kilat ini.",
     "snapshotSummaryFailed": "Ringkasan AI gagal. Laporan berstruktur anda masih tersedia.",
+    "snapshotSummaryFailedBody": "Gagal. Laporan berstruktur anda masih tersedia.",
     "scheduledContextEnabled": "Laporan berjadual",
     "scheduledContextSettings": "Laporan berjadual · {{context}}",
     "scheduledContextHint": "Dayakan rakaman berjadual dan ringkasan AI berbayar untuk konteks ini sahaja. Petikan terpilih yang disunting untuk menyembunyikan maklumat sensitif dan fakta berstruktur dihantar ke model anda. Ringkasan menggunakan bahasa aplikasi yang disimpan apabila anda mengemas kini tetapan laporan. Caj menggunakan baki konteks ini. Syot kilat tanpa aktiviti tidak menggunakan AI.",
@@ -4597,18 +4869,15 @@
     "sourceActivity": "Aktiviti tanpa tajuk",
     "metadataFailureProvider": "ralat pembekal",
     "metadataFailureTool": "ralat alat",
-    "metadataFailureCancelled": "Dibatalkan",
-    "metadataFailureOther": "ralat tidak dinyatakan",
-    "metadataPlan_one": "Pelan: {{displayDone}} daripada {{displayTotal}} langkah selesai",
-    "metadataFiles_one": "{{displayCount}} fail diubah",
-    "metadataLinesAdded_one": "{{displayCount}} baris ditambah",
-    "metadataLinesRemoved_one": "{{displayCount}} baris dibuang"
+    "metadataStopped": "Pusingan terakhir dihentikan",
+    "metadataFailureOther": "ralat tidak dinyatakan"
   },
   "systemSearch": {
     "couldNotOpenResult": "Tidak dapat membuka hasil carian ini"
   },
   "usage": {
     "title": "Penggunaan",
+    "personalTitle": "Penggunaan peribadi",
     "orgTitle": "Penggunaan organisasi",
     "entrySubtitle": "Perbelanjaan, permintaan dan token",
     "rangePicker": "Julat masa",
@@ -4619,22 +4888,25 @@
     "topModels": "Model teratas",
     "topFeatures": "Ciri teratas",
     "emptyTitle": "Tiada penggunaan dalam tempoh ini",
-    "unavailableTitle": "Penggunaan tidak tersedia",
-    "unavailableDescription": "Ruang kerja ini tidak melaporkan penggunaan. Mencuba semula tidak akan membantu.",
     "orgSelfNotice": "Anda sedang melihat penggunaan anda sendiri dalam organisasi ini.",
-    "viewDetails": "Lihat butiran penggunaan"
+    "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi jumlah ini mungkin tidak lengkap.",
+    "historyNotBuiltNotice": "Sejarah penggunaan belum tersedia.",
+    "viewDetails": "Lihat butiran penggunaan",
+    "orgSelfEntryTitle": "Penggunaan anda"
   },
   "integrations": {
     "title": "Integrasi",
     "sectionTitle": "Perkhidmatan yang disambungkan",
     "entrySubtitle": "GitHub, Slack, Linear dan banyak lagi",
-    "subtitle": "Sambungkan alat dan aliran kerja pembangunan anda kepada Kilo",
+    "subtitle": "Sambungkan alat dan aliran kerja pembangunan anda kepada Kilo.",
     "disconnect": "Putuskan sambungan",
     "disconnectTitle": "Putuskan sambungan {{provider}}?",
     "disconnectMessage": "Kilo akan berhenti memberikan respons dalam {{provider}}. Anda boleh menyambung semula pada bila-bila masa.",
     "connectedTo": "Disambungkan kepada {{account}}",
     "disconnected": "Sambungan {{provider}} telah diputuskan",
     "disconnectFailed": "Tidak dapat memutuskan sambungan {{provider}}",
+    "disconnectRetry": "Slack tidak dapat mengesahkan pemutusan sambungan. Cuba lagi.",
+    "disconnectNeedsSupport": "Kilo tidak dapat membaca akses Slack yang disimpan untuk sambungan ini. Hubungi sokongan untuk melengkapkan pemutusan sambungan.",
     "couldNotLoad": "Tidak dapat memuatkan integrasi",
     "permissionDenied": "Anda tidak mempunyai kebenaran untuk mengurus integrasi ini.",
     "managedByOwner": "Minta pemilik organisasi untuk menukar sambungan yang anda tidak boleh tukar.",
@@ -4700,7 +4972,6 @@
       "nameLocked": "Nama tidak boleh berubah selepas pencetus dicipta.",
       "repositoryLocked": "Repositori tidak boleh berubah selepas pencetus dicipta.",
       "environmentAutomatic": "Automatik mengikut repositori",
-      "notSelected": "Tidak dipilih",
       "profileDefaults": "Gunakan lalai",
       "profileHelp": "Tetapan profil digunakan apabila pencetus berjalan. Rahasianya diselesaikan ketika itu.",
       "customAgent": "Ejen tersuai",
@@ -4717,10 +4988,15 @@
       "autoCommit": "Komit perubahan apabila larian selesai",
       "condenseOnComplete": "Ringkaskan konteks apabila larian selesai",
       "activeTitle": "Pencetus aktif",
+      "activeSwitchA11y": "Pencetus aktif: {{name}}",
+      "copyLinkA11y": "Salin pautan untuk {{name}}",
       "activeDescription": "Webhook yang dijeda menjawab dengan 404.",
       "runAsCreator": "Jalankan sebagai saya",
       "runAsCreatorDescription": "Setiap larian menggunakan akaun anda, jadi pengepala rahsia diperlukan.",
       "saveFailedTitle": "Tidak dapat menyimpan pencetus",
+      "nameTaken": "Pencetus bernama \"{{name}}\" sudah wujud.",
+      "saveFailedRetry": "Tidak dapat menghubungi pelayan. Semak sambungan anda dan cuba lagi.",
+      "saveFailedCheck": "Semak nilai dalam borang dan cuba lagi.",
       "deleteTitle": "Padamkan pencetus ini?",
       "deleteMessage": "Panggilan ke {{name}} akan gagal. Tindakan ini tidak boleh dibatalkan.",
       "deleteMessageScheduled": "Larian yang dijadualkan bagi pencetus {{name}} akan berhenti. Tindakan ini tidak boleh dibatalkan.",
@@ -4790,7 +5066,7 @@
   },
   "organizationGuardrails": {
     "title": "Pagar Keselamatan AI",
-    "permissionDenied": "Hanya pemilik dan pentadbir organisasi boleh mengurus Pagar Keselamatan AI.",
+    "permissionDenied": "Hanya pemilik dan pentadbir organisasi boleh mengurus Pagar Keselamatan AI. $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "Pagar Keselamatan AI tidak diaktifkan",
     "unavailable": "Kilo mengaktifkan Pagar Keselamatan AI untuk sesebuah organisasi atas permintaan. Hubungi {{supportEmail}}, dan pasukan Kilo mengaktifkannya untuk organisasi anda.",
     "contactSupport": "Hubungi sokongan",
@@ -4800,87 +5076,23 @@
     "statusFailed": "Tidak dapat menyimpan.",
     "inputTitle": "Pagar keselamatan input",
     "inputDescription": "Mengimbas setiap input dengan Enkrypt AI, termasuk hasil alat. Apabila Enkrypt tidak tersedia, permintaan dihantar tanpa diimbas dan bukannya ditolak.",
-    "outputTitle": "Pagar keselamatan output",
-    "outputDescription": "Mengimbas respons dengan Enkrypt AI sebelum ahli menerimanya. Dimatikan kecuali anda menghidupkannya.",
     "detectorsHint": "Sekat menolak permintaan yang ditandakan. Rekod sahaja merekodkannya tanpa melengahkan permintaan.",
-    "detectorsHintOutput": "Sekat menggagalkan respons yang ditandakan. Rekod sahaja merekodkannya tanpa melengahkan respons.",
+    "blockingDelayNotice": "Enkrypt mempunyai had kelajuan dan kapasiti, jadi imbasan dengan mod Sekat boleh melengahkan permintaan yang besar atau dihantar pada waktu sibuk.",
     "choiceLog": "Rekod sahaja",
     "applyTo": "Gunakan pada",
     "applyToAllMembers": "Semua ahli",
-    "applyKiloDefault": "Gunakan Lalai Kilo",
     "invalidSavedTitle": "Tetapan pengesan input yang disimpan tidak dapat dibaca",
-    "invalidSavedBody": "Permintaan disekat sehingga pengesan input disimpan semula. Pengesan di bawah bermula daripada Lalai Kilo.",
-    "invalidSavedOutputTitle": "Tetapan pengesan output yang disimpan tidak dapat dibaca",
-    "invalidSavedOutputBody": "Respons ditahan sehingga pengesan output disimpan semula. Pilih pengesan output di bawah.",
-    "blockingOutputNote": "Pengesan output yang menyekat menahan respons sehingga Enkrypt telah menyemak keseluruhannya. Gunakan Rekod sahaja untuk mengelakkan kelewatan.",
+    "invalidSavedBody": "Permintaan disekat sehingga pengesan input disimpan semula.",
     "inputDetectorRequired": "Hidupkan sekurang-kurangnya satu pengesan input.",
-    "outputDetectorRequired": "Hidupkan sekurang-kurangnya satu pengesan output.",
-    "rulesTooMany": "Tambah sehingga {{max}} peraturan.",
-    "ruleIdRequired": "Masukkan ID peraturan.",
-    "ruleIdInvalid": "ID peraturan hanya boleh menggunakan huruf, nombor, titik, sengkang, dan garis bawah.",
-    "ruleTextRequired": "Terangkan perkara yang dilarang atau diwajibkan oleh peraturan.",
-    "keywordTooLong": "Setiap kata kunci boleh sehingga {{max}} aksara.",
-    "topicTooLong": "Setiap topik boleh sehingga {{max}} aksara.",
-    "keywordsTooMany": "Tambah sehingga {{max}} kata kunci.",
-    "topicsTooMany": "Tambah sehingga {{max}} topik.",
     "piiEntityRequired": "Pilih sekurang-kurangnya satu jenis data untuk dikesan.",
-    "keywordRequired": "Tambah sekurang-kurangnya satu kata kunci.",
-    "topicRequired": "Tambah sekurang-kurangnya satu topik.",
-    "policyTextRequired": "Masukkan teks dasar.",
-    "ruleRequired": "Tambah sekurang-kurangnya satu peraturan.",
-    "ruleIdDuplicate": "Setiap peraturan memerlukan ID peraturan tersendiri.",
     "piiEntities": "Data untuk dikesan",
-    "keywordsLabel": "Kata kunci",
-    "keywordsHint": "Satu kata kunci setiap baris.",
-    "topicsHint": "Satu topik setiap baris.",
-    "policyFormat": "Format dasar",
-    "policyFormatRules": "Peraturan berstruktur",
-    "policyFormatRulesDescription": "Satu peraturan bagi setiap keperluan, dengan kategori dan keterukan. Disyorkan.",
-    "policyFormatText": "Teks dasar",
-    "policyFormatTextDescription": "Tampal dasar sedia ada sebagai teks biasa.",
-    "rulesEmpty": "Tiada peraturan lagi. Setiap peraturan menerangkan satu perkara yang input tidak boleh mengandungi atau meminta.",
-    "addRule": "Tambah peraturan",
-    "ruleNumber": "Peraturan {{number}}",
-    "ruleRemove": "Buang peraturan {{number}}",
-    "ruleIdLabel": "ID peraturan",
-    "ruleNameLabel": "Nama (pilihan)",
-    "ruleTextLabel": "Peraturan",
-    "ruleRiskCategory": "Kategori risiko",
-    "ruleApplicability": "Skop",
-    "ruleFrameworks": "Rangka kerja",
     "detector": {
       "promptInjection": {
         "label": "Suntikan gesaan",
         "description": "Mengesan percubaan untuk mengatasi arahan atau membebaskan model daripada kekangan."
       },
-      "policyViolation": {
-        "label": "Pelanggaran dasar",
-        "description": "Menandakan input yang melanggar dasar organisasi anda, yang ditulis sebagai teks atau peraturan.",
-        "descriptionOutput": "Menandakan respons yang melanggar dasar organisasi anda, yang ditulis sebagai teks atau peraturan."
-      },
       "pii": {
-        "label": "PII dan rahsia",
-        "description": "Mengesan data peribadi, kelayakan, alamat IP, dan URL."
-      },
-      "keywords": {
-        "label": "Kata kunci terlarang",
-        "descriptionOutput": "Mengesan respons yang mengandungi mana-mana kata kunci yang anda senaraikan."
-      },
-      "topics": {
-        "label": "Topik",
-        "descriptionOutput": "Menandakan respons tentang mana-mana topik yang anda senaraikan."
-      },
-      "toxicity": {
-        "label": "Ketoksikan",
-        "description": "Mengesan bahasa toksik, menghina, mengancam, atau penuh kebencian."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mengesan kandungan seksual atau kandungan lain yang tidak selamat untuk tempat kerja."
-      },
-      "bias": {
-        "label": "Kecenderungan",
-        "description": "Mengesan bahasa yang berat sebelah atau mendiskriminasi."
+        "label": "PII dan rahsia"
       }
     },
     "pii": {
@@ -4891,44 +5103,12 @@
       "secrets": {
         "label": "Rahsia",
         "description": "Kunci API, token, kata laluan."
-      },
-      "ipAddress": {
-        "label": "Alamat IP",
-        "description": "Alamat IPv4 dan IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Alamat sesawang."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Keselamatan dan penipuan",
-      "safetyHarm": "Keselamatan dan kemudaratan",
-      "privacyDataProtection": "Privasi dan perlindungan data",
-      "brandReputationTrust": "Jenama dan reputasi",
-      "biasFairnessEthical": "Kecenderungan dan keadilan",
-      "legalIpLiability": "Liabiliti perundangan dan harta intelek",
-      "productMisuse": "Penyalahgunaan produk",
-      "performanceQuality": "Prestasi dan kualiti"
-    },
-    "applicability": {
-      "user": "Input pengguna",
-      "userAssistant": "Input pengguna dan respons"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 Teratas (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akta AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Ciri perusahaan",
-    "enterpriseOnly": "Ini ialah ciri khusus perusahaan.",
+    "enterpriseOnly": "Pembekal dan model tersedia pada pelan Enterprise.",
     "readOnly": "Hanya pemilik dan pentadbir organisasi boleh mengubah tetapan ini.",
     "loadError": "Pembekal dan model tidak dapat dimuatkan",
     "tabModels": "Model",
@@ -4942,6 +5122,8 @@
     "providersDescription": "Matikan pembekal untuk menghentikan Kilo daripada menghalakan permintaan kepadanya bagi organisasi ini.",
     "providersNeedCatalog": "Suis pembekal kekal baca sahaja sehingga katalog model penuh dimuatkan. Ketik Cuba lagi di atas untuk mengeditnya.",
     "providersEmpty": "Tiada pembekal sepadan dengan carian ini.",
+    "providersNone": "Tiada pembekal tersedia untuk organisasi ini.",
+    "providersUnavailable": "Senarai pembekal tidak dapat dimuatkan.",
     "allowAllShown": "Benarkan semua yang dipaparkan",
     "denyAllShown": "Tolak semua yang dipaparkan",
     "gatewaysDescription": "Kilo menghalakan permintaan model melalui Vercel AI Gateway atau OpenRouter. Gerbang yang dimatikan menggagalkan permintaan tersebut.",
@@ -4960,6 +5142,20 @@
       "eu": "Kesatuan Eropah",
       "au": "Australia",
       "jp": "Jepun"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "Cari keutamaan",
+    "noMatches": "Tiada keutamaan yang sepadan",
+    "emptyDescription": "Cuba nama keutamaan atau kata kunci lain.",
+    "resultsStatus": "Keutamaan ditemui: {{resultCount}}",
+    "keywords": {
+      "signOut": "log keluar|keluar akaun",
+      "appearance": "tema|skema warna",
+      "appUnlock": "biometrik|wajah|cap jari",
+      "language": "bahasa|terjemahan",
+      "notifications": "makluman|amaran|pemberitahuan",
+      "privacy": "analitik|penjejakan"
     }
   }
 }

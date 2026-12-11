@@ -193,6 +193,49 @@ describe('OpenAiChatGptCard connected state', () => {
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
+  it('shows the Use for requests switch beside the Connected badge while enabled', () => {
+    const html = renderStatus({
+      state: 'connected',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      enabled: true,
+    });
+
+    expect(html).toContain('Use for requests');
+    expect(html).toContain('role="switch"');
+    expect(html).toContain('aria-checked="true"');
+    expect(html).toContain('>Connected<');
+    expect(html).not.toContain('Turned off');
+  });
+
+  it('shows the Turned off badge and note, with the switch off, when disabled', () => {
+    const html = renderStatus({
+      state: 'connected',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      enabled: false,
+    });
+
+    expect(html).toContain('>Turned off<');
+    expect(html).toContain('Use for requests');
+    expect(html).toContain('aria-checked="false"');
+    expect(html).not.toContain('>Connected<');
+    expect(html.match(/Disconnect/g)).toHaveLength(1);
+  });
+
+  it('does not show the switch for an expired connection', () => {
+    const html = renderStatus({
+      state: 'error',
+      email: 'user@example.com',
+      connectedAt: CONNECTED_AT,
+      errorMessage: RECONNECT_MESSAGE,
+    });
+
+    expect(html).not.toContain('Use for requests');
+  });
+
   it('falls back to the account subject when the token has no email claim', () => {
     const html = renderStatus({
       state: 'connected',
@@ -481,7 +524,7 @@ describe('startOpenAiChatGptConnect', () => {
     expect(createLinkingSession).toHaveBeenCalledTimes(1);
     expect(signIn).toHaveBeenCalledWith(
       'openai',
-      { callbackUrl: '/byok' },
+      { callbackUrl: '/byok', openAiIntent: 'connect' },
       { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
     );
     expect(createLinkingSession.mock.invocationCallOrder[0]).toBeLessThan(
@@ -497,7 +540,10 @@ describe('startOpenAiChatGptConnect', () => {
 
     expect(signIn).toHaveBeenCalledWith(
       'openai',
-      { callbackUrl: '/organizations/00000000-0000-4000-8000-000000000001/byok' },
+      {
+        callbackUrl: '/organizations/00000000-0000-4000-8000-000000000001/byok',
+        openAiIntent: 'connect',
+      },
       { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
     );
   });

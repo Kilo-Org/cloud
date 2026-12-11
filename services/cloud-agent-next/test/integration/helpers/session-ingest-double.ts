@@ -11,7 +11,9 @@
  */
 import {
   decodeCloudAgentRootSessionsCursor,
+  decodeKiloSdkMessagesCursor,
   encodeCloudAgentRootSessionsCursor,
+  encodeKiloSdkMessagesCursor,
 } from '@kilocode/session-ingest-contracts';
 import type {
   CloudAgentRootSessionSummary,
@@ -34,6 +36,16 @@ import type {
 export const TEST_SESSION_INGEST_ROOTS_KEY = 'test:session-ingest:roots';
 export const TEST_SESSION_INGEST_MESSAGES_KEY = 'test:session-ingest:messages';
 export const TEST_SESSION_INGEST_SNAPSHOTS_KEY = 'test:session-ingest:snapshots';
+export const TEST_SESSION_INGEST_LIVE_STATE_KEY = 'test:session-ingest:live-state';
+
+export type TestSessionIngestLiveState = {
+  kind: 'wakeup' | 'background-activity' | 'sandbox-status';
+  kiloUserId: string;
+  cloudAgentSessionId: string;
+  worktreeId?: string | null;
+  sandbox?: unknown;
+  wakeup?: unknown;
+};
 
 export type TestSessionIngestRoot = {
   kiloSessionId: string;
@@ -104,6 +116,7 @@ export async function clearTestSessionIngestState(storage: StorageLike): Promise
     TEST_SESSION_INGEST_ROOTS_KEY,
     TEST_SESSION_INGEST_MESSAGES_KEY,
     TEST_SESSION_INGEST_SNAPSHOTS_KEY,
+    TEST_SESSION_INGEST_LIVE_STATE_KEY,
   ]);
 }
 
@@ -198,17 +211,42 @@ export function createTestSessionIngestDouble(storage: StorageLike): SessionInge
         (await storage.get<Record<string, KiloSdkStoredMessage[]>>(
           TEST_SESSION_INGEST_MESSAGES_KEY
         )) ?? {};
+      const stored = messages[params.kiloSessionId];
+      if (stored === undefined)
+        return {
+          kiloSessionId: root.kiloSessionId,
+          cloudAgentSessionId: root.cloudAgentSessionId,
+          history: null,
+        };
+      const before =
+        params.before === undefined ? undefined : decodeKiloSdkMessagesCursor(params.before);
+      const remaining = [...stored]
+        .reverse()
+        .filter(
+          item =>
+            before === undefined ||
+            item.info.time.created < before.time ||
+            (item.info.time.created === before.time && item.info.id < before.id)
+        );
+      const page = params.limit ? remaining.slice(0, params.limit) : remaining;
+      const last = page.at(-1);
       return {
         kiloSessionId: root.kiloSessionId,
         cloudAgentSessionId: root.cloudAgentSessionId,
         history: {
-          messages: messages[params.kiloSessionId] ?? [],
-          nextCursor: null,
+          messages: page.reverse(),
+          nextCursor:
+            remaining.length > page.length && last !== undefined
+              ? encodeKiloSdkMessagesCursor({ id: last.info.id, time: last.info.time.created })
+              : null,
           omittedItemCount: 0,
         },
       };
     },
     async beginCloudAgentWorktreeDeletion(): Promise<never> {
+      throw new Error(UNSUPPORTED_METHOD);
+    },
+    async inspectCloudAgentWorktreeDeletion(): Promise<never> {
       throw new Error(UNSUPPORTED_METHOD);
     },
     async retireCloudAgentWorktreeIfSoleMember(): Promise<never> {
@@ -229,8 +267,27 @@ export function createTestSessionIngestDouble(storage: StorageLike): SessionInge
     async createSessionForCloudAgent(): Promise<never> {
       throw new Error(UNSUPPORTED_METHOD);
     },
-    async recordCloudAgentSessionHarness(): Promise<never> {
-      throw new Error(UNSUPPORTED_METHOD);
+    async publishCloudAgentSessionLiveState(params): Promise<void> {
+      const recorded =
+        (await storage.get<TestSessionIngestLiveState[]>(TEST_SESSION_INGEST_LIVE_STATE_KEY)) ?? [];
+      await storage.put(TEST_SESSION_INGEST_LIVE_STATE_KEY, [
+        ...recorded,
+        {
+          kind: params.update.kind,
+          kiloUserId: params.kiloUserId,
+          cloudAgentSessionId: params.update.cloudAgentSessionId,
+          ...('worktreeId' in params.update ? { worktreeId: params.update.worktreeId } : {}),
+          ...('sandbox' in params.update ? { sandbox: params.update.sandbox } : {}),
+          ...('wakeup' in params.update ? { wakeup: params.update.wakeup } : {}),
+        },
+      ]);
+    },
+    async publishCloudAgentSessionStatus(): Promise<void> {
+      // The Session DO's list-status outbox runs in integration tests too; keep
+      // it succeeding so its retry deadline does not perturb alarm assertions.
+    },
+    async recordCloudAgentSessionHarness(): Promise<boolean> {
+      return false;
     },
     async setGeneratedTitleForCloudAgent(): Promise<never> {
       throw new Error(UNSUPPORTED_METHOD);

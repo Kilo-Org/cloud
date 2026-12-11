@@ -10,6 +10,10 @@
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CONTROL_WRAPPER_LOG_PATH,
+  SANDBOX_LOG_DIRECTORY,
+} from '../../src/shared/runtime-distribution.js';
 import { streamEventSchema } from '../e2e/client.js';
 import {
   buildRealisticReasoning,
@@ -19,6 +23,7 @@ import {
   isToolError,
   MAX_REALISTIC_CHARS,
   MAX_REALISTIC_PIECES,
+  MAX_QUESTION_DIRECTIVE_OPTIONS,
   MAX_TOOL_STREAM_BYTES,
   parseDirective,
   parseFileDirective,
@@ -1131,6 +1136,45 @@ describe('fake-llm-server HTTP', () => {
     ]);
   });
 
+  it('reads two distinct checkout paths in a single turn and returns only correlated file results', async () => {
+    const h = await start();
+    const prompt = '__fake__:file-read-pair:checkout:primary/marker.txt:extra/marker.txt';
+    const first = extractToolCall(await parseSse(await postToolChat(h.url, prompt)));
+    expect(first).toMatchObject({ name: 'read', arguments: { filePath: 'primary/marker.txt' } });
+    const history = [
+      { role: 'assistant', tool_calls: [{ id: first.id }] },
+      {
+        role: 'tool',
+        tool_call_id: first.id,
+        content:
+          '<path>/workspace/primary/marker.txt</path>\n<content>\n1: primary-marker\n</content>',
+      },
+    ];
+    const second = extractToolCall(await parseSse(await postToolChat(h.url, prompt, history)));
+    expect(second).toMatchObject({ name: 'read', arguments: { filePath: 'extra/marker.txt' } });
+    expect(second.id).not.toBe(first.id);
+    const withSecondResult = (content: string) =>
+      postToolChat(h.url, prompt, [
+        ...history,
+        { role: 'assistant', tool_calls: [{ id: second.id }] },
+        { role: 'tool', tool_call_id: second.id, content },
+      ]);
+    const wrongPath = await withSecondResult(
+      '<path>/workspace/primary/marker.txt</path>\n<content>\n1: extra-marker\n</content>'
+    );
+    expect(wrongPath.status).toBe(422);
+    const completed = await parseSse(
+      await withSecondResult(
+        '<path>/workspace/extra/marker.txt</path>\n<content>\n1: extra-marker\n</content>'
+      )
+    );
+    expect(completed[0]?.choices).toEqual([
+      expect.objectContaining({
+        delta: { role: 'assistant', content: 'file-read-pair:["primary-marker","extra-marker"]' },
+      }),
+    ]);
+  });
+
   it('keeps colons in the read-then-write prefix', async () => {
     const h = await start();
     const prompt = '__fake__:read-then-write:colon:plan.md:impl.ts:prefix:with:colons';
@@ -1303,6 +1347,54 @@ describe('fake-llm-server HTTP', () => {
       toolResults: { write: 0, read: 0, edit: 0, question: 1 },
       unsupportedToolSchema: false,
     });
+  });
+
+  it('emits the requested option count via the opt-in question count form', async () => {
+    const h = await start();
+    // 33 options: over the product cap of 32, within the fake's own bound of
+    // 64, so the payload crosses the normalizer boundary that rejects it.
+    const prompt = '__fake__:question:multi:33:Over the cap?';
+    const call = extractToolCall(await parseSse(await postToolChat(h.url, prompt)));
+    const questions = call.arguments.questions as Array<{
+      question: string;
+      options: Array<{ label: string; description: string }>;
+    }>;
+    expect(questions).toHaveLength(1);
+    expect(questions[0]?.question).toBe('Over the cap?');
+    expect(questions[0]?.options).toHaveLength(33);
+    expect(questions[0]?.options?.[0]).toEqual({
+      label: 'Option 1',
+      description: 'Option 1 of 33 emitted by the E2E fake',
+    });
+    expect(questions[0]?.options?.at(-1)).toEqual({
+      label: 'Option 33',
+      description: 'Option 33 of 33 emitted by the E2E fake',
+    });
+  });
+
+  it('rejects a question option count outside the allowed range', async () => {
+    const h = await start();
+    for (const count of [0, MAX_QUESTION_DIRECTIVE_OPTIONS + 1]) {
+      const response = await postToolChat(h.url, `__fake__:question:bad:${count}:Pick one?`);
+      expect(response.status).toBe(402);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { message: `question option count must be between 1 and 64, got ${count}` },
+      });
+    }
+  });
+
+  it('keeps a question text that starts with digits a single-option question', async () => {
+    const h = await start();
+    const prompt = '__fake__:question:asker:2 of 3 disks are failing — proceed?';
+    const call = extractToolCall(await parseSse(await postToolChat(h.url, prompt)));
+    const questions = call.arguments.questions as Array<{
+      question: string;
+      options: Array<{ label: string; description: string }>;
+    }>;
+    expect(questions[0]?.question).toBe('2 of 3 disks are failing — proceed?');
+    expect(questions[0]?.options).toEqual([
+      { label: 'Continue', description: 'Continue the E2E scenario' },
+    ]);
   });
 
   it('issues a task tool call that parks the child on a gate, then finishes after the result', async () => {
@@ -2243,7 +2335,7 @@ type ProcFixture = {
   bootstrapped?: boolean;
 };
 
-function discoveryFixture(processes: ProcFixture[], log?: string) {
+function discoveryFixture(processes: ProcFixture[], log?: string, currentLog?: string) {
   const requests: URL[] = [];
   const killed: string[] = [];
   const forbiddenReads: string[] = [];
@@ -2290,13 +2382,24 @@ function discoveryFixture(processes: ProcFixture[], log?: string) {
           );
         const environmentEntry = entries.find(item => filename === `/proc/${item.pid}/environ`);
         if (environmentEntry) return `HOME=${environmentEntry.home}\0PATH=/usr/local/bin\0`;
+        if (filename === CONTROL_WRAPPER_LOG_PATH && currentLog !== undefined) return currentLog;
         if (filename === '/tmp/kilocode-control-wrapper.log' && log !== undefined) return log;
         forbiddenReads.push(filename);
         throw new Error('Unexpected filesystem read');
       },
       readdirSync(directory: string): string[] {
         if (directory === '/proc') return entries.map(entry => String(entry.pid));
-        if (directory === '/tmp') return log === undefined ? [] : ['kilocode-control-wrapper.log'];
+        if (directory === SANDBOX_LOG_DIRECTORY) {
+          if (currentLog === undefined) {
+            throw new Error(`ENOENT: no such file or directory, scandir '${directory}'`);
+          }
+          return currentLog === ''
+            ? ['unrelated.log']
+            : ['kilocode-control-wrapper.log', 'unrelated.log'];
+        }
+        if (directory === '/tmp') {
+          return log === undefined ? [] : ['kilocode-control-wrapper.log', 'unrelated.log'];
+        }
         if (directory === '/workspace/worktrees')
           return entries.map(entry => path.basename(entry.directory));
         if (entries.some(entry => directory === `/proc/${entry.pid}/fd`)) return ['3', '4'];
@@ -2396,6 +2499,10 @@ function directoryProcesses(): ProcFixture[] {
   ];
 }
 
+function attachLog(kiloSessionId: string, directory = '/workspace/worktrees/worktree-a'): string {
+  return `snapshot metadata validated status=valid expectedKiloSessionId=${kiloSessionId}\nsession.attach ready directory=${directory}\n`;
+}
+
 describe('per-directory Kilo discovery', () => {
   it('discovers exact roots in distinct PID/cwd listeners without any server log', async () => {
     const fixture = discoveryFixture(directoryProcesses());
@@ -2439,6 +2546,35 @@ describe('per-directory Kilo discovery', () => {
     expect(
       (await findControlPlaneKiloRuntime('ses_sibling', fixture.execute))?.logPath
     ).toBeUndefined();
+  });
+
+  it('prefers the sandbox log directory over the legacy /tmp path and ignores unrelated names', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), undefined, attachLog('ses_a'));
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBe(
+      CONTROL_WRAPPER_LOG_PATH
+    );
+    expect(fixture.forbiddenReads).toEqual([]);
+  });
+
+  it('falls back to the legacy /tmp log when the sandbox log directory is missing', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), attachLog('ses_a'));
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBe(
+      '/tmp/kilocode-control-wrapper.log'
+    );
+    expect(fixture.forbiddenReads).toEqual([]);
+  });
+
+  it('prefers the sandbox log directory when both paths hold the log', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), attachLog('ses_a'), attachLog('ses_a'));
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBe(
+      CONTROL_WRAPPER_LOG_PATH
+    );
+  });
+
+  it('ignores a sandbox log directory that holds only unrelated names', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), undefined, '');
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBeUndefined();
+    expect(fixture.forbiddenReads).toEqual([]);
   });
 
   it.each([

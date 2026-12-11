@@ -21,7 +21,7 @@ import {
 } from '@/lib/a11y/tap-target';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { pendingLinkOptions } from '@/lib/auth/pending-link';
-import { useNativeAuth } from '@/lib/auth/use-native-auth';
+import { type EmailCodeRefusal, useNativeAuth } from '@/lib/auth/use-native-auth';
 import { passkeysSupported } from '@/lib/auth/passkey-client';
 import {
   beginLoginEmail,
@@ -41,6 +41,16 @@ const LEGAL_LINK_ACTIONS: readonly {
   { name: 'openTerms', labelKey: 'login.terms', document: 'terms' },
   { name: 'openPrivacy', labelKey: 'common.privacyPolicy', document: 'privacy' },
 ];
+
+/**
+ * Keeps the refusal that no further code can clear: an address no account holds (`link_required`),
+ * and one whose codes are stopped (`codes_stopped`). A resent code never arrives and typing another
+ * cannot succeed for either, so clearing the message on a code edit or a resend would leave the
+ * person with the dead end and no control naming the way out. The other refusals (a wrong code, an
+ * exhausted code, a retryable failure) still retire on that step.
+ */
+const survivesCodeStepRetry = (refusal: EmailCodeRefusal | undefined) =>
+  refusal?.deadEnd === true ? refusal : undefined;
 
 export function IdleAuth({
   start,
@@ -111,14 +121,22 @@ export function IdleAuth({
   // with whatever separator the locale puts before the Terms link — a space
   // where words are space-separated, nothing in Chinese — `termsConnector`
   // carries the conjunction with its own spacing, and the suffix is the
-  // sentence's final punctuation. The link inside the sentence reads
-  // `termsInSentence`, the form the locale's consent verb governs, while
-  // `login.terms` is the noun phrase the link announces on its own.
+  // sentence's final punctuation. The link inside the sentence paints and reads
+  // `termsInSentence`, the form the locale's consent verb governs, while it
+  // announces, and the screen it opens names, `common.termsOfService` — the
+  // document's own title.
   const legalSentence =
     `${t('login.termsPrefix')}${t('login.termsInSentence')}${t('login.termsConnector')}` +
     `${t('common.privacyPolicy')}${t('login.termsSuffix')}`;
   const [view, setView] = useState<'main' | 'otp'>('main');
-  const [verifyError, setVerifyError] = useState<string | undefined>(undefined);
+  /**
+   * The code step's last verify refusal. A refusal without the dead-end tag is retryable, so
+   * typing or a resend retires it; one tagged `deadEnd` outlives both, because the dead end it
+   * reports — an address no account holds, or one whose codes are stopped — is not something
+   * another code can clear. Only Back, entering the step afresh, or a pending link taking over
+   * ends it.
+   */
+  const [verifyRefusal, setVerifyRefusal] = useState<EmailCodeRefusal | undefined>(undefined);
   // Bumps on every user step that retires a refusal (edit, resend, back), so a
   // slow refusal from an earlier attempt cannot re-appear after the user moved on.
   const verifyAttemptRef = useRef(0);
@@ -198,7 +216,7 @@ export function IdleAuth({
   useEffect(() => {
     if (pendingLinkToken) {
       verifyAttemptRef.current += 1;
-      setVerifyError(undefined);
+      setVerifyRefusal(undefined);
       setView('main');
     }
   }, [pendingLinkToken]);
@@ -235,7 +253,7 @@ export function IdleAuth({
     const ok = await requestEmailCode(email);
     if (ok) {
       verifyAttemptRef.current += 1;
-      setVerifyError(undefined);
+      setVerifyRefusal(undefined);
       setView('otp');
     }
   };
@@ -294,8 +312,17 @@ export function IdleAuth({
         busy={busy}
         // A resend that fails has no field to sit under here, and the pending-link options are off
         // screen, so the code step shows that refusal in its own slot. Without a pending link the
-        // hook toasts it instead and this stays the verify message alone.
-        error={verifyError ?? pendingLinkFailure?.message}
+        // hook toasts it instead and this stays the verify message alone. The newest refusal wins:
+        // a terminal verify refusal is kept on the step, so it must not mask a resend failure that
+        // lands after it, which would make the tap look like it did nothing.
+        error={pendingLinkFailure?.message ?? verifyRefusal?.message}
+        // The refusal's data tag decides, never the message: every refusal whose copy
+        // names the other sign-in methods — a wrong code, an address no account
+        // holds, and codes stopped for an address — shows that control. The handler
+        // is always passed, so a missing tag only hides it.
+        recovery={verifyRefusal?.recovery}
+        onAlternativeSignIn={() => void startBrowserAuth()}
+        alternativeSignInStarting={browserAuthStarting}
         onVerify={code => {
           const attempt = verifyAttemptRef.current;
           void (async () => {
@@ -304,31 +331,38 @@ export function IdleAuth({
             // code (clearing the message), requested a resend, or gone back.
             // Only the attempt this refusal belongs to may write its message.
             if (!outcome.ok && attempt === verifyAttemptRef.current) {
-              setVerifyError(outcome.message);
+              // The refusal is the newest word on the step, so an older resend
+              // failure must not stay in the slot ahead of it.
+              clearPendingLinkFailure();
+              setVerifyRefusal(outcome);
             }
           })();
         }}
         onCodeChange={() => {
-          // Editing the code retires the refusal message above the field and
-          // disowns any verify attempt still in flight for the old code.
+          // Editing the code retires a retryable refusal and disowns any verify
+          // attempt still in flight for the old code; the tagged one stays, since
+          // this address gets no code that typing here could make right.
           verifyAttemptRef.current += 1;
-          setVerifyError(undefined);
+          setVerifyRefusal(survivesCodeStepRetry);
           clearPendingLinkFailure();
         }}
-        onResend={() => {
+        onResend={async () => {
+          // A resend is still only a code: it cannot clear the dead end it reports
+          // for an address the OTP route silently refused, so the refusal and its
+          // options control survive a failed resend and a successful one alike.
           verifyAttemptRef.current += 1;
-          setVerifyError(undefined);
+          setVerifyRefusal(survivesCodeStepRetry);
           clearPendingLinkFailure();
-          void (async () => {
-            const ok = await requestEmailCode(otpEmail);
-            if (ok) {
-              toast.success(t('login.codeSent'));
-            }
-          })();
+          const ok = await requestEmailCode(otpEmail);
+          if (ok) {
+            toast.success(t('login.codeSent'));
+          }
+          // The code field empties only when a code was actually sent.
+          return ok;
         }}
         onBack={() => {
           verifyAttemptRef.current += 1;
-          setVerifyError(undefined);
+          setVerifyRefusal(undefined);
           clearPendingLinkFailure();
           setView('main');
         }}
@@ -532,9 +566,11 @@ export function IdleAuth({
             catalog with a short conjunction. The 12.25dp `text-sm` copy is
             DESIGN.md's label step: the smaller `text-xs` sat below every other
             line on the screen and its 8dp wrapped-line gap left the two lines
-            of the sentence reading as separate items. The row's 5dp margin
+            of the sentence reading as separate items. The row's 13dp margin
             still holds the links' vertical reach clear of the buttons above and
-            below. A long locale wraps the sentence, so the row also keeps the
+            below: the far side reaches `(28 - 17.5) / 2 + 18 = 23.25dp` past the
+            sentence line, inside the screen's 10.5dp gutter plus that margin. A
+            long locale wraps the sentence, so the row also keeps the
             shared wrapped-line gap (`INLINE_LINK_LINE_GAP_CLASS`); a sentence
             that fits one line never sees it. */}
 
@@ -551,7 +587,7 @@ export function IdleAuth({
           className={INLINE_LINK_BOX_CLASS}
           hitSlop={inlineLinkHitSlop('start')}
           accessibilityRole="link"
-          accessibilityLabel={t('login.termsInSentence')}
+          accessibilityLabel={t('common.termsOfService')}
           onPress={() => {
             openLegalDocument('terms');
           }}

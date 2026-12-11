@@ -1,0 +1,26 @@
+# Kilo-Org/cloud's kilo-app store release: the `build-and-submit` job of
+# kilo-app-release.yml in GitHub environment release. The `preflight` job reads
+# ci-kilo-app-release-preflight in release-expo-preflight and cannot mint App tokens.
+workload: ci-kilo-app-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: release
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main]
+  directWorkflow: true
+  events: [schedule, workflow_dispatch]
+secrets: [EXPO_TOKEN]
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 6
+    maxPerRun: 6

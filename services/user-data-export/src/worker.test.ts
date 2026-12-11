@@ -1,9 +1,11 @@
+import { testSts } from './sts-test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   consumeDeadLetterBatch,
   consumeExportBatch,
   closeReplicaDatabase,
   deletePendingObjects,
+  dispatchReadyNotifications,
   exportHeader,
   exportTrailer,
   nextReadableAdapter,
@@ -610,6 +612,8 @@ describe('account-deletion object cleanup', () => {
 });
 
 describe('scheduled export maintenance isolation', () => {
+  const claim = { id: 'outbox-id', version: 'fixture-version' };
+
   it('continues to multipart cleanup and outbox dispatch after an expiry delete fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const abort = vi.fn();
@@ -626,8 +630,9 @@ describe('scheduled export maintenance isolation', () => {
       pendingOutbox: vi
         .fn()
         .mockResolvedValue([{ id: 'outbox-id', export_id: 'export-id', generation: 2 }]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
+      completeOutboxClaim: vi.fn(),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -645,8 +650,7 @@ describe('scheduled export maintenance isolation', () => {
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ exportId: 'export-id', generation: 2 })
     );
-    expect(state.markOutboxSent).toHaveBeenCalledWith('outbox-id');
-    expect(state.recordOutboxFailure).not.toHaveBeenCalled();
+    expect(state.releaseOutboxClaim).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
@@ -659,8 +663,9 @@ describe('scheduled export maintenance isolation', () => {
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
       clearMultipartUpload: vi.fn(),
       pendingOutbox: vi.fn().mockResolvedValue([]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn(),
+      completeOutboxClaim: vi.fn(),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -690,8 +695,9 @@ describe('scheduled export maintenance isolation', () => {
       pendingOutbox: vi
         .fn()
         .mockResolvedValue([{ id: 'outbox-id', export_id: 'export-id', generation: 2 }]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
+      completeOutboxClaim: vi.fn(),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -709,8 +715,7 @@ describe('scheduled export maintenance isolation', () => {
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ exportId: 'export-id', generation: 2 })
     );
-    expect(state.markOutboxSent).toHaveBeenCalledWith('outbox-id');
-    expect(state.recordOutboxFailure).not.toHaveBeenCalled();
+    expect(state.releaseOutboxClaim).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
@@ -729,8 +734,9 @@ describe('scheduled export maintenance isolation', () => {
         { id: 'outbox-1', export_id: 'export-1', generation: 1 },
         { id: 'outbox-2', export_id: 'export-2', generation: 2 },
       ]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
+      completeOutboxClaim: vi.fn(),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
@@ -739,8 +745,14 @@ describe('scheduled export maintenance isolation', () => {
 
     await processScheduledExportWork(env, state);
 
-    expect(state.recordOutboxFailure).toHaveBeenCalledWith('outbox-1');
-    expect(state.markOutboxSent).toHaveBeenCalledWith('outbox-2');
+    expect(state.releaseOutboxClaim).toHaveBeenCalledExactlyOnceWith(claim);
+    expect(state.completeOutboxClaim).toHaveBeenCalledExactlyOnceWith(claim);
+    expect(send).toHaveBeenLastCalledWith({
+      version: 1,
+      operation: 'generate',
+      exportId: 'export-2',
+      generation: 2,
+    });
     warn.mockRestore();
   });
 });
@@ -862,5 +874,173 @@ describe('source advance', () => {
     const list = [withReader('a'), withReader('b')];
 
     expect(nextReadableAdapter(list, list[1]!)).toBeNull();
+  });
+});
+
+describe('dispatchReadyNotifications', () => {
+  const pending = { pendingNotifications: async () => [{ id: 'export-1' }, { id: 'export-2' }] };
+  const sts = (minted: unknown[]) => ({
+    async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+      minted.push(request);
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'sts-ready-token',
+          jti: 'jti-ready',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    },
+    // The token arm must never read the bundle; the shared-key case supplies its own reply.
+    async getBundle(): Promise<never> {
+      throw new Error('dispatchReadyNotifications tests never read a bundle');
+    },
+  });
+
+  it('sends each ready callback with a web:user-data-exports.ready STS token under sts', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const minted: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+
+    await dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        WEB_INTERNAL_AUTH: 'sts',
+        STS: sts(minted),
+      },
+      pending
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url instanceof URL ? url.href : url).toBe(
+        'https://api.kilo.ai/api/internal/user-data-exports/ready'
+      );
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer sts-ready-token');
+      expect(headers.has('x-internal-api-key')).toBe(false);
+      expect(init?.redirect).toBe('manual');
+    }
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }] },
+    ]);
+  });
+
+  it('sends the internal secret, and mints nothing, while WEB_INTERNAL_AUTH is unset', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const minted: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+    const getBundle = vi.fn(testSts({ INTERNAL_API_SECRET: 'shared-secret' }).getBundle);
+
+    await dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        STS: { ...sts(minted), getBundle },
+      },
+      pending
+    );
+
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('x-internal-api-key')).toBe('shared-secret');
+    expect(headers.has('authorization')).toBe(false);
+    expect(minted).toEqual([]);
+    // One read for the whole sweep, however many items it sends.
+    expect(getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the sweep for the next run when no credential can be built', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+
+    // The shared key is missing and the source cannot serve it: a credential failure, reported like
+    // the unavailable path, not a rejected sweep.
+    await expect(
+      dispatchReadyNotifications({ USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai' }, pending)
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing, leaving every item leased, when no token can be had', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+
+    await dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        WEB_INTERNAL_AUTH: 'sts',
+      },
+      pending
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends with a minted token in production without a sender selector', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const minted: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+    const state = { pendingNotifications: vi.fn(async () => [{ id: 'export-1' }]) };
+
+    // No INTERNAL_API_SECRET at all: the token path must not need it, or a cutover that drops the
+    // shared key would fail the sweep.
+    await dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        WORKER_ENV: 'production',
+        STS: sts(minted),
+      },
+      state
+    );
+
+    expect(state.pendingNotifications).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer sts-ready-token');
+    expect(headers.has('x-internal-api-key')).toBe(false);
+    expect(minted).toHaveLength(1);
+  });
+
+  it('does not send a callback or read the shared key when production mint is unavailable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+    const getBundle = vi.fn(testSts({ INTERNAL_API_SECRET: 'shared-secret' }).getBundle);
+    const mintTokens = vi.fn(async () => ({
+      status: 'unavailable' as const,
+      retryAfterSeconds: 10,
+    }));
+
+    await dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
+        WORKER_ENV: 'production',
+        WEB_INTERNAL_AUTH: 'legacy',
+        STS: { getBundle, mintTokens },
+      },
+      pending
+    );
+
+    expect(mintTokens).toHaveBeenCalledWith({
+      tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }],
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('does not read any secret when nothing is pending', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+
+    // A read without STS would throw, so resolving proves none happened.
+    await expect(
+      dispatchReadyNotifications(
+        { USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai' },
+        { pendingNotifications: async () => [] }
+      )
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

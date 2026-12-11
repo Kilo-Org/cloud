@@ -8,8 +8,11 @@ import {
   severityLabelKey,
 } from '@/components/code-reviewer/review-detail-helpers';
 import { Card } from '@/components/ui/card';
+import { KvRow } from '@/components/ui/kv-row';
+import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
+import { specialistCopy } from '@/lib/code-reviewer-council';
 import { type useReviewDetail } from '@/lib/hooks/use-code-reviews';
 import { cn } from '@/lib/utils';
 
@@ -26,21 +29,6 @@ const SEVERITY_CLASS = {
   suggestion: 'text-info',
   nitpick: 'text-muted-foreground',
 } satisfies Record<string, string>;
-
-export function MetaRow({
-  label,
-  value,
-  valueClassName,
-}: Readonly<{ label: string; value: string; valueClassName?: string }>) {
-  return (
-    <View className="flex-row items-center justify-between py-1">
-      <Text variant="muted" className="text-xs">
-        {label}
-      </Text>
-      <Text className={cn('text-xs', valueClassName)}>{value}</Text>
-    </View>
-  );
-}
 
 export function FindingCard({ finding }: Readonly<{ finding: CouncilFinding }>) {
   const { t } = useTranslation();
@@ -71,19 +59,33 @@ export function CouncilSection({ councilResult }: Readonly<{ councilResult: Coun
   const { t } = useTranslation();
   return (
     <Section label={t('codeReviewer.reviewDetail.council')}>
-      <Card className="gap-1">
-        <MetaRow
+      {/* Facts, not a card of prose: every key/value row on this screen is the
+          shared row, so the council's rows stand at the same height as the
+          gate's and the details'. */}
+      <RowGroup>
+        <KvRow
           label={t('codeReviewer.reviewDetail.decision')}
           value={councilDecisionLabel(councilResult.decision)}
+          valueFace="text"
         />
-        {councilResult.specialists.map(specialist => (
-          <MetaRow
-            key={specialist.id}
-            label={specialist.name}
-            value={councilVoteLabel(specialist.vote)}
-          />
-        ))}
-      </Card>
+        {councilResult.specialists.map(specialist => {
+          const copy = specialistCopy(specialist.id);
+          return (
+            <KvRow
+              key={specialist.id}
+              // A preset's stored name is the shared roster's English copy, so
+              // the row names the concern from the catalog instead. Only a
+              // custom specialist has a name of its own to show.
+              label={copy.kind === 'preset' ? t(copy.nameKey) : specialist.name}
+              value={councilVoteLabel(specialist.vote)}
+              valueFace="text"
+              // A custom name is arbitrary and can be long: it truncates so the
+              // vote the row exists to show stays in view.
+              labelShrink
+            />
+          );
+        })}
+      </RowGroup>
     </Section>
   );
 }
@@ -106,15 +108,20 @@ export function GateSection({
   }
   return (
     <Section label={t('codeReviewer.reviewDetail.gate')}>
-      <Card className="gap-1">
-        <MetaRow label={t('codeReviewer.reviewDetail.checkRun')} value={checkRunLabel} />
+      <RowGroup>
+        <KvRow
+          label={t('codeReviewer.reviewDetail.checkRun')}
+          value={checkRunLabel}
+          valueFace={checkRunId == null ? 'text' : 'mono'}
+        />
         {gateThreshold ? (
-          <MetaRow
+          <KvRow
             label={t('codeReviewer.reviewDetail.threshold')}
             value={gateThresholdLabel(gateThreshold)}
+            valueFace="text"
           />
         ) : null}
-      </Card>
+      </RowGroup>
     </Section>
   );
 }

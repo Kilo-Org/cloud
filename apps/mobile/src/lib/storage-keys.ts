@@ -93,6 +93,12 @@ export const COLLAPSED_CONNECT_CTAS_KEY = 'collapsed-connect-ctas';
 /** SQLCipher database key for the encrypted persistence store (DEC-01). */
 export const PERSIST_DB_KEY = 'persist-db-key';
 /**
+ * Records that the encrypted store was reset, so the app can explain the loss
+ * once. It lives in SecureStore, which survives the database deletion: the
+ * marker outlives the file whose contents it is about.
+ */
+export const PERSIST_RESET_NOTICE_KEY = 'persist-reset-notice';
+/**
  * Consecutive encrypted-store migration failures across launches, beside
  * `PERSIST_DB_KEY`. Durable outside the database on purpose: the failing
  * database cannot hold its own counter. A successful migration deletes the
@@ -112,9 +118,6 @@ export const ACTIVE_USER_ID_KEY = 'active-user-id';
  * epoch-fenced and NOT deleted on sign-out: it must survive the teardown.
  */
 export const LOGOUT_CLEANUP_TOMBSTONE_KEY = 'logout-cleanup-tombstone';
-export const REFRESH_TOKEN_KEY = 'auth-refresh-token';
-export const TOKEN_EXPIRES_AT_KEY = 'auth-token-expires-at';
-export const LEGACY_EXCHANGE_DONE_KEY = 'auth-legacy-exchange-done';
 /** iOS App Attest key identifier. The key itself lives in the Secure Enclave. */
 export const ATTEST_KEY_ID_KEY = 'auth-attest-key-id';
 /**

@@ -2,13 +2,14 @@ import {
   SECURE_PROXY_BODY_KEY,
   SecureProxyRequestBodySchema,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
-import { NextResponse } from 'next/server';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import type { WaitUntil } from '@kilocode/verify';
+import { NextResponse, after } from 'next/server';
+import { createServiceTokenAdmission } from './credential-admission';
 
 function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
 
-  for (const headerKey of ['date', 'content-type', 'request-id']) {
+  for (const headerKey of ['date', 'content-type', 'request-id', 'retry-after', 'retry-after-ms']) {
     const value = response.headers.get(headerKey);
     if (value) outputHeaders.set(headerKey, value);
   }
@@ -34,16 +35,6 @@ function isRedirect(response: Response) {
   return response.status >= 300 && response.status < 400;
 }
 
-function sha256(value: string) {
-  return createHash('sha256').update(value).digest();
-}
-
-// timingSafeEqual requires equal-length inputs; hashing first avoids an early length check that leaks the secret's length.
-function isAuthorized(request: Request, secret: string) {
-  const authorization = request.headers.get('authorization') ?? '';
-  return timingSafeEqual(sha256(authorization), sha256(`Bearer ${secret}`));
-}
-
 function describeFetchError(error: unknown) {
   const cause = error instanceof Error ? error.cause : undefined;
   return {
@@ -56,18 +47,29 @@ function describeFetchError(error: unknown) {
   };
 }
 
-// Upstream URLs, headers, and error messages can carry credentials, so logs name only the host.
-export async function handleSecureProxyRequest(request: Request): Promise<Response> {
-  const secret = process.env.KILO_AI_GATEWAY_SECURE_PROXY_SECRET;
-  if (!secret) {
-    console.error('[secure-proxy] KILO_AI_GATEWAY_SECURE_PROXY_SECRET is not configured');
-    return errorResponse(500, 'Secure proxy secret is not configured');
-  }
-  if (!isAuthorized(request, secret)) {
-    console.warn('[secure-proxy] Rejected request with missing or invalid authorization');
-    return errorResponse(401, 'Unauthorized');
-  }
+export type SecureProxyHandlerOptions = {
+  /** Keeps the verifier's key-set refresh alive after the response; Next's `after` by default. */
+  waitUntil?: WaitUntil;
+};
 
+/**
+ * The relay verifies the gateway service token before reading the body.
+ */
+export function createSecureProxyHandler({ waitUntil = after }: SecureProxyHandlerOptions = {}): (
+  request: Request
+) => Promise<Response> {
+  const admitServiceToken = createServiceTokenAdmission(waitUntil);
+
+  return async request => {
+    const refused = await admitServiceToken(request);
+    return refused ?? forward(request);
+  };
+}
+
+export const handleSecureProxyRequest = createSecureProxyHandler();
+
+// Upstream URLs, headers, and error messages can carry credentials, so logs name only the host.
+async function forward(request: Request): Promise<Response> {
   const parsed = SecureProxyRequestBodySchema.safeParse(
     await request.json().catch(() => undefined)
   );
@@ -97,8 +99,8 @@ export async function handleSecureProxyRequest(request: Request): Promise<Respon
   try {
     // No SSRF check here on purpose: this is an internal service whose only
     // caller is the gateway, which applies its upstream URL policy to
-    // `config.url` before relaying. The endpoint is publicly reachable and the
-    // shared secret is its only gate, so any other caller must run that check.
+    // `config.url` before relaying. The endpoint is publicly reachable, but
+    // admission requires an STS forward token from the `ai-gateway` workload.
     response = await fetch(config.url, {
       method: 'POST',
       headers,

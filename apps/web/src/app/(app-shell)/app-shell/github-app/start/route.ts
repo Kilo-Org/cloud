@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { requireAppShellUser } from '@/lib/app-shell/session';
+import { readActiveAppShellSession } from '@/lib/app-shell/session';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import { APP_SHELL_EXPIRED_PATH, APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
@@ -40,10 +40,11 @@ function installStartRefused(organizationId?: string): NextResponse {
  * the address bar therefore cannot complete an install in another browser.
  */
 export async function GET(request: NextRequest) {
-  const user = await requireAppShellUser();
-  if (!user) {
+  const actor = await readActiveAppShellSession();
+  if (!actor) {
     return appShellRedirect(APP_SHELL_EXPIRED_PATH);
   }
+  const { user, session } = actor;
 
   const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
   if (organizationIdParam !== null && !z.uuid().safeParse(organizationIdParam).success) {
@@ -57,7 +58,10 @@ export async function GET(request: NextRequest) {
   let token: string;
   let appType: GitHubAppType;
   try {
-    ({ token, appType } = await beginGitHubAppInstall({ user }, { organizationId, returnTo }));
+    ({ token, appType } = await beginGitHubAppInstall(
+      { user },
+      { organizationId, returnTo, flow: 'shell' }
+    ));
   } catch (error) {
     if (
       error instanceof TRPCError &&
@@ -71,7 +75,10 @@ export async function GET(request: NextRequest) {
   const response = NextResponse.redirect(buildGitHubAppInstallUrl(token, appType));
   response.cookies.set(
     APP_SHELL_FLOW_COOKIE,
-    createAppShellFlowToken({ userId: user.id, state: token }),
+    await createAppShellFlowToken({
+      session,
+      state: token,
+    }),
     appShellFlowCookieOptions()
   );
   return response;

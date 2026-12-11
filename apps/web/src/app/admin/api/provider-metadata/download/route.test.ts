@@ -14,8 +14,8 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { recordAdminAction } from '@/lib/admin/admin-action-audit';
-import { GET } from './route';
+import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { GET, maxDuration } from './route';
 
 jest.mock('next/server', () => {
   const actual = jest.requireActual('next/server');
@@ -26,10 +26,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 
-jest.mock('@/lib/admin/admin-action-audit', () => ({
-  ...jest.requireActual('@/lib/admin/admin-action-audit'),
-  recordAdminAction: jest.fn().mockResolvedValue(undefined),
-}));
+// The spy keeps the real recorder, so the route's audit scope sees the row it writes.
+jest.mock('@kilocode/web-shared/lib/admin/admin-action-audit', () => {
+  const actual = jest.requireActual<
+    Record<string, unknown> & { recordAdminAction: typeof recordAdminAction }
+  >('@kilocode/web-shared/lib/admin/admin-action-audit');
+  return { ...actual, recordAdminAction: jest.fn(actual.recordAdminAction) };
+});
 
 jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
   jest
@@ -312,8 +315,8 @@ describe('GET /admin/api/provider-metadata/download', () => {
   it('filters by session ID through microdollar_usage_metadata', async () => {
     const [inSession, otherSession] = await insertUsage([{}, {}]);
     await db.insert(microdollar_usage_metadata).values([
-      { id: inSession.id, message_id: 'message-1', session_id: 'session-1' },
-      { id: otherSession.id, message_id: 'message-2', session_id: 'session-2' },
+      { id: inSession.id, session_id: 'session-1' },
+      { id: otherSession.id, session_id: 'session-2' },
     ]);
 
     const response = await GET(createRequest({ sessionId: 'session-1' }));
@@ -346,7 +349,7 @@ describe('GET /admin/api/provider-metadata/download', () => {
     const send = fakeR2.send.bind(fakeR2);
     jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
       if (command instanceof GetObjectCommand && command.input.Key === `${rows[0].id}.json`) {
-        offsetMs = 800_000;
+        offsetMs = maxDuration * 1000;
       }
       return send(command);
     });

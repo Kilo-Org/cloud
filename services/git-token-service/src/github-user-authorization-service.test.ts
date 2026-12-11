@@ -1,10 +1,16 @@
+import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
-import { kilocode_users, oauth_refresh_exchange_leases } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  oauth_refresh_exchange_leases,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 
 const database = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
+  grantRows: [] as Array<Record<string, unknown>>,
   updates: [] as Array<Record<string, unknown>>,
   updatedRow: undefined as Record<string, unknown> | undefined,
   // Test seam: lets a test store a newer credential generation, so a
@@ -42,6 +48,7 @@ vi.mock('@kilocode/db/client', () => ({
             limit: async () => {
               if (table === kilocode_users)
                 return [{ blockedReason: null, deletionRequestedAt: null }];
+              if (table === user_github_forge_grants) return database.grantRows;
               if (database.selectSequence && database.selectSequence.length > 0) {
                 return [database.selectSequence.shift()].filter(Boolean);
               }
@@ -128,6 +135,7 @@ function makeRow(
     refresh: 'refresh-token',
   }
 ) {
+  const connectionGeneration: string | null = null;
   return {
     id: 'authorization_1',
     kilo_user_id: 'user_1',
@@ -149,6 +157,7 @@ function makeRow(
       aad('refresh')
     ),
     refresh_token_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    connection_generation: connectionGeneration,
     credential_version: 1,
     revoked_at: null,
     revocation_reason: null,
@@ -163,9 +172,11 @@ function makeService(extra: Record<string, unknown> = {}) {
     HYPERDRIVE: { connectionString: 'postgres://test' },
     USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
-    USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+    STS: testSts({
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+      GITHUB_APP_CLIENT_SECRET: 'client-secret',
+    }),
     GITHUB_APP_CLIENT_ID: 'client-id',
-    GITHUB_APP_CLIENT_SECRET: 'client-secret',
     ...extra,
   } as unknown as CloudflareEnv);
 }
@@ -324,6 +335,19 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.github.com/repos/acme/repo');
   });
 
+  it('keeps a user-token probe direct for an organization enrolled in the egress', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeService({
+      GITHUB_EGRESS_ORG_IDS: '11111111-1111-4111-8111-11111111111a',
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+    }).selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
+
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.github.com/repos/acme/repo');
+    expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('egress.example.com');
+  });
+
   it('treats an empty base override as unset and keeps the real api.github.com probe', async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }));
     vi.stubGlobal('fetch', fetchMock);
@@ -413,7 +437,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
   it('classifies missing private-key configuration separately', async () => {
     await expect(
-      makeService({ USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: undefined }).selectUserAuthorization({
+      makeService({ STS: testSts({}) }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
       })
@@ -428,7 +452,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
     await expect(
       makeService({
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
+        STS: testSts({
+          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
+        }),
       }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
@@ -891,11 +917,38 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     ).rejects.toThrow('GitHub authorization revocation failed');
     expect(database.deleted).toBe(false);
   });
+
+  it('rejects a disconnect whose stated authorization id is not the stored one', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+
+    await expect(
+      makeService().disconnectUserAuthorization('user_1', {
+        authorizationId: 'authorization_2',
+        credentialVersion: 1,
+      })
+    ).rejects.toThrow('github_identity_conflict');
+    expect(database.deleted).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a null precondition while an authorization is stored', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+
+    await expect(
+      makeService().disconnectUserAuthorization('user_1', {
+        authorizationId: null,
+        credentialVersion: null,
+      })
+    ).rejects.toThrow('github_identity_conflict');
+    expect(database.deleted).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
   beforeEach(() => {
     database.rows = [makeRow()];
+    database.grantRows = [];
     database.updates = [];
     database.updatedRow = undefined;
     database.deleted = false;
@@ -949,6 +1002,52 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     expect(result).toEqual({ connected: false, reason: 'not_connected' });
     expect(fetch).not.toHaveBeenCalled();
     expect(database.updates).toHaveLength(0);
+  });
+
+  it('refuses the STS release when the live generation carries a grant row', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    database.rows = [{ ...makeRow(), connection_generation: 'generation_1' }];
+    database.grantRows = [{ id: 'grant_1' }];
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toBe('grant_not_bound');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(database.updates).toHaveLength(0);
+  });
+
+  it('refuses the STS release when a reconnect binds a grant during the refresh', async () => {
+    const row = { ...makeRow(), connection_generation: 'generation_refresh' };
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    database.rows = [row];
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      connection_generation: 'generation_refresh',
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    database.updatedRow = refreshedRow;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        // A reconnect commits while the provider exchange is in flight.
+        database.grantRows = [{ id: 'grant_during_refresh' }];
+        return Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        });
+      })
+    );
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toBe('grant_not_bound');
   });
 
   it('returns revoked when the existing row is already revoked', async () => {

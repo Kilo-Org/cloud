@@ -1,14 +1,15 @@
+import { setImmediate } from 'node:timers/promises';
 import { NextRequest } from 'next/server';
-
-const mockCaptureException = jest.fn();
-let mockHealthSecret = 'test-monitor-secret';
+import { SignJWT, exportJWK, generateKeyPair, type CryptoKey } from 'jose';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { JWKS_PATH, STS_ISSUERS, WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get CODE_REVIEW_HEALTH_SECRET() {
-    return mockHealthSecret;
-  },
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  STS_URL: 'http://localhost:8825',
 }));
+
+const mockCaptureException = jest.fn();
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -35,6 +36,35 @@ function makeRequest(token: string | null = 'test-monitor-secret') {
   });
 }
 
+const STS_ISSUER = STS_ISSUERS.development;
+const STS_KID = 'web-health-route-test';
+
+function requestWith(authorization: string) {
+  return new NextRequest('http://localhost:3000/api/code-reviews/up', {
+    method: 'GET',
+    headers: { Authorization: authorization },
+  });
+}
+
+async function stsBearer(key: CryptoKey, scope: string): Promise<string> {
+  const iat = Math.floor(Date.now() / 1000);
+  const token = await new SignJWT({
+    client_id: 'web-health-check',
+    req: 'web-health-check',
+    env: 'development',
+    scope,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
+    .setIssuer(STS_ISSUER)
+    .setSubject('service:web-health-check')
+    .setAudience('web')
+    .setJti(crypto.randomUUID())
+    .setIssuedAt(iat)
+    .setExpirationTime(iat + 300)
+    .sign(key);
+  return `Bearer ${token}`;
+}
+
 describe('GET /api/code-reviews/up', () => {
   let testUser: User;
   let reviewSequence = 0;
@@ -47,7 +77,7 @@ describe('GET /api/code-reviews/up', () => {
   beforeEach(async () => {
     await db.delete(cloud_agent_code_reviews).where(sql`true`);
     mockCaptureException.mockReset();
-    mockHealthSecret = 'test-monitor-secret';
+    process.env.CODE_REVIEW_HEALTH_SECRET = 'test-monitor-secret';
     clock += 61_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
   });
@@ -101,6 +131,88 @@ describe('GET /api/code-reviews/up', () => {
     await expect(response.json()).resolves.toEqual({ healthy: false });
   });
 
+  it('keeps the legacy monitor credential in production and refuses both families', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    try {
+      const accepted = await GET(makeRequest());
+      expect(accepted.status).toBe(200);
+
+      const mixed = await GET(
+        new NextRequest('http://localhost:3000/api/code-reviews/up', {
+          method: 'GET',
+          headers: {
+            Authorization: 'Bearer test-monitor-secret',
+            'x-internal-api-key': 'fixture',
+          },
+        })
+      );
+      expect(mixed.status).toBe(400);
+      await expect(mixed.json()).resolves.toEqual({ error: 'invalid_request' });
+
+      // A retired shared secret keeps the route's own answer, never an STS deployment verdict.
+      const stale = await GET(makeRequest('retired-monitor-secret'));
+      expect(stale.status).toBe(401);
+      await expect(stale.json()).resolves.toEqual({ healthy: false });
+    } finally {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+    }
+  });
+
+  it('accepts a scoped STS token and states its verdict', async () => {
+    const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+    const jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: STS_KID, alg: 'EdDSA' }] };
+    const vercel = process.env.VERCEL_ENV;
+    const target = process.env.VERCEL_TARGET_ENV;
+    const nativeFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+      (input instanceof Request ? input.url : String(input)) === `${STS_ISSUER}${JWKS_PATH}`
+        ? Response.json(jwks)
+        : nativeFetch(input, init)) as typeof fetch;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    process.env.CODE_REVIEW_HEALTH_RECEIVER_AUTH = 'dual';
+
+    try {
+      const accepted = await GET(
+        requestWith(await stsBearer(pair.privateKey, 'web:code-reviews-health.read'))
+      );
+      expect(accepted.status).toBe(200);
+      expect(accepted.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
+
+      const wrongScope = await GET(
+        requestWith(await stsBearer(pair.privateKey, 'web:uptime.read'))
+      );
+      expect(wrongScope.status).toBe(403);
+
+      const invalid = await GET(requestWith(`Bearer ${['invalid', 'token', 'value'].join('.')}`));
+      expect(invalid.status).toBe(401);
+      expect(invalid.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
+    } finally {
+      globalThis.fetch = nativeFetch;
+      if (vercel === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = vercel;
+      if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = target;
+      delete process.env.CODE_REVIEW_HEALTH_RECEIVER_AUTH;
+    }
+  });
+
+  it('accepts the selected review probe key instead of the environment key', async () => {
+    installServerSecretRead(
+      Object.assign(async () => 'selected-review-key', {
+        fromSts: (name: string) => name === 'CODE_REVIEW_HEALTH_SECRET',
+      })
+    );
+    try {
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect((await GET(makeRequest('selected-review-key'))).status).toBe(200);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
   it('returns healthy when no detectors trip', async () => {
     const response = await GET(makeRequest());
 
@@ -117,7 +229,7 @@ describe('GET /api/code-reviews/up', () => {
   });
 
   it('requires monitor configuration', async () => {
-    mockHealthSecret = '';
+    process.env.CODE_REVIEW_HEALTH_SECRET = '';
     const transactionSpy = jest.spyOn(db, 'transaction');
     const response = await GET(makeRequest());
 
@@ -173,6 +285,7 @@ describe('GET /api/code-reviews/up', () => {
     const first = GET(makeRequest());
     const second = GET(makeRequest());
     try {
+      await setImmediate();
       expect(transactionSpy).toHaveBeenCalledTimes(2);
     } finally {
       release();
@@ -351,6 +464,7 @@ describe('GET /api/code-reviews/up', () => {
       const response = await GET(makeRequest());
 
       expect(response.status).toBe(200);
+      expect(response.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('indeterminate');
       const body = await response.json();
       expect(body).toMatchObject({ healthy: true, alerts: [] });
       expect(mockCaptureException).toHaveBeenCalledTimes(2);

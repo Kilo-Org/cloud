@@ -4,16 +4,17 @@ import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, type TextInput, View, type ViewStyle } from 'react-native';
+import { Pressable, View, type ViewStyle } from 'react-native';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
-import { Search, X } from '@/components/ui/icons';
-import { Input } from '@/components/ui/input';
+import { Search } from '@/components/ui/icons';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
-import { FIELD_CLEAR_BOX_CLASS, ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { foldForSearch } from '@/i18n/fold-for-search';
+import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
 import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import {
@@ -22,8 +23,9 @@ import {
   providerKeyScope,
   providerKeyScopeInput,
 } from '@/lib/byok/provider-key-scope';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { providerKeyName } from '@/lib/byok/provider-key-name';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { useSideInsetStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
@@ -42,6 +44,7 @@ function ProviderRow({
   last,
 }: Readonly<{ provider: ProviderOption; scope: ProviderKeyScope; last: boolean }>) {
   const router = useRouter();
+  const name = providerKeyName(provider.id, provider.name);
 
   return (
     <Pressable
@@ -51,13 +54,13 @@ function ProviderRow({
         !last && 'border-b-[0.5px] border-hair-soft'
       )}
       accessibilityRole="button"
-      accessibilityLabel={provider.name}
+      accessibilityLabel={name}
       onPress={() => {
         router.push(providerKeyNewHref(scope, provider.id));
       }}
     >
       <Text className="min-w-0 flex-1 text-sm text-foreground" numberOfLines={1}>
-        {provider.name}
+        {name}
       </Text>
       <RowChevron />
     </Pressable>
@@ -77,9 +80,8 @@ export function ProviderKeyProviderPickerScreen({
   organizationId,
 }: Readonly<{ organizationId?: string }>) {
   const { t, i18n } = useTranslation();
+  const sideInsetStyle = useSideInsetStyle();
   const trpc = useTRPC();
-  const colors = useThemeColors();
-  const inputRef = useRef<TextInput>(null);
   const listRef = useRef<FlashListRef<ProviderOption>>(null);
   const [query, setQuery] = useState('');
   const scope = providerKeyScope(organizationId);
@@ -97,11 +99,24 @@ export function ProviderKeyProviderPickerScreen({
     // would otherwise stop matching the `…-ai-…` id it used to.
     const nameNeedle = trimmed.toLocaleLowerCase(i18n.language);
     const idNeedle = trimmed.toLocaleLowerCase(ID_FOLD_LOCALE);
-    return rows.filter(
-      provider =>
-        provider.name.toLocaleLowerCase(i18n.language).includes(nameNeedle) ||
-        provider.id.toLocaleLowerCase(ID_FOLD_LOCALE).includes(idNeedle)
-    );
+    // A display name is folded as well, so "cafe" finds "Café": the accented
+    // spelling is what the row shows, and the typist may offer the plain letter.
+    // A query that folds to nothing is all diacritics and keeps the raw
+    // comparison alone, rather than matching every name.
+    const foldedNeedle = foldForSearch(trimmed);
+    return rows.filter(provider => {
+      // The row shows the resolved name, so the search matches what the reader
+      // sees; the server's English name keeps answering a query typed from it,
+      // so switching the row to the catalog name does not break that habit.
+      // Both names fold the same way, accents included.
+      const names = [providerKeyName(provider.id, provider.name), provider.name];
+      const matchesName = names.some(
+        name =>
+          name.toLocaleLowerCase(i18n.language).includes(nameNeedle) ||
+          (foldedNeedle !== '' && foldForSearch(name).includes(foldedNeedle))
+      );
+      return matchesName || provider.id.toLocaleLowerCase(ID_FOLD_LOCALE).includes(idNeedle);
+    });
   }, [providers.data, query, i18n.language]);
 
   // A query change draws a shorter list under the current offset, so a deep
@@ -174,41 +189,18 @@ export function ProviderKeyProviderPickerScreen({
         title={t('profile.providerKeys.chooseProvider')}
         backFallback={PROFILE_TAB_HREF}
       />
-      <View className={cn(SCREEN_GUTTER_CLASS, 'pb-1 pt-2')}>
-        {/* The page gutter, not a hand-picked inset: the field's edges sit on
-            the same 14pt line as the rows below it, and the shared `Input`
-            owns its own 44pt box, so the pill draws only its chrome. */}
-        <View className="flex-row items-center gap-2 rounded-full bg-secondary px-3">
-          <Search size={18} color={colors.mutedForeground} />
-          <Input
-            ref={inputRef}
-            // The row owns the inset on both sides, so the field itself adds
-            // none: a physical inset here pushed the field past its box in
-            // right-to-left layouts, where the row's children swap sides.
-            className="min-w-0 flex-1 pl-0 pr-0"
+      <View className="flex-1" style={sideInsetStyle}>
+        <View className={cn(SCREEN_GUTTER_CLASS, 'pb-1 pt-2')}>
+          {/* The page gutter, not a hand-picked inset: the field's edges sit on
+              the same 14pt line as the rows below it. */}
+          <SearchField
             placeholder={t('profile.providerKeys.searchProviders')}
-            accessibilityLabel={t('profile.providerKeys.searchProviders')}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
+            hasText={query !== ''}
             onChangeText={setQuery}
           />
-          {query === '' ? null : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('common.clearSearch')}
-              className={cn(FIELD_CLEAR_BOX_CLASS, '-me-3 active:opacity-70')}
-              onPress={() => {
-                setQuery('');
-                inputRef.current?.clear();
-              }}
-            >
-              <X size={16} color={colors.mutedForeground} />
-            </Pressable>
-          )}
         </View>
+        {body}
       </View>
-      {body}
     </View>
   );
 }

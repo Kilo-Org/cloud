@@ -1,19 +1,47 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import type { TRPCContext } from '../../types.js';
 import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
+import type { PreparationAttempt } from '../../shared/protocol.js';
+import type * as SelectionModule from '../../sandbox-selection.js';
+import type * as VercelCredentialModule from '../../byoc/vercel-credential-resolver.js';
+import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 
-const { access, getPgDb } = vi.hoisted(() => ({ access: vi.fn(), getPgDb: vi.fn() }));
+const {
+  access,
+  getPgDb,
+  getSandboxSelectionCapabilities,
+  fetchByocVercelEnrollment,
+  fetchByocVercelEnrollmentForUser,
+} = vi.hoisted(() => ({
+  access: vi.fn(),
+  getPgDb: vi.fn(),
+  getSandboxSelectionCapabilities: vi.fn(),
+  fetchByocVercelEnrollment: vi.fn(),
+  fetchByocVercelEnrollmentForUser: vi.fn(),
+}));
 vi.mock('@cloudflare/sandbox', () => ({ getSandbox: vi.fn() }));
 vi.mock('../../session-access.js', () => ({ requireCurrentSessionAccess: access }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
+vi.mock('../../sandbox-selection.js', async importOriginal => ({
+  ...(await importOriginal<typeof SelectionModule>()),
+  getSandboxSelectionCapabilities,
+}));
+vi.mock('../../byoc/vercel-credential-resolver.js', async importOriginal => ({
+  ...(await importOriginal<typeof VercelCredentialModule>()),
+  fetchByocVercelEnrollment,
+  fetchByocVercelEnrollmentForUser,
+}));
 
 import { router } from '../auth.js';
 import { createSessionManagementHandlers } from './session-management.js';
 import { parseSessionMetadata } from '../../persistence/session-metadata.js';
 import { getSessionAuxiliaryMetadata } from '../../session/session-auxiliary-metadata.js';
+import { vercelRuntimeBaseDigest } from '../../byoc/vercel-runtime-base.js';
+import { logger } from '../../logger.js';
 
 const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
 const kiloSessionId = 'ses_native';
@@ -63,6 +91,11 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     lifecycle: { timestamp: 1, version: 1 },
   });
   const stub = {
+    preparePersonalSessionDeletion: vi.fn(),
+    deletePersonalSessionIfCurrent: vi.fn(),
+    stop: vi.fn(),
+    deleteSession: vi.fn(),
+    hasBotReservation: vi.fn().mockResolvedValue(false),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -73,6 +106,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
       },
     }),
     getMetadata: vi.fn().mockResolvedValue(metadata),
+    getSandboxStatus: vi.fn(),
     getSession: vi.fn().mockResolvedValue({
       type: 'found',
       messages: [],
@@ -99,9 +133,18 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
       }),
     getCurrentMessageWork: vi.fn().mockResolvedValue(null),
     getLatestEventId: vi.fn().mockResolvedValue(null),
+    getLatestPreparationAttempt: vi.fn().mockResolvedValue(null),
+    getPreparationAttempts: vi.fn().mockResolvedValue([{ id: 'attempt-test', steps: [] }]),
+    getMessageResult: vi.fn(),
   };
   const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) };
-  const ingest = { fetch: vi.fn() };
+  const ingest = {
+    fetch: vi.fn(),
+    prepareManagedPersonalSessionDelete: vi.fn(async (input: { generation: string | null }) => ({
+      generation: input.generation,
+    })),
+    confirmManagedPersonalSessionTeardown: vi.fn().mockResolvedValue(undefined),
+  };
   const context = {
     userId,
     authToken: 'test-token',
@@ -109,13 +152,278 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     env: { SANDBOX_SESSION: session, CLOUD_AGENT_SESSION: session, SESSION_INGEST: ingest },
   } as unknown as TRPCContext;
   const caller = router(createSessionManagementHandlers()).createCaller(context);
-  return { stub, session, ingest, caller };
+  return { stub, session, ingest, caller, context };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+});
+
+it('returns a retryable deletion error while bot runtime revocation is pending', async () => {
+  const { caller, stub } = setup();
+  stub.deleteSession.mockResolvedValueOnce('revocation-pending').mockResolvedValueOnce('deleted');
+
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'bot_runtime_revocation_pending',
+  });
+  await expect(caller.deleteSession({ sessionId })).resolves.toEqual({ success: true });
+});
+
+it('authorizes deletion of an unregistered bot reservation before revoking it', async () => {
+  const { caller, stub } = setup();
+  stub.getMetadata.mockResolvedValue(null);
+  stub.hasBotReservation.mockResolvedValue(true);
+  stub.deleteSession.mockResolvedValueOnce('revocation-pending').mockResolvedValueOnce('deleted');
+
+  access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'bot_runtime_revocation_pending',
+  });
+  await expect(caller.deleteSession({ sessionId })).resolves.toEqual({ success: true });
+});
+
+it('does not require session access to delete a session that was never reserved', async () => {
+  const { caller, stub } = setup();
+  stub.getMetadata.mockResolvedValue(null);
+
+  await expect(caller.deleteSession({ sessionId })).resolves.toMatchObject({ success: true });
+  expect(access).not.toHaveBeenCalled();
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+});
+
+describe('personal session deletion', () => {
+  const expectedKiloSessionId = 'ses_12345678901234567890123456';
+  const deleteInput = { sessionId, kiloSessionId: expectedKiloSessionId };
+  const receipt = {
+    ownerId: userId,
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: expectedKiloSessionId,
+    generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  };
+
+  it('does not tear down a different Kilo identity', async () => {
+    const { context, stub } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValue(null);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+  });
+
+  it('leaves the runtime intact when Ingest refuses the managed subtree', async () => {
+    const { context, stub, ingest } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'live', receipt });
+    ingest.prepareManagedPersonalSessionDelete.mockRejectedValue(
+      new Error('workspace_identity_conflict')
+    );
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+  });
+
+  it('authorizes the ownership row before fencing an absent runtime', async () => {
+    const { context, stub } = setup();
+    const absent = { ...receipt, generation: null };
+    stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'absent', receipt: absent });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+    access.mockResolvedValueOnce({ kiloSessionId: expectedKiloSessionId, organizationId: null });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(absent);
+  });
+
+  it('verifies the existing reservation when replaying an acknowledged runtime delete', async () => {
+    const { context, stub, ingest } = setup();
+    access.mockResolvedValue({ kiloSessionId: expectedKiloSessionId, organizationId: null });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({
+      kind: 'live',
+      receipt,
+    });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'deleted', receipt });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(access).toHaveBeenCalledOnce();
+    expect(access).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedKiloSessionId, expectedOrganizationId: null })
+    );
+    expect(stub.deletePersonalSessionIfCurrent.mock.calls).toEqual([[receipt], [receipt]]);
+    const expected = {
+      kiloUserId: userId,
+      cloudAgentSessionId: sessionId,
+      sessionId: expectedKiloSessionId,
+      generation: receipt.generation,
+    };
+    expect(ingest.prepareManagedPersonalSessionDelete.mock.calls).toEqual([[expected], [expected]]);
+    expect(ingest.confirmManagedPersonalSessionTeardown.mock.calls).toEqual([
+      [expected],
+      [expected],
+    ]);
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenCalledBefore(
+      stub.deletePersonalSessionIfCurrent
+    );
+    expect(ingest.fetch).not.toHaveBeenCalled();
+  });
+
+  it('establishes a reservation on retry when legacy teardown writes the receipt before reserve', async () => {
+    const { context, stub, ingest } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'live', receipt });
+    ingest.prepareManagedPersonalSessionDelete.mockImplementationOnce(async () => {
+      stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'deleted', receipt });
+      throw new Error('connection lost before reservation');
+    });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(ingest.confirmManagedPersonalSessionTeardown).not.toHaveBeenCalled();
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenCalledTimes(2);
+    expect(ingest.confirmManagedPersonalSessionTeardown).toHaveBeenCalledOnce();
+    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
+  });
+
+  it('confirms the reserved absent generation after a concrete teardown receipt outlives a lost acknowledgment', async () => {
+    const { context, stub, ingest } = setup();
+    const absent = { ...receipt, generation: null };
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'absent', receipt: absent });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'deleted', receipt });
+    stub.deletePersonalSessionIfCurrent
+      .mockRejectedValueOnce(new Error('reply lost after teardown'))
+      .mockResolvedValueOnce(true);
+    ingest.prepareManagedPersonalSessionDelete.mockResolvedValue({ generation: null });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toThrow('reply lost after teardown');
+    expect(ingest.confirmManagedPersonalSessionTeardown).not.toHaveBeenCalled();
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenLastCalledWith(
+      expect.objectContaining({ generation: receipt.generation })
+    );
+    expect(stub.deletePersonalSessionIfCurrent.mock.calls).toEqual([[absent], [absent]]);
+    expect(ingest.confirmManagedPersonalSessionTeardown).toHaveBeenCalledExactlyOnceWith({
+      kiloUserId: userId,
+      sessionId: expectedKiloSessionId,
+      cloudAgentSessionId: sessionId,
+      generation: null,
+    });
+  });
+});
+
+describe('organization message result', () => {
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  const request = {
+    organizationId,
+    cloudAgentSessionId: sessionId,
+    messageId: 'msg_123456789abc123456789ABCDE',
+    expectedWorktreeId: 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  };
+
+  it('addresses the DO only for the signed tenant, current owner and matching worktree', async () => {
+    const { stub, context, session } = setup();
+    const limit = vi.fn().mockResolvedValue([{ worktreeId: request.expectedWorktreeId }]);
+    const where = vi.fn<(condition: SQL) => { limit: typeof limit }>(() => ({ limit }));
+    const memberJoin = vi.fn<(table: unknown, condition: SQL) => { where: typeof where }>(() => ({
+      where,
+    }));
+    const orgJoin = vi.fn<(table: unknown, condition: SQL) => { innerJoin: typeof memberJoin }>(
+      () => ({ innerJoin: memberJoin })
+    );
+    getPgDb.mockReturnValue({ select: () => ({ from: () => ({ innerJoin: orgJoin }) }) });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionReaderUserId: userId,
+      utsSessionReaderOrganizationId: organizationId,
+    });
+
+    await expect(
+      caller.getMessageResult({ ...request, organizationId: 'other-tenant' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(getPgDb).not.toHaveBeenCalled();
+    limit.mockResolvedValueOnce([]);
+    await expect(caller.getMessageResult(request)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    limit.mockResolvedValueOnce([{ worktreeId: 'different-worktree' }]);
+    await expect(caller.getMessageResult(request)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(session.get).not.toHaveBeenCalled();
+
+    const result = {
+      cloudAgentSessionId: sessionId,
+      messageId: request.messageId,
+      status: 'completed',
+      createdAt: 1,
+    };
+    stub.getMessageResult.mockResolvedValueOnce({ type: 'found', result });
+    await expect(caller.getMessageResult(request)).resolves.toEqual(result);
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(where.mock.calls[0][0]).params).toEqual([
+      userId,
+      organizationId,
+      sessionId,
+    ]);
+    expect(dialect.sqlToQuery(orgJoin.mock.calls[0][1]).sql).toContain(
+      '"organizations"."deleted_at" is null'
+    );
+    expect(dialect.sqlToQuery(memberJoin.mock.calls[0][1]).params).toEqual([userId]);
+    expect(stub.getMessageResult).toHaveBeenCalledExactlyOnceWith(request.messageId);
+  });
+});
+
+describe('interruptSession', () => {
+  it('returns a conflict with the retry prompt when workspace Stop is unconfirmed', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockResolvedValueOnce({ state: 'workspace-stop-retry' });
+
+    await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Could not stop workspace preparation. Try Stop again.',
+    });
+  });
+
+  it('keeps unexpected Stop failures as internal errors', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockRejectedValueOnce(new Error('Stop failed'));
+
+    await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to interrupt session: Stop failed',
+    });
+  });
 });
 
 describe('background activity authorization', () => {
@@ -172,6 +480,134 @@ describe('background activity authorization', () => {
   });
 });
 
+describe('agent board reads', () => {
+  const board = { ownerSessionID: kiloSessionId, revision: 1, messages: [], hasMore: false };
+  it('reads only the registered session through the named operation', async () => {
+    const harness = setup();
+    harness.stub.kiloRequest.mockResolvedValueOnce({ ok: true, result: board });
+    await expect(harness.caller.getAgentBoard({ cloudAgentSessionId: sessionId })).resolves.toEqual(
+      board
+    );
+    expect(access).toHaveBeenCalledWith(
+      expect.objectContaining({ kiloUserId: userId, cloudAgentSessionId: sessionId })
+    );
+    expect(harness.stub.kiloRequest).toHaveBeenCalledWith({ name: 'session.board' });
+  });
+  it('does not read a foreign chat', async () => {
+    const harness = setup();
+    access.mockRejectedValueOnce(new Error('denied'));
+    await expect(harness.caller.getAgentBoard({ cloudAgentSessionId: sessionId })).rejects.toThrow(
+      'denied'
+    );
+    expect(harness.stub.kiloRequest).not.toHaveBeenCalled();
+  });
+  it('answers null for an offline sandbox or a runtime without a board, and unavailable for an invalid board', async () => {
+    const harness = setup();
+    harness.stub.kiloRequest.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'runtime_offline', message: 'Live runtime is not ready', retryable: true },
+    });
+    await expect(
+      harness.caller.getAgentBoard({ cloudAgentSessionId: sessionId })
+    ).resolves.toBeNull();
+    harness.stub.kiloRequest.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'unsupported', message: 'session.board is not supported', retryable: false },
+    });
+    await expect(
+      harness.caller.getAgentBoard({ cloudAgentSessionId: sessionId })
+    ).resolves.toBeNull();
+    harness.stub.kiloRequest.mockResolvedValueOnce({ ok: true, result: { messages: 'invalid' } });
+    await expect(
+      harness.caller.getAgentBoard({ cloudAgentSessionId: sessionId })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+});
+
+describe('personal scoped session reads', () => {
+  it('replays the preparation list on a fresh stub after a deployment reset', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getPreparationAttempts: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    await expect(
+      caller.getPreparationAttempts({ cloudAgentSessionId: sessionId })
+    ).resolves.toEqual([{ id: 'attempt-test', steps: [] }]);
+    expect(stale.getPreparationAttempts).toHaveBeenCalledOnce();
+    expect(stub.getPreparationAttempts).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual([
+      [`${userId}:${sessionId}`],
+      [`${userId}:${sessionId}`],
+    ]);
+  });
+  it('reads an owned personal session but refuses an owned org session and a foreign personal session before obtaining a DO stub', async () => {
+    const orgSessionId = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const foreignSessionId = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const rows = new Map([
+      [sessionId, { owner: userId, organizationId: null }],
+      [orgSessionId, { owner: userId, organizationId: '11111111-1111-4111-8111-111111111111' }],
+      [foreignSessionId, { owner: 'another-user', organizationId: null }],
+    ]);
+    access.mockImplementation(
+      async ({ cloudAgentSessionId, kiloUserId, expectedOrganizationId }) => {
+        const row = rows.get(cloudAgentSessionId);
+        if (
+          !row ||
+          row.owner !== kiloUserId ||
+          (expectedOrganizationId !== undefined && expectedOrganizationId !== row.organizationId)
+        ) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+        }
+        return { kiloSessionId, organizationId: row.organizationId };
+      }
+    );
+    const { context, session, stub } = setup();
+    const scoped = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      userId: '',
+      authToken: '',
+      utsSessionReaderUserId: userId,
+    });
+
+    await expect(scoped.getSession({ cloudAgentSessionId: sessionId })).resolves.toMatchObject({
+      sessionId,
+      userId,
+    });
+    await expect(
+      scoped.getPreparationAttempts({ cloudAgentSessionId: sessionId })
+    ).resolves.toEqual([{ id: 'attempt-test', steps: [] }]);
+    expect(stub.getPreparationAttempts).toHaveBeenCalledOnce();
+    expect(stub.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    session.idFromName.mockClear();
+    session.get.mockClear();
+
+    for (const cloudAgentSessionId of [orgSessionId, foreignSessionId]) {
+      await expect(scoped.getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      await expect(scoped.getPreparationAttempts({ cloudAgentSessionId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    }
+    expect(session.idFromName).not.toHaveBeenCalled();
+    expect(session.get).not.toHaveBeenCalled();
+
+    const legacy = router(createSessionManagementHandlers()).createCaller(context);
+    await expect(
+      legacy.getPreparationAttempts({ cloudAgentSessionId: orgSessionId })
+    ).resolves.toEqual([{ id: 'attempt-test', steps: [] }]);
+    expect(access).toHaveBeenLastCalledWith({
+      env: context.env,
+      kiloUserId: userId,
+      cloudAgentSessionId: orgSessionId,
+    });
+  });
+});
+
 describe('getSession runtime agents', () => {
   it('projects stored mode, hidden and disable while retaining subagents', async () => {
     const harness = setup();
@@ -217,7 +653,7 @@ describe('getSession runtime agents', () => {
     expect(result.parentCloudAgentSessionId).toBe(parentCloudAgentSessionId);
   });
 
-  it('returns only the environment ID from the stored environment reference', async () => {
+  it('returns the environment ID from the stored environment reference', async () => {
     const environmentId = '11111111-1111-4111-8111-111111111111';
     const { caller, stub } = setup();
     const metadata = await stub.getMetadata();
@@ -231,7 +667,6 @@ describe('getSession runtime agents', () => {
     const result = await caller.getSession({ cloudAgentSessionId: sessionId });
 
     expect(result.environmentId).toBe(environmentId);
-    expect(result).not.toHaveProperty('environment');
   });
 
   it('leaves the environment ID undefined for sessions without an environment', async () => {
@@ -245,6 +680,118 @@ describe('getSession runtime agents', () => {
   it('omits the parent Cloud Agent session id when the metadata has none', async () => {
     const result = await setup().caller.getSession({ cloudAgentSessionId: sessionId });
     expect(result).not.toHaveProperty('parentCloudAgentSessionId');
+  });
+});
+
+describe('getSession environment facts', () => {
+  it.each([false, true])('reports verification facts with setup failure: %s', async setupFailed => {
+    const harness = setup();
+    const metadata = await harness.stub.getMetadata();
+    metadata.environment = {
+      environmentId: '55555555-5555-4555-8555-555555555555',
+      owner: { type: 'user', id: userId },
+      configurationRevision: 4,
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+    };
+    metadata.environmentSetup = {
+      runId: '66666666-6666-4666-8666-666666666666',
+      environmentId: '55555555-5555-4555-8555-555555555555',
+      role: 'verification',
+    };
+    metadata.workspace = {
+      sandboxId: 'ses-0123456789abcdef0123456789abcdef',
+      sandboxProvider: 'cloudflare-containers',
+      sandboxKind: 'isolated',
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.npmjs.org'],
+      egressAudit: true,
+    };
+    const attempt: PreparationAttempt = {
+      id: 'attempt-1',
+      triggerMessageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      status: 'completed',
+      startedAt: 1_760_000_000_000,
+      completedAt: 1_760_000_030_000,
+      revision: 3,
+      steps: [
+        {
+          id: 'step-clone',
+          key: 'cloning',
+          kind: 'phase',
+          label: 'Clone repository',
+          status: 'completed',
+          startedAt: 1_760_000_000_000,
+          completedAt: 1_760_000_005_000,
+          revision: 1,
+        },
+        {
+          id: 'step-setup',
+          key: 'session_setup_commands',
+          kind: 'phase',
+          label: 'Run setup commands',
+          status: 'completed',
+          startedAt: 1_760_000_005_000,
+          completedAt: 1_760_000_030_000,
+          revision: 2,
+        },
+        ...(setupFailed
+          ? [
+              {
+                id: 'step-setup:setup_command:0',
+                key: 'session_setup_commands' as const,
+                kind: 'setup_command' as const,
+                label: 'Setup command 1',
+                status: 'failed' as const,
+                parentStepId: 'step-setup',
+                startedAt: 1_760_000_005_000,
+                completedAt: 1_760_000_030_000,
+                safeError: 'Setup command 1 failed',
+                revision: 3,
+              },
+            ]
+          : []),
+      ],
+    };
+    harness.stub.getLatestPreparationAttempt.mockResolvedValue(attempt);
+    if (!setupFailed) {
+      const stale = {
+        ...harness.stub,
+        getLatestPreparationAttempt: vi
+          .fn()
+          .mockRejectedValue(new Error('internal error; reference = example')),
+      };
+      harness.session.get.mockReturnValueOnce(harness.stub).mockReturnValueOnce(stale);
+    }
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result.environment).toEqual({
+      environmentId: '55555555-5555-4555-8555-555555555555',
+      configurationRevision: 4,
+    });
+    expect(result.latestPreparation).toEqual({
+      status: setupFailed ? 'failed' : 'completed',
+      startedAt: 1_760_000_000_000,
+      completedAt: 1_760_000_030_000,
+      setupDurationMs: 25_000,
+      ...(setupFailed ? { safeError: 'Setup command 1 failed' } : {}),
+    });
+    expect(result.egress).toEqual({
+      mode: 'allowlist',
+      allowlist: ['registry.npmjs.org'],
+      audit: true,
+    });
+  });
+
+  it('omits the optional facts when the session recorded none', async () => {
+    const harness = setup();
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(harness.stub.getLatestPreparationAttempt).not.toHaveBeenCalled();
+    expect(result.environment).toBeUndefined();
+    expect(result.latestPreparation).toBeUndefined();
+    expect(result.egress).toEqual({ mode: 'unrestricted', audit: false });
   });
 });
 
@@ -328,6 +875,70 @@ describe('getSession safe auxiliary metadata', () => {
 });
 
 describe('getSession read concurrency', () => {
+  it('recovers the session summary on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSessionMetadataSummary: vi
+        .fn()
+        .mockRejectedValue(new Error('internal error; reference = example')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    await expect(caller.getSession({ cloudAgentSessionId: sessionId })).resolves.toMatchObject({
+      sessionId,
+      title: 'Native title',
+      updateCursor: 9,
+    });
+    expect(stale.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(stub.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(2).fill([`${userId}:${sessionId}`]));
+  });
+
+  it('recovers the required health snapshot on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSession: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    stub.getSession.mockResolvedValue({
+      type: 'found',
+      messages: [{ messageId: 'message-1', state: 'accepted' }],
+    });
+    session.get.mockReturnValueOnce(stub).mockReturnValueOnce(stale);
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      executionHealth: 'healthy',
+      activeExecutionStatus: 'running',
+    });
+    expect(stale.getSession).toHaveBeenCalledOnce();
+    expect(stub.getSession).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(4).fill([`${userId}:${sessionId}`]));
+  });
+
+  it('keeps optional sandbox health unknown after its read fails', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getMetadata: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    stub.getSandboxStatus.mockRejectedValueOnce(
+      new Error('Durable Object reset because its code was updated.')
+    );
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxStatus: 'unknown',
+    });
+    expect(stub.getSandboxStatus).toHaveBeenCalledOnce();
+    expect(stale.getMetadata).toHaveBeenCalledOnce();
+    expect(stub.getMetadata).toHaveBeenCalledOnce();
+  });
   it('starts optional enrichment before the DO read resolves, using only one DO RPC', async () => {
     const harness = setup();
     const result = await harness.stub.getSessionMetadataSummary();
@@ -468,4 +1079,183 @@ describe('getSessionAuxiliaryMetadata', () => {
       );
     }
   );
+});
+
+function reviewMetadata(
+  overrides: {
+    sandboxAllocation?: 'vercel-small';
+    orgId?: string;
+  } = {}
+) {
+  return parseSessionMetadata({
+    metadataSchemaVersion: 2,
+    identity: {
+      sessionId,
+      userId,
+      ...(overrides.orgId === undefined ? {} : { orgId: overrides.orgId }),
+      createdOnPlatform: 'code-review',
+      billingOrigin: 'code-review',
+    },
+    auth: { kiloSessionId },
+    repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+    workspace: {
+      sandboxId: 'sbx-0123456789abcdef0123456789abcdef0123456789abcdef',
+      sandboxKind: overrides.sandboxAllocation === undefined ? 'code-review' : 'isolated',
+      sandboxProvider:
+        overrides.sandboxAllocation === undefined ? 'cloudflare-containers' : 'vercel',
+      ...(overrides.sandboxAllocation === undefined
+        ? {}
+        : { sandboxAllocation: overrides.sandboxAllocation }),
+    },
+    lifecycle: { timestamp: 1, version: 1 },
+  });
+}
+
+describe('getSessionHealth code-review allocation authorization', () => {
+  beforeEach(() => {
+    getSandboxSelectionCapabilities.mockResolvedValue({
+      enabled: true,
+      options: [{ allocation: getSandboxAllocationRequest('vercel-small') }],
+    });
+  });
+
+  it('reports the stored allocation and its current authorization', async () => {
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: true,
+    });
+    expect(getSandboxSelectionCapabilities).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId, orgId: undefined },
+      expect.objectContaining({ capability: 'review' })
+    );
+  });
+
+  it('reports a stored allocation the owner can no longer select as unauthorized', async () => {
+    getSandboxSelectionCapabilities.mockResolvedValue({ enabled: true, options: [] });
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: false,
+    });
+  });
+
+  it('records an offer lookup failure and keeps the allocation unauthorized', async () => {
+    getSandboxSelectionCapabilities.mockRejectedValueOnce(new Error('offers unavailable'));
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata({ sandboxAllocation: 'vercel-small' }));
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      await expect(
+        caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+      ).resolves.toMatchObject({
+        sandboxAllocation: 'vercel-small',
+        sandboxAllocationAuthorized: false,
+      });
+      expect(withFields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'sandbox_allocation_authorization_lookup_failed',
+          sandboxAllocation: 'vercel-small',
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('authorizes the default review placement without an offer read', async () => {
+    const { caller, stub } = setup('code-review');
+    stub.getMetadata.mockResolvedValue(reviewMetadata());
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({ sandboxAllocationAuthorized: true });
+    expect(getSandboxSelectionCapabilities).not.toHaveBeenCalled();
+  });
+
+  it('reports no authorization for a non-review session', async () => {
+    const { caller } = setup('slack');
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.not.toHaveProperty('sandboxAllocationAuthorized');
+  });
+});
+
+describe('getSessionHealth Vercel runtime readiness', () => {
+  const orgId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+  const enrollment = (runtimeDigest?: string | null) => ({
+    organizationId: orgId,
+    credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4ab',
+    setupStatus: 'ready',
+    ...(runtimeDigest === undefined ? {} : { runtimeDigest }),
+  });
+
+  beforeEach(async () => {
+    // The offer read runs for real, so a stale snapshot removes the allocation.
+    const actual = await vi.importActual<typeof SelectionModule>('../../sandbox-selection.js');
+    getSandboxSelectionCapabilities.mockImplementation(actual.getSandboxSelectionCapabilities);
+    fetchByocVercelEnrollment.mockReset();
+    fetchByocVercelEnrollment.mockResolvedValue(enrollment());
+  });
+
+  it('authorizes a stored Vercel allocation on the current runtime', async () => {
+    fetchByocVercelEnrollment.mockResolvedValue(enrollment(await vercelRuntimeBaseDigest()));
+    const { caller, stub, context } = setup('code-review');
+    context.env.BYOC_VERCEL_IDS = orgId;
+    stub.getMetadata.mockResolvedValue(
+      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
+    );
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: true,
+    });
+  });
+
+  it.each([
+    ['an older base digest', 'downloaded-base-v1:older'],
+    ['no stored digest', null],
+    ['an older worker response', undefined],
+  ] as const)('reports %s as unauthorized, not an error', async (_name, runtimeDigest) => {
+    fetchByocVercelEnrollment.mockResolvedValue(enrollment(runtimeDigest));
+    const { caller, stub, context } = setup('code-review');
+    context.env.BYOC_VERCEL_IDS = orgId;
+    stub.getMetadata.mockResolvedValue(
+      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
+    );
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: false,
+    });
+  });
+
+  it('does not authorize a review from a personal allowlist entry', async () => {
+    const { caller, stub, context } = setup('code-review');
+    context.env.SANDBOX_SELECTION_IDS = userId;
+    stub.getMetadata.mockResolvedValue(
+      reviewMetadata({ sandboxAllocation: 'vercel-small', orgId })
+    );
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxAllocationAuthorized: false,
+    });
+  });
 });

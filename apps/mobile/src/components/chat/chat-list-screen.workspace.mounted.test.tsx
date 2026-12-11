@@ -54,7 +54,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ authEpoch: 0, token: 'token' }),
+  useAuth: () => ({ hasSession: true, authEpoch: 0, token: 'token' }),
 }));
 vi.mock('@/lib/auth/logout-cleanup', () => ({
   unregisterActivityTokensAndTombstone: vi.fn(),
@@ -90,6 +90,7 @@ vi.mock('@/lib/chat/use-chat', async () => {
         chats: state.chats,
         isLoading: false,
         isError: false,
+        isSuccess: true,
         refetch: () => undefined,
         remove: async () => {
           await Promise.resolve();
@@ -107,8 +108,12 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
     models: [{ id: 'm1', name: 'One', isPreferred: true }],
     isLoading: false,
     isError: false,
+    isFetched: true,
     refetch: () => undefined,
   }),
+}));
+vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
+  useCommittedConnectivityStatus: () => 'online',
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ primaryForeground: '#fff', mutedForeground: '#6F6A61' }),
@@ -169,6 +174,12 @@ vi.mock('@/components/ui/icons', () => ({
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/chat/chat-row', () => ({ ChatRow: 'ChatRow' }));
+// The list's notice reads the encrypted store, whose native modules this
+// account-row suite does not load; a store that was never reset is the state
+// under test here.
+vi.mock('@/lib/persist/use-local-reset-notice', () => ({
+  useLocalResetNotice: () => ({ notice: { kind: 'absent' }, dismiss: () => undefined }),
+}));
 vi.mock('@/components/chat/beta-pill', () => ({ BetaPill: 'BetaPill' }));
 vi.mock('@/lib/chat/backend-store', () => ({ useChatBackends: () => [] }));
 vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));

@@ -336,10 +336,11 @@ describe('IntegrationsScreen', () => {
       'Linear',
     ]);
     expect(rowTitled(root, 'Slack').props.subtitle).toBe('Connected to Acme Slack');
-    expect(rowTitled(root, 'GitHub').props.subtitle).toBe('Not connected');
+    // The Connect action already says the row is not connected.
+    expect(rowTitled(root, 'GitHub').props.subtitle).toBeUndefined();
 
     const connect = actionOf(rowTitled(root, 'GitHub'));
-    expect(connect?.props.accessibilityLabel).toBe('Connect. GitHub');
+    expect(connect?.props.accessibilityLabel).toBe('GitHub, Connect');
     press(connect);
     expect(calls.connect).toHaveBeenCalledWith('github');
   });
@@ -347,11 +348,17 @@ describe('IntegrationsScreen', () => {
   it('states an empty scope once, through each row, with no page-level line', () => {
     const renderer = mount();
 
-    // The rows carry the state, so the page adds no second line that says the
-    // same thing for every row at once.
+    // The rows carry the state through their Connect action, so the page adds
+    // no line that says the same thing for every row at once, and no row
+    // repeats it as a subtitle.
     expect(texts(renderer.root)).not.toContain('No integrations connected yet.');
-    expect(rowTitled(renderer.root, 'GitHub').props.subtitle).toBe('Not connected');
-    expect(rowTitled(renderer.root, 'Linear').props.subtitle).toBe('Not connected');
+    for (const title of ['GitHub', 'Linear']) {
+      const row = rowTitled(renderer.root, title);
+      expect(row.props.subtitle).toBeUndefined();
+      // The cell names its own action with the row's provider, so two Connect
+      // cells in the hub read apart.
+      expect(actionOf(row)?.props.accessibilityLabel).toBe(`${title}, Connect`);
+    }
   });
 
   it('reports an ambiguous GitHub organization as web-managed', () => {
@@ -369,7 +376,7 @@ describe('IntegrationsScreen', () => {
     const root = renderer.root;
 
     expect(actionOf(rowTitled(root, 'GitHub'))?.props.accessibilityLabel).toBe(
-      'Manage on the web. GitHub'
+      'GitHub, Manage on the web'
     );
     // The GitHub row's web management link is the shell's integration page,
     // reached through a one-time hand-off rather than a full-web URL.
@@ -383,7 +390,7 @@ describe('IntegrationsScreen', () => {
     // Bitbucket's connection is changed in the app, so an owner's installed row
     // disconnects instead of opening the web page.
     const bitbucket = actionOf(rowTitled(root, 'Bitbucket'));
-    expect(bitbucket?.props.accessibilityLabel).toBe('Disconnect. Bitbucket');
+    expect(bitbucket?.props.accessibilityLabel).toBe('Bitbucket, Disconnect');
   });
 
   it('opens the Bitbucket connect sheet for an organization without a workspace', () => {
@@ -392,7 +399,7 @@ describe('IntegrationsScreen', () => {
     const renderer = mount('org-1');
 
     const connect = actionOf(rowTitled(renderer.root, 'Bitbucket'));
-    expect(connect?.props.accessibilityLabel).toBe('Connect. Bitbucket');
+    expect(connect?.props.accessibilityLabel).toBe('Bitbucket, Connect');
     press(connect);
 
     expect(calls.connect).not.toHaveBeenCalled();
@@ -446,7 +453,7 @@ describe('IntegrationsScreen', () => {
     const renderer = mount('org-1');
 
     const retry = actionOf(rowTitled(renderer.root, 'Bitbucket'));
-    expect(retry?.props.accessibilityLabel).toBe('Retry. Bitbucket');
+    expect(retry?.props.accessibilityLabel).toBe('Bitbucket, Retry');
     press(retry);
 
     expect(calls.bitbucketRefetch).toHaveBeenCalledOnce();
@@ -461,7 +468,7 @@ describe('IntegrationsScreen', () => {
     const renderer = mount('org-1');
 
     const disconnect = actionOf(rowTitled(renderer.root, 'Slack'));
-    expect(disconnect?.props.accessibilityLabel).toBe('Disconnect. Slack');
+    expect(disconnect?.props.accessibilityLabel).toBe('Slack, Disconnect');
     press(disconnect);
 
     expect(calls.confirm).toHaveBeenCalledTimes(1);
@@ -648,7 +655,7 @@ describe('IntegrationsScreen', () => {
 
     state.githubConnections = { data: [GITHUB_CONNECTION], isPending: false };
     const settled = actionOf(rowTitled(mount().root, 'GitHub'));
-    expect(settled?.props.accessibilityLabel).toBe('Disconnect. GitHub');
+    expect(settled?.props.accessibilityLabel).toBe('GitHub, Disconnect');
   });
 
   it('waits on the organization boundary before reading any connection', () => {

@@ -1,7 +1,12 @@
 import { SignJWT } from 'jose';
 import { z } from 'zod';
 import { KILO_API_AUDIENCE } from './internal-service-token-audiences';
-import { KILO_TOKEN_VERSION, kiloTokenPayload } from './kilo-token';
+import {
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
+  KILO_TOKEN_VERSION,
+  assertKiloTokenLifetimeWithinCap,
+  kiloTokenPayload,
+} from './kilo-token';
 import type { KiloTokenPayload } from './kilo-token';
 import { validateCloudAgentAuthorityClaims } from './cloud-agent-authority';
 import {
@@ -140,7 +145,8 @@ export async function verifyKiloTokenForResource(
     policyClaims.parse(payload);
     assertKiloTokenIssuedAt(payload.iat, Math.floor(Date.now() / 1000));
   }
-  return kiloTokenPayload.parse(payload);
+  const verified = kiloTokenPayload.parse(payload);
+  return verified;
 }
 
 const verifiedAuth = Symbol('verified-kilo-policy-auth');
@@ -211,13 +217,21 @@ export async function verifyKiloSessionForPolicy(
   return auth;
 }
 
-export const LEGACY_API_TOKEN_LIFETIMES_SECONDS = [157_680_000, 157_788_000] as const;
+/**
+ * Lifetimes of an audience-less user API credential: the two five-year values
+ * minted before the 30-day cap, which stay accepted, and the 30 days minted now.
+ */
+export const LEGACY_API_TOKEN_LIFETIMES_SECONDS = [
+  157_680_000,
+  157_788_000,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
+] as const;
 
 export type KiloCredentialExchangeEligibilityPolicy = {
   legacy: 'deny' | 'five-year-api';
 };
 
-const exchangeSafeClaimNames: ReadonlySet<string> = new Set([
+export const KILO_EXCHANGE_SAFE_CLAIM_NAMES: ReadonlySet<string> = new Set([
   'version',
   'kiloUserId',
   'apiTokenPepper',
@@ -230,13 +244,13 @@ const exchangeSafeClaimNames: ReadonlySet<string> = new Set([
   'deviceAuthRequestCode',
 ] satisfies (keyof KiloTokenPolicyClaims)[]);
 
-const legacyExchangeSafeClaimNames: Record<string, true> = {
-  ...Object.fromEntries([...exchangeSafeClaimNames].map(name => [name, true] as const)),
-  deviceSessionId: true,
-};
+const legacyExchangeSafeClaimNames: ReadonlySet<string> = new Set([
+  ...KILO_EXCHANGE_SAFE_CLAIM_NAMES,
+  'deviceSessionId',
+]);
 
 function hasOnlyExchangeSafeClaims(claimNames: readonly string[]): boolean {
-  return claimNames.every(name => exchangeSafeClaimNames.has(name));
+  return claimNames.every(name => KILO_EXCHANGE_SAFE_CLAIM_NAMES.has(name));
 }
 
 function hasSoleKiloApiAudience(audience: unknown): boolean {
@@ -262,14 +276,14 @@ export function isKiloCredentialExchangeEligible(
   if (claims.iat > now || claims.exp <= now || claims.exp <= claims.iat) return false;
   if (claims.apiTokenPepper === undefined) return false;
   if (claims.tokenPurpose !== undefined || claims.credentialExchange !== undefined) {
-    if (!hasOnlyExchangeSafeClaims(auth.claimNames)) return false;
+    if (!hasExchangeSafeCredentialClaims(claims, auth.claimNames)) return false;
     return (
       claims.tokenPurpose === 'human-api' &&
       claims.credentialExchange === true &&
       hasSoleKiloApiAudience(claims.aud)
     );
   }
-  if (!auth.claimNames.every(name => legacyExchangeSafeClaimNames[name] === true)) return false;
+  if (!auth.claimNames.every(name => legacyExchangeSafeClaimNames.has(name))) return false;
   return (
     policy.legacy === 'five-year-api' &&
     claims.aud === undefined &&
@@ -376,6 +390,7 @@ export async function signModernKiloToken(
   params: SignModernKiloTokenParams
 ): Promise<{ token: string; expiresAt: string }> {
   const expiresInSeconds = positiveSafeInteger.parse(params.expiresInSeconds);
+  assertKiloTokenLifetimeWithinCap(expiresInSeconds);
   const now = params.now ?? new Date();
   if (!Number.isFinite(now.getTime())) throw new Error('Invalid token issuance time');
   const issuedAt = Math.floor(now.getTime() / 1000);

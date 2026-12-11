@@ -27,12 +27,12 @@ const boundary = vi.hoisted(() => {
   const state: {
     organizationId: string | null;
     role: string;
-    org: { organizationId: string } | null;
+    org: { organizationId: string; organizationName: string } | null;
     isResolving: boolean;
   } = {
     organizationId: 'org-1',
     role: 'owner',
-    org: { organizationId: 'org-1' },
+    org: { organizationId: 'org-1', organizationName: 'Aarav Labs' },
     isResolving: false,
   };
   return state;
@@ -66,6 +66,18 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: openExternal }));
+// The mounted form keeps its draft in the account-scoped encrypted store, which
+// this Node project cannot import; neither the key helper nor the hook's
+// answer is what these states are about, and no state here asserts a draft.
+vi.mock('@/lib/hooks/use-current-user-id', () => ({
+  useCurrentUserId: () => ({ userId: 'user-1', isLoading: false }),
+}));
+vi.mock('@/lib/persist/drafts', () => ({
+  orgGuardrailsFormDraftKey: (organizationId: string) => `org-guardrails-form:${organizationId}`,
+}));
+vi.mock('@/lib/persist/use-form-draft', () => ({
+  useFormDraft: () => ({ kind: 'ready', value: null, save: vi.fn(), clear: vi.fn() }),
+}));
 vi.mock('@/lib/hooks/use-surface-feedback', () => ({ useSurfaceFeedback: () => vi.fn() }));
 // EmptyState's centered-surface chain reads the native surface-geometry module
 // through the expo package, which cannot load in this project; the state only
@@ -96,12 +108,10 @@ vi.mock('@/components/organization/permission-denied', () => ({
 vi.mock('@/components/organization/guardrails-input-section', () => ({
   InputGuardrailsSection: 'InputGuardrailsSection',
 }));
-vi.mock('@/components/organization/guardrails-output-section', () => ({
-  OutputGuardrailsSection: 'OutputGuardrailsSection',
-}));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({
-  ScreenHeader: (props: { title?: string }) => createElement('ScreenHeaderMock', null, props.title),
+  ScreenHeader: (props: { title?: string; subtitle?: string }) =>
+    createElement('ScreenHeaderMock', null, props.title, props.subtitle),
 }));
 vi.mock('@/components/ui/button', () => ({
   Button: (props: { onPress?: () => void; children?: ReactNode }) =>
@@ -141,7 +151,7 @@ function collectText(node: unknown): string[] {
 beforeEach(() => {
   boundary.organizationId = 'org-1';
   boundary.role = 'owner';
-  boundary.org = { organizationId: 'org-1' };
+  boundary.org = { organizationId: 'org-1', organizationName: 'Aarav Labs' };
   boundary.isResolving = false;
   membership.data = null;
   membership.isError = false;
@@ -161,6 +171,8 @@ describe('OrganizationGuardrailsScreen not-enabled state', () => {
     expect(headers).toBe(1);
     expect(texts).toContain('AI Guardrails');
     expect(texts).toContain(EXPECTED_TITLE);
+    // The header names the organization the state's request refers to.
+    expect(texts).toContain('Aarav Labs');
 
     act(() => {
       renderer.unmount();

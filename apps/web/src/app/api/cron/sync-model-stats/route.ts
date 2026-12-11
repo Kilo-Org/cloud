@@ -1,3 +1,4 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
@@ -15,9 +16,10 @@ import { syncArtificialAnalysisBenchmarks } from '@/lib/model-stats/sync-artific
 import { syncOpenRouterModels } from '@/lib/model-stats/sync-openrouter';
 import { syncInternalUsageStats } from '@/lib/model-stats/sync-internal-data';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
-import { CRON_SECRET, ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
+import { ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { ENKRYPT_MODEL_MAPPINGS } from '@/lib/model-stats/enkrypt-identity';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 
 /**
@@ -33,8 +35,9 @@ import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferre
  * Note: Models are never automatically deactivated - only users can deactivate models.
  */
 export async function GET(request: NextRequest) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -58,13 +61,14 @@ export async function GET(request: NextRequest) {
 
     // Merge pricing from enhanced models into raw models
     // This ensures Kilo free models have their $0 pricing applied
-    const allModels: OpenRouterModel[] = openRouterResponse.data.map(model => {
+    const allModels: OpenRouterCatalogModel[] = openRouterResponse.data.map(model => {
       const enhancedModel = enhancedModelsMap.get(model.id);
       if (enhancedModel) {
         return {
           ...model,
           pricing: enhancedModel.pricing,
           name: enhancedModel.name,
+          retires_on: enhancedModel.retires_on,
         };
       }
       return model;

@@ -1,7 +1,12 @@
+import { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   CONTROL_PLANE_FAILURE_REASON_VALUES,
   type ControlPlaneFailureReason,
 } from '../../shared/control-plane-protocol.js';
+import {
+  workspaceFailureUserMessage,
+  type WorkspaceFailureSubtype,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../shared/credential-upgrade.js';
 
 const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
@@ -9,12 +14,20 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   runtime_artifact_invalid: 'Runtime artifact verification failed',
   runtime_cli_probe_failed: 'Runtime CLI validation failed',
   runtime_supervisor_missing: 'Runtime supervisor is missing',
+  environment_restore_failed:
+    'Prepared environment restoration failed. Rebuild the environment and try again.',
+  environment_restore_unavailable:
+    'Prepared environment restoration was interrupted. Send a new message to retry. If the failure continues, contact Kilo.',
   preparation_timeout: 'Environment preparation timed out',
   preparation_cancelled: 'Environment preparation was stopped',
   workspace_setup_failed: 'Workspace setup failed',
   credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,
   repository_access_failed:
-    'A repository of this environment could not be accessed. Check that the integration covers every repository of the environment.',
+    'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
+  github_installation_token_rejected:
+    'GitHub did not issue a repository credential. Try again shortly.',
+  github_ip_allow_list:
+    'The GitHub organization IP allow list blocks Kilo from getting a repository credential. Ask a GitHub organization administrator to review the allow list, then try again.',
   agent_unavailable: 'The agent became unavailable',
   billing_blocked: 'Sandbox billing requires additional credits',
   billing_unavailable:
@@ -23,7 +36,10 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
     'Container limit reached. Stop an existing container before starting another.',
   account_blocked: 'This account is blocked.',
   invalid_configuration: 'Sandbox configuration is invalid or unsupported',
+  network_secret_configuration_invalid:
+    'Network secret configuration is invalid. Check the variable names and allowed domains.',
   sandbox_create_failed: 'The sandbox could not be created',
+  sandbox_unreachable: SANDBOX_UNREACHABLE_MESSAGE,
   connection_lost: 'The sandbox connection was lost',
   sandbox_lost: 'The sandbox was lost',
   agent_restarted: 'The agent restarted',
@@ -38,17 +54,53 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   prompt_failed: 'Prompt delivery failed',
   sandbox_stopped: 'The sandbox stopped while waiting for an answer',
   execution_limit: 'The turn exceeded its time limit',
-  byoc_credential_missing: 'Vercel compute credentials are no longer available',
+  provider_lifetime_exhausted:
+    'The sandbox reached its provider lifetime limit. Send a new message to start another sandbox.',
+  provider_cleanup_required:
+    'Sandbox launch status could not be recovered. Contact support to reconcile the allocation before starting another sandbox.',
+  byoc_credential_missing: 'The compute connection is no longer available',
+  byoc_aws_not_ready: 'AWS compute setup is not ready',
+  byoc_aws_forbidden:
+    'AWS rejected access to your compute account. Check the customer role and ExternalId.',
+  byoc_aws_stack_outdated:
+    'The AWS stack needs an update before this sandbox can start. Update the existing CloudFormation stack, then try again.',
+  byoc_aws_stack_unavailable:
+    'The AWS stack is updating or could not be read. Try again in a few minutes.',
+  byoc_aws_proxy_unavailable:
+    'The AWS security proxy is unavailable. Try again. If it remains unavailable, contact Kilo.',
+  byoc_aws_proxy_expired:
+    'The AWS proxy certificate needs replacement. Contact Kilo to update the existing connection.',
+  byoc_aws_scm_host_unsupported: 'AWS compute supports managed SCM on standard public hosts only.',
+  byoc_aws_connection_changed:
+    'The AWS proxy configuration changed. Contact Kilo to repair the existing connection.',
   byoc_vercel_not_ready: 'Vercel compute setup is not ready',
   byoc_vercel_forbidden: 'Vercel rejected access to your compute account',
   byoc_vercel_capacity: 'Vercel compute capacity is unavailable',
   byoc_vercel_snapshot_missing: 'The Vercel runtime snapshot is missing. Run setup again.',
-  provider_identity_mismatch:
-    'Vercel Git containment requires verified provider identity and transport support.',
+  provider_identity_mismatch: 'Sandbox credential containment could not verify provider identity.',
+  network_policy_failed:
+    'The network allowlist could not be applied to the sandbox, so the sandbox did not start or was stopped.',
 };
 
 export function isControlPlaneFailureReason(value: string): value is ControlPlaneFailureReason {
   return (CONTROL_PLANE_FAILURE_REASON_VALUES as readonly string[]).includes(value);
+}
+
+/**
+ * Reasons that must show their actionable copy before a message settles,
+ * because the preparation row and live chat status show the reason directly.
+ * Other reasons keep their legacy raw code until settlement, which maps it.
+ */
+const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'byoc_aws_stack_outdated',
+  'github_installation_token_rejected',
+  'github_ip_allow_list',
+]);
+
+export function immediateFailureText(reason: string): string {
+  return isControlPlaneFailureReason(reason) && IMMEDIATE_FAILURE_COPY.has(reason)
+    ? CONTROL_REASON_MESSAGES[reason]
+    : reason;
 }
 
 /**
@@ -57,4 +109,22 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
  */
 export function messageFailureText(reason: string): string {
   return isControlPlaneFailureReason(reason) ? CONTROL_REASON_MESSAGES[reason] : reason;
+}
+
+/**
+ * The reviewed opt-in copy for the subtypes whose sentence is safe and actionable in the live
+ * status. Every other subtype keeps the legacy raw reason copy, so older clients and the generic
+ * path are unchanged. The sentences stay owned by the shared failure contract.
+ */
+const SPECIFIC_WORKSPACE_SUBTYPE_MESSAGES: ReadonlySet<WorkspaceFailureSubtype> = new Set([
+  'commit_read_timeout',
+  'git_ip_allow_list_blocked',
+]);
+
+export function specificWorkspaceSubtypeMessage(
+  subtype: WorkspaceFailureSubtype | undefined
+): string | undefined {
+  return subtype !== undefined && SPECIFIC_WORKSPACE_SUBTYPE_MESSAGES.has(subtype)
+    ? workspaceFailureUserMessage(subtype)
+    : undefined;
 }

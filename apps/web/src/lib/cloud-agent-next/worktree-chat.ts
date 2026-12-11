@@ -12,19 +12,43 @@ import type { TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import { createCloudAgentNextClient, type CreateWorktreeChatOutput } from './cloud-agent-client';
 import { readCloudAgentErrorCode } from './cloud-agent-error';
+import { mintWorkspaceBrowserAdmission } from './workspace-browser-admission';
+import {
+  findManifestWorkspaceForCloudAgentSession,
+  findManifestWorkspaceForSession,
+} from '@/lib/cloud-agent/worktree-session-manifest';
+
+/** The current browser session a UTS-scoped create mints its exact admission from. */
+type WorktreeChatBrowser = Pick<
+  TRPCContext,
+  'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+>;
 
 type CreateWorktreeChatOptions = {
   user: User;
   headersList?: Headers;
-  sourceKiloSessionId: string;
+  sourceKiloSessionId?: string;
+  cloudAgentSessionId?: string;
   operationKey: string;
   kiloSessionId?: string;
   organizationId?: string;
+  browser?: WorktreeChatBrowser;
 };
+
+/**
+ * `uts` selects the UTS arm for a request the auth layer already verified as a current browser
+ * session. Every other caller keeps the previous issuer, so the cohort rollout never drops a
+ * legacy browser; a selected request never falls back.
+ */
+function usesUtsWorktreeChat(browser: WorktreeChatBrowser | undefined): boolean {
+  return browser?.scopedUtsBrowserSession === true;
+}
 
 const WORKTREE_TRPC_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'BAD_REQUEST',
@@ -78,10 +102,15 @@ export async function createWorktreeChat({
   user,
   headersList,
   sourceKiloSessionId,
+  cloudAgentSessionId,
   operationKey,
   kiloSessionId,
   organizationId,
+  browser,
 }: CreateWorktreeChatOptions): Promise<CreateWorktreeChatOutput> {
+  if (sourceKiloSessionId === undefined && cloudAgentSessionId === undefined) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'A source session is required' });
+  }
   if (isMobileClient(headersList?.get(APP_CLIENT_HEADER))) {
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -97,25 +126,68 @@ export async function createWorktreeChat({
       )
     : isNull(cli_sessions_v2.organization_id);
 
-  const [source] = await db
-    .select({
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-    })
-    .from(cli_sessions_v2)
-    .leftJoin(
-      organization_memberships,
-      organizationMembershipJoinCondition(user.id, cli_sessions_v2.organization_id)
-    )
-    .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, sourceKiloSessionId),
-        eq(cli_sessions_v2.kilo_user_id, user.id),
-        organizationCondition
+  // The workspace manifest names the source chat and its workspace without the retired row. A
+  // chat that is not in any manifest of this scope falls back to the legacy row below.
+  const scope = { userId: user.id, organizationId: organizationId ?? null };
+  let source:
+    | { kiloSessionId: string; cloudAgentSessionId: string | null; worktreeId: string | null }
+    | undefined;
+
+  if (sourceKiloSessionId !== undefined) {
+    const placement = await findManifestWorkspaceForSession(db, scope, sourceKiloSessionId);
+    if (placement !== null) {
+      source = {
+        kiloSessionId: sourceKiloSessionId,
+        cloudAgentSessionId: placement.cloudAgentSessionId,
+        worktreeId: placement.worktreeId,
+      };
+    }
+  } else if (cloudAgentSessionId !== undefined) {
+    const placement = await findManifestWorkspaceForCloudAgentSession(
+      db,
+      scope,
+      cloudAgentSessionId
+    );
+    if (placement !== null) {
+      source = {
+        kiloSessionId: placement.sessionId,
+        cloudAgentSessionId,
+        worktreeId: placement.worktreeId,
+      };
+    }
+  }
+
+  if (source === undefined) {
+    const [row] = await db
+      .select({
+        kiloSessionId: cli_sessions_v2.session_id,
+        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      })
+      .from(cli_sessions_v2)
+      .leftJoin(
+        organization_memberships,
+        organizationMembershipJoinCondition({
+          kiloUserId: user.id,
+          organizationIdColumn: cli_sessions_v2.organization_id,
+        })
       )
-    )
-    .limit(1);
+      .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
+      .where(
+        and(
+          sourceKiloSessionId === undefined
+            ? undefined
+            : eq(cli_sessions_v2.session_id, sourceKiloSessionId),
+          cloudAgentSessionId === undefined
+            ? undefined
+            : eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
+          eq(cli_sessions_v2.kilo_user_id, user.id),
+          organizationCondition
+        )
+      )
+      .limit(1);
+    source = row;
+  }
 
   if (!source) {
     throw new TRPCError({
@@ -135,15 +207,44 @@ export async function createWorktreeChat({
     });
   }
 
-  const { token } = await createControlTokenForRequest(user, 'cloud-agent-next', {
-    headers: headersList ?? new Headers(),
-    organizationId,
-    tokenSource: 'cloud-agent',
-  });
+  const uts = usesUtsWorktreeChat(browser);
+  let token: string;
+  if (uts) {
+    // The exact scoped browser admission the Worker verifies before it seals the destination
+    // runtime authority. No legacy control token is minted on this arm.
+    token = (
+      await mintWorkspaceBrowserAdmission(
+        {
+          user,
+          headersList: headersList ?? new Headers(),
+          webSessionId: browser?.webSessionId,
+          webSessionPepper: browser?.webSessionPepper,
+        },
+        WORKTREE_CHAT_SCOPE,
+        organizationId
+      )
+    ).token;
+  } else {
+    token = (
+      await createControlTokenForRequest(user, 'cloud-agent-next', {
+        headers: headersList ?? new Headers(),
+        organizationId,
+        tokenSource: 'cloud-agent',
+      })
+    ).token;
+  }
   try {
-    const client = createCloudAgentNextClient(token);
+    const client = createCloudAgentNextClient(
+      token,
+      uts
+        ? {
+            forwardedUtsBearer: true,
+            ...(organizationId === undefined ? {} : { worktreeChatOrganizationId: organizationId }),
+          }
+        : undefined
+    );
     const input = {
-      sourceKiloSessionId,
+      sourceKiloSessionId: source.kiloSessionId,
       sourceCloudAgentSessionId: source.cloudAgentSessionId,
       operationKey,
       ...(organizationId ? { kilocodeOrganizationId: organizationId } : {}),

@@ -95,6 +95,8 @@ export function classifyControlPlaneFailure(
     case 'runtime_artifact_invalid':
     case 'runtime_cli_probe_failed':
     case 'runtime_supervisor_missing':
+    case 'environment_restore_failed':
+    case 'environment_restore_unavailable':
     case 'preparation_timeout':
     case 'attach_exhausted':
       return PRE_DISPATCH;
@@ -103,6 +105,8 @@ export function classifyControlPlaneFailure(
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'credential_upgrade_required':
     case 'repository_access_failed':
+    case 'github_installation_token_rejected':
+    case 'github_ip_allow_list':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'billing_blocked':
       return { stage: 'pre_dispatch', code: 'payment_required' };
@@ -113,7 +117,9 @@ export function classifyControlPlaneFailure(
     case 'billing_unavailable':
       return { stage: 'pre_dispatch', code: 'admission_billing_unavailable' };
     case 'invalid_configuration':
+    case 'network_secret_configuration_invalid':
     case 'sandbox_create_failed':
+    case 'sandbox_unreachable':
       return PRE_DISPATCH_SANDBOX_CONNECT;
     case 'agent_unavailable':
       return dispatchState === 'accepted'
@@ -150,6 +156,7 @@ export function classifyControlPlaneFailure(
     case 'environment_stopped':
     case 'credential_containment_unavailable':
     case 'launch_failed':
+    case 'network_policy_failed':
       return dispatchState === 'accepted'
         ? POST_DISPATCH_WRAPPER_DISCONNECTED
         : PRE_DISPATCH_SANDBOX_CONNECT;

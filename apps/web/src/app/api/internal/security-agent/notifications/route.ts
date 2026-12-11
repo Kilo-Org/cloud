@@ -1,4 +1,10 @@
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import {
+  SECURITY_NOTIFICATIONS_SCOPES,
+  authorizeInternalRouteRequest,
+  insufficientScope,
+  internalMetadataUrl,
+  webStsDeployment,
+} from '@/lib/internal-api-auth';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
@@ -186,13 +192,47 @@ function isNotificationStillEligible(
 }
 
 export async function POST(req: NextRequest) {
-  const unauthorized = authorizeInternalApiRequest(req);
-  if (unauthorized) return unauthorized;
+  const auth = await authorizeInternalRouteRequest(
+    req,
+    'security_notifications',
+    'security_agent_notifications'
+  );
+  if (auth instanceof Response) return auth;
 
   const rawBody: unknown = await req.json().catch(() => null);
   const parsedBody = BodySchema.safeParse(rawBody);
   if (!parsedBody.success) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+  }
+
+  // An STS token authorizes only its own sender's shape: Security Sync's dispatch scope a
+  // `{ notificationId }` dispatch, Security Auto Analysis's lifecycle scope a lifecycle event.
+  if (auth.credential === 'sts') {
+    const required =
+      'notificationId' in parsedBody.data
+        ? SECURITY_NOTIFICATIONS_SCOPES.dispatch
+        : SECURITY_NOTIFICATIONS_SCOPES.lifecycle;
+    if (auth.scope !== required) {
+      console.warn(
+        JSON.stringify({
+          event: 'internal_service_auth_refused',
+          route: 'security_agent_notifications',
+          status: 403,
+          error: 'insufficient_scope',
+          reason: 'body_kind',
+        })
+      );
+      // The body binds the scope after the token verified, so the refusal carries the same
+      // RFC 9728 challenge as a scope refusal from the verifier.
+      const deployment = await webStsDeployment();
+      if (deployment !== null) {
+        return insufficientScope(required, internalMetadataUrl(deployment.origin));
+      }
+      return NextResponse.json(
+        { error: 'insufficient_scope', scope: required },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
   }
 
   // Lifecycle events have no persisted `security_finding_notifications` row,
@@ -336,12 +376,6 @@ export async function POST(req: NextRequest) {
       }
     });
     return NextResponse.json({ outcome: 'sent' }, { status: 200 });
-  }
-  if (result.reason === 'neverbounce_rejected') {
-    return NextResponse.json(
-      { outcome: 'permanent_failure', reason: 'email_verification_rejected' },
-      { status: 422 }
-    );
   }
   return NextResponse.json(
     { outcome: 'retryable_failure', reason: 'provider_unavailable' },

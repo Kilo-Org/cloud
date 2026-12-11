@@ -1,0 +1,517 @@
+import { type SignerPublicKeys, UTS_MAX_TOKENS_PER_CALL } from '@kilocode/uts-contracts';
+import { DurableObject } from 'cloudflare:workers';
+import { SignJWT } from 'jose';
+import { z } from 'zod';
+import { readConfig, type Env, type UtsConfig } from '../env';
+import {
+  SignableClaimsSchema,
+  UTS_MAX_TOKEN_LIFETIME_SECONDS,
+  UTS_TOKEN_ALG,
+  UTS_TOKEN_TYPE,
+  type SignableClaims,
+} from '../keys/claims';
+import { generateSigningKey, importSigningKey } from '../keys/ed25519';
+import {
+  advance,
+  bootstrapState,
+  FORGOTTEN_KIDS_KEY,
+  ForgottenKidsSchema,
+  nextChangeAt,
+  publishedKeys,
+  removeKey,
+  SignerStateSchema,
+  storedSignerState,
+  type KidRemoval,
+  type SignerKeyEvent,
+  type SignerState,
+} from '../keys/lifecycle';
+import { dataCenter } from './data-center';
+import { KeyLock } from './key-lock';
+import {
+  SIGNING_CONTINUATION_MS,
+  openSigningReceipt,
+  pruneSigningReceipts,
+  readSigningReceipt,
+  sealSigningReceipt,
+  writeSigningReceipt,
+  type SigningContinuation,
+  type SigningReceipt,
+} from './signing-continuations';
+import { signerOfObjectId, storedSignerCheck } from './stubs';
+
+/**
+ * KV storage key of the whole signer state. Key material lives in KV storage, not in SQL rows: a
+ * Workers trace records each SQL statement's bound values, while a KV get or put records the key
+ * name only (`services/sts/src/crypto/key-store.ts`).
+ */
+const STATE_KEY = 'signer-state';
+
+/** Design 7 allows 60 seconds of clock skew on `iat`. */
+const IAT_SKEW_SECONDS = 60;
+
+export type SignRefusal =
+  | 'invalid_claims'
+  | 'issuer_mismatch'
+  | 'environment_mismatch'
+  | 'issued_at_out_of_range'
+  | 'already_expired'
+  | 'expires_too_late';
+
+/**
+ * A refused object (wrong name or jurisdiction) answers every call with `misconfigured`: a deploy
+ * error that no retry fixes, so callers report it as a server error, not as a transient one.
+ */
+type Misconfigured = { status: 'misconfigured'; reason: string };
+
+type SigningUnavailable = { status: 'unavailable' };
+
+export type SignResult =
+  | { status: 'signed'; kid: string; token: string }
+  | { status: 'refused'; reason: SignRefusal }
+  | SigningUnavailable
+  | Misconfigured;
+
+/** `invalid_batch`: not a list of 1 to 8 claim sets. */
+export type SignManyResult =
+  | { status: 'signed'; kid: string; tokens: string[] }
+  | { status: 'refused'; reason: SignRefusal | 'invalid_batch' | 'invalid_continuation' }
+  | SigningUnavailable
+  | Misconfigured;
+
+/** One mint signs at most 8 tokens (design 5.3). */
+const ClaimBatchSchema = z.array(z.unknown()).min(1).max(UTS_MAX_TOKENS_PER_CALL);
+
+type Admission =
+  | { status: 'admitted'; claims: SignableClaims }
+  | { status: 'refused'; reason: SignRefusal };
+
+export type PublicKeysResult = ({ status: 'ok' } & SignerPublicKeys) | Misconfigured;
+
+export type RemoveKidResult =
+  | { status: 'removed'; removal: KidRemoval }
+  | { status: 'unknown_kid' }
+  | Misconfigured;
+
+type Loaded = { state: SignerState; signingKey: CryptoKey };
+
+/** Loading runs once per start, before any call; a refused object never creates keys. */
+type Phase =
+  | { status: 'loading' }
+  | { status: 'refused'; reason: string }
+  | ({ status: 'ready' } & Loaded);
+
+type Settled = Exclude<Phase, { status: 'loading' }>;
+
+type Step<R> = (
+  state: SignerState,
+  now: number
+) => Promise<{ state: SignerState; events: SignerKeyEvent[]; result: R }>;
+
+const KidSchema = z.string().min(1);
+
+function logEvents(events: readonly SignerKeyEvent[]): void {
+  for (const event of events) {
+    console.log(JSON.stringify({ event: 'uts.signer.key_event', ...event }));
+  }
+}
+
+/** A compact JWS over `claims` with header `alg: EdDSA`, `typ: at+jwt` and the current `kid`. */
+async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string> {
+  return await new SignJWT(claims)
+    .setProtectedHeader({ alg: UTS_TOKEN_ALG, typ: UTS_TOKEN_TYPE, kid: loaded.state.current.kid })
+    .sign(loaded.signingKey);
+}
+
+/**
+ * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
+ * in its own storage. Workers RPC exposes every public method of the class, so the only public
+ * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `removeKid` and the platform's
+ * `alarm`; the signing key is never sent over RPC.
+ * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
+ * a retired key once its window ends.
+ */
+export class UtsSignerDO extends DurableObject<Env> {
+  readonly #config: UtsConfig;
+  readonly #keys = new KeyLock();
+  #phase: Phase = { status: 'loading' };
+  /** The alarm time this instance has confirmed in storage; null until it has. */
+  #alarmAt: number | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.#config = readConfig(env);
+    // A load that throws (a storage failure, or a stored state that does not parse) leaves the
+    // object refusing every call with `misconfigured`. The catch stays inside the block because
+    // workerd resets an object whose block callback rejects, and a reset object would only load
+    // into the same failure; this instance keeps answering until the runtime evicts or restarts it,
+    // which loads again.
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
+        await this.#load();
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'uts.signer.load_failed', error: String(error) }));
+        this.#phase = { status: 'refused', reason: 'load failed' };
+      }
+    });
+  }
+
+  async publicKeys(): Promise<PublicKeysResult> {
+    // Key-set reads also repair a missing alarm. The much hotter sign path trusts its cached time.
+    const phase = await this.#current('confirm');
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    return { status: 'ok', signer: phase.state.signer, keys: publishedKeys(phase.state) };
+  }
+
+  /**
+   * Signs one access-token claim set with the current key: compact JWS, header `alg: EdDSA`,
+   * `typ: at+jwt`, `kid`. The claim set must name this environment's issuer, be issued now, and
+   * expire within the UTS maximum lifetime, which bounds how long a retired key stays published.
+   */
+  async sign(claims: unknown): Promise<SignResult> {
+    const admission = this.#admit(claims, Math.floor(Date.now() / 1000));
+    if (admission.status === 'refused') return admission;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const token = await signWith(phase, admission.claims);
+    const kid = phase.state.current.kid;
+    return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, token }) as const);
+  }
+
+  /**
+   * Signs the claim sets of one mint, 1 to 8, in one call (design 5.7), in order and with the same
+   * key. Each set passes the check `sign` applies, and one refused set refuses the whole batch, so a
+   * mint gets every token or none.
+   */
+  async signMany(claims: unknown): Promise<SignManyResult> {
+    const admitted = this.#admitBatch(claims);
+    if (!Array.isArray(admitted)) return admitted;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
+    const kid = phase.state.current.kid;
+    return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, tokens }) as const);
+  }
+
+  /** Signs a committed issuance with a short-lived encrypted receipt for exact retries. */
+  async signCommittedBatch(
+    claims: unknown,
+    continuation: SigningContinuation
+  ): Promise<SignManyResult> {
+    const admitted = this.#admitBatch(claims);
+    if (!Array.isArray(admitted)) return admitted;
+    const issuance = z.uuid().safeParse(admitted[0]?.jti);
+    if (
+      !issuance.success ||
+      !(continuation?.key instanceof Uint8Array) ||
+      continuation.key.length !== 32 ||
+      !Number.isSafeInteger(continuation.expiresAt) ||
+      continuation.expiresAt > Date.now() + SIGNING_CONTINUATION_MS * 2
+    ) {
+      return { status: 'refused', reason: 'invalid_continuation' };
+    }
+    return await this.#continueIssuance(issuance.data, admitted, continuation);
+  }
+
+  #admitBatch(claims: unknown): SignableClaims[] | Extract<SignManyResult, { status: 'refused' }> {
+    const batch = ClaimBatchSchema.safeParse(claims);
+    if (!batch.success) return { status: 'refused', reason: 'invalid_batch' };
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const admitted: SignableClaims[] = [];
+    for (const item of batch.data) {
+      const admission = this.#admit(item, nowSeconds);
+      if (admission.status === 'refused') return admission;
+      admitted.push(admission.claims);
+    }
+    return admitted;
+  }
+
+  /** Complete one committed issuance, even if a signed RPC reply was lost across a DO restart. */
+  async #continueIssuance(
+    issuance: string,
+    claims: readonly SignableClaims[],
+    continuation: SigningContinuation
+  ): Promise<SignManyResult> {
+    const storage = this.ctx.storage;
+    const now = Date.now();
+    const { key: rawKey, expiresAt } = continuation;
+    if (expiresAt <= now) return { status: 'unavailable' };
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    pruneSigningReceipts(storage, now);
+    const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, [
+      'encrypt',
+      'decrypt',
+    ]);
+    const previous = readSigningReceipt(storage, issuance, Date.now());
+    if (previous !== undefined) return await this.#reopenIssuance(key, previous, claims, expiresAt);
+
+    const kid = phase.state.current.kid;
+    const tokens = await Promise.all(claims.map(item => signWith(phase, item)));
+    const receipt = await sealSigningReceipt(key, kid, claims, tokens);
+    const result = await this.#withPublishedKey(kid, () => {
+      if (Date.now() >= expiresAt) return { status: 'unavailable' } as const;
+      // A retry can overlap its first RPC. The SQLite-backed receipt makes the first completed
+      // batch authoritative; a loser must open it rather than return independently signed JWTs.
+      return writeSigningReceipt(storage, issuance, expiresAt, receipt)
+        ? ({ status: 'signed', kid, tokens } as const)
+        : null;
+    });
+    if (result !== null) return result;
+    const winner = readSigningReceipt(storage, issuance, Date.now());
+    return winner === undefined
+      ? { status: 'unavailable' }
+      : await this.#reopenIssuance(key, winner, claims, expiresAt);
+  }
+
+  async #reopenIssuance(
+    key: CryptoKey,
+    receipt: SigningReceipt,
+    claims: readonly SignableClaims[],
+    expiresAt: number
+  ): Promise<SignManyResult> {
+    let tokens: string[];
+    try {
+      tokens = await openSigningReceipt(key, receipt, claims);
+    } catch {
+      return { status: 'refused', reason: 'invalid_continuation' };
+    }
+    return await this.#withPublishedKey(receipt.kid, () =>
+      Date.now() >= expiresAt
+        ? ({ status: 'unavailable' } as const)
+        : ({ status: 'signed', kid: receipt.kid, tokens } as const)
+    );
+  }
+
+  /** Linearize acceptance after crypto, without running crypto under the key lock. */
+  #withPublishedKey<T>(
+    kid: string,
+    finish: () => T
+  ): T | SigningUnavailable | Promise<T | SigningUnavailable> {
+    const check = (): T | SigningUnavailable => {
+      const phase = this.#settled();
+      if (
+        phase.status === 'ready' &&
+        (phase.state.current.kid === kid ||
+          phase.state.retired.some(key => key.kid === kid && key.publishedUntil > Date.now()))
+      ) {
+        return finish();
+      }
+      return { status: 'unavailable' };
+    };
+    return this.#keys.busy ? this.#keys.run(async () => check()) : check();
+  }
+
+  /**
+   * Emergency removal of one `kid` from this signer's published keys. An internal operation: only
+   * the mint Worker binds this namespace, and the mint Worker's stepped-up staff route
+   * `POST /internal/keys/revoke-kid` is its one caller (src/keys/revoke-kid.ts). The result is the
+   * entry the revocation feed carries. The entry is stored with the key change, so a caller whose
+   * answer was lost gets the same entry when it calls again, for 24 hours and 5 seconds: long
+   * after the feed entry's own `revokeUntil`, so a late retry still records and publishes it.
+   */
+  async removeKid(kid: string): Promise<RemoveKidResult> {
+    const target = KidSchema.parse(kid);
+    const phase = this.#settled();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    return await this.#keys.run(() =>
+      this.#transition<RemoveKidResult>(async (state, now) => {
+        const removed = await removeKey(state, target, now, () => generateSigningKey(state.signer));
+        switch (removed.status) {
+          case 'unknown_kid':
+            return { state, events: [], result: removed };
+          case 'already_removed':
+            return { state, events: [], result: { status: 'removed', removal: removed.removal } };
+          case 'removed':
+            return {
+              state: removed.state,
+              events: [removed.event],
+              result: { status: 'removed', removal: removed.removal },
+            };
+        }
+      })
+    );
+  }
+
+  override async alarm(): Promise<void> {
+    if (this.#settled().status === 'refused') return;
+    await this.#keys.run(async () => {
+      pruneSigningReceipts(this.ctx.storage, Date.now());
+      // The alarm being delivered is no longer stored; schedule the next one under the lock.
+      this.#alarmAt = null;
+      await this.#advance();
+    });
+  }
+
+  /**
+   * The signer's admission check: the claim set must name this environment's issuer, be issued
+   * now, and expire within the UTS maximum lifetime.
+   */
+  #admit(claims: unknown, nowSeconds: number): Admission {
+    const parsed = SignableClaimsSchema.safeParse(claims);
+    if (!parsed.success) return { status: 'refused', reason: 'invalid_claims' };
+    const checked = parsed.data;
+    if (checked.iss !== this.#config.endpoints.issuer) {
+      return { status: 'refused', reason: 'issuer_mismatch' };
+    }
+    if (checked.env !== this.#config.environment) {
+      return { status: 'refused', reason: 'environment_mismatch' };
+    }
+    if (Math.abs(checked.iat - nowSeconds) > IAT_SKEW_SECONDS) {
+      return { status: 'refused', reason: 'issued_at_out_of_range' };
+    }
+    // An `iat` inside the backward skew allows an `exp` after `iat` that is already past; a
+    // verifier would refuse that token at once, so the signer does not sign it.
+    if (checked.exp <= nowSeconds) return { status: 'refused', reason: 'already_expired' };
+    if (checked.exp > nowSeconds + UTS_MAX_TOKEN_LIFETIME_SECONDS) {
+      return { status: 'refused', reason: 'expires_too_late' };
+    }
+    return { status: 'admitted', claims: checked };
+  }
+
+  /** The phase once loading is done; loading always finishes before a call runs. */
+  #settled(): Settled {
+    if (this.#phase.status === 'loading') throw new Error('signer state is not loaded');
+    return this.#phase;
+  }
+
+  /**
+   * The settled phase with every due change applied. A change that is due already (its alarm ran
+   * out of retries) is applied before the call answers, and an alarm this instance has not
+   * confirmed in storage is set again. In the steady state this costs no storage call.
+   */
+  async #current(mode: 'cached' | 'confirm' = 'cached'): Promise<Settled> {
+    const phase = this.#settled();
+    if (phase.status === 'refused') return phase;
+    const due = nextChangeAt(phase.state);
+    if (!this.#keys.busy && mode === 'cached' && this.#alarmAt === due && due > Date.now()) {
+      return phase;
+    }
+    return await this.#keys.run(async () => {
+      const current = this.#settled();
+      if (current.status === 'refused') return current;
+      if (nextChangeAt(current.state) <= Date.now()) {
+        await this.#advance(mode);
+      } else {
+        await this.#scheduleAlarm(current.state, mode);
+      }
+      return this.#settled();
+    });
+  }
+
+  async #advance(mode: 'cached' | 'confirm' = 'cached'): Promise<void> {
+    await this.#transition(
+      async (state, now) => ({
+        ...(await advance(state, now, () => generateSigningKey(state.signer))),
+        result: undefined,
+      }),
+      mode
+    );
+  }
+
+  async #load(): Promise<void> {
+    const now = Date.now();
+    const stored: unknown = await this.ctx.storage.get(STATE_KEY);
+    if (stored !== undefined) {
+      const persisted = SignerStateSchema.parse(stored);
+      const forgotten = ForgottenKidsSchema.parse(
+        (await this.ctx.storage.get(FORGOTTEN_KIDS_KEY)) ?? []
+      );
+      const state: SignerState = { ...persisted, forgotten };
+      const owner = storedSignerCheck(this.env, this.#config, this.ctx.id, state.signer);
+      if (owner.status === 'refused') {
+        this.#refuse(owner.reason);
+        return;
+      }
+      await this.#scheduleAlarm(await this.#advanceStored(state, now));
+      return;
+    }
+    const id = signerOfObjectId(this.#config, this.ctx.id);
+    if (id.status === 'refused') {
+      this.#refuse(id.reason);
+      return;
+    }
+    await this.#bootstrap(id.index, now);
+  }
+
+  #refuse(reason: string): void {
+    console.error(JSON.stringify({ event: 'uts.signer.refused', reason }));
+    this.#phase = { status: 'refused', reason };
+  }
+
+  async #advanceStored(stored: SignerState, now: number): Promise<SignerState> {
+    const { state, events } = await advance(stored, now, () => generateSigningKey(stored.signer));
+    if (state !== stored) {
+      await this.#commit(state);
+    } else {
+      this.#phase = {
+        status: 'ready',
+        state,
+        signingKey: await importSigningKey(state.current.privateJwk),
+      };
+    }
+    logEvents(events);
+    return state;
+  }
+
+  /**
+   * A new object takes its signer index from its name, once, and keeps it in its state. Its log
+   * line records where it landed, which never changes (design 5.7 proof run).
+   */
+  async #bootstrap(signer: number, now: number): Promise<void> {
+    const state = await bootstrapState(signer, now, () => generateSigningKey(signer));
+    await this.#commit(state);
+    this.ctx.waitUntil(this.#logBootstrap(state));
+  }
+
+  async #logBootstrap(state: SignerState): Promise<void> {
+    console.log(
+      JSON.stringify({
+        event: 'uts.signer.bootstrapped',
+        signer: state.signer,
+        jurisdiction: this.#config.jurisdiction,
+        colo: this.#config.jurisdiction === 'none' ? null : await dataCenter(),
+        kids: publishedKeys(state).map(key => key.kid),
+      })
+    );
+  }
+
+  /** Persist first, cache second: memory never holds a state storage does not. */
+  async #commit(state: SignerState): Promise<void> {
+    const previous = this.#phase;
+    const signingKey =
+      previous.status === 'ready' && previous.state.current.kid === state.current.kid
+        ? previous.signingKey
+        : await importSigningKey(state.current.privateJwk);
+    const at = nextChangeAt(state);
+    await this.ctx.storage.transaction(async txn => {
+      await txn.put(STATE_KEY, storedSignerState(state));
+      if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
+      else await txn.delete(FORGOTTEN_KIDS_KEY);
+      if ((await txn.getAlarm()) !== at) await txn.setAlarm(at);
+    });
+    this.#alarmAt = at;
+    this.#phase = { status: 'ready', state, signingKey };
+  }
+
+  /**
+   * Stores the alarm for the next change. `cached` trusts the alarm this instance has already
+   * confirmed; `confirm` reads storage even then.
+   */
+  async #scheduleAlarm(state: SignerState, mode: 'cached' | 'confirm' = 'cached'): Promise<void> {
+    const at = nextChangeAt(state);
+    if (mode === 'cached' && this.#alarmAt === at) return;
+    if ((await this.ctx.storage.getAlarm()) !== at) await this.ctx.storage.setAlarm(at);
+    this.#alarmAt = at;
+  }
+
+  /** Called with the key lock held so neither the state nor its alarm can be overwritten. */
+  async #transition<R>(step: Step<R>, mode: 'cached' | 'confirm' = 'cached'): Promise<R> {
+    const phase = this.#settled();
+    if (phase.status === 'refused') throw new Error(phase.reason);
+    const { state, events, result } = await step(phase.state, Date.now());
+    if (state !== phase.state) await this.#commit(state);
+    else await this.#scheduleAlarm(state, mode);
+    logEvents(events);
+    return result;
+  }
+}

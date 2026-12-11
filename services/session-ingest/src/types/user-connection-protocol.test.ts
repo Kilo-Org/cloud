@@ -1,3 +1,4 @@
+import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { describe, it, expect } from 'vitest';
 import {
   CLIOutboundMessageSchema,
@@ -252,28 +253,51 @@ describe('CLIOutboundMessageSchema', () => {
   });
 
   it.each([
-    ['ASCII', 'a'.repeat(24), 'a'.repeat(25)],
-    ['escaped characters', '\\"'.repeat(12), '\\"'.repeat(12) + '\\'],
-    ['CJK', '界'.repeat(24), '界'.repeat(25)],
-    // zod 4.6 measures string bounds in Unicode code points, so a surrogate
-    // pair counts once: 24 astral characters fit even though they are 48
-    // UTF-16 units.
-    ['surrogate pairs', '\u{10400}'.repeat(24), '\u{10400}'.repeat(25)],
-  ])('bounds %s branches by Unicode code points, not JSON bytes', (_label, valid, invalid) => {
+    ['ASCII', 'a'.repeat(25)],
+    ['ASCII 40 characters', 'a'.repeat(40)],
+    ['ASCII at the limit', 'a'.repeat(MAX_GIT_BRANCH_LENGTH)],
+    ['escaped characters', '\\"'.repeat(20)],
+    ['CJK', '界'.repeat(25)],
+    ['surrogate pairs', '\u{10400}'.repeat(25)],
+  ])('keeps an instance branch of %s through unchanged', (_label, gitBranch) => {
     const heartbeat = {
       type: 'heartbeat',
       sessions: [],
-      instance: { name: 'host', projectName: 'project', gitBranch: valid },
+      instance: { name: 'host', projectName: 'project', gitBranch },
     };
     expect(CLIOutboundMessageSchema.parse(JSON.parse(JSON.stringify(heartbeat)))).toEqual(
       heartbeat
     );
-    expect(
-      CLIOutboundMessageSchema.safeParse({
-        ...heartbeat,
-        instance: { ...heartbeat.instance, gitBranch: invalid },
-      }).success
-    ).toBe(false);
+  });
+
+  it('shortens an over-long instance branch to the shared limit', () => {
+    for (const length of [300, MAX_GIT_BRANCH_LENGTH + 1]) {
+      const heartbeat = {
+        type: 'heartbeat',
+        sessions: [],
+        instance: { name: 'host', projectName: 'project', gitBranch: 'a'.repeat(length) },
+      };
+      const parsed = CLIOutboundMessageSchema.parse(heartbeat);
+      expect(parsed.type).toBe('heartbeat');
+      if (parsed.type === 'heartbeat') {
+        expect(parsed.instance?.gitBranch).toBe('a'.repeat(MAX_GIT_BRANCH_LENGTH));
+      }
+    }
+  });
+
+  it('shortens an instance branch without leaving a lone high surrogate', () => {
+    // The limit falls between the two halves of the first astral character.
+    const gitBranch = 'a'.repeat(MAX_GIT_BRANCH_LENGTH - 1) + '\u{10400}'.repeat(30);
+    const parsed = CLIOutboundMessageSchema.parse({
+      type: 'heartbeat',
+      sessions: [],
+      instance: { name: 'host', projectName: 'project', gitBranch },
+    });
+    expect(parsed.type).toBe('heartbeat');
+    if (parsed.type === 'heartbeat') {
+      expect(parsed.instance?.gitBranch).toBe('a'.repeat(MAX_GIT_BRANCH_LENGTH - 1));
+      expect(parsed.instance?.gitBranch).not.toMatch(/[\uD800-\uDBFF]$/);
+    }
   });
 
   it('rejects instance with empty name', () => {
@@ -800,6 +824,36 @@ describe('WebInboundMessageSchema', () => {
 });
 
 describe('SessionEventPayloadSchema', () => {
+  it('parses workspace updates without a session ID', () => {
+    const event = {
+      type: 'workspace.updated',
+      data: { worktreeId: 'worktree_11111111-1111-4111-8111-111111111111' },
+    };
+    expect(SessionEventPayloadSchema.parse(event)).toEqual(event);
+    expect(SessionEventPayloadSchema.safeParse({ ...event, data: {} }).success).toBe(false);
+  });
+
+  it.each([undefined, null, 'worktree_11111111-1111-4111-8111-111111111111'])(
+    'accepts deletion events with worktree ID %s',
+    worktreeId => {
+      const data = {
+        source: 'v2',
+        sessionId: validSessionId,
+        parentSessionId: null,
+        organizationId: null,
+        gitUrl: null,
+        gitBranch: null,
+        createdOnPlatform: 'web',
+        deletedAt: '2026-01-01T00:00:02.000Z',
+        ...(worktreeId === undefined ? {} : { worktreeId }),
+      };
+      expect(SessionEventPayloadSchema.parse({ type: 'session.deleted', data })).toEqual({
+        type: 'session.deleted',
+        data,
+      });
+    }
+  );
+
   const session = {
     source: 'v2',
     sessionId: validSessionId,
@@ -1059,14 +1113,12 @@ describe('CLIOutboundMessageSchema heartbeat session bounds', () => {
     ).toBe(true);
   });
 
-  it('refuses a heartbeat one session over the session limit', () => {
-    const result = CLIOutboundMessageSchema.safeParse(heartbeat(rows(MAX_HEARTBEAT_SESSIONS + 1)));
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues).toContainEqual(
-        expect.objectContaining({ path: ['sessions'], code: 'too_big' })
-      );
-    }
+  it('parses a heartbeat one session over the session limit', () => {
+    // The relay's live bound is enforced when the frame is handled; a larger
+    // frame still carries the connection's liveness.
+    expect(
+      CLIOutboundMessageSchema.safeParse(heartbeat(rows(MAX_HEARTBEAT_SESSIONS + 1))).success
+    ).toBe(true);
   });
 
   it('parses a session whose values sit at their limits', () => {

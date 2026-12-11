@@ -12,6 +12,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { SANDBOX_LOG_DIRECTORY } from '../../src/shared/runtime-distribution.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -168,6 +169,8 @@ import path from 'node:path';
 
 const request = JSON.parse(process.argv[1] ?? '{}');
 
+const LOG_ROOTS = ${JSON.stringify([SANDBOX_LOG_DIRECTORY, '/tmp'])};
+
 // __EXCLUSIVE_LAYOUT__
 
 const KILO_SERVER_BASENAMES = new Set(['kilo', '.kilo', 'kilo2', '.kilo2']);
@@ -316,20 +319,23 @@ async function run() {
     const match = matches[0];
     if (!match) return { ok: true, matched: false };
     let logPath;
-    try {
-      for (const name of fs.readdirSync('/tmp')) {
-        if (!/^kilocode-control-wrapper(?:-[^/]+)?\.log$/.test(name)) continue;
-        const candidate = path.join('/tmp', name);
-        const lines = fs.readFileSync(candidate, 'utf8').split('\n');
-        if (
-          lines.some(line => line.endsWith('session.attach ready directory=' + match.directory)) &&
-          lines.some(line => line.split(/\s+/).includes('expectedKiloSessionId=' + request.kiloSessionId))
-        ) {
-          logPath = candidate;
-          break;
+    for (const root of LOG_ROOTS) {
+      try {
+        for (const name of fs.readdirSync(root)) {
+          if (!/^kilocode-control-wrapper(?:-[^/]+)?\.log$/.test(name)) continue;
+          const candidate = path.join(root, name);
+          const lines = fs.readFileSync(candidate, 'utf8').split('\n');
+          if (
+            lines.some(line => line.endsWith('session.attach ready directory=' + match.directory)) &&
+            lines.some(line => line.split(/\s+/).includes('expectedKiloSessionId=' + request.kiloSessionId))
+          ) {
+            logPath = candidate;
+            break;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+      if (logPath) break;
+    }
     return { ok: true, matched: true, ...match, ...(logPath ? { logPath } : {}) };
   }
 

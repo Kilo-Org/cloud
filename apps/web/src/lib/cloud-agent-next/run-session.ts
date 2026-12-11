@@ -1,12 +1,14 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { signStreamTicket, type StreamTicketPayload } from '@/lib/cloud-agent/stream-ticket';
+import { discordStreamReference } from '@kilocode/uts-contracts';
+import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
 import { createEventProcessor, type ProcessedMessage } from './processor';
 import type { CloudAgentEvent, StreamError } from './event-types';
 import type { CloudAgentNextClient } from './cloud-agent-client';
 import { InsufficientCreditsError } from './cloud-agent-client';
 import type { PrepareSessionInput } from './cloud-agent-client';
+import { createBoundedStatusLog } from './bounded-status-log';
 
 /**
  * Server-side helper for running a cloud-agent-next session to completion.
@@ -20,6 +22,13 @@ const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
 
 const DEFAULT_STREAM_TIMEOUT_MS = 15 * 60 * 1000;
 const COMPLETE_GRACE_MS = 1000; // Wait 1s after 'complete' for final events
+const TICKET_ISSUE_ATTEMPTS = 3;
+const TICKET_ISSUE_RETRY_MS = 200;
+// The chat surface posts at most 2000 characters of a reply, so the detail
+// lines are sized to whatever that leaves after the header, the error text and
+// the omitted-line note.
+const CHAT_REPLY_MAX_LENGTH = 2000;
+const OMITTED_NOTE_RESERVE = 40;
 
 /**
  * Resolve a (possibly relative) stream URL returned by initiateFromPreparedSession
@@ -53,6 +62,25 @@ export function resolveStreamUrl(streamUrl: string): string {
   return url.toString();
 }
 
+/** Retries ticket issuance for transient failures; rethrows the last failure. */
+async function issueTicketWithRetry(issue: () => Promise<string>): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await issue();
+    } catch (error) {
+      if (
+        attempt >= TICKET_ISSUE_ATTEMPTS ||
+        !(error instanceof DiscordRunStreamError && error.retryable)
+      ) {
+        throw error;
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, attempt * TICKET_ISSUE_RETRY_MS);
+      await promise;
+    }
+  }
+}
+
 type MessagePart = ProcessedMessage['parts'][number];
 type TextMessagePart = Extract<MessagePart, { type: 'text' }>;
 
@@ -78,14 +106,29 @@ export function extractTextFromMessage(message: ProcessedMessage): string {
 export const INSUFFICIENT_CREDITS_RESPONSE =
   'Cannot start a Cloud Agent session: this account or organization has insufficient credits. ' +
   'Add credits in Kilo Code settings and try again.';
+/**
+ * Keep the newest lines whose joined length fits the budget, oldest first, so a
+ * reader who sees only the start of the reply still sees the latest state.
+ */
+function newestLines(lines: readonly string[], budget: number): readonly string[] {
+  const kept: string[] = [];
+  let used = 0;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (line === undefined) break;
+    if (used + line.length + 1 > budget) break;
+    kept.unshift(line);
+    used += line.length + 1;
+  }
+  return kept;
+}
+
 /** Input for runSessionToCompletion */
 export type RunSessionInput = {
   /** An already-constructed CloudAgentNextClient (caller owns auth / balance-check config). */
   client: CloudAgentNextClient;
   /** Fields forwarded to prepareSession. */
   prepareInput: PrepareSessionInput;
-  /** Payload fields for signing the WebSocket stream ticket. */
-  ticketPayload: Pick<StreamTicketPayload, 'userId' | 'organizationId'>;
   /** Stream timeout in ms (default: 15 minutes). */
   streamTimeoutMs?: number;
   /** Optional log prefix for console messages (e.g. '[SlackBot]'). */
@@ -116,16 +159,10 @@ export type RunSessionResult = {
  * Run a cloud-agent-next session to completion, returning the final text result.
  */
 export async function runSessionToCompletion(input: RunSessionInput): Promise<RunSessionResult> {
-  const {
-    client,
-    prepareInput,
-    ticketPayload,
-    logPrefix = '[CloudAgentNext]',
-    onSessionReady,
-  } = input;
+  const { client, prepareInput, logPrefix = '[CloudAgentNext]', onSessionReady } = input;
   const streamTimeoutMs = input.streamTimeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
 
-  const statusMessages: string[] = [];
+  const log = createBoundedStatusLog();
   let completionResult: string | undefined;
   let sessionId: string | undefined;
   let kiloSessionId: string | undefined;
@@ -143,7 +180,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       return {
         response: INSUFFICIENT_CREDITS_RESPONSE,
         hasError: true,
-        statusMessages,
+        statusMessages: [...log.entries()],
       };
     }
     const msg = error instanceof Error ? error.message : String(error);
@@ -152,22 +189,29 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       response: `Error preparing Cloud Agent: ${msg}`,
       sessionId,
       hasError: true,
-      statusMessages,
+      statusMessages: [...log.entries()],
     };
   }
 
   if (!sessionId || !kiloSessionId) {
     const msg = 'Session preparation did not return session IDs.';
     console.error(`${logPrefix} ${msg}`);
-    return { response: msg, sessionId, hasError: true, statusMessages };
+    return { response: msg, sessionId, hasError: true, statusMessages: [...log.entries()] };
   }
 
   let streamUrl: string;
+  let streamReference: string;
   try {
     const initiated = await client.initiateFromPreparedSession({
       cloudAgentSessionId: sessionId,
+      discordRunStream: true,
     });
     streamUrl = initiated.streamUrl;
+    const parsed = discordStreamReference.safeParse({
+      reference: initiated.discordRunStreamReference,
+    });
+    if (!parsed.success) throw new Error('Discord session stream authorization is unavailable.');
+    streamReference = parsed.data.reference;
   } catch (error) {
     if (error instanceof InsufficientCreditsError) {
       console.error(`${logPrefix} Insufficient credits: session not started`);
@@ -180,7 +224,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
         response: INSUFFICIENT_CREDITS_RESPONSE,
         sessionId,
         hasError: true,
-        statusMessages,
+        statusMessages: [...log.entries()],
       };
     }
     const msg = error instanceof Error ? error.message : String(error);
@@ -189,7 +233,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       response: `Error initiating Cloud Agent: ${msg}`,
       sessionId,
       hasError: true,
-      statusMessages,
+      statusMessages: [...log.entries()],
     };
   }
 
@@ -209,17 +253,23 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       response: `Error resolving stream URL: ${msg}`,
       sessionId,
       hasError: true,
-      statusMessages,
+      statusMessages: [...log.entries()],
     };
   }
 
-  const ticketFields: StreamTicketPayload = {
-    userId: ticketPayload.userId,
-    kiloSessionId,
-    cloudAgentSessionId: sessionId,
-    organizationId: ticketPayload.organizationId,
-  };
-  const { ticket } = signStreamTicket(ticketFields);
+  const issueTicket = async () => issueDiscordRunStreamTicket(streamReference);
+  let ticket: string;
+  try {
+    ticket = await issueTicketWithRetry(issueTicket);
+  } catch (error) {
+    console.error(`${logPrefix} Discord stream ticket issuance failed:`, error);
+    return {
+      response: `Live updates are unavailable for this run. Cloud Agent session ${sessionId} continues without them.`,
+      sessionId,
+      hasError: true,
+      statusMessages: [...log.entries()],
+    };
+  }
 
   let resolveStream: (() => void) | undefined;
   let completeGraceTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -275,13 +325,14 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   const wsManager = createWebSocketManager({
     url: wsUrl,
     ticket,
+    ...(streamReference !== undefined && { singleUseTicket: true }),
     onEvent: (event: CloudAgentEvent) => {
       processor.processEvent(event);
 
       switch (event.streamEventType) {
         case 'complete': {
           const data = event.data as { exitCode?: number; metadata?: { executionTimeMs?: number } };
-          statusMessages.push(
+          log.push(
             `Session completed${data?.metadata?.executionTimeMs !== undefined ? ` in ${data.metadata.executionTimeMs}ms` : ''} with exit code ${data?.exitCode ?? 'unknown'}`
           );
           scheduleCompleteGrace();
@@ -290,7 +341,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
         case 'error': {
           const data = event.data as { error?: string };
           const text = data?.error ?? 'Cloud Agent error';
-          statusMessages.push(`Error: ${text}`);
+          log.push(`Error: ${text}`);
           hasError = true;
           errorMessage = text;
           resolveOnce();
@@ -299,7 +350,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
         case 'interrupted': {
           const data = event.data as { reason?: string };
           const reason = data?.reason ?? 'Session interrupted';
-          statusMessages.push(`Session interrupted: ${reason}`);
+          log.push(`Session interrupted: ${reason}`);
           hasError = true;
           errorMessage = reason;
           resolveOnce();
@@ -308,7 +359,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
         case 'cloud.message.failed': {
           const data = event.data as { error?: string };
           const text = data?.error ?? 'Queued message delivery failed';
-          statusMessages.push(`Message failed before execution: ${text}`);
+          log.push(`Message failed before execution: ${text}`);
           hasError = true;
           errorMessage = text;
           resolveOnce();
@@ -317,14 +368,14 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
         case 'output': {
           const data = event.data as { source?: string; content?: string };
           if (data?.source === 'stderr') {
-            statusMessages.push(`[stderr] ${data.content ?? ''}`.trim());
+            log.push(`[stderr] ${data.content ?? ''}`.trim());
             hasError = true;
           }
           break;
         }
         case 'status': {
           const data = event.data as { message?: string };
-          if (data?.message) statusMessages.push(data.message);
+          if (data?.message) log.push(data.message);
           break;
         }
       }
@@ -344,10 +395,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       errorMessage = `${error.code}: ${error.message}`;
       resolveOnce();
     },
-    onRefreshTicket: async () => {
-      const refreshed = signStreamTicket(ticketFields);
-      return refreshed.ticket;
-    },
+    onRefreshTicket: issueTicket,
   });
 
   console.log(`${logPrefix} Connecting to stream for session ${sessionId}...`);
@@ -363,16 +411,35 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   wsManager.disconnect();
 
   console.log(
-    `${logPrefix} Stream completed. statusMessages=${statusMessages.length}, hasResult=${!!completionResult}`
+    `${logPrefix} Stream completed. statusMessages=${log.entries().length}, dropped=${log.droppedCount()}, hasResult=${!!completionResult}`
   );
 
+  const droppedCount = log.droppedCount();
+  // The Discord caller keeps only the first ~2000 characters of this reply.
+  // Two kinds of line never reach it: the ones the log let go, and the retained
+  // ones too old to fit what the reply shows. One note counts both.
+  const missingNote = (shown: number) => {
+    const missing = droppedCount + log.entries().length - shown;
+    return missing > 0 ? `(+${missing} earlier lines omitted)` : undefined;
+  };
+
   if (hasError) {
-    const details = [errorMessage, ...statusMessages].filter(Boolean).join('\n');
+    // The chat surface posts only the first part of this reply, so the detail
+    // lines take whatever the header, the error text and the note leave. The
+    // newest lines are the ones kept: a forward slice would spend the visible
+    // space on the oldest diagnostics.
+    const header = `Cloud Agent session ${sessionId} encountered errors:`;
+    const budget = Math.max(
+      0,
+      CHAT_REPLY_MAX_LENGTH - header.length - (errorMessage?.length ?? 0) - OMITTED_NOTE_RESERVE
+    );
+    const shown = newestLines(log.entries(), budget);
+    const details = [errorMessage, missingNote(shown.length), ...shown].filter(Boolean).join('\n');
     return {
-      response: `Cloud Agent session ${sessionId} encountered errors:\n${details}`,
+      response: `${header}\n${details}`,
       sessionId,
       hasError: true,
-      statusMessages,
+      statusMessages: [...log.entries()],
     };
   }
 
@@ -381,14 +448,16 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       response: `Cloud Agent session ${sessionId} completed:\n\n${completionResult}`,
       sessionId,
       hasError: false,
-      statusMessages,
+      statusMessages: [...log.entries()],
     };
   }
 
+  const recent = log.entries().slice(-5);
+  const tail = [missingNote(recent.length), ...recent].filter(Boolean).join('\n');
   return {
-    response: `Cloud Agent session ${sessionId} completed successfully.\n\nStatus:\n${statusMessages.slice(-5).join('\n')}`,
+    response: `Cloud Agent session ${sessionId} completed successfully.\n\nStatus:\n${tail}`,
     sessionId,
     hasError: false,
-    statusMessages,
+    statusMessages: [...log.entries()],
   };
 }

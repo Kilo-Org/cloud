@@ -3,7 +3,6 @@ import {
   CLOUD_AGENT_ADMISSION_FAILURE_CODES,
   CLOUD_AGENT_ASSISTANT_FAILURE_REASONS,
   CLOUD_AGENT_FAILURE_CODES,
-  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CLOUD_AGENT_FAILURE_STAGES,
   CLOUD_AGENT_PROVIDER_OWNERSHIPS,
   CloudAgentCallbackFailureSchema,
@@ -33,6 +32,21 @@ describe('CloudAgentCallbackFailureSchema', () => {
 
     expect(CloudAgentCallbackFailureSchema.parse(failure)).toEqual(failure);
   });
+
+  it.each(['chatgpt_usage_limit', 'organization_unavailable', 'variant_unsupported'] as const)(
+    'retains the %s assistant reason',
+    assistantReason => {
+      const failure = {
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        message: 'Assistant request failed',
+        assistantReason,
+        providerOwnership: 'unknown',
+      };
+
+      expect(CloudAgentCallbackFailureSchema.parse(failure)).toEqual(failure);
+    }
+  );
 
   it.each([
     { code: 'future_failure_code', message: 'Future failure' },
@@ -113,6 +127,12 @@ describe('classifyCloudAgentFailure', () => {
     ['gateway_unavailable', 'unknown', 'provider', 'gateway_unavailable'],
     ['model_catalog_unavailable', 'managed', 'platform', 'model_catalog_unavailable'],
     ['model_catalog_unavailable', 'unknown', 'platform', 'model_catalog_unavailable'],
+    ['chatgpt_usage_limit', 'unknown', 'user', 'chatgpt_usage_limit'],
+    ['chatgpt_usage_limit', 'byok', 'user', 'chatgpt_usage_limit'],
+    ['organization_unavailable', 'unknown', 'platform', 'organization_unavailable'],
+    ['organization_unavailable', 'managed', 'platform', 'organization_unavailable'],
+    ['variant_unsupported', 'unknown', 'platform', 'variant_unsupported'],
+    ['variant_unsupported', 'byok', 'platform', 'variant_unsupported'],
   ] as const)(
     'classifies %s with %s ownership without losing the known cause',
     (assistantReason, providerOwnership, responsibility, reason) => {
@@ -263,6 +283,7 @@ describe('classifyCloudAgentFailure', () => {
   it.each([
     ['git_clone_timeout', 'platform', 'source_control_clone_timeout'],
     ['git_checkout_timeout', 'platform', 'source_control_checkout_timeout'],
+    ['commit_read_timeout', 'platform', 'workspace_unknown'],
     ['git_pack_corrupt', 'platform', 'source_control_repository_corrupt'],
     ['setup_command_timeout', 'user', 'setup_command_timeout'],
     ['setup_command_failed', 'user', 'setup_command'],
@@ -415,7 +436,9 @@ const OWNERSHIP_MATRIX_INPUTS = {
 const WORKSPACE_FAILURE_CLASSIFICATIONS = {
   git_clone_timeout: { responsibility: 'platform', reason: 'source_control_clone_timeout' },
   git_checkout_timeout: { responsibility: 'platform', reason: 'source_control_checkout_timeout' },
+  commit_read_timeout: { responsibility: 'platform', reason: 'workspace_unknown' },
   git_authentication_failed: { responsibility: 'user', reason: 'source_control_authentication' },
+  git_ip_allow_list_blocked: { responsibility: 'user', reason: 'source_control_configuration' },
   git_rate_limited: { responsibility: 'platform', reason: 'rate_limited' },
   git_network_failed: { responsibility: 'platform', reason: 'source_control_network' },
   git_pack_corrupt: { responsibility: 'platform', reason: 'source_control_repository_corrupt' },
@@ -700,6 +723,31 @@ const ASSISTANT_FAILURE_CLASSIFICATIONS: ReadonlyArray<{
     },
     expected: { responsibility: 'platform', reason: 'model_catalog_unavailable' },
   },
+  // The account's own ChatGPT plan limit, whatever the code or ownership.
+  {
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['chatgpt_usage_limit'],
+    },
+    expected: { responsibility: 'user', reason: 'chatgpt_usage_limit' },
+  },
+  // Admission accepted an organization that the runtime cannot use, whatever the
+  // code or ownership.
+  {
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['organization_unavailable'],
+    },
+    expected: { responsibility: 'platform', reason: 'organization_unavailable' },
+  },
+  // The platform offered a variant that the runtime does not support for the model.
+  {
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['variant_unsupported'],
+    },
+    expected: { responsibility: 'platform', reason: 'variant_unsupported' },
+  },
   // `model_missing` resolves to the unavailable-model branch for every reason except the overrides above.
   {
     match: { code: ['model_missing'], assistantReason: ['insufficient_credits'] },
@@ -872,12 +920,6 @@ describe('classifyCloudAgentFailure ownership matrix', () => {
 
 describe('CloudAgentFailureResponsibilitySchema', () => {
   it('accepts provider alongside the existing responsibilities', () => {
-    expect(CLOUD_AGENT_FAILURE_RESPONSIBILITIES).toEqual([
-      'platform',
-      'provider',
-      'user',
-      'unknown',
-    ]);
     expect(CloudAgentFailureResponsibilitySchema.parse('provider')).toBe('provider');
   });
 });

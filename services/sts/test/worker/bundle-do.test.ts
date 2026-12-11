@@ -1,0 +1,1598 @@
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { base64url } from 'jose';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuditLog } from '../../src/audit/log';
+import { computeBundleEtag } from '../../src/bundle/etag';
+import { BUNDLE_OBJECT_DEADLINE_MS } from '../../src/constants';
+import { createEncryptionKey, sealJson } from '../../src/crypto/aes';
+import { sha256Base64Url } from '../../src/crypto/hash';
+import { BundleDO } from '../fixtures/worker';
+import type { RefresherDO } from '../../src/dos/RefresherDO';
+import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
+import { servedPolicies } from '../fixtures/served-policies';
+import { loadPolicies } from '../../src/policy/load';
+import {
+  type BuildBundleRequest,
+  type PutBundleResult,
+  type VersionedFillResult,
+  type VersionedWorkloadBundle,
+  type WorkloadBundle,
+} from '../../src/types';
+import { installManager, secret, stubOfflineNetwork } from './manager';
+import { resetBundleObject, resetRefresherObject } from './reset';
+import { config, env } from './test-env';
+
+beforeEach(async () => {
+  stubOfflineNetwork();
+  // The refresher goes first: a refresh still running from the last test could otherwise push a
+  // bundle, sealed with a key the bundle reset just deleted, into a cleared bundle object.
+  await resetRefresherObject(getRefresherStub(env, config));
+  for (const workload of ['o11y', 'audit-relay']) {
+    await resetBundleObject(getBundleStub(env, config, workload));
+  }
+});
+
+afterEach(() => {
+  stubOfflineNetwork();
+  vi.restoreAllMocks();
+});
+
+const O11Y_GRANTS = [
+  'O11Y_CF_AE_API_TOKEN',
+  'O11Y_SLACK_WEBHOOK_PAGE',
+  'O11Y_SLACK_WEBHOOK_TICKET',
+  'O11Y_CF_CONTAINERS_API_TOKEN',
+];
+
+function auditRows(
+  stub: DurableObjectStub<BundleDO>
+): Promise<{ count: number; latest: string | null }> {
+  return runInDurableObject(stub, (_instance, state) => {
+    const count = state.storage.sql
+      .exec<{ count: number }>('SELECT count(*) AS count FROM audit_event')
+      .one().count;
+    const latest = state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+      .toArray()[0];
+    return { count, latest: latest?.event ?? null };
+  });
+}
+
+async function workloadBundle(
+  secrets: Record<string, { value?: string; version: number; id?: string }>,
+  options?: { stale?: boolean; policyHash?: string; missing?: string[] }
+): Promise<WorkloadBundle> {
+  const sealed: WorkloadBundle['secrets'] = {};
+  for (const [name, entry] of Object.entries(secrets)) {
+    sealed[name] = {
+      value: entry.value ?? `value-for-${name}`,
+      version: entry.version,
+      id: entry.id ?? `id-${name}`,
+    };
+  }
+  return {
+    workload: 'o11y',
+    secrets: sealed,
+    missing: options?.missing ?? [],
+    fetchedAt: new Date().toISOString(),
+    policyHash: options?.policyHash ?? (await servedPolicies.workloadHash('development', 'o11y')),
+    stale: options?.stale ?? false,
+  };
+}
+
+async function read(stub: DurableObjectStub<BundleDO>, ifNoneMatch?: string) {
+  return await stub.getBundle('o11y', 'development', ifNoneMatch ? { ifNoneMatch } : {});
+}
+
+let seedGeneration = 0;
+
+/** Seeds a bundle through the v2 RPC; each seed is a newer generation than the last. */
+async function putBundle(
+  target: { putBundleV2(raw: VersionedWorkloadBundle): Promise<PutBundleResult> },
+  bundle: WorkloadBundle
+): Promise<PutBundleResult> {
+  seedGeneration += 1;
+  return await target.putBundleV2({ ...bundle, generation: seedGeneration });
+}
+
+describe('bundle delivery', () => {
+  it('keeps only alias provenance the current policy approves', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [development]
+identity: { kind: worker-binding }
+secrets: [PLAIN, SHARED, WRONG_TARGET, EXACT]
+localOnlySecrets: [PLAIN, SHARED, WRONG_TARGET, EXACT]
+environmentGrants:
+  development:
+    aliases: { PLAIN: CANONICAL, SHARED: CANONICAL, WRONG_TARGET: CANONICAL, EXACT: CANONICAL }
+`,
+    });
+    class StrictBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new StrictBundleDO(state, env);
+      const bundle = await workloadBundle({});
+      const fixture = { value: 'fixture', version: 1, id: 'fixture' };
+      bundle.secrets = {
+        PLAIN: { ...fixture, source: 'own' },
+        SHARED: { ...fixture, source: 'shared' },
+        WRONG_TARGET: { ...fixture, source: 'own', sharedTarget: 'OTHER' },
+        EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
+      };
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
+        status: 'ok',
+        secrets: { EXACT: { value: 'fixture', version: 1 } },
+        missing: ['PLAIN', 'SHARED', 'WRONG_TARGET'],
+      });
+    });
+  });
+
+  it('re-projects an unchanged policy sealed with an older resolver from the same folder', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [development]
+identity: { kind: worker-binding }
+secrets: [PLAIN, SHARED, EXACT]
+environmentGrants:
+  development:
+    aliases: { PLAIN: CANONICAL, SHARED: CANONICAL, EXACT: CANONICAL }
+`,
+    });
+    class AliasFallbackBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const oldDigest = await sha256Base64Url(
+      JSON.stringify({
+        bundlePolicyVersion: 1,
+        workload: 'o11y',
+        secrets: ['EXACT', 'PLAIN', 'SHARED'],
+        aliases: ['EXACT:CANONICAL', 'PLAIN:CANONICAL', 'SHARED:CANONICAL'],
+      })
+    );
+    const oldPolicyHash = `/workloads/o11y:${oldDigest}`;
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new AliasFallbackBundleDO(state, env);
+      const bundle = await workloadBundle({}, { policyHash: oldPolicyHash });
+      const fixture = { value: 'fixture', version: 1, id: 'fixture' };
+      bundle.secrets = {
+        PLAIN: { ...fixture, source: 'own' },
+        SHARED: { ...fixture, source: 'shared' },
+        EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
+      };
+      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      const storedEtag = state.storage.sql
+        .exec<{ etag: string }>('SELECT etag FROM bundle')
+        .one().etag;
+      // The policy file never changed, yet the version bump forces projection: an old etag is
+      // never a 304, and the cached /shared row for an aliased name never serves.
+      const served = await object.getBundle('o11y', 'development', { ifNoneMatch: storedEtag });
+      expect(served).toMatchObject({
+        status: 'ok',
+        secrets: {
+          PLAIN: { value: 'fixture', version: 1 },
+          EXACT: { value: 'fixture', version: 1 },
+        },
+        missing: ['SHARED'],
+      });
+      if (served.status !== 'ok') throw new Error('expected a served bundle');
+      expect(served.etag).not.toBe(storedEtag);
+      expect(served.secrets).not.toHaveProperty('SHARED');
+    });
+  });
+
+  it('reseals a row written before alias secrets joined the sealed payload', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [development]
+identity: { kind: worker-binding }
+secrets: [O11Y_CF_AE_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET]
+environmentGrants:
+  development:
+    aliases: { O11Y_CF_AE_API_TOKEN: CANONICAL }
+`,
+    });
+    class AliasBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new AliasBundleDO(state, env);
+      const bundle = await workloadBundle(
+        { O11Y_KILO_GATEWAY_CLIENT_SECRET: { version: 1 } },
+        { policyHash: await index.workloadHash('development', 'o11y') }
+      );
+      bundle.secrets.O11Y_CF_AE_API_TOKEN = {
+        value: 'canonical-fixture',
+        version: 2,
+        id: 'id-canonical',
+        sharedTarget: 'CANONICAL',
+        source: 'own',
+      };
+      const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
+      const etag = await computeBundleEtag(keys.etagKey, bundle.policyHash, bundle.secrets, []);
+      // The pre-upgrade row: full etag, alias omitted from the payload, name in missing.
+      const sealed = await sealJson(keys.sealKey, {
+        O11Y_KILO_GATEWAY_CLIENT_SECRET: bundle.secrets.O11Y_KILO_GATEWAY_CLIENT_SECRET,
+      });
+      state.storage.kv.put('bundle-keys', keys);
+      state.storage.sql.exec(
+        `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
+         VALUES (1, ?, 'development', ?, ?, ?, 0, ?, ?, ?)`,
+        bundle.workload,
+        etag,
+        bundle.policyHash,
+        bundle.fetchedAt,
+        JSON.stringify(['O11Y_CF_AE_API_TOKEN']),
+        sealed.iv,
+        sealed.ciphertext
+      );
+
+      expect(await object.putBundleV2({ ...bundle, generation: 1 })).toMatchObject({
+        status: 'stored',
+      });
+      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
+        status: 'ok',
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'canonical-fixture', version: 2 } },
+        missing: [],
+      });
+    });
+  });
+
+  it("records a GitHub caller's workflow file, run id and attempt as flat attributes", async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    const run = {
+      jobWorkflowRef: 'acme/repo/.github/workflows/release.yml@refs/heads/main',
+      runId: '9001',
+      runAttempt: '2',
+    };
+    expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({ status: 'ok' });
+    const attributes = JSON.parse((await auditRows(stub)).latest ?? '{}').data.attributes;
+    expect(attributes).toMatchObject(run);
+  });
+
+  it('refuses a malformed run at the RPC boundary and appends no row', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    const workflow = 'acme/repo/.github/workflows/release.yml@refs/heads/main';
+    for (const run of [
+      { jobWorkflowRef: workflow, runId: 'not-a-number' },
+      { jobWorkflowRef: 'x'.repeat(600), runId: '9001' },
+      { jobWorkflowRef: workflow, runId: '9001', token: 'eyJ.secret' },
+    ]) {
+      expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({
+        status: 'unavailable',
+        reason: 'internal',
+      });
+    }
+    expect((await auditRows(stub)).count).toBe(0);
+  });
+
+  it.each(['', '/ci/o11y:'])(
+    'does not serve or revalidate a copy from an unknown or different folder (%j)',
+    async source => {
+      installManager({ secrets: [], loginStatus: 500 });
+      const stub = getBundleStub(env, config, 'o11y');
+      const legacyDigest = await sha256Base64Url(
+        JSON.stringify({
+          bundlePolicyVersion: 2,
+          workload: 'o11y',
+          secrets: [...O11Y_GRANTS].sort(),
+        })
+      );
+      const stored = await putBundle(
+        stub,
+        await workloadBundle(
+          { O11Y_CF_AE_API_TOKEN: { version: 1, value: 'old-fixture' } },
+          { policyHash: `${source}${legacyDigest}` }
+        )
+      );
+      if (stored.status !== 'stored') throw new Error('expected stored');
+
+      expect(await read(stub, stored.etag)).toMatchObject({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+      });
+      expect((await auditRows(stub)).count).toBe(0);
+
+      await putBundle(
+        stub,
+        await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1, value: 'current-fixture' } })
+      );
+      const refreshed = await read(stub, stored.etag);
+      expect(refreshed).toMatchObject({
+        status: 'ok',
+        secrets: { O11Y_CF_AE_API_TOKEN: { version: 1, value: 'current-fixture' } },
+      });
+    }
+  );
+
+  it('serves the sealed bundle and appends one delivery row in the same call', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(
+      stub,
+      await workloadBundle({
+        O11Y_CF_AE_API_TOKEN: { version: 3 },
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 5 },
+      })
+    );
+
+    const result = await read(stub);
+    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+    expect(result.stale).toBe(false);
+    expect(result.secrets).toEqual({
+      O11Y_CF_AE_API_TOKEN: { value: 'value-for-O11Y_CF_AE_API_TOKEN', version: 3 },
+      O11Y_SLACK_WEBHOOK_PAGE: { value: 'value-for-O11Y_SLACK_WEBHOOK_PAGE', version: 5 },
+    });
+    expect(result.etag).toMatch(/^"[A-Za-z0-9_-]{43}"$/);
+
+    const rows = await auditRows(stub);
+    expect(rows.count).toBe(1);
+    expect(rows.latest).toContain('ai.kilo.sts.bundle.delivered');
+    expect(rows.latest).not.toContain('value-for-');
+    expect(rows.latest).not.toContain('runId');
+
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ ciphertext: string; etag: string }>('SELECT ciphertext, etag FROM bundle')
+        .one()
+    );
+    expect(stored.ciphertext).not.toContain('value-for-');
+    expect(stored.etag).toBe(result.etag);
+  });
+
+  it('does not deliver or revalidate interpolation in a sealed bundle before its first refresh', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const secrets: WorkloadBundle['secrets'] = {
+      O11Y_CF_AE_API_TOKEN: { value: 'prefix-${LEGACY}', id: 'legacy-row', version: 2 },
+      O11Y_SLACK_WEBHOOK_PAGE: { value: 'plain-fixture', id: 'plain-row', version: 3 },
+    };
+    const workload = 'o11y';
+    const oldDigest = await sha256Base64Url(
+      JSON.stringify({ workload, secrets: [...O11Y_GRANTS].sort() })
+    );
+    const policyHash = `/workloads/o11y:${oldDigest}`;
+    const missing = O11Y_GRANTS.filter(name => !Object.hasOwn(secrets, name)).sort();
+    const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
+    const key = await crypto.subtle.importKey(
+      'raw',
+      base64url.decode(keys.etagKey),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const entries = Object.keys(secrets)
+      .sort()
+      .map(name => {
+        const row = secrets[name];
+        return [name, row.id, row.version, row.value];
+      });
+    const digest = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      new TextEncoder().encode(JSON.stringify([policyHash, entries, missing]))
+    );
+    const oldEtag = `"${base64url.encode(new Uint8Array(digest))}"`;
+    const sealed = await sealJson(keys.sealKey, secrets);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('bundle-keys', keys);
+      state.storage.sql.exec(
+        `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
+         VALUES (1, ?, 'development', ?, ?, ?, 0, ?, ?, ?)`,
+        workload,
+        oldEtag,
+        policyHash,
+        new Date().toISOString(),
+        JSON.stringify(missing),
+        sealed.iv,
+        sealed.ciphertext
+      );
+    });
+
+    const result = await read(stub, oldEtag);
+    if (result.status !== 'ok') throw new Error(`expected a sanitized 200, got ${result.status}`);
+    expect(result.etag).not.toBe(oldEtag);
+    expect(result.missing).toContain('O11Y_CF_AE_API_TOKEN');
+    expect(result.secrets).toEqual({
+      O11Y_SLACK_WEBHOOK_PAGE: { value: 'plain-fixture', version: 3 },
+    });
+    expect(await read(stub)).toEqual(result);
+    expect(await read(stub, result.etag)).toMatchObject({
+      status: 'not_modified',
+      etag: result.etag,
+    });
+  });
+
+  it('returns 304 for a matching ETag, writes no audit row, and counts the revalidation', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    const first = await read(stub);
+    if (first.status !== 'ok') throw new Error('expected ok');
+
+    expect(await read(stub, first.etag)).toEqual({
+      status: 'not_modified',
+      etag: first.etag,
+      stale: false,
+      fetchedAt: first.fetchedAt,
+    });
+    await read(stub, first.etag);
+
+    expect((await auditRows(stub)).count).toBe(1);
+    const counted = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ count: number }>('SELECT sum(count) AS count FROM delivery_counter')
+          .one().count
+    );
+    expect(counted).toBe(2);
+  });
+
+  it('serves a stale copy with stale:true and clears the flag on the next fresh push', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }, { stale: true })
+    );
+    const stale = await read(stub);
+    if (stale.status !== 'ok') throw new Error('expected ok');
+    expect(stale.stale).toBe(true);
+
+    const push = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    expect(push).toMatchObject({ status: 'stored', changed: false });
+    const notModified = await read(stub, stale.etag);
+    expect(notModified).toMatchObject({ status: 'not_modified', stale: false });
+  });
+
+  it('serves a copy older than two refresh intervals as stale, even when no read failed', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const bundle = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    await putBundle(stub, {
+      ...bundle,
+      fetchedAt: new Date(Date.now() - 9 * 60 * 1000).toISOString(),
+    });
+    const old = await read(stub);
+    if (old.status !== 'ok') throw new Error('expected ok');
+    expect(old.stale).toBe(true);
+    expect(await read(stub, old.etag)).toMatchObject({ status: 'not_modified', stale: true });
+
+    await putBundle(stub, {
+      ...bundle,
+      fetchedAt: new Date(Date.now() - 7 * 60 * 1000).toISOString(),
+    });
+    expect(await read(stub, old.etag)).toMatchObject({ status: 'not_modified', stale: false });
+  });
+
+  it('fences a sealing push after a newer generation commits', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const baseline = await workloadBundle({ O11Y_SLACK_WEBHOOK_TICKET: { version: 1 } });
+    const older: WorkloadBundle = {
+      ...baseline,
+      stale: true,
+      secrets: {
+        O11Y_SLACK_WEBHOOK_TICKET: { id: 'shared', value: 'older', version: 2, source: 'own' },
+      },
+    };
+    const newer: WorkloadBundle = {
+      ...older,
+      stale: false,
+      secrets: {
+        O11Y_SLACK_WEBHOOK_TICKET: { id: 'shared', value: 'newer', version: 3, source: 'shared' },
+      },
+    };
+    await runInDurableObject(stub, async (object, state) => {
+      expect(await object.putBundleV2({ ...baseline, generation: 1 })).toMatchObject({
+        status: 'stored',
+      });
+      const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+      const seal = vi.spyOn(crypto.subtle, 'encrypt');
+      // The delayed push seals while the newer generation commits.
+      seal.mockImplementationOnce(async (...args) => {
+        expect(await object.putBundleV2({ ...newer, generation: 3 })).toMatchObject({
+          status: 'stored',
+          changed: true,
+        });
+        return await encrypt(...args);
+      });
+
+      expect(await object.putBundleV2({ ...older, generation: 2 })).toEqual({
+        status: 'superseded',
+      });
+      expect(state.storage.kv.get('bundle-generation')).toBe(3);
+      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
+        status: 'ok',
+        fetchedAt: newer.fetchedAt,
+        stale: false,
+        secrets: { O11Y_SLACK_WEBHOOK_TICKET: { value: 'newer', version: 3 } },
+      });
+    });
+  });
+
+  it('rejects an invalid generation before writing the bundle', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const snapshot = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    await runInDurableObject(stub, async (object, state) => {
+      for (const generation of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        await expect(object.putBundleV2({ ...snapshot, generation })).rejects.toThrow();
+      }
+      expect(state.storage.kv.get('bundle-generation')).toBeUndefined();
+      expect(state.storage.sql.exec('SELECT id FROM bundle').toArray()).toEqual([]);
+    });
+  });
+
+  it('uses the generation rather than freshness, and keeps a same-ETag push', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const snapshot = await workloadBundle({
+      O11Y_CF_AE_API_TOKEN: { value: 'original', version: 1 },
+    });
+    const earlier = new Date(Date.parse(snapshot.fetchedAt) - 1_000).toISOString();
+    expect(await stub.putBundleV2({ ...snapshot, generation: 1 })).toMatchObject({
+      status: 'stored',
+    });
+    expect(await stub.putBundleV2({ ...snapshot, fetchedAt: earlier, generation: 1 })).toEqual({
+      status: 'superseded',
+    });
+    expect(
+      await stub.putBundleV2({ ...snapshot, fetchedAt: earlier, generation: 2 })
+    ).toMatchObject({ status: 'stored', changed: false });
+    expect(
+      await stub.putBundleV2({
+        ...snapshot,
+        fetchedAt: earlier,
+        generation: 3,
+        stale: true,
+        secrets: { O11Y_CF_AE_API_TOKEN: { id: 'ae', value: 'newer', version: 2 } },
+      })
+    ).toMatchObject({ status: 'stored', changed: true });
+    expect(await read(stub)).toMatchObject({
+      status: 'ok',
+      fetchedAt: earlier,
+      stale: true,
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'newer', version: 2 } },
+    });
+  });
+
+  it('delivers a value replaced under the same version with a new ETag', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'first', version: 3, id: 'id-1' } })
+    );
+    const before = await read(stub);
+    if (before.status !== 'ok') throw new Error('expected ok');
+
+    // Deleted and recreated in the manager: a new id and value, the version starts over.
+    const recreated = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'second', version: 3, id: 'id-2' } })
+    );
+    expect(recreated).toMatchObject({ status: 'stored', changed: true });
+    const after = await read(stub, before.etag);
+    if (after.status !== 'ok') throw new Error(`expected ok, got ${after.status}`);
+    expect(after.secrets.O11Y_CF_AE_API_TOKEN).toEqual({ value: 'second', version: 3 });
+    expect(after.etag).not.toBe(before.etag);
+
+    // Same id and version, new value: still a change.
+    await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { value: 'third', version: 3, id: 'id-2' } })
+    );
+    const third = await read(stub, after.etag);
+    if (third.status !== 'ok') throw new Error(`expected ok, got ${third.status}`);
+    expect(third.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('third');
+  });
+
+  it('cuts a copy built under another policy down to the current grants', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const stored = await putBundle(
+      stub,
+      await workloadBundle(
+        { O11Y_CF_AE_API_TOKEN: { version: 1 }, REMOVED_GRANT_SECRET: { version: 1 } },
+        { policyHash: '/workloads/o11y:policy-before-the-deploy' }
+      )
+    );
+    if (stored.status !== 'stored') throw new Error('expected stored');
+
+    const result = await read(stub, stored.etag);
+    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+    expect(Object.keys(result.secrets)).toEqual(['O11Y_CF_AE_API_TOKEN']);
+    expect(result.missing).toEqual(O11Y_GRANTS.filter(name => name !== 'O11Y_CF_AE_API_TOKEN'));
+    expect(result.etag).not.toBe(stored.etag);
+    expect((await auditRows(stub)).latest).not.toContain('REMOVED_GRANT_SECRET');
+
+    expect(await read(stub, result.etag)).toMatchObject({
+      status: 'not_modified',
+      etag: result.etag,
+    });
+  });
+
+  it('refuses the read when the audit append fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER audit_append_fails BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'audit store unavailable'); END`
+      );
+    });
+
+    const result = await read(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP TRIGGER audit_append_fails');
+    });
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'audit_write_failed',
+      retryAfterSeconds: 30,
+    });
+  });
+
+  it('denies a workload without a policy and an environment another object serves', async () => {
+    const unknown = getBundleStub(env, config, 'not-a-workload');
+    expect(await unknown.getBundle('not-a-workload', 'development', {})).toEqual({
+      status: 'denied',
+      reason: 'unknown_workload',
+    });
+    expect(await getBundleStub(env, config, 'o11y').getBundle('o11y', 'production', {})).toEqual({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+  });
+
+  it('asks the refresher to confirm its alarm without the read waiting on it', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    const refresher = getRefresherStub(env, config);
+    expect(
+      await runInDurableObject(refresher, (_instance, state) => state.storage.getAlarm())
+    ).toBeNull();
+
+    expect((await read(stub)).status).toBe('ok');
+    // The check runs in the bundle object's background after the read returned; nothing
+    // signals its end, so this polls the refresher's alarm for up to a second.
+    let alarm: number | null = null;
+    for (let attempt = 0; attempt < 40 && alarm === null; attempt += 1) {
+      await scheduler.wait(25);
+      alarm = await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+        state.storage.getAlarm()
+      );
+    }
+    expect(alarm).not.toBeNull();
+  });
+});
+
+describe('empty bundle objects', () => {
+  it('asks the refresher for an empty bundle and serves what it returns', async () => {
+    installManager({
+      secrets: [
+        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token'),
+        secret('/shared', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'gateway-secret'),
+      ],
+    });
+    const result = await read(getBundleStub(env, config, 'o11y'));
+    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+    expect(result.secrets).toEqual({
+      O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 },
+    });
+    // The retired grant is not delivered even though the manager still returns it.
+    expect(result.secrets).not.toHaveProperty('O11Y_KILO_GATEWAY_CLIENT_SECRET');
+    expect(result.missing).toEqual([
+      'O11Y_SLACK_WEBHOOK_PAGE',
+      'O11Y_SLACK_WEBHOOK_TICKET',
+      'O11Y_CF_CONTAINERS_API_TOKEN',
+    ]);
+  });
+
+  it('refills a legacy bundle at the same snapshot generation', async () => {
+    const manager = installManager({
+      secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'current-fixture')],
+    });
+    const generation = await runInDurableObject(getRefresherStub(env, config), async refresher => {
+      const snapshot = await refresher.buildBundleV2({ workload: 'o11y', fillId: 1 });
+      if (snapshot.status !== 'built') throw new Error('expected cached snapshot');
+      return snapshot.bundle.generation;
+    });
+    const stub = getBundleStub(env, config, 'o11y');
+    const old = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    const legacy = { ...old, policyHash: 'unprefixed-policy-hash', generation };
+    expect(await stub.putBundleV2(legacy)).toMatchObject({ status: 'stored' });
+    expect(await stub.putBundleV2({ ...old, generation: generation - 1 })).toEqual({
+      status: 'superseded',
+    });
+    expect(await stub.putBundleV2(legacy)).toEqual({ status: 'superseded' });
+
+    expect(await read(stub)).toMatchObject({
+      status: 'ok',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'current-fixture', version: 1 } },
+    });
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+    expect(await stub.putBundleV2({ ...old, generation })).toEqual({ status: 'superseded' });
+  });
+
+  it.each(['before dispatch', 'after commit', 'missing v2 method'] as const)(
+    'does not replay a failed v2 fill: %s',
+    async failure => {
+      const manager = installManager({
+        secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
+      });
+      const attempts: Array<{
+        stub: DurableObjectStub<RefresherDO>;
+        request: BuildBundleRequest;
+      }> = [];
+      let fault: typeof failure | null = failure;
+      const namespace = new Proxy(env.STS_REFRESHER_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) =>
+            new Proxy(target.getByName(name), {
+              get(stub, method) {
+                if (method === 'ensureStarted') return async () => {};
+                if (method !== 'buildBundleV2') return Reflect.get(stub, method);
+                return async (request: BuildBundleRequest) => {
+                  attempts.push({ stub, request });
+                  if (fault === null) return await stub.buildBundleV2(request);
+                  const injected = fault;
+                  fault = null;
+                  if (injected === 'before dispatch') {
+                    throw Object.assign(new Error('fill failed before dispatch'), {
+                      retryable: true,
+                    });
+                  }
+                  if (injected === 'missing v2 method') {
+                    throw new TypeError('The RPC receiver does not implement "buildBundleV2".');
+                  }
+                  const result = await stub.buildBundleV2(request);
+                  (result as Partial<Disposable>)[Symbol.dispose]?.();
+                  throw Object.assign(new Error('fill reply lost'), { retryable: true });
+                };
+              },
+            });
+        },
+      });
+      const stub = getBundleStub(env, config, 'o11y');
+      const startedAt = Date.now();
+      const legacyGeneration = failure === 'before dispatch' ? 1 : undefined;
+      if (legacyGeneration !== undefined) {
+        const legacy = await workloadBundle({}, { policyHash: 'unprefixed-policy-hash' });
+        await stub.putBundleV2({ ...legacy, generation: legacyGeneration });
+      }
+      const previousFillId = startedAt + 60_000;
+      await runInDurableObject(stub, (_object, state) =>
+        state.storage.kv.put('bundle-fill-id', previousFillId)
+      );
+
+      // One application attempt: the runtime owns retrying, and a fresh application retry would
+      // carry a new request identity. The failure reaches the read, which holds no usable copy.
+      const first = await runInDurableObject(stub, (_object, state) =>
+        new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+          'o11y',
+          'development',
+          {}
+        )
+      );
+      expect(first).toEqual({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 1,
+      });
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]?.request).toEqual({ workload: 'o11y', fillId: previousFillId + 1 });
+      expect(Date.now() - startedAt).toBeLessThan(BUNDLE_OBJECT_DEADLINE_MS);
+      expect(
+        await runInDurableObject(stub, (_object, state) =>
+          state.storage.kv.get('bundle-generation')
+        )
+      ).toBe(legacyGeneration);
+      expect((await auditRows(stub)).count).toBe(0);
+
+      // The next read is a new logical fill with its own id, and it builds the bundle.
+      expect(
+        await runInDurableObject(stub, (_object, state) =>
+          new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+            'o11y',
+            'development',
+            {}
+          )
+        )
+      ).toMatchObject({
+        status: 'ok',
+        stale: false,
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+      });
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]?.request.fillId).toBeGreaterThan(attempts[0]?.request.fillId ?? 0);
+      expect(manager.loginBodies).toHaveLength(1);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+      expect((await auditRows(stub)).count).toBe(1);
+    }
+  );
+
+  it('does not replay a claimed cold fill whose reply was lost', async () => {
+    const manager = installManager({
+      secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token')],
+    });
+    const attempts: BuildBundleRequest[] = [];
+    const namespace = new Proxy(env.STS_REFRESHER_DO, {
+      get(target, property) {
+        if (property !== 'getByName') return Reflect.get(target, property);
+        return (name: string) => {
+          const stub = target.getByName(name);
+          return {
+            ensureStarted: async () => {},
+            async buildBundleV2(request: BuildBundleRequest): Promise<VersionedFillResult> {
+              attempts.push(request);
+              if (attempts.length === 1) {
+                let interrupted = false;
+                await expect(
+                  runInDurableObject(stub, (receiver, state) => {
+                    const sync = state.storage.sync.bind(state.storage);
+                    vi.spyOn(state.storage, 'sync').mockImplementationOnce(async () => {
+                      await sync();
+                      interrupted = true;
+                      state.abort('test restart after durable fill claim');
+                    });
+                    return receiver.buildBundleV2(request);
+                  })
+                ).rejects.toThrow();
+                expect(interrupted).toBe(true);
+                throw Object.assign(new Error('fill transport interrupted'), { retryable: true });
+              }
+              return await stub.buildBundleV2(request);
+            },
+          };
+        };
+      },
+    });
+
+    const bundle = getBundleStub(env, config, 'o11y');
+
+    // The one attempt committed the claim, then its reply was lost; the read holds nothing.
+    expect(
+      await runInDurableObject(bundle, (_instance, state) =>
+        new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+          'o11y',
+          'development',
+          {}
+        )
+      )
+    ).toEqual({
+      status: 'unavailable',
+      reason: 'manager_unreachable_no_copy',
+      retryAfterSeconds: 1,
+    });
+    expect(attempts).toHaveLength(1);
+    expect(manager.loginBodies).toHaveLength(0);
+    expect(manager.reads).toHaveLength(0);
+    expect(
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => ({
+        claim: state.storage.kv.get('manager-fill:o11y'),
+        folders: state.storage.sql.exec('SELECT folder FROM manager_folder').toArray(),
+      }))
+    ).toEqual({ claim: attempts[0]?.fillId, folders: [] });
+
+    // A later read is a new fill with its own id: it claims anew and reads the manager once.
+    expect(
+      await runInDurableObject(bundle, (_instance, state) =>
+        new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
+          'o11y',
+          'development',
+          {}
+        )
+      )
+    ).toMatchObject({
+      status: 'ok',
+      stale: false,
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]?.fillId).toBeGreaterThan(attempts[0]?.fillId ?? 0);
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+  });
+
+  it.each([
+    { fill: 'unavailable', value: 'push', version: 2, source: 'own' },
+    { fill: 1, value: 'push', version: 2, source: 'own' },
+    { fill: 3, value: 'fill', version: 3, source: 'shared' },
+  ] as const)('serves the winning equal-time revision when the fill result is $fill', async row => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const snapshot = await workloadBundle({});
+    await runInDurableObject(stub, async (receiver, state) => {
+      const namespace = new Proxy(env.STS_REFRESHER_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return () => ({
+            ensureStarted: async () => {},
+            async buildBundleV2(): Promise<VersionedFillResult> {
+              expect(
+                await receiver.putBundleV2({
+                  ...snapshot,
+                  generation: 2,
+                  secrets: {
+                    O11Y_CF_AE_API_TOKEN: { id: 'ae', value: 'push', version: 2, source: 'own' },
+                  },
+                })
+              ).toMatchObject({ status: 'stored' });
+              if (typeof row.fill !== 'number') return { status: row.fill };
+              return {
+                status: 'built',
+                bundle: {
+                  ...snapshot,
+                  generation: row.fill,
+                  secrets: {
+                    O11Y_CF_AE_API_TOKEN: {
+                      id: 'ae',
+                      value: 'fill',
+                      version: row.fill,
+                      source: 'shared',
+                    },
+                  },
+                },
+              };
+            },
+          });
+        },
+      });
+      const bundle = new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
+      expect(await bundle.getBundle('o11y', 'development', {})).toMatchObject({
+        status: 'ok',
+        fetchedAt: snapshot.fetchedAt,
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: row.value, version: row.version } },
+      });
+      expect(state.storage.kv.get('bundle-generation')).toBe(row.version);
+    });
+    const { count, latest } = await auditRows(stub);
+    expect(count).toBe(1);
+    expect(JSON.parse(latest ?? '{}')).toMatchObject({
+      data: { attributes: { sources: [row.source] } },
+    });
+  });
+
+  it('merges concurrent fills into one login and one read pair', async () => {
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token'),
+        secret('/workloads/audit-relay', 'AUDIT_RELAY_AXIOM_TOKEN', 'axiom-token'),
+      ],
+      latencyMs: 50,
+    });
+    const o11y = getBundleStub(env, config, 'o11y');
+    const auditRelay = getBundleStub(env, config, 'audit-relay');
+    const reads = [
+      ...Array.from({ length: 4 }, () => read(o11y)),
+      ...Array.from({ length: 2 }, () => auditRelay.getBundle('audit-relay', 'development', {})),
+    ];
+    const results = await Promise.all(reads);
+
+    expect(results.map(result => result.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
+    expect(manager.loginBodies).toHaveLength(1);
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+  });
+
+  it('refuses a read with no copy when the manager is unreachable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    installManager({ secrets: [], loginStatus: 500 });
+    expect(await read(getBundleStub(env, config, 'o11y'))).toEqual({
+      status: 'unavailable',
+      reason: 'manager_unreachable_no_copy',
+      retryAfterSeconds: 60,
+    });
+  });
+});
+
+describe('bundle audit relay', () => {
+  it('emits one throttled revalidation row for a bundle that only ever 304s', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const pushed = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (pushed.status !== 'stored') throw new Error('expected stored bundle');
+
+    expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    // The first 304 with no delivery row in the last day writes one, so the delete gate can
+    // see this reader; the next 304 inside the throttle window writes none.
+    expect((await auditRows(stub)).count).toBe(1);
+    expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    expect((await auditRows(stub)).count).toBe(1);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await auditRows(stub)).count).toBe(1);
+  });
+
+  it('refuses a due 304 whose revalidation sample cannot be written, then retries it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    const pushed = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (pushed.status !== 'stored') throw new Error('expected stored bundle');
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER audit_append_fails BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'audit store unavailable'); END`
+      );
+    });
+    expect(await read(stub, pushed.etag)).toEqual({
+      status: 'unavailable',
+      reason: 'audit_write_failed',
+      retryAfterSeconds: 30,
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP TRIGGER audit_append_fails');
+    });
+    expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    expect((await auditRows(stub)).count).toBe(1);
+  });
+
+  it('retires the previous ETag revalidation marker when a new bundle version is stored', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const first = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (first.status !== 'stored') throw new Error('expected stored bundle');
+    expect((await read(stub, first.etag)).status).toBe('not_modified');
+    const markers = () =>
+      runInDurableObject(stub, (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'revalidation-audit:' })].map(([key]) => key).sort()
+      );
+    expect(await markers()).toEqual([`revalidation-audit:${first.etag}`]);
+    const second = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } })
+    );
+    if (second.status !== 'stored') throw new Error('expected stored bundle');
+    expect(second.etag).not.toBe(first.etag);
+    expect(await markers()).toEqual([]);
+  });
+
+  it('does not overwrite an earlier alarm scheduled during audit relay', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const earlier = Date.now() + 10_000;
+      vi.spyOn(AuditLog.prototype, 'relay').mockImplementationOnce(async () => {
+        await state.storage.setAlarm(earlier);
+        throw new Error('queue down');
+      });
+      await instance.alarm();
+      expect(await state.storage.getAlarm()).toBe(earlier);
+    });
+  });
+
+  it('relays committed rows, advances the watermark, and keeps them for retention', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await read(stub);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark')
+          .one().relayed_seq
+      ).toBe(2);
+      expect(
+        state.storage.sql.exec<{ count: number }>('SELECT count(*) AS count FROM audit_event').one()
+          .count
+      ).toBe(2);
+    });
+  });
+
+  it('deletes relayed rows past seven days and old 304 counters, at most once per interval', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    const oldEvent = JSON.stringify({
+      specversion: '1.0',
+      id: crypto.randomUUID(),
+      source: 'kilo:sts:development',
+      type: 'ai.kilo.sts.bundle.delivered',
+      time: new Date(eightDaysAgo).toISOString(),
+      datacontenttype: 'application/json',
+      data: {
+        classUid: 6003,
+        activityId: 2,
+        outcome: 'success',
+        actor: { kind: 'workload', id: 'o11y' },
+        attributes: {},
+      },
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        oldEvent,
+        eightDaysAgo
+      );
+      state.storage.sql.exec(
+        `INSERT INTO delivery_counter (minute, count) VALUES ('2020-01-01T00:00', 5)`
+      );
+    });
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    const first = await read(stub);
+    if (first.status !== 'ok') throw new Error('expected ok');
+    await read(stub, first.etag);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const afterFirst = await runInDurableObject(stub, (_instance, state) => ({
+      seqs: state.storage.sql
+        .exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq')
+        .toArray()
+        .map(row => row.seq),
+      minutes: state.storage.sql
+        .exec<{ minute: string }>('SELECT minute FROM delivery_counter')
+        .toArray()
+        .map(row => row.minute),
+    }));
+    expect(afterFirst.seqs).toEqual([2]);
+    expect(afterFirst.minutes).toHaveLength(1);
+    expect(afterFirst.minutes[0]).not.toBe('2020-01-01T00:00');
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec('UPDATE audit_event SET created_at = ?', eightDaysAgo);
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const afterSecond = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.sql.exec<{ count: number }>('SELECT count(*) AS count FROM audit_event').one()
+          .count
+    );
+    expect(afterSecond).toBe(1);
+  });
+});
+
+describe('secret-crud producer stamps', () => {
+  const HOUR_MS = 60 * 60 * 1000;
+
+  function seedWatermark(stub: DurableObjectStub<BundleDO>, relayedSeq: number) {
+    return runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)',
+        relayedSeq
+      );
+    });
+  }
+
+  it('leaves the stamp null for a pre-rollout producer whose rows all pruned', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 50);
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerHighSeq).toBe(50);
+    expect(tail.unrelayedCount).toBe(0);
+    // No retained row to backfill from: the gate's shared deploy-time clock decides.
+    expect(tail.producerLastEventAt).toBeNull();
+  });
+
+  it('backfills producer_last_event_at from the newest retained audit row', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 50);
+    const lastDeliveryAt = Date.now() - 721 * HOUR_MS;
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        JSON.stringify({ type: 'test.event', data: { attributes: {} } }),
+        lastDeliveryAt
+      );
+    });
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerHighSeq).toBe(50);
+    expect(tail.producerLastEventAt).toBe(lastDeliveryAt);
+    // The backfill persists: even with the row gone the stamp survives.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DELETE FROM audit_event');
+    });
+    const again = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(again.producerLastEventAt).toBe(lastDeliveryAt);
+  });
+
+  it('a fresh delivery stamps producer_last_event_at', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }));
+    const before = Date.now();
+    expect(await read(stub)).toMatchObject({ status: 'ok' });
+    const tail = await stub.secretCrudDeliveryTail('ANY_KEY', 0);
+    expect(tail.producerLastEventAt).toBeGreaterThanOrEqual(before);
+  });
+
+  it('counts only own-provenance entries for an own-folder tail, legacy rows included', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (attributes: Record<string, unknown>) =>
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          JSON.stringify({ type: 'ai.kilo.sts.bundle.delivered', data: { attributes } }),
+          now
+        );
+      insert({
+        secrets: ['ALIASED_KEY:1', 'OWN_KEY:1', 'LEGACY_KEY:1'],
+        sources: ['ref:/shared/SHARED_KEY', 'own'],
+      });
+      insert({ secrets: ['NOPROV_KEY:1'] });
+      insert({ secrets: ['FALLBACK_KEY:1'], sources: ['shared'] });
+    });
+    // The ref-sourced entry is this folder's local alias row being read, so it counts for
+    // an own-folder tail; only the direct shared fallback (source 'shared') is excluded.
+    expect((await stub.secretCrudDeliveryTail('ALIASED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, true)).deliveriesNamingKey).toBe(
+      0
+    );
+    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, false)).deliveriesNamingKey).toBe(
+      1
+    );
+    expect((await stub.secretCrudDeliveryTail('OWN_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    // Short or missing provenance counts (fail closed) for an own-folder target.
+    expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('NOPROV_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+  });
+});
+
+describe('bundle delivered key index (B2-M01)', () => {
+  const CHECKPOINT_KEY = 'bundle-delivered-key-index-v1-through-seq';
+
+  function seedWatermark(stub: DurableObjectStub<BundleDO>, relayedSeq: number) {
+    return runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, ?)',
+        relayedSeq
+      );
+    });
+  }
+
+  function seedDeliveries(
+    stub: DurableObjectStub<BundleDO>,
+    rows: Array<{ attributes: Record<string, unknown>; createdAt: number }>
+  ) {
+    return runInDurableObject(stub, (_instance, state) => {
+      for (const row of rows) {
+        state.storage.sql.exec(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          JSON.stringify({
+            type: 'ai.kilo.sts.bundle.delivered',
+            data: { attributes: row.attributes },
+          }),
+          row.createdAt
+        );
+      }
+      return state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM bundle_delivered_key')
+        .one().count;
+    });
+  }
+
+  async function restart(stub: DurableObjectStub<BundleDO>): Promise<DurableObjectStub<BundleDO>> {
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    return getBundleStub(env, config, 'o11y');
+  }
+
+  function indexRows(stub: DurableObjectStub<BundleDO>) {
+    return runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ seq: number; key: string; own_folder: number }>(
+          'SELECT seq, key, own_folder FROM bundle_delivered_key ORDER BY seq, key'
+        )
+        .toArray()
+    );
+  }
+
+  function checkpoint(stub: DurableObjectStub<BundleDO>) {
+    return runInDurableObject(
+      stub,
+      (_instance, state) => state.storage.kv.get<number>(CHECKPOINT_KEY) ?? null
+    );
+  }
+
+  it('counts a same-event name+ref duplicate once with own-folder merged', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const indexedBefore = await seedDeliveries(stub, [
+      {
+        attributes: { secrets: ['SHARED_KEY:1'], sources: ['ref:/shared/SHARED_KEY'] },
+        createdAt: Date.now(),
+      },
+    ]);
+    expect(indexedBefore).toBe(0);
+    stub = await restart(stub);
+    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    expect(await indexRows(stub)).toEqual([{ seq: 1, key: 'SHARED_KEY', own_folder: 1 }]);
+  });
+
+  it('treats the cutoff strictly: a row exactly at sinceMs does not count', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 10);
+    const cutoff = Date.now();
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['AT_CUTOFF_KEY:1'], sources: ['own'] }, createdAt: cutoff },
+      {
+        attributes: { secrets: ['AFTER_CUTOFF_KEY:1'], sources: ['own'] },
+        createdAt: cutoff + 1,
+      },
+    ]);
+    stub = await restart(stub);
+    const at = await stub.secretCrudDeliveryTail('AT_CUTOFF_KEY', cutoff);
+    expect(at.deliveriesNamingKey).toBe(0);
+    expect(at.scannedAll).toBe(true);
+    const after = await stub.secretCrudDeliveryTail('AFTER_CUTOFF_KEY', cutoff);
+    expect(after.deliveriesNamingKey).toBe(1);
+    expect(after.scannedAll).toBe(true);
+  });
+
+  it('matches keys exactly, not by prefix', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedDeliveries(stub, [
+      {
+        attributes: { secrets: ['FOO:1', 'FOOBAR:1'], sources: ['own', 'own'] },
+        createdAt: Date.now(),
+      },
+    ]);
+    stub = await restart(stub);
+    expect((await stub.secretCrudDeliveryTail('FOO', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('FOOBAR', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('FO', 0)).deliveriesNamingKey).toBe(0);
+  });
+
+  it('reports scannedAll false on a clock-regression hole inside the scanned range', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 10);
+    const cutoff = Date.now();
+    await seedDeliveries(stub, [
+      {
+        attributes: { secrets: ['VISIBLE_KEY:1'], sources: ['own'] },
+        createdAt: cutoff + 10,
+      },
+      {
+        attributes: { secrets: ['HOLE_KEY:1'], sources: ['own'] },
+        createdAt: cutoff - 10,
+      },
+      {
+        attributes: { secrets: ['VISIBLE_KEY:1'], sources: ['own'] },
+        createdAt: cutoff + 20,
+      },
+    ]);
+    stub = await restart(stub);
+    const hole = await stub.secretCrudDeliveryTail('HOLE_KEY', cutoff);
+    expect(hole.deliveriesNamingKey).toBe(0);
+    expect(hole.scannedAll).toBe(false);
+    const visible = await stub.secretCrudDeliveryTail('VISIBLE_KEY', cutoff);
+    expect(visible.deliveriesNamingKey).toBe(2);
+    expect(visible.scannedAll).toBe(false);
+  });
+
+  it('rolls back the audit row, index rows and checkpoint when the index write fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } }));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER delivered_key_insert_fails BEFORE INSERT ON bundle_delivered_key BEGIN SELECT RAISE(ABORT, 'index unavailable'); END`
+      );
+    });
+    try {
+      expect(await read(stub)).toMatchObject({
+        status: 'unavailable',
+        reason: 'audit_write_failed',
+      });
+    } finally {
+      await runInDurableObject(stub, (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER delivered_key_insert_fails');
+      });
+    }
+    expect((await auditRows(stub)).count).toBe(0);
+    expect(await indexRows(stub)).toEqual([]);
+    expect(await checkpoint(stub)).toBe(0);
+    expect((await read(stub)).status).toBe('ok');
+    expect((await auditRows(stub)).count).toBe(1);
+    expect(await checkpoint(stub)).toBe(1);
+  });
+
+  it('catches up raw rows appended past the checkpoint on restart (rollback/redeploy)', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    const indexedBefore = await seedDeliveries(
+      stub,
+      [0, 1, 2].map(() => ({
+        attributes: { secrets: ['CATCHUP_KEY:1'], sources: ['own'] },
+        createdAt: now,
+      }))
+    );
+    expect(indexedBefore).toBe(0);
+    stub = await restart(stub);
+    const tail = await stub.secretCrudDeliveryTail('CATCHUP_KEY', 0);
+    expect(tail.deliveriesNamingKey).toBe(3);
+    expect(tail.scannedAll).toBe(true);
+    expect(tail.producerHighSeq).toBe(3);
+    expect(await checkpoint(stub)).toBe(3);
+    expect(await indexRows(stub)).toHaveLength(3);
+  });
+
+  it('cascades index rows on watermark-guarded prune and preserves unrelayed hits', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedWatermark(stub, 1);
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['PRUNED_KEY:1'], sources: ['own'] }, createdAt: eightDaysAgo },
+      { attributes: { secrets: ['UNRELAYED_KEY:1'], sources: ['own'] }, createdAt: Date.now() },
+    ]);
+    stub = await restart(stub);
+    expect(await indexRows(stub)).toHaveLength(2);
+    await runInDurableObject(stub, async (instance, state) => {
+      await instance.alarm();
+      expect(
+        state.storage.sql
+          .exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq')
+          .toArray()
+      ).toEqual([{ seq: 2 }]);
+    });
+    expect(await indexRows(stub)).toEqual([{ seq: 2, key: 'UNRELAYED_KEY', own_folder: 1 }]);
+    expect((await stub.secretCrudDeliveryTail('UNRELAYED_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('PRUNED_KEY', 0)).deliveriesNamingKey).toBe(0);
+    // Empty-range indexed tail (sinceMs past every retained row, watermark >= high seq) answers cleanly.
+    await seedWatermark(stub, 2);
+    const emptyTail = await stub.secretCrudDeliveryTail('UNRELAYED_KEY', Date.now() + 60_000);
+    expect(emptyTail).toMatchObject({
+      deliveriesNamingKey: 0,
+      unrelayedCount: 0,
+      scannedAll: true,
+      producerHighSeq: 2,
+    });
+  });
+  it('fails closed on a malformed delivery row, rolls back the slice without advancing checkpoint, and backs off alarm retry', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['GOOD_KEY:1'], sources: ['own'] }, createdAt: now },
+      { attributes: { secrets: 'not-an-array' }, createdAt: now },
+    ]);
+    await seedWatermark(stub, 2);
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(0);
+    expect(await indexRows(stub)).toEqual([]);
+    const tail = await stub.secretCrudDeliveryTail('MISSING_KEY', 0);
+    expect(tail.scannedAll).toBe(false);
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const before = Date.now();
+      await instance.alarm();
+      const scheduled = await state.storage.getAlarm();
+      expect(scheduled).not.toBeNull();
+      expect(scheduled! - before).toBeGreaterThanOrEqual(55_000);
+    });
+  });
+
+  it('fails closed when a delivery row records a mismatched secretCount', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let stub = getBundleStub(env, config, 'o11y');
+    await seedDeliveries(stub, [
+      {
+        attributes: { secretCount: 2, secrets: ['ONLY_ONE:1'], sources: ['own'] },
+        createdAt: Date.now(),
+      },
+    ]);
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(0);
+    const tail = await stub.secretCrudDeliveryTail('MISSING_KEY', 0);
+    expect(tail.scannedAll).toBe(false);
+  });
+
+  it('does not advance checkpoint past an unindexed gap on live delivery and catches up cleanly on backfill', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    // Seed a raw unindexed delivery row (simulating a pre-index rollback row), leaving checkpoint at 0.
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['GAP_KEY:1'], sources: ['own'] }, createdAt: Date.now() },
+    ]);
+    expect(await checkpoint(stub)).toBe(0);
+    expect((await read(stub)).status).toBe('ok');
+    // Live delivery writes its own index row at seq 2 without skipping seq 1 in the checkpoint.
+    expect(await checkpoint(stub)).toBe(0);
+    expect(await indexRows(stub)).toEqual([{ seq: 2, key: 'O11Y_CF_AE_API_TOKEN', own_folder: 1 }]);
+    // Backfill indexes seq 1 (idempotently skipping seq 2) and advances checkpoint to 2.
+    const fresh = await restart(stub);
+    expect(await checkpoint(fresh)).toBe(2);
+    expect((await fresh.secretCrudDeliveryTail('GAP_KEY', 0)).deliveriesNamingKey).toBe(1);
+    expect(
+      (await fresh.secretCrudDeliveryTail('O11Y_CF_AE_API_TOKEN', 0)).deliveriesNamingKey
+    ).toBe(1);
+  });
+
+  it('does not bypass relay retry backoff while backfill alarms run every second', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const relaySpy = vi
+        .spyOn(AuditLog.prototype, 'relay')
+        .mockRejectedValueOnce(new Error('down'));
+      const backfillSpy = vi
+        .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
+        .mockReturnValue({ done: false, checkpoint: 0 });
+      try {
+        await state.storage.deleteAlarm();
+        // First alarm attempts relay, fails, records 60s relay backoff, and schedules 1s backfill.
+        await instance.alarm();
+        expect(relaySpy).toHaveBeenCalledTimes(1);
+        const nextAlarm = await state.storage.getAlarm();
+        expect(nextAlarm).not.toBeNull();
+        expect(nextAlarm! - Date.now()).toBeLessThan(5_000);
+        // Immediate backfill alarm must NOT invoke relay again while relay backoff is active.
+        await instance.alarm();
+        expect(relaySpy).toHaveBeenCalledTimes(1);
+      } finally {
+        relaySpy.mockRestore();
+        backfillSpy.mockRestore();
+      }
+    });
+  });
+
+  it('does not store the 6-hour audit prune deadline as a relay fence and preserves the 30s initial relay delay during backfill', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(1);
+      const backfillSpy = vi
+        .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
+        .mockReturnValue({ done: false, checkpoint: 0 });
+      try {
+        // Simulate an already-relayed log (unrelayedCount === 0) with more backfill slices pending.
+        state.storage.sql.exec(
+          'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, 1)'
+        );
+        await instance.alarm();
+        expect(state.storage.kv.get<number>('audit-relay-next-at')).toBeUndefined();
+        expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
+      } finally {
+        relaySpy.mockRestore();
+        backfillSpy.mockRestore();
+      }
+    });
+    // A fresh delivery while backfill is pending sets a ~30s initial relay fence (never 6h) so the
+    // next 1s backfill wake does not bypass RELAY_DELAY_MS.
+    const beforeRead = Date.now();
+    await read(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const fence = state.storage.kv.get<number>('audit-relay-next-at');
+      expect(fence).toBeDefined();
+      expect(fence! - beforeRead).toBeGreaterThanOrEqual(25_000);
+      expect(fence! - beforeRead).toBeLessThan(60_000);
+      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay');
+      try {
+        await instance.alarm();
+        expect(relaySpy).not.toHaveBeenCalled();
+        // Once the 30s relay delay expires, the next alarm relays the fresh row immediately.
+        state.storage.kv.put('audit-relay-next-at', Date.now() - 1);
+      } finally {
+        relaySpy.mockRestore();
+      }
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark')
+          .one().relayed_seq
+      ).toBe(2);
+    });
+  });
+});

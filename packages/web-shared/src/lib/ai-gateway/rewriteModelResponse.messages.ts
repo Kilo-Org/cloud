@@ -1,13 +1,17 @@
-import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   createStreamProgressLogger,
+  KEEP_ALIVE_COMMENT,
   logTerminalStreamEvent,
   partialCapturedBody,
   rewriteJsonResponse,
   rewriteSseStream,
+  rewriteResponseId,
   rewriteResponseMetadata,
   rewriteUsage,
+  startFirstByteKeepAlive,
+  type FirstByteKeepAlive,
   type ResponseMetadata,
   type ResponseUsage,
   type RewriteResponseParams,
@@ -38,9 +42,11 @@ type MessagesApiError = {
 export async function rewriteModelResponse_Messages({
   response,
   usageContext,
+  responseIds,
   capture,
   reasoningEffort,
   vercelRequestId,
+  keepAliveUntilFirstByte,
 }: RewriteResponseParams) {
   const headers = getOutputHeaders(response);
 
@@ -59,6 +65,7 @@ export async function rewriteModelResponse_Messages({
           rewriteUsage(json.usage, usageContext, json.provider_metadata ?? json.providerMetadata);
         }
         rewriteResponseMetadata(json, usageContext);
+        rewriteResponseId(json, responseIds);
       },
     });
   }
@@ -68,14 +75,20 @@ export async function rewriteModelResponse_Messages({
   // Shared with the stream's cancel() callback so a client disconnect still
   // logs the partially received response body.
   const capturedChunks: string[] | null = capture ? [] : null;
+  let keepAlive: FirstByteKeepAlive | null = null;
   const stream = new ReadableStream<string>({
-    async start(controller) {
+    async start(streamController) {
       const reader = response.body?.getReader();
       if (!reader) {
-        controller.close();
+        streamController.close();
         capture?.setBody('');
         return;
       }
+      keepAlive = startFirstByteKeepAlive(streamController, {
+        enabled: keepAliveUntilFirstByte,
+        response,
+      });
+      const controller = keepAlive?.output ?? streamController;
 
       let doneReceived = false;
       let terminalEventReceived = false;
@@ -119,6 +132,7 @@ export async function rewriteModelResponse_Messages({
               rewriteUsage(e.message.usage, usageContext, providerMetadata);
             }
             rewriteResponseMetadata(e.message, usageContext);
+            rewriteResponseId(e.message, responseIds);
           }
 
           if (json.type === 'message_delta') {
@@ -141,7 +155,7 @@ export async function rewriteModelResponse_Messages({
           if (doneReceived || terminalEventReceived) {
             return;
           }
-          controller.enqueue(': KILO PROCESSING\n\n');
+          controller.enqueue(KEEP_ALIVE_COMMENT);
         },
       });
 
@@ -155,7 +169,7 @@ export async function rewriteModelResponse_Messages({
           'event: error\n' +
           'data: ' +
           JSON.stringify({
-            ...(generationId ? { id: generationId } : {}),
+            ...(generationId ? { id: responseIds.usageId } : {}),
             type: 'error',
             error: {
               type: 'api_error',
@@ -168,10 +182,12 @@ export async function rewriteModelResponse_Messages({
         vercelRequestId,
         capture,
         capturedChunks,
-        reasoningEffort
+        reasoningEffort,
+        keepAlive
       );
     },
     cancel() {
+      keepAlive?.stop();
       capture?.setReadError(
         new Error('response stream was cancelled'),
         partialCapturedBody(capturedChunks)

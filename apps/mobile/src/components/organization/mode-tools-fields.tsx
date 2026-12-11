@@ -1,16 +1,15 @@
 import { useTranslation } from 'react-i18next';
-import { type LayoutChangeEvent } from 'react-native';
+import { type LayoutChangeEvent, View } from 'react-native';
 
 import {
   MODE_TOOL_GROUPS,
   type ModeToolGroup,
 } from '@/components/organization/org-mode-form-model';
-import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
+import { InlineCodeText } from '@/components/ui/inline-code-text';
 import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
-import { Text } from '@/components/ui/text';
 
 const TOOL_LABEL_KEYS = {
   read: 'organization.modes.tool.read',
@@ -72,24 +71,32 @@ export function ModeToolsFields({
       </Section>
 
       {groups.includes('edit') ? (
-        <Card onLayout={filePatternLayout}>
-          <FormField
-            label={t('organization.modes.restrictionPattern')}
-            defaultValue={editFileRegex}
-            autoCapitalize="none"
-            autoCorrect={false}
-            disabled={disabled}
-            error={filePatternError}
-            onChangeText={onChangeFilePattern}
-          />
-          <Text variant="caption">{t('organization.modes.restrictionHint')}</Text>
+        <>
+          <View className="gap-1.5" onLayout={filePatternLayout}>
+            <FormField
+              label={t('organization.modes.restrictionPattern')}
+              defaultValue={editFileRegex}
+              autoCapitalize="none"
+              autoCorrect={false}
+              disabled={disabled}
+              error={filePatternError}
+              onChangeText={onChangeFilePattern}
+            />
+            <InlineCodeText
+              variant="caption"
+              // The mono variant is a step larger than the caption it sits in;
+              // the example keeps the caption's size and muted color.
+              codeClassName="text-muted-foreground text-xs"
+              value={t('organization.modes.restrictionHint')}
+            />
+          </View>
           <FormField
             label={t('organization.modes.restrictionLabel')}
             defaultValue={editRestrictionLabel}
             disabled={disabled}
             onChangeText={onChangeRestrictionLabel}
           />
-        </Card>
+        </>
       ) : null}
     </>
   );

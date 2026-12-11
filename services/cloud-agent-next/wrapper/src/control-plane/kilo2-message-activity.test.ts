@@ -81,7 +81,10 @@ describe('Kilo v2 message activity', () => {
         ],
       })
     );
-    expect(activity?.error).toEqual({ name: 'UnknownError', data: { message: 'overloaded' } });
+    expect(activity?.error).toEqual({
+      name: 'UnknownError',
+      data: { message: 'overloaded', nativeType: 'other' },
+    });
     expect(activity?.parts.map(part => part.tool)).toEqual([
       { callId: 'call_stream', name: 'edit', status: 'pending', interactive: false },
       {
@@ -94,6 +97,45 @@ describe('Kilo v2 message activity', () => {
       { callId: 'call_ask', name: 'question', status: 'running', interactive: true },
       { callId: 'call_fail', name: 'shell', status: 'error', interactive: false, error: 'denied' },
     ]);
+  });
+
+  it('keeps a completed shell command and exit, and drops them while running', () => {
+    const activity = kilo2MessageActivity(
+      'ses_local',
+      parse({
+        id: 'msg_shell',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [
+          {
+            type: 'tool',
+            id: 'call_done',
+            name: 'shell',
+            state: {
+              status: 'completed',
+              input: {
+                command: 'glab api --method POST projects/acme/widgets/merge_requests/7/notes',
+              },
+              metadata: { exit: 0 },
+              content: [],
+            },
+          },
+          {
+            type: 'tool',
+            id: 'call_live',
+            name: 'shell',
+            state: { status: 'running', input: { command: 'echo pending' } },
+          },
+        ],
+      })
+    );
+    expect(activity?.parts[0].tool).toMatchObject({
+      command: 'glab api --method POST projects/acme/widgets/merge_requests/7/notes',
+      exit: 0,
+    });
+    const liveTool = activity?.parts[1]?.tool as Record<string, unknown> | undefined;
+    expect(liveTool?.command).toBeUndefined();
+    expect(liveTool?.exit).toBeUndefined();
   });
 
   it('reads prompts as user messages and only completed compactions as model work', () => {

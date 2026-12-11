@@ -6,4 +6,4 @@ export const POST = withRestTiming('/api/v1/[...path]', (request: Request) =>
   handleLlmProxyRequest(request as NextRequest)
 );
 
-export const maxDuration = 800;
+export const maxDuration = 1800;

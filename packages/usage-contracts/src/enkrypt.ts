@@ -1,5 +1,6 @@
 import * as z from 'zod';
 
+import { taggedQueueMessageSchema } from './queue-envelope';
 import { GatewayApiKindSchema, KiloOrganizationIdSchema } from './schema-types';
 
 /**
@@ -10,6 +11,9 @@ import { GatewayApiKindSchema, KiloOrganizationIdSchema } from './schema-types';
 export const MAX_ENKRYPT_CREDITS_PER_CALL = 1_000;
 
 export const ENKRYPT_USAGE_WRITE_PATH = '/api/internal/enkrypt-usage/record';
+
+/** The `usage_model` dictionary's cap, which the gateway applies before publishing. */
+export const ENKRYPT_REQUESTED_MODEL_MAX_LENGTH = 256;
 
 /**
  * `ENKRYPT_DETECTOR_IDS` from `@kilocode/db/schema-types`, which this package cannot import;
@@ -28,24 +32,10 @@ const ENKRYPT_DETECTOR_IDS = [
 ] as const;
 
 /**
- * Selects an explicit allow-list of the package's `GatewayApiKindSchema` members: Enkrypt
- * only scans LLM text calls, so the write accepts only these kinds and every new kind stays
- * rejected by default. The shared enum type-checks this allow-list, so a rename or removal
- * of a listed kind fails here instead of silently changing the accepted set.
- */
-const EnkryptApiKindSchema = GatewayApiKindSchema.extract([
-  'chat_completions',
-  'messages',
-  'responses',
-]);
-
-/**
  * Wire contract for the Enkrypt usage record endpoint:
  *
- * `id` and `occurredAt` are fixed once per Enkrypt call and are the writer's idempotency key, so
- * every resend must reuse them. `organizationId` follows the `organizations.id` column contract:
- * every stored id is accepted, and the check matches the column's shape rather than a stricter
- * form, so a stored organization keeps working across releases.
+ * `id` and `occurredAt` are fixed once per Enkrypt call and are the writer's idempotency key,
+ * so every resend must reuse them.
  */
 export const EnkryptUsageWriteSchema = z.strictObject({
   id: z.uuid(),
@@ -53,8 +43,22 @@ export const EnkryptUsageWriteSchema = z.strictObject({
   organizationId: KiloOrganizationIdSchema,
   kiloUserId: z.string().min(1),
   sessionId: z.string().nullable(),
-  microdollarUsageId: z.uuid().optional(),
-  apiKind: EnkryptApiKindSchema,
+  /** The request's `microdollar_usage` id, also when the guardrail blocked it before inference. */
+  microdollarUsageId: z.uuid(),
+  /**
+   * The model id the client requested, lowercased. Optional so writes from a gateway deployed
+   * before it stay valid; the ledger stores those without a requested model.
+   */
+  requestedModel: z.string().min(1).max(ENKRYPT_REQUESTED_MODEL_MAX_LENGTH).optional(),
+  /** The request's project id. Optional like `requestedModel`. */
+  projectId: z.string().min(1).nullable().optional(),
+  /**
+   * The call belongs to an authenticated benchmark case. Optional so a gateway or web app
+   * deployed before the field stays compatible.
+   */
+  benchmarkCase: z.boolean().optional(),
+  /** OBSOLETE: not stored. Accepted so writes from a gateway deployed before its removal stay valid. */
+  apiKind: GatewayApiKindSchema.optional(),
   decision: z.enum(['allowed', 'blocked', 'error']),
   creditsCost: z.number().nonnegative().max(MAX_ENKRYPT_CREDITS_PER_CALL).nullable(),
   addedLatencyMs: z.number().int().nonnegative().nullable(),
@@ -72,9 +76,9 @@ export const EnkryptUsageWriteSchema = z.strictObject({
    */
   scannedCharacters: z.int32().nonnegative().optional(),
   /**
-   * UTF-16 code units of the full text the scan covers: one tool definition, the system prompt, or
-   * the conversation of the request, or the response, including what the verdict cache covered.
-   * Optional like `scannedCharacters`.
+   * OBSOLETE: not stored; the guardrail report in the request's provider metadata keeps each
+   * scan's `total_characters`. Accepted so writes from a gateway deployed before its removal stay
+   * valid.
    */
   totalCharacters: z.int32().nonnegative().optional(),
 });
@@ -95,14 +99,10 @@ export const EnkryptUsageWriteResponseSchema = z.strictObject({
 
 export type EnkryptUsageWriteResponse = z.infer<typeof EnkryptUsageWriteResponseSchema>;
 
-/**
- * Body of an Enkrypt usage message on the shared usage queue. The kind tag is what separates it
- * from an LLM usage message, which is always sent untagged.
- */
-export const EnkryptUsageQueueMessageSchema = z.strictObject({
-  kind: z.literal('enkrypt_usage'),
-  v: z.literal(1),
-  record: EnkryptUsageWriteSchema,
-});
+/** Envelope carrying an `EnkryptUsageWriteSchema` record on the shared usage queue. */
+export const EnkryptUsageQueueMessageSchema = taggedQueueMessageSchema(
+  'enkrypt_usage',
+  EnkryptUsageWriteSchema
+);
 
 export type EnkryptUsageQueueMessage = z.infer<typeof EnkryptUsageQueueMessageSchema>;

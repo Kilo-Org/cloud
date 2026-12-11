@@ -1,6 +1,6 @@
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type {
-  OpenRouterModel,
+  OpenRouterCatalogModel,
   OpenRouterModelsResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -9,7 +9,6 @@ import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unav
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { enforceRequestCostLimit } from '@kilocode/web-shared/lib/ai-gateway/request-cost-limit';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
 import {
   KILO_AUTO_FREE_MODEL,
   KILO_AUTO_SMALL_MODEL,
@@ -36,7 +35,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: jest.fn(),
 }));
 
-function catalogModel(id: string, pricing: OpenRouterModel['pricing']): OpenRouterModel {
+function catalogModel(
+  id: string,
+  pricing: OpenRouterCatalogModel['pricing']
+): OpenRouterCatalogModel {
   return {
     id,
     name: id,
@@ -59,48 +61,12 @@ describe('briefing model pricing', () => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
     jest.mocked(getUnavailableModelIds).mockResolvedValue(new Set<string>());
     jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue({ rules: [] });
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(TEST_CUSTOM_PRICING_CONFIG);
+    jest
+      .mocked(getCustomPricingConfig)
+      .mockResolvedValue({ free_models: [], expensive_models: [] });
     jest
       .mocked(getRawOpenRouterModels)
       .mockResolvedValue({ data: [aion] } satisfies OpenRouterModelsResponse);
-  });
-
-  it('quotes the custom pricing tier that applies at the input token bound', async () => {
-    const tier = (start_context_length: number, prompt_per_million: number) => ({
-      start_context_length,
-      pricing: {
-        prompt_per_million,
-        completion_per_million: prompt_per_million * 2,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
-    });
-    jest.mocked(getCustomPricingConfig).mockResolvedValue({
-      models: [{ model: aion.id, pricing: [tier(0, 1), tier(5_000, 10)] }],
-    });
-    const longPrompt = 'x'.repeat(1_000);
-
-    const shortQuote = await briefingPriceBound(aion.id, 'Overnight activity', 2_000_000);
-    const longQuote = await briefingPriceBound(aion.id, longPrompt, 2_000_000);
-
-    // Null cache prices bill at the prompt price, and the input rate adds the worse cache rate.
-    expect(shortQuote.inputRate).toBe(0.000002);
-    expect(shortQuote.outputRate).toBe(0.000002);
-    expect(longQuote.inputRate).toBe(0.00002);
-    expect(longQuote.outputRate).toBe(0.00002);
-    await expect(
-      enforceRequestCostLimit(
-        String(longQuote.upperBound),
-        aion.id,
-        {
-          messages: [{ role: 'user', content: longPrompt }],
-          max_tokens: longQuote.maxTokens,
-          stream: false,
-        },
-        2_000_000,
-        { id: 'openrouter', userFunded: false }
-      )
-    ).resolves.toMatchObject({ refusal: null });
   });
 
   it('quotes a model the picker prices even when the snapshot does not carry it', async () => {

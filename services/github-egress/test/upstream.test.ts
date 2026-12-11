@@ -1,0 +1,510 @@
+import { once } from 'node:events';
+import {
+  Agent as HttpAgent,
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type RequestListener,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
+import { PassThrough } from 'node:stream';
+import { describe, expect, it } from 'vitest';
+import {
+  UpstreamError,
+  createUpstream,
+  type HttpsRequestFactory,
+  type UpstreamRequest,
+} from '../src/upstream';
+
+const SIGNAL = new AbortController().signal;
+
+async function listen(handler: RequestListener): Promise<{ server: Server; port: number }> {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address() as AddressInfo;
+  return { server, port: address.port };
+}
+
+async function close(server: Server): Promise<void> {
+  server.closeAllConnections();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+/** Connects the transport's pinned-address request to a local plain-HTTP fixture. */
+function localFactory(port: number): HttpsRequestFactory {
+  return options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent: false });
+}
+
+/** Keeps a per-host HTTP agent, so a finished request returns its socket to the pool. */
+function pooledFactory(port: number): HttpsRequestFactory {
+  const agent = new HttpAgent({ keepAlive: true, maxSockets: 64 });
+  return options => httpRequest({ ...options, hostname: '127.0.0.1', port, agent });
+}
+
+function upstreamRequest(overrides: Partial<UpstreamRequest> = {}): UpstreamRequest {
+  return {
+    host: 'api.github.com',
+    path: '/repos/o/r?per_page=1',
+    method: 'GET',
+    headers: new Headers({
+      authorization: 'Bearer example-installation-token',
+      accept: 'application/vnd.github+json',
+    }),
+    body: null,
+    signal: SIGNAL,
+    ...overrides,
+  };
+}
+
+const NO_HOOKS = { responseTooLarge: () => undefined };
+
+describe('createUpstream', () => {
+  it('forwards the method, path and allowlisted headers', async () => {
+    const seen = Promise.withResolvers<{
+      method: string | undefined;
+      url: string | undefined;
+      headers: IncomingMessage['headers'];
+    }>();
+    const { server, port } = await listen((request: IncomingMessage, response: ServerResponse) => {
+      seen.resolve({
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+      });
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('hello');
+    });
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+      });
+      const response = await forward(upstreamRequest(), NO_HOOKS);
+
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('hello');
+      const recorded = await seen.promise;
+      expect(recorded.method).toBe('GET');
+      expect(recorded.url).toBe('/repos/o/r?per_page=1');
+      expect(recorded.headers.host).toBe('api.github.com');
+      expect(recorded.headers.accept).toBe('application/vnd.github+json');
+      expect(recorded.headers.authorization).toBe('Bearer example-installation-token');
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('returns a redirect without following it', async () => {
+    let requests = 0;
+    const { server, port } = await listen((_request, response) => {
+      requests += 1;
+      response.writeHead(302, { location: 'https://evil.example/' });
+      response.end();
+    });
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+      });
+      const response = await forward(upstreamRequest(), NO_HOOKS);
+
+      expect(response.status).toBe(302);
+      expect(requests).toBe(1);
+      await response.body?.cancel();
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('streams a request body without waiting for it to end', async () => {
+    const seen = Promise.withResolvers<string>();
+    const { server, port } = await listen((request, response) => {
+      request.once('data', chunk => {
+        seen.resolve(chunk.toString());
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('accepted');
+      });
+    });
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+      });
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      body.write('{"query":"{viewer{login}}"}');
+
+      const response = await forwarding;
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('accepted');
+      await expect(seen.promise).resolves.toContain('viewer');
+    } finally {
+      body.end();
+      await close(server);
+    }
+  });
+
+  it('does not apply the response deadline to a long upload', async () => {
+    const { server, port } = await listen((request, response) => {
+      request.resume();
+      request.once('end', () => {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('accepted');
+      });
+    });
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+        upstreamTimeoutMs: 100,
+      });
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      // The upload outlives the response deadline; the interval stays under the idle bound.
+      for (let index = 0; index < 6; index += 1) {
+        body.write('.');
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      body.end();
+
+      const response = await forwarding;
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('accepted');
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
+  it('times out a stuck upload', async () => {
+    const { server, port } = await listen(request => {
+      request.resume();
+    });
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+        connectTimeoutMs: 50,
+        upstreamTimeoutMs: 10_000,
+      });
+      const started = Date.now();
+      const pending = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      body.write('.');
+
+      await expect(pending).rejects.toMatchObject({ code: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
+  it('times out a request queued behind a full socket pool', async () => {
+    const paths: string[] = [];
+    const { server, port } = await listen(request => {
+      paths.push(request.url ?? '');
+    });
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: pooledFactory(port),
+      connectTimeoutMs: 100,
+      upstreamTimeoutMs: 10_000,
+    });
+    try {
+      const held = Array.from({ length: 64 }, () => forward(upstreamRequest(), NO_HOOKS));
+      await expect(
+        forward(upstreamRequest({ path: '/late-start' }), NO_HOOKS)
+      ).rejects.toMatchObject({ code: 'timeout' });
+      server.closeAllConnections();
+      await Promise.allSettled(held);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      // A request that timed out while queued must never reach the origin later.
+      expect(paths).not.toContain('/late-start');
+    } finally {
+      server.closeAllConnections();
+      await close(server);
+    }
+  }, 10_000);
+
+  it('times out a request whose socket never connects', async () => {
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: options =>
+        httpRequest({
+          ...options,
+          hostname: 'stalled.example.test',
+          lookup: () => undefined,
+          agent: false,
+        }),
+      connectTimeoutMs: 100,
+      upstreamTimeoutMs: 10_000,
+    });
+    const started = Date.now();
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({ code: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('times out TLS setup that never completes', async () => {
+    const sockets = new Set<Socket>();
+    const server = createNetServer(socket => {
+      sockets.add(socket);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: options => httpsRequest({ ...options, hostname: '127.0.0.1', port }),
+        connectTimeoutMs: 100,
+        upstreamTimeoutMs: 10_000,
+      });
+      const started = Date.now();
+      await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({ code: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('clears the setup bound when a pooled socket is reused', async () => {
+    const ports: Array<number | undefined> = [];
+    const { server, port } = await listen((request, response) => {
+      ports.push(request.socket.remotePort);
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('ok');
+    });
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: pooledFactory(port),
+        connectTimeoutMs: 50,
+        upstreamTimeoutMs: 5_000,
+      });
+      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('ok');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('ok');
+      expect(ports[0]).toBe(ports[1]);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('does not let the setup bound interrupt a long upload on a reused socket', async () => {
+    const ports: Array<number | undefined> = [];
+    const bodies: string[] = [];
+    const { server, port } = await listen((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      request.on('end', () => {
+        bodies.push(Buffer.concat(chunks).toString());
+        ports.push(request.socket.remotePort);
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('accepted');
+      });
+    });
+    const body = new PassThrough();
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: pooledFactory(port),
+        connectTimeoutMs: 50,
+        upstreamTimeoutMs: 50,
+      });
+      await expect((await forward(upstreamRequest(), NO_HOOKS)).text()).resolves.toBe('accepted');
+      const forwarding = forward(
+        upstreamRequest({ method: 'POST', path: '/graphql', body }),
+        NO_HOOKS
+      );
+      // The upload outlives both the setup bound and the response deadline.
+      for (let index = 0; index < 10; index += 1) {
+        body.write('.');
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      body.end();
+      const response = await forwarding;
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('accepted');
+      expect(ports[0]).toBe(ports[1]);
+      expect(bodies[1]).toBe('.'.repeat(10));
+    } finally {
+      body.destroy();
+      await close(server);
+    }
+  });
+
+  it('streams a response body as it arrives', async () => {
+    const gate = Promise.withResolvers<void>();
+    const { server, port } = await listen(async (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.write('first');
+      await gate.promise;
+      response.end('second');
+    });
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+      });
+      const response = await forward(upstreamRequest(), NO_HOOKS);
+      const body = response.body;
+      if (body === null) throw new Error('expected a response body');
+      const reader = body.getReader();
+      const first = await reader.read();
+      if (first.done) throw new Error('expected the first chunk');
+      expect(new TextDecoder().decode(first.value)).toBe('first');
+
+      gate.resolve();
+      const second = await reader.read();
+      if (second.done) throw new Error('expected the second chunk');
+      expect(new TextDecoder().decode(second.value)).toBe('second');
+      await reader.read();
+    } finally {
+      gate.resolve();
+      await close(server);
+    }
+  });
+
+  it('fails a response body that passes the configured limit', async () => {
+    const tooLarge = Promise.withResolvers<void>();
+    const { server, port } = await listen((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('abcdef');
+    });
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+        maxResponseBytes: 4,
+      });
+      const response = await forward(upstreamRequest(), {
+        responseTooLarge: () => tooLarge.resolve(),
+      });
+      await expect(response.text()).rejects.toThrow();
+      await tooLarge.promise;
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('fails with timeout when the headers do not arrive', async () => {
+    const { server, port } = await listen(() => undefined);
+    try {
+      const forward = createUpstream({
+        resolve: async () => '140.82.112.3',
+        request: localFactory(port),
+        upstreamTimeoutMs: 50,
+      });
+      await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+        code: 'timeout',
+      });
+    } finally {
+      await close(server);
+    }
+  });
+
+  it('refuses a resolved private address before connecting', async () => {
+    const forward = createUpstream({
+      resolve: async () => '10.0.0.1',
+      request: () => {
+        throw new Error('must not connect');
+      },
+    });
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+      code: 'destination_denied',
+    });
+  });
+
+  it('fails the deadline while DNS is pending and never connects on a late answer', async () => {
+    const dns = Promise.withResolvers<string>();
+    let requests = 0;
+    const forward = createUpstream({
+      resolve: () => dns.promise,
+      request: () => {
+        requests += 1;
+        throw new Error('must not connect');
+      },
+      upstreamTimeoutMs: 30,
+    });
+
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+      code: 'timeout',
+    });
+    dns.resolve('140.82.112.3');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(requests).toBe(0);
+  });
+
+  it('honors the caller abort while DNS is pending', async () => {
+    const dns = Promise.withResolvers<string>();
+    const controller = new AbortController();
+    let requests = 0;
+    const forward = createUpstream({
+      resolve: () => dns.promise,
+      request: () => {
+        requests += 1;
+        throw new Error('must not connect');
+      },
+    });
+
+    const pending = forward(upstreamRequest({ signal: controller.signal }), NO_HOOKS);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+    dns.resolve('140.82.112.3');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(requests).toBe(0);
+  });
+
+  it('refuses a non-public IPv6 answer before connecting', async () => {
+    const forward = createUpstream({
+      resolve: async () => 'fec0::1',
+      request: () => {
+        throw new Error('must not connect');
+      },
+    });
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+      code: 'destination_denied',
+    });
+  });
+
+  it('reports a DNS failure as unavailable', async () => {
+    const forward = createUpstream({
+      resolve: async () => {
+        throw new Error('resolver down');
+      },
+      request: () => {
+        throw new Error('must not connect');
+      },
+    });
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+      code: 'dns_unavailable',
+    });
+  });
+
+  it('reports a refused connection as unavailable', async () => {
+    const { server, port } = await listen(() => undefined);
+    await close(server);
+    const forward = createUpstream({
+      resolve: async () => '140.82.112.3',
+      request: localFactory(port),
+    });
+    const error = await forward(upstreamRequest(), NO_HOOKS).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(UpstreamError);
+    expect(error).toMatchObject({ code: 'connection_failed' });
+  });
+});

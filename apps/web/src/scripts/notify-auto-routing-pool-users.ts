@@ -7,6 +7,7 @@ import {
 import type { PoolNotificationResult } from './lib/auto-routing-pool-notifications';
 import { createRequire } from 'node:module';
 import type { sendAutoRoutingPoolNoticeEmail as sendAutoRoutingPoolNoticeEmailType } from '@kilocode/web-shared/lib/auto-routing-pool-notice-email';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const requireFromScript = createRequire(__filename);
 
@@ -85,13 +86,13 @@ No raw recipient lists are printed or exported. --send requires configured produ
     const owners = await discoverPoolNotificationOwners(db);
     if (options.send) {
       // A dry run must not load mail configuration or require unrelated server secrets.
-      const { MAILGUN_API_KEY, MAILGUN_DOMAIN } =
-        await import('@kilocode/web-shared/lib/config.server');
+      const { MAILGUN_DOMAIN } = await import('@kilocode/web-shared/lib/config.server');
+      const mailgunApiKey = await readServerSecret('MAILGUN_API_KEY').catch(() => '');
       if (
         process.env.VERCEL_TARGET_ENV !== 'production' ||
         process.env.NODE_ENV === 'test' ||
         process.env.IS_IN_AUTOMATED_TEST ||
-        !MAILGUN_API_KEY ||
+        !mailgunApiKey ||
         !MAILGUN_DOMAIN
       ) {
         throw new PoolNotificationError(

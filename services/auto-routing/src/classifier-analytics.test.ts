@@ -22,6 +22,7 @@ describe('classifier analytics', () => {
         AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint },
       },
       {
+        source: 'decision',
         status: 'classified',
         classifierModel: 'google/gemini-2.5-flash-lite',
         requestedModel: 'anthropic/claude-sonnet-4',
@@ -43,6 +44,7 @@ describe('classifier analytics', () => {
         'medium',
         'code_change',
         '1',
+        'decision',
       ],
       doubles: [123.45, 0.00000123, 0.74, 0],
     });

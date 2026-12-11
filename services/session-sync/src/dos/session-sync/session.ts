@@ -1,7 +1,9 @@
-import { desc, eq } from 'drizzle-orm';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import type { HostedSessionBinding } from '@kilocode/worker-utils/session-sync-internal-contract';
+import { and, desc, eq } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 
-import { receipts, session, sessionRoles, sessionStatus } from '../../db/sqlite-schema';
+import { entities, receipts, session, sessionRoles, sessionStatus } from '../../db/sqlite-schema';
 import { sessionStatusSchema } from '../../protocol';
 import type {
   ErrorCode,
@@ -18,6 +20,26 @@ export type Meta = typeof session.$inferSelect;
 /** The only row key of the `session` table. */
 export const KEY = 1;
 
+/** A write that a hosted lease fences; each value is a stable reason code. */
+export type HostedRefusalReason =
+  | 'producer_missing'
+  | 'allocation_mismatch'
+  | 'epoch_missing'
+  | 'epoch_mismatch'
+  | 'source_unbound'
+  | 'binding_conflict';
+export type HostedOperation =
+  | 'precreate'
+  | 'register'
+  | 'applyBatch'
+  | 'setStatus'
+  | 'beginBlob'
+  | 'abortBlob'
+  | 'commitBlob'
+  | 'advanceLease'
+  | 'metadata'
+  | 'delete';
+
 /** Thrown inside a storage transaction to roll it back with a client-visible error. */
 export class SyncFailure extends Error {
   constructor(readonly error: SyncError) {
@@ -28,6 +50,76 @@ export class SyncFailure extends Error {
 
 export function raise(code: ErrorCode, message: string, details?: SyncError['details']): never {
   throw new SyncFailure(details ? { code, message, details } : { code, message });
+}
+
+/**
+ * A refused hosted write is observable without a session, user or allocation identifier: the
+ * Axiom/Loki line carries the route family and one fixed reason only.
+ */
+export function logHostedRefusal(operation: HostedOperation, reason: HostedRefusalReason): void {
+  console.warn(
+    JSON.stringify({
+      event: 'session_sync_hosted_producer_refused',
+      operation,
+      reason,
+    })
+  );
+}
+
+/**
+ * Whether the session is fenced by a hosted producer lease. `hosted_explicit` retention is part of
+ * the identity: a hosted session stays hosted even before an allocation or epoch exists, so a human
+ * credential can never bind it and idle retention never deletes it.
+ */
+export function isHosted(meta: Meta): boolean {
+  return (
+    meta.retention_policy === 'hosted_explicit' ||
+    meta.hosted_allocation_id !== null ||
+    meta.producer_epoch > 0
+  );
+}
+
+/** A hosted-only operation on a local session fails closed. */
+export function requireHosted(meta: Meta): void {
+  if (!isHosted(meta)) raise('session_type_conflict', 'The session is not a hosted session');
+}
+
+/** A local-only operation on a hosted session fails closed; the broker owns hosted deletion. */
+export function requireLocal(meta: Meta): void {
+  if (isHosted(meta)) {
+    raise('session_type_conflict', 'A hosted session must be changed through the hosted broker');
+  }
+}
+
+/**
+ * Every hosted mutation requires the authenticated runtime allocation and its producer epoch.
+ * A null `source_id` is a bindable slot, never an authorization. The epoch is mandatory: the Cloud
+ * Agent control plane can keep the same allocation ID across a wrapper restart, so an
+ * allocation-only credential cannot fence a request that was already admitted before the
+ * transition. Local `idle_90d` sessions keep the old rules and need no producer identity.
+ */
+export function assertHostedProducer(
+  meta: Meta,
+  producer: HostedProducer | undefined,
+  operation: HostedOperation
+): void {
+  if (!isHosted(meta)) return;
+  if (producer === undefined || producer.allocationID === undefined) {
+    logHostedRefusal(operation, 'producer_missing');
+    raise('producer_fenced', 'The hosted session requires its authenticated runtime allocation');
+  }
+  if (meta.hosted_allocation_id === null || meta.hosted_allocation_id !== producer.allocationID) {
+    logHostedRefusal(operation, 'allocation_mismatch');
+    raise('producer_fenced', 'Another runtime allocation owns this hosted session');
+  }
+  if (producer.producerEpoch === undefined) {
+    logHostedRefusal(operation, 'epoch_missing');
+    raise('producer_fenced', 'The hosted writer must present its producer epoch');
+  }
+  if (producer.producerEpoch !== meta.producer_epoch) {
+    logHostedRefusal(operation, 'epoch_mismatch');
+    raise('producer_fenced', 'The hosted producer lease moved to another runtime');
+  }
 }
 
 export function load(db: Db): Meta | undefined {
@@ -80,8 +172,78 @@ export function live(db: Db, principal: Principal, sessionID: string): Meta {
 }
 
 /** All currently granted roles are owners, so reads and writes share one ACL. */
-export function writable(db: Db, principal: Principal, sessionID: string): Meta {
-  return live(db, principal, sessionID);
+export function writable(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  producer: HostedProducer | undefined,
+  operation: HostedOperation
+): Meta {
+  const meta = live(db, principal, sessionID);
+  assertHostedProducer(meta, producer, operation);
+  return meta;
+}
+
+const DEFAULT_SESSION_TITLE_PATTERN =
+  /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+export function isPlaceholderTitle(title: string | null): boolean {
+  if (title === null) return true;
+  const trimmed = title.trim();
+  return trimmed === '' || DEFAULT_SESSION_TITLE_PATTERN.test(trimmed);
+}
+
+function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
+  const entity = db
+    .select({ value: entities.value })
+    .from(entities)
+    .where(and(eq(entities.kind, 'session'), eq(entities.id, sessionID)))
+    .get();
+  if (entity?.value === null || entity?.value === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(entity.value);
+    if (parsed !== null && typeof parsed === 'object' && 'title' in parsed) {
+      const title = (parsed as { title?: unknown }).title;
+      if (typeof title === 'string') return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
+      if (title === null) return null;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Effective display title precedence: user rename (`title_override`) -> real CLI entity title ->
+ * control-plane generated fallback (`generated_title`) -> placeholder CLI entity title.
+ */
+export function effectiveTitle(db: Db, meta: Meta): string | null {
+  if (meta.deleted_at !== null) return null;
+  if (meta.title_override !== null) return meta.title_override;
+  const entityTitle = readEntityTitle(db, meta.session_id);
+  if (entityTitle !== undefined && entityTitle !== null && !isPlaceholderTitle(entityTitle)) {
+    return entityTitle;
+  }
+  if (meta.generated_title !== null) return meta.generated_title;
+  return entityTitle ?? null;
+}
+
+/** The compact hosted binding the internal lifecycle routes return. */
+export function binding(db: Db, meta: Meta): HostedSessionBinding {
+  return {
+    sessionID: meta.session_id,
+    tenant: { type: meta.tenant_type, id: meta.tenant_id },
+    creatorID: meta.creator_id,
+    producerEpoch: meta.producer_epoch,
+    hostedAllocationID: meta.hosted_allocation_id,
+    sourceID: meta.source_id,
+    retentionPolicy: meta.retention_policy,
+    cloudAgentSessionId: meta.cloud_agent_session_id,
+    createdOnPlatform: meta.created_on_platform,
+    title: effectiveTitle(db, meta),
+    deleted: meta.deleted_at !== null,
+    deletedAt: meta.deleted_at,
+  };
 }
 
 export type ReceiptRow = typeof receipts.$inferSelect;
@@ -94,8 +256,8 @@ export function toReceipt(sessionID: string, row: ReceiptRow): Receipt {
     after: row.after,
     through: row.through,
     revision: row.revision,
-    changes: row.changes,
     digest: row.digest,
+    changes: row.changes,
     committedAt: row.committed_at,
   };
 }
@@ -141,13 +303,18 @@ export function toState(db: Db, meta: Meta): SessionState {
 /**
  * Binds the session to its creator and source. A repeated registration by the
  * same creator and source is a no-op; it never replaces an existing binding.
+ * A null source slot is bound only by an allocation that passes the hosted
+ * producer fence, so a stale or human credential can never adopt a hosted
+ * session. A hosted allocation never creates its own session: precreate owns
+ * admission and quota.
  */
 export function register(
   db: Db,
   principal: Principal,
   sessionID: string,
   sourceID: string,
-  now: number
+  now: number,
+  producer?: HostedProducer
 ): { created: boolean; state: SessionState } {
   const existing = load(db);
   if (existing) {
@@ -155,10 +322,22 @@ export function register(
     if (meta.deleted_at !== null) {
       raise('session_deleted', 'A deleted session cannot be registered again');
     }
+    assertHostedProducer(meta, producer, 'register');
+    if (meta.source_id === null) {
+      db.update(session)
+        .set({ source_id: sourceID, last_activity_at: now })
+        .where(eq(session.key, KEY))
+        .run();
+      return { created: false, state: toState(db, { ...meta, source_id: sourceID }) };
+    }
     if (meta.source_id !== sourceID) {
       raise('source_conflict', 'The session is bound to another source');
     }
     return { created: false, state: toState(db, meta) };
+  }
+  if (producer?.allocationID !== undefined) {
+    logHostedRefusal('register', 'source_unbound');
+    raise('session_not_found', 'The hosted session was not precreated');
   }
   const row = {
     key: KEY,
@@ -167,6 +346,15 @@ export function register(
     tenant_id: principal.tenant.id,
     creator_id: principal.userID,
     source_id: sourceID,
+    producer_epoch: 0,
+    hosted_allocation_id: null,
+    last_transition_id: null,
+    run_batches: 0,
+    retention_policy: 'idle_90d' as const,
+    cloud_agent_session_id: null,
+    created_on_platform: null,
+    title_override: null,
+    generated_title: null,
     position: 0,
     revision: 0,
     batches: 0,
@@ -177,6 +365,7 @@ export function register(
     created_at: now,
     updated_at: now,
     last_write_at: now,
+    last_activity_at: now,
     deleted_at: null,
   };
   db.insert(session).values(row).run();
@@ -184,12 +373,14 @@ export function register(
   return { created: true, state: toState(db, row) };
 }
 
-/** Updates counters and position. The binding columns are immutable after registration. */
+/**
+ * Updates counters, positions and metadata. Identity columns and the producer
+ * lease move only through registration, adoption and the compare-and-set
+ * transition, which own their own writes.
+ */
 export function update(
   db: Db,
-  values: Partial<
-    Omit<Meta, 'key' | 'session_id' | 'tenant_type' | 'tenant_id' | 'creator_id' | 'source_id'>
-  >
+  values: Partial<Omit<Meta, 'key' | 'session_id' | 'tenant_type' | 'tenant_id' | 'creator_id'>>
 ): void {
   db.update(session).set(values).where(eq(session.key, KEY)).run();
 }

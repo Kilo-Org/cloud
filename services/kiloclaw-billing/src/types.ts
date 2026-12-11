@@ -1,8 +1,7 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
+
 export const BILLING_HOURLY_CRON = '0 * * * *';
 export const INSTANCE_DESTRUCTION_QUARTER_HOURLY_CRON = '5,20,35,50 * * * *';
-export const TRIAL_INACTIVITY_DAILY_CRON = '0 8 * * *';
-export const TRIAL_INACTIVITY_SWEEP = 'trial_inactivity_stop' as const;
-export const TRIAL_INACTIVITY_STOP_CANDIDATE_SWEEP = 'trial_inactivity_stop_candidate' as const;
 
 export const BILLING_SWEEP_ORDER = [
   'credit_renewal',
@@ -23,17 +22,11 @@ export const BILLING_SWEEP_ORDER = [
 export const BILLING_QUEUE_MAX_RETRIES = 3;
 
 export type BillingSweepKind = (typeof BILLING_SWEEP_ORDER)[number];
-export type TrialInactivitySweepKind =
-  | typeof TRIAL_INACTIVITY_SWEEP
-  | typeof TRIAL_INACTIVITY_STOP_CANDIDATE_SWEEP;
 export type CreditRenewalMessageSweep =
   | 'credit_renewal_discovery'
   | 'credit_renewal_item'
   | 'credit_renewal_terminal_failure';
-export type BillingMessageSweep =
-  | BillingSweepKind
-  | TrialInactivitySweepKind
-  | CreditRenewalMessageSweep;
+export type BillingMessageSweep = BillingSweepKind | CreditRenewalMessageSweep;
 
 export type LifecycleQueueMessage = {
   kind: 'lifecycle';
@@ -187,33 +180,13 @@ export type LifecycleProducerQueueMessage =
   | TrialExpiryQueueMessage
   | OrganizationTrialExpiryQueueMessage;
 
-export type TrialInactivityKickoffQueueMessage = {
-  kind: 'trial_inactivity_stop';
-  runId: string;
-  sweep: typeof TRIAL_INACTIVITY_SWEEP;
-};
-
-export type TrialInactivityStopCandidateQueueMessage = {
-  kind: 'trial_inactivity_stop_candidate';
-  runId: string;
-  sweep: typeof TRIAL_INACTIVITY_STOP_CANDIDATE_SWEEP;
-  subscriptionId: string;
-  userId: string;
-  instanceId: string;
-};
-
-export type TrialInactivityQueueMessage =
-  | TrialInactivityKickoffQueueMessage
-  | TrialInactivityStopCandidateQueueMessage;
-
 export type BillingQueueMessage =
   | LifecycleQueueMessage
   | StandaloneInstanceDestructionQueueMessage
   | CreditRenewalQueueMessage
   | CommitRetirementGuardQueueMessage
   | TrialExpiryQueueMessage
-  | OrganizationTrialExpiryQueueMessage
-  | TrialInactivityQueueMessage;
+  | OrganizationTrialExpiryQueueMessage;
 
 export type ServiceFetcher = {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -222,7 +195,6 @@ export type ServiceFetcher = {
 export type BillingWorkerEnv = {
   HYPERDRIVE: { connectionString: string };
   LIFECYCLE_QUEUE: Queue<LifecycleProducerQueueMessage>;
-  TRIAL_INACTIVITY_QUEUE: Queue<TrialInactivityQueueMessage>;
   KILOCLAW: ServiceFetcher;
   KILOCODE_BACKEND_BASE_URL: string;
   STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID: string;
@@ -230,16 +202,5 @@ export type BillingWorkerEnv = {
   STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: string;
   STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: string;
   STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: string;
-  INTERNAL_API_SECRET?: string;
-  TRIAL_INACTIVITY_STOP_ENABLED?: string;
-  TRIAL_INACTIVITY_STOP_DRY_RUN?: string;
-  SNOWFLAKE_ACCOUNT_HOST?: string;
-  SNOWFLAKE_JWT_ACCOUNT_IDENTIFIER?: string;
-  SNOWFLAKE_USERNAME?: string;
-  SNOWFLAKE_ROLE?: string;
-  SNOWFLAKE_WAREHOUSE?: string;
-  SNOWFLAKE_DATABASE?: string;
-  SNOWFLAKE_SCHEMA?: string;
-  SNOWFLAKE_PRIVATE_KEY_PEM?: string;
-  SNOWFLAKE_PUBLIC_KEY_FINGERPRINT?: string;
+  STS?: BundleBinding;
 };

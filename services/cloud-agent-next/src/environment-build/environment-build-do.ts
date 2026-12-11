@@ -1,5 +1,13 @@
+import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
+import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
+import { createAwsBuildEndpoints } from './aws-build-endpoints.js';
+import { createBuilderPreparation } from './builder-preparation.js';
+import { createAwsEnvironmentBuildServices } from './aws-build.js';
+import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
+import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { assertContainerAccountAvailable } from '../container-account-admission.js';
 import { DurableObject } from 'cloudflare:workers';
+import { markRetryable } from '../utils/retryable-registry.js';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { timingSafeEqual } from '@kilocode/encryption';
@@ -8,7 +16,7 @@ import {
   readEnvironmentReference,
   type EnvironmentReference,
 } from '@kilocode/cloud-agent-profile';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
 import { getPgDb } from '../db/pg.js';
 import { logger } from '../logger.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
@@ -22,12 +30,17 @@ import type {
 import type {
   EnvironmentBuildCancelResult,
   EnvironmentBuildLogs,
+  EnvironmentBuildSummary,
   EnvironmentBuildRequestResult,
   EnvironmentBuildStatus,
 } from '../shared/environment-build-status.js';
 import { environmentActorAccess, resolveBuilderGitSource } from './access.js';
 import { builderSandboxId, createBuilderProvider } from './builder-provider.js';
-import { resolveEnvironmentBuildTarget, snapshotsRuntimeUnsupportedReason } from './target.js';
+import {
+  resolveEnvironmentBuildTarget,
+  snapshotsRuntimeUnsupportedReason,
+  type EnvironmentBuildTarget,
+} from './target.js';
 import {
   EnvironmentBuildCoordinator,
   type CoordinatorDeps,
@@ -38,9 +51,16 @@ import {
 import { mintRunnerCredential } from './runner-credential.js';
 import type { PublishedSnapshot } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
-import type { BuildTrigger } from './sqlite-schema.js';
-import { BuildStore } from './store.js';
+import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
+import { BuildStore, parseBuildInput } from './store.js';
+import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
 import migrations from './drizzle/migrations';
+import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
+import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
+import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
+import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import { resolveBuilderNetworkSecret } from './network-secrets.js';
+import type { NetworkSecretResolution } from '../network-secrets/contract.js';
 
 /**
  * One coordinator per environment id (`idFromName(environmentId)`). The DO is a
@@ -73,10 +93,18 @@ function billingSubject(owner: EnvironmentReference['owner']) {
 }
 
 export class EnvironmentBuild extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    markRetryable(this.prototype.logs);
+    markRetryable(this.prototype.hasRecentSecretRead);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private readonly db: DrizzleSqliteDODatabase;
   private readonly store: BuildStore;
   private readonly initialized: Promise<void>;
   private coordinator: EnvironmentBuildCoordinator | undefined;
+  private awsEndpoints: ReturnType<typeof createAwsBuildEndpoints> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -99,23 +127,50 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return this.coordinator;
   }
 
+  /** One alarm slot: an earlier reminder wins, and a later one never replaces it. */
+  private async armAlarm(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+  }
+
   private createDeps(sandboxId: string): CoordinatorDeps {
     const env = this.env;
     const storage = this.ctx.storage;
     const signingSecret = async (): Promise<string> => {
-      const secret = await resolveSecret(env.NEXTAUTH_SECRET);
+      const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', this.ctx).catch(
+        () => null
+      );
       if (!secret) throw new Error('Environment build signing secret is unavailable');
       return secret;
     };
+    const aws = createAwsEnvironmentBuildServices(
+      {
+        env,
+        store: this.store,
+        transaction: write => storage.transactionSync(write),
+        reference: id => readEnvironmentReference(getPgDb(env), id),
+        actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
+        refuse: async (buildId, reason) => {
+          if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
+          await this.coordinator.refuseBuild(buildId, reason);
+        },
+      },
+      this.ctx
+    );
+    this.awsEndpoints = createAwsBuildEndpoints({
+      aws,
+      authorizePreparing: auth => {
+        if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
+        return this.coordinator.authorizeRunner(auth, ['preparing']);
+      },
+    });
     return {
+      networkSecretExcludedUrls: () => networkSecretInfrastructureUrls(env),
       now: () => Date.now(),
       uuid: () => crypto.randomUUID(),
       store: this.store,
       transaction: write => storage.transactionSync(write),
-      armAlarm: async at => {
-        const current = await storage.getAlarm();
-        if (current === null || at < current) await storage.setAlarm(at);
-      },
+      armAlarm: at => this.armAlarm(at),
       environment: {
         reference: id => readEnvironmentReference(getPgDb(env), id),
         buildInput: id => loadEnvironmentBuildInput(getPgDb(env), id),
@@ -132,6 +187,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
         buildTarget: input =>
           resolveEnvironmentBuildTarget({
             env,
+            ctx: this.ctx,
             db: getPgDb(env),
             reference: input.reference,
             repoFullName: input.repoFullName,
@@ -141,8 +197,10 @@ export class EnvironmentBuild extends DurableObject<Env> {
           }),
       },
       provider: createBuilderProvider({
+        aws,
         containers: env.SANDBOX_CONTAINERS,
         env,
+        ctx: this.ctx,
       }),
       runnerUrl: (environmentId, buildId) => {
         const base = env.WORKER_URL?.replace(/\/$/, '');
@@ -159,8 +217,30 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
-      decryptSecrets: encrypted =>
-        mergeEnvVarsWithSecrets({}, encrypted as EncryptedSecrets, env.AGENT_ENV_VARS_PRIVATE_KEY),
+      sandboxV1Admission: async ({ build, target }) => {
+        const reference = parseBuildInput(build).reference;
+        const owner = reference.owner;
+        const principal =
+          owner.type === 'organization'
+            ? { userId: build.actor_user_id, orgId: owner.id }
+            : { userId: owner.id, orgId: null };
+        if (!sandboxV1Enabled(env, principal)) {
+          return { ok: false as const, reason: 'sandbox_v1_not_enabled', retryable: false };
+        }
+        return await admitLiveEnvironmentBuildTarget(env, principal, target);
+      },
+      preparation: createBuilderPreparation({
+        aws,
+        gitSource: input => resolveBuilderGitSource(env, input),
+        decryptSecrets: async encrypted =>
+          mergeEnvVarsWithSecrets(
+            {},
+            encrypted as EncryptedSecrets,
+            await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
+              () => undefined
+            )
+          ),
+      }),
       billingInput: ({ owner, actorUserId, sandboxId: billingSandboxId, buildId }) => {
         return {
           sandboxId: billingSandboxId as never,
@@ -177,6 +257,12 @@ export class EnvironmentBuild extends DurableObject<Env> {
     };
   }
 
+  private async endpointsFor(environmentId: string) {
+    await this.coordinatorFor(environmentId);
+    if (!this.awsEndpoints) throw new Error('Environment build endpoints are unavailable');
+    return this.awsEndpoints;
+  }
+
   // --- public operations (authorized by the Worker handler) -------------------
 
   async requestBuild(input: {
@@ -186,9 +272,19 @@ export class EnvironmentBuild extends DurableObject<Env> {
     requestId: string;
     trigger: BuildTrigger;
     actorUserId: string;
+    expectedTarget?: EnvironmentBuildTarget;
+    admission?: BuildAdmission;
   }): Promise<EnvironmentBuildRequestResult> {
     const { environmentId, ...request } = input;
     return (await this.coordinatorFor(environmentId)).requestBuild(request);
+  }
+
+  /** The build an accepted request id resolved to, for a retry after a lost acknowledgement. */
+  async acceptedBuild(input: {
+    environmentId: string;
+    requestId: string;
+  }): Promise<{ kind: 'none' } | { kind: 'accepted'; buildId: string } | { kind: 'pruned' }> {
+    return (await this.coordinatorFor(input.environmentId)).acceptedBuild(input.requestId);
   }
 
   async status(input: {
@@ -199,6 +295,17 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return await (
       await this.coordinatorFor(input.environmentId)
     ).status(input.configurationRevision, input.owner);
+  }
+
+  /**
+   * One stored build addressed by its immutable id. The object is bound to one
+   * environment, so a build of another environment is absent here.
+   */
+  async build(input: {
+    environmentId: string;
+    buildId: string;
+  }): Promise<EnvironmentBuildSummary | null> {
+    return (await this.coordinatorFor(input.environmentId)).build(input.buildId);
   }
 
   async logs(input: {
@@ -225,6 +332,35 @@ export class EnvironmentBuild extends DurableObject<Env> {
     await (await this.coordinatorFor(input.environmentId)).environmentDeleted();
   }
 
+  // --- session preflight secret reads ------------------------------------------
+
+  /**
+   * Remember that a session start read this environment's secret references. The marker is
+   * independent of any build: an environment that never ran one, or that was just deleted, still
+   * records and expires it. The alarm deletes it even when no build timer arms one.
+   */
+  async recordSecretRead(input: {
+    ownerType: 'user' | 'organization';
+    ownerId: string;
+    ttlMs?: number;
+  }): Promise<void> {
+    await this.initialized;
+    const now = Date.now();
+    const expiresAt = now + Math.max(1, input.ttlMs ?? ENVIRONMENT_SECRET_READ_TTL_MS);
+    this.ctx.storage.transactionSync(() => {
+      this.store.recordSecretRead(input.ownerType, input.ownerId, expiresAt, now);
+    });
+    await this.armAlarm(expiresAt);
+  }
+
+  async hasRecentSecretRead(input: {
+    ownerType: 'user' | 'organization';
+    ownerId: string;
+  }): Promise<boolean> {
+    await this.initialized;
+    return this.store.hasRecentSecretRead(input.ownerType, input.ownerId, Date.now());
+  }
+
   // --- session launch (Sandbox DO) --------------------------------------------
 
   async resolveSnapshot(input: {
@@ -237,8 +373,60 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   // --- builder callbacks (authenticated Worker routes) ------------------------
 
+  async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
+    return (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+  }
+  async recordAwsBuildEgressAudit(
+    environmentId: string,
+    buildId: string,
+    proof: AwsEgressProof,
+    value: unknown
+  ): Promise<Response> {
+    return (await this.endpointsFor(environmentId)).audit(buildId, proof, value);
+  }
+  async admitAwsBuildScm(
+    environmentId: string,
+    buildId: string,
+    proof: AwsEgressProof,
+    request: AwsScmAdmission
+  ): Promise<ControlPlaneScmForwardAdmissionResult> {
+    return (await this.endpointsFor(environmentId)).admitScm(buildId, proof, request);
+  }
+
+  async runnerRetireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {
+    return (await this.endpointsFor(auth.environmentId)).retireScm(auth);
+  }
+
   async runnerInput(auth: RunnerAuth): Promise<EnvironmentBuildInput | RunnerRefusal> {
     return (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+  }
+
+  async resolveCredential(input: {
+    credential: string;
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  }): Promise<NetworkSecretResolution | null> {
+    await this.initialized;
+    const alias = parseControlPlaneCredential(input.credential);
+    const environmentId =
+      alias?.purpose === 'secret' ? builderNetworkSecretEnvironmentId(alias.sandboxId) : null;
+    if (environmentId === null || this.store.environment()?.environmentId !== environmentId)
+      return null;
+    try {
+      return await resolveBuilderNetworkSecret({
+        env: this.env,
+        ctx: this.ctx,
+        store: this.store,
+        environmentId,
+        physicalSandboxId: await builderSandboxId(environmentId),
+        request: input,
+      });
+    } catch (error) {
+      throw Object.assign(new Error('Network secret resolution unavailable'), {
+        retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
+      });
+    }
   }
 
   async runnerEvents(
@@ -257,8 +445,16 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    this.store.pruneExpiredSecretReads(Date.now());
     const bound = this.store.environment();
-    if (bound === null) return;
-    await (await this.coordinatorFor(bound.environmentId)).alarm();
+    try {
+      if (bound !== null) await (await this.coordinatorFor(bound.environmentId)).alarm();
+    } finally {
+      // The coordinator may have replaced the single alarm slot with its next build timer;
+      // remaining secret-read markers still need to delete themselves on time.
+      this.store.pruneExpiredSecretReads(Date.now());
+      const next = this.store.nextSecretReadExpiry();
+      if (next !== null) await this.armAlarm(next);
+    }
   }
 }

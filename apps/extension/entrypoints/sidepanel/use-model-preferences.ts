@@ -1,8 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import {
   addModelFavorite,
@@ -20,8 +19,8 @@ import {
   runOptimisticFavoriteToggle,
 } from './model-preferences-state';
 import type { ModelPreferencesStatus } from './model-preferences-state';
+import { useAccountCredential } from './account-credential-context';
 
-const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 
@@ -41,13 +40,14 @@ export const useModelPreferences = ({
   auth,
   organizationId,
 }: {
-  readonly auth: StoredAuth;
+  readonly auth: SignedInAccount;
   readonly organizationId: string | undefined;
 }): UseModelPreferencesResult => {
   const queryClient = useQueryClient();
+  const credential = useAccountCredential();
   const queryKey = useMemo(
-    () => getModelPreferencesQueryKey({ organizationId, token: auth.token }),
-    [auth.token, organizationId]
+    () => getModelPreferencesQueryKey({ organizationId, token: auth.identity }),
+    [auth.identity, organizationId]
   );
   const keyFingerprint = queryKeyFingerprint(queryKey);
   const previousKeyRef = useRef(keyFingerprint);
@@ -68,13 +68,13 @@ export const useModelPreferences = ({
   }
 
   const query = useQuery({
-    queryFn: ({ signal }) =>
+    queryFn: async ({ signal }) =>
       fetchModelPreferences({
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         organizationId,
         signal,
-        token: auth.token,
+        token: await credential.tokenFor('kilo-api:model-preferences.read'),
       }),
     queryKey,
   });
@@ -120,31 +120,29 @@ export const useModelPreferences = ({
 
       /* Capture at enqueue: stale-guard UI; cache ops keep this query key. */
       const enqueuedFingerprint = keyFingerprint;
-      const enqueuedOrganizationId = organizationId;
       const enqueuedQueryKey = [...queryKey];
-      const enqueuedToken = auth.token;
 
       void chainRef.current.enqueue(async () => {
         const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(enqueuedQueryKey);
         const isFavorite = (cached?.favorites ?? []).includes(model.id);
         const result = await runOptimisticFavoriteToggle({
           modelId: model.id,
-          mutate: () =>
-            isFavorite
+          mutate: async () => {
+            const token = await credential.tokenFor('kilo-api:model-preferences.write');
+            return isFavorite
               ? removeModelFavorite({
-                  apiBaseUrl,
+                  apiBaseUrl: credential.apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  organizationId: enqueuedOrganizationId,
-                  token: enqueuedToken,
+                  token,
                 })
               : addModelFavorite({
-                  apiBaseUrl,
+                  apiBaseUrl: credential.apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  organizationId: enqueuedOrganizationId,
-                  token: enqueuedToken,
-                }),
+                  token,
+                });
+          },
           queryClient,
           queryKey: enqueuedQueryKey,
         });
@@ -180,7 +178,7 @@ export const useModelPreferences = ({
         setToggleError(next.toggleError);
       });
     },
-    [auth.token, keyFingerprint, organizationId, queryClient, queryKey, status]
+    [credential, keyFingerprint, queryClient, queryKey, status]
   );
 
   return {

@@ -1,4 +1,5 @@
 import { test, expect, describe, afterEach, beforeEach } from '@jest/globals';
+import { inspect } from 'node:util';
 import {
   cataloguePayload,
   mockOpenRouterModels,
@@ -34,7 +35,7 @@ import { OpenRouterModelsResponseSchema } from '@kilocode/web-shared/lib/ai-gate
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 import type { ModelStats } from '@kilocode/db/schema';
-import { modelStats } from '@kilocode/db/schema';
+import { ai_gateway_metadata_cache, modelStats } from '@kilocode/db/schema';
 import { GET as statsGET } from '@/app/api/models/stats/route';
 import { GET as statGET } from '@/app/api/models/stats/[slug]/route';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -47,7 +48,10 @@ import {
 import { getTerminalBenchSummaries } from '@kilocode/web-shared/lib/model-stats/terminal-bench';
 import { AUTO_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type { EnkryptBenchmark, EnkryptPublishedBenchmark } from '@kilocode/db/schema-types';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import type * as ServerUtils from '@kilocode/web-shared/lib/utils.server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 let mockPublicationEnabled = true;
 let mockAuth: { user: { id: string } | null; organizationId: string | null };
@@ -90,6 +94,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   readDb: {
     select: jest.fn(() => ({
       from: (table: unknown) => {
+        if (table === ai_gateway_metadata_cache) {
+          return { where: () => ({ limit: async () => [] }) };
+        }
         // Other gateway readers also use the replica; only the model-stats
         // snapshot supplies fixture rows here.
         if (table !== modelStats) throw new Error('Unexpected replica query');
@@ -125,6 +132,12 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<typeof ServerUtils>('@kilocode/web-shared/lib/utils.server'),
+  errorExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -183,9 +196,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<typeof GatewayModelsCache>(
@@ -288,7 +306,7 @@ beforeEach(() => {
     .mockImplementation(realDirectByok.getDirectByokModelsForUser);
   jest.mocked(getUserByokProviderIds).mockReset().mockResolvedValue([]);
   jest.mocked(getEnabledByokProviders).mockReset().mockResolvedValue([]);
-  jest.mocked(getAvailableModelsForOrganization).mockReset().mockResolvedValue(null);
+  jest.mocked(getAvailableModelsForOrganization).mockReset().mockResolvedValue({ data: [] });
   jest.mocked(getCustomLlmsById).mockReset().mockResolvedValue(new Map());
   invalidateModelStatsCache();
   resetOpenRouterModelsCaches();
@@ -1108,6 +1126,13 @@ describe('final Enkrypt serialization boundaries', () => {
 });
 
 describe('getOpenRouterTranscriptionModels', () => {
+  function expectNoCatalogueReportContains(marker: string) {
+    const reports = [warnExceptInTest, errorExceptInTest, captureException, captureMessage];
+    for (const report of reports) {
+      expect(inspect(jest.mocked(report).mock.calls, { depth: null }).includes(marker)).toBe(false);
+    }
+  }
+
   function mockTranscriptionFetch() {
     const fetchMock = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
@@ -1145,6 +1170,84 @@ describe('getOpenRouterTranscriptionModels', () => {
       'https://openrouter.ai/api/v1/models?output_modalities=transcription'
     );
     expect(result.data).toBeDefined();
+  });
+
+  test.each([
+    ['malformed credentials', '\n', 0, 'Invalid provider credential header'],
+    ['a transport rejection', '', 1, 'OpenRouter transcription models request failed'],
+  ])(
+    'does not report credentials on a catalogue miss with %s',
+    async (_, suffix, fetches, reason) => {
+      const marker = 'synthetic-openrouter-catalogue-key';
+      const key = `${marker}${suffix}`;
+      const originalRead = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(async (name, fallback) =>
+        name === 'OPENROUTER_API_KEY' ? key : fallback
+      );
+      const fetchMock = jest.spyOn(global, 'fetch').mockRejectedValue(new TypeError(key));
+
+      try {
+        const response = await transcriptionModelsGET(
+          createTestRequest('/api/v1/transcription-models')
+        );
+
+        expect(fetchMock.mock.calls.length).toBe(fetches);
+        expect(readDb.select).toHaveBeenCalledWith({ data: ai_gateway_metadata_cache.data });
+        expect(response.status).toBe(500);
+        expect(warnExceptInTest).toHaveBeenCalledWith(expect.stringContaining(reason));
+        expect(captureException).toHaveBeenCalledWith(
+          new Error(reason),
+          expect.objectContaining({ tags: { endpoint: 'gateway/transcription-models' } })
+        );
+        expectNoCatalogueReportContains(marker);
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalRead;
+      }
+    }
+  );
+
+  const responseMarker = 'testEcho';
+  test.each([
+    {
+      scenario: 'a response stream failure',
+      makeResponse: () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error(responseMarker));
+            },
+          })
+        ),
+      reason: 'response body could not be read as JSON',
+    },
+    {
+      scenario: 'invalid JSON',
+      makeResponse: () => new Response(responseMarker),
+      reason: 'response body could not be read as JSON',
+    },
+    {
+      scenario: 'an unsuccessful HTTP status',
+      makeResponse: () => new Response(null, { status: 503, statusText: responseMarker }),
+      reason: 'request returned an unsuccessful status',
+    },
+  ])('reports only safe diagnostics for $scenario', async ({ makeResponse, reason }) => {
+    const upstream = makeResponse();
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(upstream);
+
+    const response = await transcriptionModelsGET(
+      createTestRequest('/api/v1/transcription-models')
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readDb.select).toHaveBeenCalledWith({ data: ai_gateway_metadata_cache.data });
+    expect(response.status).toBe(500);
+    expectNoCatalogueReportContains(responseMarker);
+    const message = `OpenRouter transcription models ${reason} (HTTP ${upstream.status})`;
+    expect(warnExceptInTest).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(captureException).toHaveBeenCalledWith(new Error(message), {
+      tags: { endpoint: 'openrouter/transcription-models', source: 'openrouter_api' },
+      extra: { status: upstream.status },
+    });
   });
 });
 

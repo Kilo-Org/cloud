@@ -42,6 +42,11 @@ export function buildGitHubReviewPublishConfigContent(input: {
     type: 'local',
     command: [input.binaryPath],
     timeout: GITHUB_REVIEW_MCP_TIMEOUT_MS,
+    // The runtime publishes an MCP server's tools through Code Mode by
+    // default, which keeps them out of the model's tool list. The review skill
+    // and the wrapper's publication check both address the listed tool, so this
+    // server must stay a direct tool.
+    codemode: false,
   };
 
   return JSON.stringify({ ...parsed, permission, mcp });

@@ -14,16 +14,19 @@ import { Lock, Mail } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { openExternalUrl } from '@/lib/external-link';
 import { useOrgGuardrails } from '@/lib/hooks/use-org-settings-queries';
-import { useOrgBoundary, useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
+import {
+  isMoneyRole,
+  useOrgBoundary,
+  useOrgWithMembers,
+} from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 
 const TITLE_KEY = 'organizationGuardrails.title';
 
 /**
- * The organization's AI guardrails, natively: the input guardrail and the
- * output guardrail the web page configures, with the same detectors, the same
- * options, and the same cap on saved rules. The form itself lives in
+ * The organization's AI guardrails, natively: the input guardrail the web page
+ * configures, with the same detectors and options. The form itself lives in
  * `guardrails-form.tsx`; this screen resolves the organization boundary and the
  * payloads it needs.
  */
@@ -36,13 +39,22 @@ export function OrganizationGuardrailsScreen() {
   const query = useOrgGuardrails(organizationId, allowed && guardrailsAvailable);
 
   if (isResolving || organizationId == null || org == null) {
-    return <OrganizationBoundary title={t(TITLE_KEY)} />;
+    // Only the transient membership read reserves the subtitle line: the
+    // header that replaces this boundary fills it with the organization's
+    // name, so the swap keeps the header's height. A settled boundary state
+    // (no membership, no selection, access denied, unavailable) never fills
+    // that line, so it keeps its own header height.
+    return <OrganizationBoundary title={t(TITLE_KEY)} reserveSubtitle={isResolving} />;
   }
 
   if (!allowed) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} backFallback={ORGANIZATION_HUB_PATH} />
+        <ScreenHeader
+          title={t(TITLE_KEY)}
+          subtitle={org.organizationName}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
         <PermissionDenied
           description={t('organizationGuardrails.permissionDenied')}
           showBack={false}
@@ -54,7 +66,11 @@ export function OrganizationGuardrailsScreen() {
   if (membership.data == null) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} backFallback={ORGANIZATION_HUB_PATH} />
+        <ScreenHeader
+          title={t(TITLE_KEY)}
+          subtitle={org.organizationName}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
         {membership.isError ? (
           <QueryError
             className="bg-background"
@@ -75,7 +91,11 @@ export function OrganizationGuardrailsScreen() {
   if (!guardrailsAvailable) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} backFallback={ORGANIZATION_HUB_PATH} />
+        <ScreenHeader
+          title={t(TITLE_KEY)}
+          subtitle={org.organizationName}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
         <EmptyState
           className="bg-background"
           icon={Lock}
@@ -100,7 +120,11 @@ export function OrganizationGuardrailsScreen() {
   if (query.isPending) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} backFallback={ORGANIZATION_HUB_PATH} />
+        <ScreenHeader
+          title={t(TITLE_KEY)}
+          subtitle={org.organizationName}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
         <View className="gap-3 px-4 pt-3">
           <Skeleton className="h-40 w-full rounded-lg bg-muted-soft" />
           <Skeleton className="h-64 w-full rounded-lg bg-muted-soft" />
@@ -112,7 +136,11 @@ export function OrganizationGuardrailsScreen() {
   if (query.isError && query.data == null) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={t(TITLE_KEY)} backFallback={ORGANIZATION_HUB_PATH} />
+        <ScreenHeader
+          title={t(TITLE_KEY)}
+          subtitle={org.organizationName}
+          backFallback={ORGANIZATION_HUB_PATH}
+        />
         <QueryError
           className="bg-background"
           message={t('organizationGuardrails.loadError')}
@@ -125,7 +153,11 @@ export function OrganizationGuardrailsScreen() {
 
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t(TITLE_KEY)} backFallback={ORGANIZATION_HUB_PATH} />
+      <ScreenHeader
+        title={t(TITLE_KEY)}
+        subtitle={org.organizationName}
+        backFallback={ORGANIZATION_HUB_PATH}
+      />
       <TabScreenScrollView
         automaticallyAdjustKeyboardInsets
         className="flex-1"
@@ -133,7 +165,11 @@ export function OrganizationGuardrailsScreen() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <GuardrailsForm organizationId={organizationId} data={query.data} />
+        <GuardrailsForm
+          organizationId={organizationId}
+          canManageBilling={isMoneyRole(role)}
+          data={query.data}
+        />
       </TabScreenScrollView>
     </View>
   );

@@ -23,6 +23,7 @@ export default async function CloudAgentLayout({ children }: { children: React.R
         <Suspense fallback={<div className="h-[calc(100dvh-3.5rem)] w-full" />}>
           <CloudSidebarLayout
             currentUserId={user.id}
+            tenantRosterEnabled={process.env.SESSION_INGEST_LIVE_ROSTER === 'on'}
             sidebarUpdatedSince={updatedSince}
             sidebarPreferences={preferences}
           >

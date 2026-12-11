@@ -140,6 +140,16 @@ describe('DestructiveConfirmDialog', () => {
     ).toHaveLength(1);
   });
 
+  it('keeps the header spaced the same above and below its title', () => {
+    const root = mount();
+
+    const header = root.find(node => isType(node, 'View') && node.props.collapsable === false);
+    const classes = classNameOf(header).split(' ');
+    expect(classes).toContain('pt-3');
+    expect(classes).toContain('pb-3');
+    expect(classes).not.toContain('pt-4');
+  });
+
   it('labels the confirm action with the sign-out copy', () => {
     const root = mount();
 
@@ -185,10 +195,6 @@ describe('DestructiveConfirmDialog', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  // The extra choice is a save-and-stay, not a decision about the removal, so
-  // the sheet goes either way: the reader lands on the screen the save was
-  // about and reads the outcome there, and a second press cannot queue another
-  // save behind a sheet that never left.
   it('dismisses the sheet before running the extra action', () => {
     const onExtra = vi.fn<() => void>();
     const root = mount({ extraAction: { label: 'Save changes', onPress: onExtra } });

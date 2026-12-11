@@ -1,5 +1,17 @@
 # Local worker auth must match Kilo JWTs minted by the Next.js dev server.
+# `development` also makes local `wrangler dev` read the Secrets Store bindings
+# `pnpm dev:env` seeds, never an STS bundle (src/secrets.ts); wrangler.jsonc is
+# single-config production, whose `production` reads every secret over `STS`.
+# The override keeps a WORKER_ENV in .env.local from being copied here.
+# @override
 WORKER_ENV=development
+
+# Use scoped STS auth for internal routes in local development.
+# @override
+INTERNAL_CREDENTIAL_ACCEPT=sts-only
+
+# @override
+GLANCEABLE_SNAPSHOT_SENDER_AUTH=sts
 
 # Opt-in local dev / E2E push sink mode. When set to "log", the
 # NotificationChannelDO records outgoing agent-push payloads (token

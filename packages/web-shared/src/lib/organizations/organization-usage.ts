@@ -1,9 +1,5 @@
-import type {
-  MicrodollarUsage,
-  Organization,
-  OrganizationUserLimitType,
-  User,
-} from '@kilocode/db/schema';
+import type { Organization, OrganizationUserLimitType, User } from '@kilocode/db/schema';
+import type { CoreUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   organization_user_limits,
@@ -14,9 +10,10 @@ import {
   cloud_agent_code_reviews,
   kilocode_users,
 } from '@kilocode/db/schema';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, sql, gte, lte, not, inArray, count } from 'drizzle-orm';
+import { and, eq, sql, gte, lte, not, inArray, count, exists } from 'drizzle-orm';
+import type { AnyColumn } from 'drizzle-orm';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -59,6 +56,8 @@ export type BalancePayer = {
     createdAt: string;
     microdollarsUsed: number;
     totalMicrodollarsAcquired: number;
+    /** Whether the family is an established paying organization rather than a trial. */
+    trustedOrganization: boolean;
   };
 };
 
@@ -78,12 +77,18 @@ export async function getBalanceAndOrgSettings(
   organizationId: string | undefined,
   user: User,
   fromDb: typeof db = db,
-  funding?: 'usage'
+  funding?: 'usage',
+  /** An organization bot key pays from the organization balance, never a member's allowance. */
+  organizationBot = false
 ): Promise<BalanceAndOrgSettings> {
   const balanceSpan = startInactiveSpan({ name: 'balance-check' });
   let result: BalanceAndOrgSettings;
   if (organizationId) {
-    result = await getBalanceForOrganizationUser(organizationId, user.id, { fromDb, funding });
+    result = await getBalanceForOrganizationUser(organizationId, user.id, {
+      fromDb,
+      funding,
+      ...(organizationBot && { ignoreUserAllowance: true }),
+    });
   } else {
     const { balance, microdollars_used, total_microdollars_acquired } =
       await getBalanceForUser(user);
@@ -98,7 +103,11 @@ export async function getBalanceAndOrgSettings(
     };
     if (funding === 'usage' && user.auto_top_up_enabled) {
       after(() =>
-        maybePerformAutoTopUp({ ...user, microdollars_used, total_microdollars_acquired })
+        maybePerformAutoTopUp({
+          ...user,
+          microdollars_used,
+          total_microdollars_acquired,
+        })
       );
     }
   }
@@ -119,6 +128,8 @@ export async function getBalanceForOrganizationUser(
     now?: Date;
     /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
     expiryJitterHours?: number;
+    /** Read the organization balance alone: a member's daily/monthly allowance does not apply. */
+    ignoreUserAllowance?: boolean;
   } = {}
 ): Promise<BalanceAndOrgSettings> {
   const {
@@ -127,6 +138,7 @@ export async function getBalanceForOrganizationUser(
     funding,
     now = new Date(),
     expiryJitterHours = 0,
+    ignoreUserAllowance = false,
   } = options;
   const startTime = performance.now();
   logExceptInTest(
@@ -171,7 +183,10 @@ export async function getBalanceForOrganizationUser(
   if (
     funding === 'usage' &&
     auto_top_up_enabled &&
-    (require_seats || microdollar_limit == null || microdollar_limit > (microdollar_usage || 0))
+    (require_seats ||
+      ignoreUserAllowance ||
+      microdollar_limit == null ||
+      microdollar_limit > (microdollar_usage || 0))
   ) {
     after(() =>
       maybePerformOrganizationAutoTopUp({
@@ -197,6 +212,7 @@ export async function getBalanceForOrganizationUser(
         row.payerTotalMicrodollarsAcquired -
         row.total_microdollars_acquired +
         total_microdollars_acquired,
+      trustedOrganization: row.payerTrustedOrganization,
     },
   };
 
@@ -222,10 +238,12 @@ export async function getBalanceForOrganizationUser(
   );
 
   return {
-    balance: fromMicrodollars(balanceMicrodollars),
+    // An organization bot key pays from the organization balance: the account balance, not the
+    // member allowance, and the allowance flag stays false so no retry rule reads it.
+    balance: fromMicrodollars(ignoreUserAllowance ? organization_balance : balanceMicrodollars),
     settings,
     plan,
-    balanceLimitedByUserAllowance: limitedByUserAllowance,
+    balanceLimitedByUserAllowance: ignoreUserAllowance ? false : limitedByUserAllowance,
     payer,
   };
 }
@@ -317,7 +335,7 @@ export function scheduleOrganizationUsageAutoTopUp(result: OrganizationUsageMuta
   }
 }
 
-export async function ingestOrganizationTokenUsage(usage: MicrodollarUsage): Promise<void> {
+export async function ingestOrganizationTokenUsage(usage: CoreUsage): Promise<void> {
   if (!usage.organization_id) return;
   const result = await db.transaction(tx => mutateOrganizationUsage(tx, usage));
   scheduleOrganizationLowBalanceAlert(usage.organization_id, result);
@@ -373,18 +391,79 @@ export async function updateOrganizationUserLimit(
 }
 
 /**
- * Fetch agent interactions (non-autocomplete usage) per day for given users
+ * Insert a user's limit only when none exists yet, in one atomic statement: a concurrent
+ * insert or an established cap always wins, never a read-then-write race. Returns whether this
+ * call inserted the limit (`false` means an existing cap was preserved untouched).
+ */
+export async function insertOrganizationUserLimitIfAbsent(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  dailyUsageLimitUsd: number,
+  limitType: OrganizationUserLimitType = 'daily',
+  txn?: DrizzleTransaction
+): Promise<boolean> {
+  if (dailyUsageLimitUsd < 0 || dailyUsageLimitUsd > MAX_DAILY_LIMIT_USD) {
+    throw new Error(`Daily usage limit must be between $0 and $${MAX_DAILY_LIMIT_USD}`);
+  }
+  const [inserted] = await (txn || db)
+    .insert(organization_user_limits)
+    .values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      limit_type: limitType,
+      microdollar_limit: toMicrodollars(dailyUsageLimitUsd),
+    })
+    .onConflictDoNothing({
+      target: [
+        organization_user_limits.organization_id,
+        organization_user_limits.kilo_user_id,
+        organization_user_limits.limit_type,
+      ],
+    })
+    .returning({ id: organization_user_limits.id });
+  return inserted !== undefined;
+}
+
+/**
+ * The same members `getOrganizationMembers` reports as active: a membership of the organization
+ * held by a non-bot user. Written as a semi-join so the per-day reads need no member id list;
+ * the organization filter alone does not exclude former members' usage rows.
+ */
+export function isActiveHumanMemberOf(
+  organizationId: Organization['id'],
+  userId: AnyColumn,
+  fromDb: DrizzleConnection
+) {
+  return exists(
+    fromDb
+      .select({ one: sql`1` })
+      .from(organization_memberships)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, userId),
+          eq(kilocode_users.is_bot, false)
+        )
+      )
+  );
+}
+
+/**
+ * Fetch agent interactions (non-autocomplete usage) per UTC day for the organization's active members
+ * @param fromDb - Database instance to use (defaults to primary db, pass a replica connection for reads that tolerate lag)
  */
 export async function getAgentInteractionsPerDay(
   organizationId: Organization['id'],
-  userIds: string[],
   startDate: string,
-  endDate: string
+  endDate: string,
+  fromDb: DrizzleConnection = db
 ) {
-  return await db
+  const utcDate = sql<string>`DATE(${microdollar_usage.created_at} AT TIME ZONE 'UTC')`;
+  return await fromDb
     .select({
       userId: microdollar_usage.kilo_user_id,
-      date: sql<string>`DATE(${microdollar_usage.created_at})`.as('date'),
+      date: utcDate.as('date'),
       requestCount: count(microdollar_usage.id),
     })
     .from(microdollar_usage)
@@ -394,18 +473,24 @@ export async function getAgentInteractionsPerDay(
         gte(microdollar_usage.created_at, startDate),
         lte(microdollar_usage.created_at, endDate),
         not(eq(microdollar_usage.model, AUTOCOMPLETE_MODEL)),
-        inArray(microdollar_usage.kilo_user_id, userIds)
+        isActiveHumanMemberOf(organizationId, microdollar_usage.kilo_user_id, fromDb)
       )
     )
-    .groupBy(microdollar_usage.kilo_user_id, sql`DATE(${microdollar_usage.created_at})`);
+    .groupBy(microdollar_usage.kilo_user_id, utcDate);
 }
 
+/**
+ * Fetch shared CLI sessions per day for the organization's active members. Sessions carry no
+ * organization, so the count covers each member's sessions wherever they were created.
+ * @param fromDb - Database instance to use (defaults to primary db, pass a replica connection for reads that tolerate lag)
+ */
 export async function getCloudAgentSessionsPerDay(
-  userIds: string[],
+  organizationId: Organization['id'],
   startDate: string,
-  endDate: string
+  endDate: string,
+  fromDb: DrizzleConnection = db
 ) {
-  return await db
+  return await fromDb
     .select({
       userId: sharedCliSessions.kilo_user_id,
       date: sql<string>`DATE(${sharedCliSessions.created_at})`.as('date'),
@@ -416,19 +501,23 @@ export async function getCloudAgentSessionsPerDay(
       and(
         gte(sharedCliSessions.created_at, startDate),
         lte(sharedCliSessions.created_at, endDate),
-        inArray(sharedCliSessions.kilo_user_id, userIds)
+        isActiveHumanMemberOf(organizationId, sharedCliSessions.kilo_user_id, fromDb)
       )
     )
     .groupBy(sharedCliSessions.kilo_user_id, sql`DATE(${sharedCliSessions.created_at})`);
 }
 
+/**
+ * Fetch code reviews per day for the organization's active members
+ * @param fromDb - Database instance to use (defaults to primary db, pass a replica connection for reads that tolerate lag)
+ */
 export async function getCodeReviewsPerDay(
   organizationId: Organization['id'],
-  userIds: string[],
   startDate: string,
-  endDate: string
+  endDate: string,
+  fromDb: DrizzleConnection = db
 ) {
-  return await db
+  return await fromDb
     .select({
       userId: cloud_agent_code_reviews.owned_by_user_id,
       date: sql<string>`DATE(${cloud_agent_code_reviews.created_at})`.as('date'),
@@ -440,7 +529,7 @@ export async function getCodeReviewsPerDay(
         eq(cloud_agent_code_reviews.owned_by_organization_id, organizationId),
         gte(cloud_agent_code_reviews.created_at, startDate),
         lte(cloud_agent_code_reviews.created_at, endDate),
-        inArray(cloud_agent_code_reviews.owned_by_user_id, userIds)
+        isActiveHumanMemberOf(organizationId, cloud_agent_code_reviews.owned_by_user_id, fromDb)
       )
     )
     .groupBy(

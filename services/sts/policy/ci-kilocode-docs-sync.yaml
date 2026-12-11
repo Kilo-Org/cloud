@@ -1,0 +1,15 @@
+workload: ci-kilocode-docs-sync
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  environment: agent
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main]
+  events: [schedule, workflow_dispatch]
+  directWorkflow: true
+  legacySubject: true
+scopes: [uts:bot-token.mint]
+secrets: []

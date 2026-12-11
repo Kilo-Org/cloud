@@ -1,14 +1,14 @@
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
-import { createHash } from 'crypto';
+import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
+import { createHash, randomUUID } from 'crypto';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationTarget,
   recordKiloAdminElevation,
-  userTarget,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { TRPCError } from '@trpc/server';
+import { captureException } from '@sentry/nextjs';
 import {
-  type getIntegrationForOwner,
+  getIntegrationForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { fetchGitHubRepositories } from '@/lib/integrations/platforms/github/adapter';
@@ -21,6 +21,10 @@ import {
   saveSecurityAgentConfigWithRevision,
   setSecurityAgentEnabled,
 } from '@/lib/security-agent/db/security-config';
+import {
+  lockWorkGrantIntegration,
+  workGrantEnrollment,
+} from '@/lib/agent-config/db/unattended-work-grants';
 import {
   listSecurityFindings,
   getSecurityFindingById,
@@ -86,11 +90,12 @@ import {
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  SECURITY_OPERATION_IN_PROGRESS_MESSAGE,
   SECURITY_SYNC_PRECONDITION_CODES,
   type SecuritySyncPreconditionCode,
 } from '@kilocode/app-shared/security-agent';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
@@ -141,12 +146,14 @@ import {
   trackSecurityAgentRemediationAction,
 } from '@/lib/security-agent/posthog-tracking';
 import {
+  canCallerReadStaffAuditActors,
   createSecurityAuditLog,
   logSecurityAudit,
   SecurityAuditLogAction,
 } from '@/lib/security-agent/services/audit-log-service';
 import {
   admitOperation,
+  getOperation,
   isTerminalOperationStatus,
   markReconcilePending,
   recordOperationAcceptance,
@@ -267,37 +274,27 @@ async function resolveAuditReportOwner(
 }
 
 /**
- * When support access is ON the platform-admin unmask is removed, even for a
- * real member admin; OFF preserves today's behavior.
+ * An audit report request. An organization report carries the access its
+ * procedure admitted; a personal report has none.
  */
-function platformAdminUnmaskEnabled(ctx: TRPCContext): boolean {
-  if (isSupportAccessEnabled()) return false;
-  return ctx.user.is_admin;
-}
+type AuditReportContext = TRPCContext & { organizationAccess?: OrganizationAccess };
 
 async function logPlatformAdminAuditReportAccess(params: {
   ctx: TRPCContext;
-  owner: SecurityAgentAuditReportOwner;
+  organizationId: string;
   periodStart: string;
   periodEndExclusive: string;
 }): Promise<void> {
-  if (!platformAdminUnmaskEnabled(params.ctx)) return;
-
-  const securityOwner =
-    params.owner.type === 'organization'
-      ? { organizationId: params.owner.id }
-      : { userId: params.owner.id };
-
   await createSecurityAuditLog({
-    owner: securityOwner,
+    owner: { organizationId: params.organizationId },
     actor_id: params.ctx.user.id,
     actor_email: params.ctx.user.google_user_email,
     actor_name: params.ctx.user.google_user_name,
     action: SecurityAuditLogAction.AuditReportGenerated,
     resource_type: 'security_agent_audit_report',
-    resource_id: `${params.owner.type}:${params.owner.id}`,
+    resource_id: `organization:${params.organizationId}`,
     metadata: {
-      owner_type: params.owner.type,
+      owner_type: 'organization',
       period_start: params.periodStart,
       period_end_exclusive: params.periodEndExclusive,
       report_version: 1,
@@ -306,7 +303,7 @@ async function logPlatformAdminAuditReportAccess(params: {
 }
 
 async function assembleAuditReportResponse<TExtra>(params: {
-  ctx: TRPCContext;
+  ctx: AuditReportContext;
   input: SecurityAgentAuditReportInput & TExtra;
   deps: SecurityAgentDeps<TExtra>;
 }): Promise<
@@ -318,14 +315,22 @@ async function assembleAuditReportResponse<TExtra>(params: {
     params.deps.resolveOwner(params.ctx, params.input)
   );
 
-  if (platformAdminUnmaskEnabled(params.ctx)) {
+  // Staff and unattributed actors show unmasked only on an organization report
+  // the procedure admitted through the legacy staff path; every other caller,
+  // a member or a support grant included, gets the masked report.
+  const unmaskActors =
+    owner.type === 'organization' &&
+    params.ctx.organizationAccess !== undefined &&
+    canCallerReadStaffAuditActors(params.ctx.organizationAccess);
+
+  if (unmaskActors) {
     // `isRequestingUserKiloAdmin` below unmasks Kilo-admin and unattributed
     // actors that a customer would see as "Kilo Admin"/"Masked user". Recorded
     // before the query so an over-budget or failed report still attributes the
     // attempt; the DB-backed security audit log is written on success only.
     await recordKiloAdminElevation(params.ctx, {
       reason: 'security_agent_audit_report',
-      target: owner.type === 'organization' ? organizationTarget(owner.id) : userTarget(owner.id),
+      target: organizationTarget(owner.id),
     });
   }
 
@@ -333,14 +338,16 @@ async function assembleAuditReportResponse<TExtra>(params: {
     const report = await getSecurityAgentAuditReport({
       owner,
       input: params.input,
-      isRequestingUserKiloAdmin: platformAdminUnmaskEnabled(params.ctx),
+      isRequestingUserKiloAdmin: unmaskActors,
     });
-    await logPlatformAdminAuditReportAccess({
-      ctx: params.ctx,
-      owner,
-      periodStart: report.period.start,
-      periodEndExclusive: report.period.endExclusive,
-    });
+    if (unmaskActors) {
+      await logPlatformAdminAuditReportAccess({
+        ctx: params.ctx,
+        organizationId: owner.id,
+        periodStart: report.period.start,
+        periodEndExclusive: report.period.endExclusive,
+      });
+    }
     return { status: 'ok', report };
   } catch (error) {
     if (error instanceof SecurityAgentAuditReportQueryError) {
@@ -350,18 +357,20 @@ async function assembleAuditReportResponse<TExtra>(params: {
   }
 }
 
-// The manual sync and finding dismissal procedures accept an optional
-// `operationKey`. When present, the handler admits a `security`-domain ledger
-// row BEFORE submitting to the security-sync Worker, and only then runs the
-// submission. Later same-key calls dedupe, replay the canonical result, or
-// conflict. The Worker dedupes the command itself by `operation_key`, so the
-// Worker settles the ledger row from the terminal command state. The
-// `getCommandStatus` handler retries that settle as a fallback, joined by the
-// stored `provider_ref` (the Worker's `commandId`). A
-// definitive pre-acceptance rejection (4xx, disabled routing, unconfigured
-// service) settles the row `failed`; an ambiguous transport outcome
-// (network/5xx/lost correlation ids) marks the row `reconcile_pending` so a
-// same-key retry re-submits instead of re-executing blind.
+// Every manual sync and dismissal submission is admitted through the
+// `security`-domain ledger BEFORE it reaches the security-sync Worker, so
+// admission is not optional. A client `operationKey` is kept as sent, and a
+// keyless client gets a server-minted key over the owner scope, the intent and
+// the target (`resolveSubmissionKey`), so a repeated intent replays the
+// settled result or conflicts instead of queueing a second command. The Worker
+// dedupes the command itself by `operation_key`, so the Worker settles the
+// ledger row from the terminal command state. The `getCommandStatus` handler
+// retries that settle as a fallback, joined by the stored `provider_ref` (the
+// Worker's `commandId`). A definitive pre-acceptance rejection (4xx, disabled
+// routing, unconfigured service) settles the row `failed`; an ambiguous
+// transport outcome (network/5xx/lost correlation ids) marks the row
+// `reconcile_pending` so a same-key retry re-submits instead of re-executing
+// blind.
 
 type SecurityLedgerIntent =
   | 'manual_sync'
@@ -435,6 +444,126 @@ function enableSyncOperationKey(owner: SecurityReviewOwner, configRevision: numb
     .update(`security:enable_sync:${securityOwnerScopeKey(owner)}:${configRevision}`)
     .digest('hex');
   return `enable_sync:${digest}`;
+}
+
+/**
+ * Window in which two submissions that arrive without a client operation key
+ * are the same intent. It is longer than a manual sync normally takes, so a
+ * repeat that arrives while the first command is queued or running settles as
+ * a duplicate instead of queueing a second command.
+ */
+const SUBMISSION_DEDUPE_WINDOW_MS = 5 * 60_000;
+
+/** Terminal outcomes that release a window: the intent did not happen. */
+const RELEASED_SUBMISSION_STATUSES: ReadonlySet<string> = new Set([
+  'failed',
+  'interrupted',
+  'superseded',
+]);
+
+/** Bounded chain depth for released windows, so a repeated failure still retries. */
+const SUBMISSION_RELEASE_CHAIN_LIMIT = 4;
+
+function submissionKeyDigest(value: string, length: number): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, length);
+}
+
+type SubmissionScope = {
+  owner: SecurityReviewOwner;
+  intent: 'manual_sync' | 'dismiss_finding';
+  resourceKey: string;
+};
+
+/** The dedupe identity of one target, intent and bucket. */
+function submissionWindowKey(params: SubmissionScope, window: number): string {
+  return `mt:${params.intent}:${submissionKeyDigest(
+    [
+      'security:submission',
+      securityOwnerScopeKey(params.owner),
+      params.intent,
+      params.resourceKey,
+      String(window),
+    ].join(':'),
+    48
+  )}`;
+}
+
+/**
+ * Outcome of resolving one bucket's identity: the bucket holds a live or settled
+ * row (`live`), the bucket holds only released rows and the walk produced a
+ * runnable re-derived key (`released`), or the bucket holds no row (`absent`).
+ */
+type ResolvedBucket = { state: 'live' | 'released' | 'absent'; key: string };
+
+/**
+ * Resolves one released generation of a bucket, or reports that its row is
+ * absent or live. The key at the start of every iteration was just read, so the
+ * returned key is always one that can be admitted: a repeat replays a settled
+ * result or conflicts in flight, and a released generation steps to a re-derived
+ * key. Past the chain cap the window has spent its retries, so a distinct
+ * identity is minted and this submission still runs; the worker's per-owner
+ * lease still keeps two runs apart.
+ */
+async function releaseChain(params: { ctx: TRPCContext; base: string }): Promise<ResolvedBucket> {
+  let key = params.base;
+  for (let step = 0; step <= SUBMISSION_RELEASE_CHAIN_LIMIT; step += 1) {
+    const previous = await getOperation(db, {
+      userId: params.ctx.user.id,
+      domain: 'security',
+      operationKey: key,
+    });
+    if (!previous) return { state: step === 0 ? 'absent' : 'released', key };
+    if (!RELEASED_SUBMISSION_STATUSES.has(previous.status)) return { state: 'live', key };
+    if (step === SUBMISSION_RELEASE_CHAIN_LIMIT) {
+      // The window has spent its retries: mint a distinct identity so this
+      // submission can still run.
+      return { state: 'released', key: `${key}:x${submissionKeyDigest(randomUUID(), 8)}` };
+    }
+    // Re-derived from `base`, not from this step's key, so the identity does not
+    // grow with the chain: every step is `base` + 18 characters, and the terminal
+    // step adds 10 more, inside the Worker's `operationKey` bound of 128.
+    key = `${params.base}:r${submissionKeyDigest(previous.id, 16)}`;
+  }
+  return { state: 'released', key };
+}
+
+/**
+ * Operation key for a submission whose client sent none.
+ *
+ * It digests the owner scope, the intent, the ledger resource key of the target
+ * and a dedupe window, so two submissions for one target inside a window share
+ * an identity: the ledger replays a settled command or conflicts while it is in
+ * flight. Another repository, finding or dismissal input is another target and
+ * gets its own key.
+ *
+ * The current bucket answers whenever it holds any row, live or released: a
+ * live row replays or conflicts, and a released row is walked to a runnable key
+ * re-derived from it. The bucket before it is consulted only when the current
+ * bucket holds nothing, so a submission that straddles a bucket boundary still
+ * dedupes against the one that just ended. A retry after a released submission
+ * is therefore never answered from the previous bucket's settled result: it
+ * runs. Two submissions with no row in either bucket mint the current bucket's
+ * key, so the window starts now.
+ *
+ * A bucket whose submission settled as failed, or that was interrupted or
+ * superseded, is released: a settled failure cannot replay, so the key steps
+ * along a bounded chain and the next attempt runs. Past the cap a distinct
+ * identity is minted, and the worker's per-owner lease still keeps two runs
+ * apart.
+ */
+async function resolveSubmissionKey(
+  params: SubmissionScope & { ctx: TRPCContext }
+): Promise<string> {
+  const currentWindow = Math.floor(Date.now() / SUBMISSION_DEDUPE_WINDOW_MS);
+  const candidates: [string, string] = [
+    submissionWindowKey(params, currentWindow),
+    submissionWindowKey(params, currentWindow - 1),
+  ];
+
+  const current = await releaseChain({ ctx: params.ctx, base: candidates[0] });
+  if (current.state !== 'absent') return current.key;
+  const previous = await releaseChain({ ctx: params.ctx, base: candidates[1] });
+  return previous.state === 'absent' ? current.key : previous.key;
 }
 
 /** Trimmed, whitespace-collapsed comment, so cosmetic spacing is not a key-reuse mismatch. */
@@ -650,7 +779,10 @@ async function runSecurityLedgerSubmit(args: {
       return { kind: 'replayed', canonical: replaySettledSecurityRow(admission.row) };
     case 'duplicate_in_flight':
     case 'duplicate_reconcile_in_progress':
-      throw new TRPCError({ code: 'CONFLICT', message: 'operation_in_progress' });
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: SECURITY_OPERATION_IN_PROGRESS_MESSAGE,
+      });
   }
 }
 
@@ -787,6 +919,44 @@ function securityAgentPreconditionError(
     message,
     cause: new UpstreamApiError(precondition),
   });
+}
+
+function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
+  const enroll = workGrantEnrollment(
+    ctx,
+    'security-auto-analysis',
+    owner.type === 'org' ? owner.id : undefined
+  );
+  if (!enroll) return undefined;
+  return {
+    enroll,
+    integration: async (
+      tx: DrizzleTransaction,
+      config: Parameters<typeof getRepoFullNamesInScope>[2]
+    ) => {
+      const selected = await getIntegrationForOwner(owner, 'github', undefined, tx);
+      const integration =
+        selected &&
+        (await lockWorkGrantIntegration(
+          tx,
+          selected.id,
+          owner,
+          'github',
+          'security-auto-analysis'
+        ));
+      if (
+        !integration ||
+        !hasSecurityReviewPermissions(integration) ||
+        getRepoFullNamesInScope(owner, integration, config).length === 0
+      ) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Select an accessible repository before enabling automatic analysis.',
+        });
+      }
+      return integration.id;
+    },
+  };
 }
 
 export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps<TExtra>) {
@@ -1104,6 +1274,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           },
           createdBy: ctx.user.id,
           expectedRevision: input.expectedRevision,
+          workGrant: securityWorkGrant(ctx, owner),
           enqueueAnalysis: shouldEnqueueAnalysis
             ? {
                 owner: securityOwner,
@@ -1131,10 +1302,24 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             });
           } catch (error) {
             console.error('Failed to submit existing findings for remediation', error);
-            await markApplyAutoRemediationCommandAdmissionFailed(
-              existingRemediationCommandId,
-              'Settings saved, but existing exploitable findings could not be queued.'
-            );
+            // The marking write is best effort: the config and the command row
+            // are already committed, so its failure must not replace the save's
+            // success receipt.
+            try {
+              await markApplyAutoRemediationCommandAdmissionFailed(
+                existingRemediationCommandId,
+                'Settings saved, but existing exploitable findings could not be queued.'
+              );
+            } catch (markError) {
+              console.error('Failed to mark the remediation command admission as failed', {
+                command_id: existingRemediationCommandId,
+                error: markError instanceof Error ? markError.message : String(markError),
+              });
+              captureException(markError, {
+                tags: { operation: 'security_agent.mark_remediation_admission_failed' },
+                extra: { command_id: existingRemediationCommandId },
+              });
+            }
           }
         }
 
@@ -1285,10 +1470,11 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         const enableTransition = input.isEnabled && !existingConfig?.isEnabled;
         const scopeConfigChanged = storedSelectionKey !== requestedSelectionKey;
+        const workGrant = existingConfig?.config.auto_analysis_enabled
+          ? securityWorkGrant(ctx, owner)
+          : undefined;
 
-        // An enable that matches the stored configuration leaves existing state
-        // untouched: no write, no command, no event.
-        if (input.isEnabled && !enableTransition && !scopeConfigChanged) {
+        if (input.isEnabled && !enableTransition && !scopeConfigChanged && !workGrant) {
           return { success: true };
         }
 
@@ -1310,6 +1496,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             isEnabled: true,
             createdBy: ctx.user.id,
             expectedRevision: existingConfig?.configRevision ?? null,
+            workGrant,
           });
 
           if (
@@ -1673,6 +1860,16 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           syncScope = { syncType: 'all_repos', repoCount: repositoriesToSync.length };
         }
 
+        const resourceKey = securitySyncLedgerResourceKey(securityOwner, input.repoFullName);
+        const operationKey =
+          input.operationKey ??
+          (await resolveSubmissionKey({
+            ctx,
+            owner: securityOwner,
+            intent: 'manual_sync',
+            resourceKey,
+          }));
+
         const submitParams = {
           owner: securityOwner,
           actor: {
@@ -1682,23 +1879,20 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           },
           origin: 'dashboard_refresh' as const,
           repoFullName: input.repoFullName,
-          operationKey: input.operationKey,
+          operationKey,
         };
 
-        // With an `operationKey`, admit a `security`-domain ledger row before
-        // submitting (P1-A-08e). A replayed settled duplicate returns the
-        // recorded correlation ids without re-triggering tracking or audit.
-        const result: SecurityCommandResult =
-          input.operationKey === undefined
-            ? { kind: 'accepted', accepted: await submitManualSecuritySync(submitParams) }
-            : await runSecurityLedgerSubmit({
-                ctx,
-                owner: securityOwner,
-                intent: 'manual_sync',
-                operationKey: input.operationKey,
-                resourceKey: securitySyncLedgerResourceKey(securityOwner, input.repoFullName),
-                submit: () => submitManualSecuritySync(submitParams),
-              });
+        // Every submission is admitted (P1-A-08e): a client key is used as
+        // sent, and a keyless client gets a server-minted key, so a repeated
+        // intent replays or conflicts instead of queueing another command.
+        const result: SecurityCommandResult = await runSecurityLedgerSubmit({
+          ctx,
+          owner: securityOwner,
+          intent: 'manual_sync',
+          operationKey,
+          resourceKey,
+          submit: () => submitManualSecuritySync(submitParams),
+        });
         if (result.kind === 'replayed') {
           return replayedSecurityResponse(result.canonical);
         }
@@ -1781,6 +1975,21 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           });
         }
 
+        const resourceKey = securityDismissLedgerResourceKey(
+          securityOwner,
+          input.findingId,
+          input.reason,
+          input.comment
+        );
+        const operationKey =
+          input.operationKey ??
+          (await resolveSubmissionKey({
+            ctx,
+            owner: securityOwner,
+            intent: 'dismiss_finding',
+            resourceKey,
+          }));
+
         const submitParams = {
           owner: securityOwner,
           actor: { id: ctx.user.id, email: ctx.user.google_user_email },
@@ -1788,28 +1997,20 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           installationId,
           reason: input.reason,
           comment: input.comment,
-          operationKey: input.operationKey,
+          operationKey,
         };
 
-        // With an `operationKey`, admit a `security`-domain ledger row before
-        // submitting (P1-A-08e). A replayed settled duplicate returns the
-        // recorded correlation ids without re-triggering tracking.
-        const result: SecurityCommandResult =
-          input.operationKey === undefined
-            ? { kind: 'accepted', accepted: await submitManualFindingDismissal(submitParams) }
-            : await runSecurityLedgerSubmit({
-                ctx,
-                owner: securityOwner,
-                intent: 'dismiss_finding',
-                operationKey: input.operationKey,
-                resourceKey: securityDismissLedgerResourceKey(
-                  securityOwner,
-                  input.findingId,
-                  input.reason,
-                  input.comment
-                ),
-                submit: () => submitManualFindingDismissal(submitParams),
-              });
+        // Every submission is admitted (P1-A-08e): a client key is used as
+        // sent, and a keyless client gets a server-minted key, so a repeated
+        // intent replays or conflicts instead of queueing another command.
+        const result: SecurityCommandResult = await runSecurityLedgerSubmit({
+          ctx,
+          owner: securityOwner,
+          intent: 'dismiss_finding',
+          operationKey,
+          resourceKey,
+          submit: () => submitManualFindingDismissal(submitParams),
+        });
         if (result.kind === 'replayed') {
           return replayedSecurityResponse(result.canonical);
         }
@@ -2260,7 +2461,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         ctx,
         input: rawInput,
       }: {
-        ctx: TRPCContext;
+        ctx: AuditReportContext;
         input: SecurityAgentAuditReportInput & TExtra;
       }) => {
         return assembleAuditReportResponse({

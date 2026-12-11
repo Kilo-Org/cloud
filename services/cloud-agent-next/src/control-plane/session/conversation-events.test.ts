@@ -3,6 +3,11 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished } from 'vitest';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
+import {
+  materializePreparationEvent,
+  readLatestPreparationAttemptForMessage,
+} from '../../session/preparation-history.js';
+import type { PreparingEventDataV2 } from '../../shared/protocol.js';
 import migrations from './drizzle/migrations.js';
 import { createSessionEventQueries } from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
@@ -59,8 +64,8 @@ async function fixture() {
   });
   return {
     queries,
-    publish: (event: SandboxControlSessionEventInput) =>
-      persistSessionEvent({ sessionId, queries, partText, event }),
+    publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
+      persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
 }
 
@@ -80,6 +85,92 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('reports a buffered text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_delta',
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_delta',
+        sessionID: kiloSessionId,
+        partID: 'prt_delta',
+        field: 'text',
+        delta: ' world',
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('part/msg_delta/prt_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { part: { text: 'Hello' } },
+  });
+});
+
+it('reports a buffered native text delta before its text is stored', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_native_delta',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  let buffered = 0;
+  const stored = publish(
+    {
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_delta',
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_native_delta',
+            ordinal: 0,
+            delta: ' world',
+          },
+        },
+      },
+    },
+    false,
+    () => {
+      buffered += 1;
+    }
+  );
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  const row = queries.findByEntityId('message/msg_native_delta');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello' }] } },
+  });
+});
 
 it.each([
   { update: 'omitted', parentID: undefined },
@@ -104,6 +195,118 @@ it.each([
   ).toEqual([{ text: 'Earlier activity', tools: [] }, answer]);
 });
 
+it('reads the same final answer by turn or by assistant ID after a mid-turn synthetic message', async () => {
+  const { queries, publish } = await fixture();
+  const conversationMessage = (message: Record<string, unknown>) => ({
+    type: 'conversation.message.updated',
+    properties: { sessionID: kiloSessionId, source, message },
+  });
+  publish(
+    conversationMessage({ id: userMessageId, type: 'user', time: { created: 1 }, text: 'Go' })
+  );
+  publish(assistantUpdate('msg_assistant_1', 'Start Docker in the background.', userMessageId));
+  publish(
+    conversationMessage({
+      id: 'msg_synthetic',
+      type: 'synthetic',
+      time: { created: 2 },
+      text: 'Background task finished.',
+    })
+  );
+  publish(assistantUpdate('msg_assistant_2', 'Final answer', 'msg_synthetic'));
+  publish(
+    {
+      type: 'message.updated',
+      properties: {
+        info: {
+          id: 'msg_assistant_0',
+          sessionID: kiloSessionId,
+          role: 'assistant',
+          parentID: 'msg_older_prompt',
+          time: { created: 0 },
+        },
+      },
+    },
+    true
+  );
+  publish(
+    {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_older_answer',
+          messageID: 'msg_assistant_0',
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: 'Older answer from hydrated history',
+        },
+      },
+    },
+    true
+  );
+
+  const answer = { text: 'Final answer', tools: [] };
+  expect(queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)).toEqual(
+    answer
+  );
+  expect(
+    queries.getAssistantAnswerMessageIdForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toBe('msg_assistant_2');
+  expect(queries.getAssistantAnswerByMessageId(sessionId, 'msg_assistant_2')).toEqual(answer);
+  expect(queries.getAssistantAnswerByMessageId(sessionId, userMessageId)).toBeNull();
+  expect(queries.getAssistantAnswerByMessageId('workspace_other', 'msg_assistant_2')).toBeNull();
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual([{ text: 'Start Docker in the background.', tools: [] }, answer]);
+});
+
+it('fills recent activity past removed messages from legacy history', async () => {
+  const { queries, publish } = await fixture();
+  for (let index = 1; index <= 7; index++) {
+    const messageID = `msg_assistant_${index}`;
+    publish({
+      type: 'message.updated',
+      timestamp: new Date(2).toISOString(),
+      properties: {
+        info: {
+          id: messageID,
+          role: 'assistant',
+          sessionID: kiloSessionId,
+          parentID: userMessageId,
+          time: { created: 1 },
+        },
+      },
+    });
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: `prt_${index}`,
+          messageID,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: `${index}`,
+        },
+      },
+    });
+  }
+  for (const index of [3, 6, 7]) {
+    queries.insert({
+      sessionId,
+      executionId: '',
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({
+        event: 'message.removed',
+        properties: { sessionID: kiloSessionId, messageID: `msg_assistant_${index}` },
+      }),
+      timestamp: index === 3 ? 1 : 2,
+    });
+  }
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual(['1', '2', '3', '4', '5'].map(text => ({ text, tools: [] })));
+});
+
 it('does not inherit a callback parent from another Kilo session', async () => {
   const { queries, publish } = await fixture();
   const entityId = 'message/msg_assistant_2';
@@ -120,3 +323,74 @@ it('does not inherit a callback parent from another Kilo session', async () => {
     queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)
   ).toBeNull();
 });
+
+it.each([
+  { order: 'start time', laterRowStartedAt: 100, expectedAttempt: 'attempt-a-first' },
+  {
+    order: 'row ID on a start time tie',
+    laterRowStartedAt: 200,
+    expectedAttempt: 'attempt-a-last',
+  },
+])(
+  'reads only the requested message’s latest preparation attempt and steps by $order',
+  async ({ laterRowStartedAt, expectedAttempt }) => {
+    const { queries } = await fixture();
+    const messageA = 'msg_a';
+    const messageB = 'msg_b';
+    const attempts = [
+      { attemptId: 'attempt-a-first', triggerMessageId: messageA, startedAt: 200, outputAt: 210 },
+      { attemptId: 'attempt-b', triggerMessageId: messageB, startedAt: 300, outputAt: 310 },
+      {
+        attemptId: 'attempt-a-last',
+        triggerMessageId: messageA,
+        startedAt: laterRowStartedAt,
+        outputAt: 320,
+      },
+    ];
+    for (const { attemptId, triggerMessageId, startedAt, outputAt } of attempts) {
+      const common = {
+        version: 2,
+        attemptId,
+        triggerMessageId,
+        step: 'workspace_setup',
+        message: 'Preparing environment',
+      } as const;
+      const events: PreparingEventDataV2[] = [
+        { ...common, action: 'attempt_started', revision: 1, timestamp: startedAt },
+        {
+          ...common,
+          action: 'step_started',
+          stepId: 'setup-command',
+          kind: 'setup_command',
+          label: 'Setup command',
+          revision: 2,
+          timestamp: startedAt + 1,
+        },
+        {
+          ...common,
+          action: 'step_output',
+          stepId: 'setup-command',
+          output: `Output from ${attemptId}`,
+          revision: 3,
+          timestamp: outputAt,
+        },
+      ];
+      for (const event of events) {
+        expect(
+          materializePreparationEvent(
+            queries,
+            { session_id: sessionId, execution_id: '', timestamp: event.timestamp },
+            event
+          )
+        ).toBe(true);
+      }
+    }
+
+    expect(readLatestPreparationAttemptForMessage(queries, messageA)).toMatchObject({
+      id: expectedAttempt,
+      triggerMessageId: messageA,
+      steps: [{ id: 'setup-command', outputTail: `Output from ${expectedAttempt}` }],
+    });
+    expect(readLatestPreparationAttemptForMessage(queries, 'msg_unknown')).toBeNull();
+  }
+);

@@ -5,7 +5,11 @@ import {
   createScheduledJobRunContext,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { timingSafeEqual } from '@kilocode/encryption';
+import { STS_MODEL_EVAL_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import * as z from 'zod';
 import { createPromotionStore, syncPromotionsFromBench } from './sync.js';
 
@@ -16,15 +20,29 @@ async function runSync(env: CloudflareEnv, promotionName?: string) {
   return syncPromotionsFromBench(env.BENCH_DASHBOARD, createPromotionStore(db), { promotionName });
 }
 
-async function getInternalApiSecret(secret: SecretBinding | string): Promise<string> {
-  return typeof secret === 'string' ? secret : secret.get();
-}
-
 function scheduledEnvironment(env: CloudflareEnv): string | undefined {
   return 'ENVIRONMENT' in env && typeof env.ENVIRONMENT === 'string' ? env.ENVIRONMENT : undefined;
 }
 
-async function handleFetch(request: Request, env: CloudflareEnv): Promise<Response> {
+/** `POST /internal/sync`, sent only by the web app. */
+const SYNC_ROUTE: InternalRouteContract = {
+  label: 'sync',
+  scope: STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope,
+  workloads: ['web'],
+  legacyHeader: 'x-internal-api-key',
+};
+
+const receiver = createInternalServiceReceiver({
+  receiver: 'model-eval-ingest',
+  audience: STS_MODEL_EVAL_INGEST_INTERNAL_CALL.audience,
+  routes: [SYNC_ROUTE],
+});
+
+async function handleFetch(
+  request: Request,
+  env: CloudflareEnv,
+  ctx?: ExecutionContext
+): Promise<Response> {
   const url = new URL(request.url);
 
   if (request.method === 'GET' && url.pathname === '/health') {
@@ -35,15 +53,19 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
     });
   }
 
+  if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
+    const metadata = receiver.stsProtectedResourceMetadata(env);
+    if (metadata !== null) return metadata;
+  }
+
   if (request.method !== 'POST' || url.pathname !== '/internal/sync') {
     return Response.json({ error: 'Not found' }, { status: 404 });
   }
 
-  const internalSecret = await getInternalApiSecret(env.INTERNAL_API_SECRET);
-  const authHeader = request.headers.get('x-internal-api-key');
-  if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await receiver.admitSts(request, env, SYNC_ROUTE, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
+  if (refusal !== null) return refusal;
 
   const rawBody = await request.text();
   let requestBody: unknown;
@@ -66,8 +88,8 @@ async function handleFetch(request: Request, env: CloudflareEnv): Promise<Respon
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
-    return handleFetch(request, env);
+  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+    return handleFetch(request, env, ctx);
   },
 
   async scheduled(controller: ScheduledController, env: CloudflareEnv): Promise<void> {

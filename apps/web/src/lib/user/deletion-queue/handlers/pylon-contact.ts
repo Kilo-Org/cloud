@@ -107,7 +107,7 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
   const emailOrOutcome = requireTargetEmail(request);
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
 
-  const config = pylonConfig();
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
   const cursor = step.progress_json.cursor;
@@ -155,7 +155,7 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
           requestId: request.id,
           stepKey: context.stepKey,
           eventType: 'pylon_contact_extra_email',
-          details: { resource_hmac: hmacDeletionEmail(normalizeDeletionEmail(extra)) },
+          details: { resource_hmac: await hmacDeletionEmail(normalizeDeletionEmail(extra)) },
         });
       });
     }

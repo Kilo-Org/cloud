@@ -18,6 +18,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
+import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 
 /** Repository root: five levels above apps/web/src/scripts/mcp-catalog. */
 const REPO_ROOT = join(__dirname, '..', '..', '..', '..', '..');
@@ -38,82 +39,6 @@ export const CATALOG_JSON_DISPLAY_PATH = relative(REPO_ROOT, CATALOG_JSON_PATH);
 export const ROOT_ROUTER_PATH = join(__dirname, '..', '..', 'routers', 'root-router.ts');
 
 /**
- * Exact procedure paths withheld from MCP even though no segment is internal.
- * `activeSessions.widgetCredential` mints a 30-day Home widget bearer and only
- * native device sessions may call it, so no MCP credential can use it. The
- * `agentBriefing` generation and consent mutations spend the context's balance
- * behind a cost disclosure that only a person in the app can acknowledge; an MCP
- * agent could otherwise mint the estimate token itself and bypass that consent.
- */
-const NATIVE_ONLY_PATHS: Record<string, true> = {
-  // Vercel connection uses raw credentials; teardown and builds require app confirmation.
-  'vercelCompute.add': true,
-  'vercelCompute.discoverProjects': true,
-  'vercelCompute.discoverTeams': true,
-  'vercelCompute.remove': true,
-  'vercelCompute.retrySetup': true,
-  'vercelCompute.upgradeRuntime': true,
-  'organizations.vercelCompute.add': true,
-  'organizations.vercelCompute.discoverProjects': true,
-  'organizations.vercelCompute.discoverTeams': true,
-  'organizations.vercelCompute.remove': true,
-  'organizations.vercelCompute.retrySetup': true,
-  'organizations.vercelCompute.upgradeRuntime': true,
-  // Org admins set MCP guardrail policy in the app only. Clients read the policy and report
-  // connections through /api/organizations/[id]/guardrails, which is not part of the tRPC catalog.
-  'organizations.mcpGuardrails.add': true,
-  'organizations.mcpGuardrails.update': true,
-  'organizations.mcpGuardrails.setStatus': true,
-  'organizations.mcpGuardrails.setEnforcement': true,
-  'organizations.mcpGuardrails.approveConnection': true,
-  'organizations.mcpGuardrails.delete': true,
-  'organizations.guardrails.update': true,
-  // Disabling a gateway or pinning a data region changes routing for every member, so org admins
-  // set it in the app only.
-  'organizations.settings.updateGatewaySettings': true,
-  // Browser control decides whether agents get browser tools at all and which origins they act on
-  // without asking. An MCP caller must not widen its own authorization, so org admins set it in
-  // the app only; clients read the policy from /api/organizations/[id]/browser-policy.
-  'organizations.settings.updateBrowserControl': true,
-  'activeSessions.widgetCredential': true,
-  'agentBriefing.updateContextPreferences': true,
-  // Stores a raw GitHub credential as the user's personal identity.
-  'githubApps.provideUserToken': true,
-  // "Start fresh" irreversibly discards a workspace's changes behind an in-app confirmation.
-  'cloudAgentNext.removeWorkspaceSnapshot': true,
-  'organizations.cloudAgentNext.removeWorkspaceSnapshot': true,
-  // Artifact deletion confirms per file and treats the expected hash as a staleness guard,
-  // so an MCP caller must not bypass that in-app confirmation.
-  'cloudAgentNext.deleteWorkspaceArtifact': true,
-  'organizations.cloudAgentNext.deleteWorkspaceArtifact': true,
-  // Sharing a Claude payer binds a paid Claude organization to another Kilo scope.
-  'claudeBilling.share': true,
-  'claudeBilling.sharePersonal': true,
-  // Mints a one-time token for a page the native app opens in its in-app browser. The
-  // token is only useful with the browser that receives the shell cookie, so it is an
-  // app-internal hand-off, not an API for agents.
-  'appShell.mintHandoff': true,
-};
-
-/**
- * Whether a procedure path is internal-only. A path is internal when it is in
- * {@link NATIVE_ONLY_PATHS} or any segment is `test` or starts with `admin` or
- * `dev` — the routers name admin and dev-only procedures `adminX` and `devX`
- * (for example `organizations.admin.grantCredit` and `slack.devRemoveDbRowOnly`).
- * `test` stays exact-only so user-facing calls such as `slack.testConnection`
- * remain published, and `debug` stays published too: its rows carry a
- * `debug: true` marker and are guarded wherever they are offered or called.
- * Subscriptions are never exported regardless of this check.
- */
-export function isDenylistedPath(path: string): boolean {
-  if (Object.hasOwn(NATIVE_ONLY_PATHS, path)) return true;
-  return path.split('.').some(segment => {
-    const lower = segment.toLowerCase();
-    return lower === 'test' || lower.startsWith('admin') || lower.startsWith('dev');
-  });
-}
-
-/**
  * Procedure builders that reject non-admin users. `packages/web-shared/src/lib/trpc/init.ts`
  * builds every admin-only procedure from `adminProcedure`, and the other
  * variants in `apps/web/src/lib/trpc/admin-procedures.ts` chain on it, so a
@@ -125,6 +50,7 @@ export const ADMIN_GUARD_PROCEDURES = [
   'superadminProcedure',
   'sessionViewerProcedure',
   'apiRequestLogExporterProcedure',
+  'internalReadProxyProcedure',
 ] as const;
 
 /** Instruction every generated summary must follow. */
@@ -401,7 +327,7 @@ export function buildCatalogRows(
     throw new Error(
       'Catalog enumeration exposed zero mutation procedures — refusing to emit a query-only catalog. ' +
         'Every mutation is either missing from the router or withheld as internal; ' +
-        'check isDenylistedPath in apps/web/src/scripts/mcp-catalog/catalog.ts.'
+        'check isDenylistedPath in apps/web/src/lib/trpc/mcp-catalog-policy.ts.'
     );
   }
   return { rows, missing };

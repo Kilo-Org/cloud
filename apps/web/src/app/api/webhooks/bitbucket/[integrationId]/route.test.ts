@@ -11,17 +11,8 @@ const mockBitbucketSigningKeys = JSON.stringify({
   previous: Buffer.alloc(32, 47).toString('base64'),
 });
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => {
-  const actual: Record<string, unknown> = jest.requireActual(
-    '@kilocode/web-shared/lib/config.server'
-  );
-  return {
-    ...actual,
-    BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS: JSON.stringify({
-      active: Buffer.alloc(32, 31).toString('base64'),
-      previous: Buffer.alloc(32, 47).toString('base64'),
-    }),
-  };
+beforeEach(() => {
+  process.env.BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS = mockBitbucketSigningKeys;
 });
 
 jest.mock('@/lib/integrations/platforms/bitbucket/token-service-client', () => ({
@@ -62,7 +53,8 @@ import {
   organization_memberships,
   organizations,
   platform_integrations,
-  webhook_events,
+  webhook_event_signatures,
+  webhook_events_v2,
   type Organization,
   type PlatformIntegration,
   type User,
@@ -147,7 +139,8 @@ function providerPullRequest(options: ProviderStateOptions = {}) {
 
 async function insertIntegrationAndConfig(
   selectedRepositoryIds: string[] = [REPOSITORY_UUID],
-  isEnabled = true
+  isEnabled = true,
+  configOverrides: Record<string, unknown> = {}
 ): Promise<PlatformIntegration> {
   const [integration] = await db
     .insert(platform_integrations)
@@ -187,6 +180,7 @@ async function insertIntegrationAndConfig(
       model_slug: 'anthropic/claude-sonnet-4.6',
       repository_selection_mode: 'selected',
       selected_repository_ids: selectedRepositoryIds,
+      ...configOverrides,
     },
     is_enabled: isEnabled,
     created_by: ownerUser.id,
@@ -250,7 +244,7 @@ function callWebhook(integration: PlatformIntegration, request: NextRequest) {
 async function createExistingReview(
   integration: PlatformIntegration,
   headSha: string,
-  status: 'pending' | 'queued' | 'running' = 'pending'
+  status: 'pending' | 'queued' | 'running' | 'completed' = 'pending'
 ): Promise<string> {
   const reviewId = await createCodeReview({
     owner: { type: 'org', id: organization.id, userId: codeReviewerBot.id },
@@ -289,8 +283,8 @@ async function organizationReviews() {
 async function organizationWebhookEvents() {
   return db
     .select()
-    .from(webhook_events)
-    .where(eq(webhook_events.owned_by_organization_id, organization.id));
+    .from(webhook_events_v2)
+    .where(eq(webhook_events_v2.owned_by_organization_id, organization.id));
 }
 
 function readinessFor(integration: PlatformIntegration) {
@@ -360,9 +354,18 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
         )
       );
     }
+    const storedEvents = await organizationWebhookEvents();
+    if (storedEvents.length > 0) {
+      await db.delete(webhook_event_signatures).where(
+        inArray(
+          webhook_event_signatures.event_signature,
+          storedEvents.map(event => event.event_signature)
+        )
+      );
+    }
     await db
-      .delete(webhook_events)
-      .where(eq(webhook_events.owned_by_organization_id, organization.id));
+      .delete(webhook_events_v2)
+      .where(eq(webhook_events_v2.owned_by_organization_id, organization.id));
     await db
       .delete(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.owned_by_organization_id, organization.id));
@@ -402,6 +405,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
           platform_integration_id: integration.id,
           pr_number: PULL_REQUEST_ID,
           head_sha: DEFAULT_HEAD_SHA,
+          provider_repository_id: REPOSITORY_UUID,
           status: 'pending',
           trigger_source: 'webhook',
         })
@@ -424,6 +428,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
             draft: false,
             headSha: DEFAULT_HEAD_SHA,
           },
+          headers: null,
         })
       );
       expect(mockFetchBitbucketPullRequest).toHaveBeenCalledWith(
@@ -610,6 +615,40 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(reviews.map(review => review.id)).toEqual([existingReviewId]);
     expect((await organizationWebhookEvents())[0]?.processed).toBe(true);
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  it('rejects a redelivery whose stored event has no payload as an identity conflict', async () => {
+    const integration = await insertIntegrationAndConfig();
+    const hookUuid = randomUUID();
+    const requestUuid = randomUUID();
+    const eventSignature = `bitbucket:${hookUuid}:${requestUuid}`;
+    const eventId = randomUUID();
+    const createdAt = new Date().toISOString();
+    await db.insert(webhook_events_v2).values({
+      id: eventId,
+      created_at: createdAt,
+      owned_by_organization_id: organization.id,
+      platform: 'bitbucket',
+      event_type: 'pullrequest',
+      event_action: 'created',
+      payload: null,
+      headers: null,
+      event_signature: eventSignature,
+    });
+    await db.insert(webhook_event_signatures).values({
+      event_signature: eventSignature,
+      webhook_event_id: eventId,
+      webhook_event_created_at: createdAt,
+    });
+
+    const response = await callWebhook(
+      integration,
+      webhookRequest(integration, { hookUuid, requestUuid })
+    );
+
+    expect(response.status).toBe(409);
+    expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+    await expect(organizationReviews()).resolves.toHaveLength(0);
   });
 
   it('keeps the newer processed observation when a delayed older observation arrives', async () => {
@@ -819,5 +858,145 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
       .from(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.id, reviewId));
     expect(cancelledReview?.status).toBe('cancelled');
+  });
+
+  it('completes an excluded delivery, cancels older work, and creates no review', async () => {
+    const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], true, {
+      excluded_base_branches: ['feature/ordered-admission'],
+    });
+    const olderReviewId = await createExistingReview(integration, 'f'.repeat(40), 'queued');
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(200);
+    const reviews = await organizationReviews();
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toEqual(
+      expect.objectContaining({
+        id: olderReviewId,
+        status: 'cancelled',
+        terminal_reason: 'superseded',
+      })
+    );
+    expect(mockCancelReview).toHaveBeenCalledWith(olderReviewId, expect.any(String), undefined);
+    expect((await organizationWebhookEvents())[0]).toEqual(
+      expect.objectContaining({ processed: true, errors: null })
+    );
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  it('cancels older work but leaves the current-head review when the source is excluded', async () => {
+    const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], true, {
+      repository_excluded_base_branches: [
+        {
+          repository_id: REPOSITORY_UUID,
+          repo_full_name: REPOSITORY_FULL_NAME,
+          branches: ['feature/ordered-admission'],
+        },
+      ],
+    });
+    // The current-head review is terminal: the dedupe lookup still finds it, while the partial
+    // active-publisher unique index (pending/queued/running) lets the older active webhook review
+    // coexist. A wrongly-taken dedupe return would leave the older review queued.
+    const currentHeadReviewId = await createExistingReview(
+      integration,
+      DEFAULT_HEAD_SHA,
+      'completed'
+    );
+    const olderReviewId = await createExistingReview(integration, 'f'.repeat(40), 'queued');
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(200);
+    const reviews = await organizationReviews();
+    expect(reviews).toHaveLength(2);
+    expect(reviews.find(review => review.id === currentHeadReviewId)).toEqual(
+      expect.objectContaining({ status: 'completed' })
+    );
+    expect(reviews.find(review => review.id === olderReviewId)).toEqual(
+      expect.objectContaining({ status: 'cancelled', terminal_reason: 'superseded' })
+    );
+    expect(mockCancelReview).toHaveBeenCalledWith(olderReviewId, expect.any(String), undefined);
+  });
+
+  it('keeps the current-head review and older work on an unmatched delivery', async () => {
+    const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], true, {
+      excluded_base_branches: ['release'],
+    });
+    // See the excluded case: a terminal current-head review can coexist with the older active
+    // webhook review under the active-publisher unique index.
+    const currentHeadReviewId = await createExistingReview(
+      integration,
+      DEFAULT_HEAD_SHA,
+      'completed'
+    );
+    const olderReviewId = await createExistingReview(integration, 'f'.repeat(40), 'queued');
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(200);
+    const reviews = await organizationReviews();
+    expect(reviews).toHaveLength(2);
+    expect(reviews.find(review => review.id === currentHeadReviewId)).toEqual(
+      expect.objectContaining({ status: 'completed' })
+    );
+    // The duplicate-before-cancel order is unchanged for an unmatched branch.
+    expect(reviews.find(review => review.id === olderReviewId)).toEqual(
+      expect.objectContaining({ status: 'queued' })
+    );
+    expect(mockCancelReview).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+  });
+
+  it('creates a review when only the destination branch is listed', async () => {
+    const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], true, {
+      excluded_base_branches: ['main'],
+    });
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(202);
+    await expect(organizationReviews()).resolves.toHaveLength(1);
+  });
+
+  it('applies an exclusion added during the provider read, not the pre-read snapshot', async () => {
+    const integration = await insertIntegrationAndConfig();
+    const providerStarted = deferred<void>();
+    const providerResponse = deferred<ReturnType<typeof providerPullRequest>>();
+    mockFetchBitbucketPullRequest.mockImplementationOnce(async () => {
+      providerStarted.resolve(undefined);
+      return providerResponse.promise;
+    });
+
+    const responsePromise = callWebhook(integration, webhookRequest(integration));
+    await providerStarted.promise;
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          review_style: 'balanced',
+          focus_areas: [],
+          model_slug: 'anthropic/claude-sonnet-4.6',
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [REPOSITORY_UUID],
+          excluded_base_branches: ['feature/ordered-admission'],
+        },
+      })
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organization.id),
+          eq(agent_configs.platform, 'bitbucket')
+        )
+      );
+    providerResponse.resolve(providerPullRequest());
+
+    const response = await responsePromise;
+
+    expect(response.status).toBe(200);
+    await expect(organizationReviews()).resolves.toHaveLength(0);
+    expect((await organizationWebhookEvents())[0]).toEqual(
+      expect.objectContaining({ processed: true, errors: null })
+    );
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 });

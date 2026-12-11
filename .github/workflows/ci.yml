@@ -13,7 +13,6 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: read
 
 # Optional repo/org variables for runner migration:
 # - RUNNER_DEFAULT_LABEL=blacksmith-2vcpu-ubuntu-2404
@@ -21,8 +20,13 @@ permissions:
 # - RUNNER_LARGE_LABEL=blacksmith-8vcpu-ubuntu-2404
 jobs:
   changes:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Allow for a cold partial clone and GitHub API paging.
+    timeout-minutes: 10
+    # dorny/paths-filter lists the pull request's changed files through the API.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       # Fall back to the retry attempt when the first Detect changes step died
       # on a transient GitHub API failure (it sets no outputs when it fails).
@@ -40,6 +44,10 @@ jobs:
       mobile_diagram_host: ${{ steps.filter_diagram.outputs.mobile_diagram_host || steps.filter_diagram_retry.outputs.mobile_diagram_host }}
       # The session-sync account database suite, also its own pair.
       session_sync: ${{ steps.filter_session_sync.outputs.session_sync || steps.filter_session_sync_retry.outputs.session_sync }}
+      # The UTS identity-store Postgres suite, also its own pair.
+      uts: ${{ steps.filter_uts.outputs.uts || steps.filter_uts_retry.outputs.uts }}
+      # The STS database-lease Postgres suites, also its own pair.
+      sts_db_lease: ${{ steps.filter_sts_db_lease.outputs.sts_db_lease || steps.filter_sts_db_lease_retry.outputs.sts_db_lease }}
       # Every input the ci-wiring job reads, also its own pair.
       wiring: ${{ steps.filter_wiring.outputs.wiring || steps.filter_wiring_retry.outputs.wiring }}
       # The two input sets of the test-scripts job, each its own pair. The
@@ -74,9 +82,21 @@ jobs:
       lint_groups_non_trpc: ${{ steps.affected.outputs.lint_groups_non_trpc }}
       cloud_agent_next_parts: ${{ steps.affected.outputs.cloud_agent_next_parts }}
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      # Full history so the detection resolves the PR's base sha or
+      # `github.event.before`, and no blobs up front: the diff is tree-only,
+      # while the objects `scripts/affected-workspaces.mjs` reads come from the
+      # public repository on demand.
+      # The pinned checkout skips its Git mirror when BLACKSMITH_VM_ID is
+      # empty. Scope that to checkout so other actions still see Blacksmith.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
+          filter: blob:none
+          # Nothing here pushes, and the repository is public: the lazy blob
+          # fetches below need no token.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -145,7 +165,7 @@ jobs:
       # that run: every detection step would otherwise read the repository,
       # not node_modules.
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -185,6 +205,8 @@ jobs:
               - 'packages/web-shared/**'
               - 'packages/worker-utils/**'
               - 'services/session-ingest/**'
+              - 'tools/admin-audit/**'
+              - 'tools/lib/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
             cloud_agent_next:
@@ -229,6 +251,8 @@ jobs:
               - 'packages/web-shared/**'
               - 'packages/worker-utils/**'
               - 'services/session-ingest/**'
+              - 'tools/admin-audit/**'
+              - 'tools/lib/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
             cloud_agent_next:
@@ -272,6 +296,8 @@ jobs:
             ai_gateway_secure_proxy:
               - 'apps/ai-gateway-secure-proxy/**'
               - 'packages/ai-gateway-secure-proxy-contracts/**'
+              - 'packages/sts-contracts/**'
+              - 'packages/verify/**'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -284,6 +310,8 @@ jobs:
             ai_gateway_secure_proxy:
               - 'apps/ai-gateway-secure-proxy/**'
               - 'packages/ai-gateway-secure-proxy-contracts/**'
+              - 'packages/sts-contracts/**'
+              - 'packages/verify/**'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -339,6 +367,66 @@ jobs:
               - 'packages/worker-utils/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
+      - name: Detect UTS identity-store changes
+        id: filter_uts
+        continue-on-error: true
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        with:
+          filters: |
+            uts:
+              - 'services/uts/**'
+              - 'packages/sts-contracts/**'
+              - '.github/workflows/ci.yml'
+              - 'pnpm-lock.yaml'
+      - name: Detect UTS identity-store changes (retry)
+        id: filter_uts_retry
+        if: steps.filter_uts.outcome == 'failure'
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        with:
+          filters: |
+            uts:
+              - 'services/uts/**'
+              - 'packages/sts-contracts/**'
+              - '.github/workflows/ci.yml'
+              - 'pnpm-lock.yaml'
+      - name: Detect STS database-lease changes
+        id: filter_sts_db_lease
+        continue-on-error: true
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        with:
+          filters: |
+            sts_db_lease:
+              - 'services/sts/**'
+              - 'packages/sts-contracts/**'
+              - 'scripts/prod-operator/**'
+              - 'scripts/check-production-db-startup.ts'
+              - 'apps/web/src/scripts/**'
+              - 'apps/web/src/lib/auth/revoke-all-device-sessions.ts'
+              - 'packages/db/src/database-url.ts'
+              - 'packages/web-shared/src/lib/drizzle.ts'
+              - '.github/actions/sts-db-lease/**'
+              - '.github/workflows/prod-operator-script.yml'
+              - '.github/workflows/ci.yml'
+              - 'pnpm-lock.yaml'
+      - name: Detect STS database-lease changes (retry)
+        id: filter_sts_db_lease_retry
+        if: steps.filter_sts_db_lease.outcome == 'failure'
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        with:
+          filters: |
+            sts_db_lease:
+              - 'services/sts/**'
+              - 'packages/sts-contracts/**'
+              - 'scripts/prod-operator/**'
+              - 'scripts/check-production-db-startup.ts'
+              - 'apps/web/src/scripts/**'
+              - 'apps/web/src/lib/auth/revoke-all-device-sessions.ts'
+              - 'packages/db/src/database-url.ts'
+              - 'packages/web-shared/src/lib/drizzle.ts'
+              - '.github/actions/sts-db-lease/**'
+              - '.github/workflows/prod-operator-script.yml'
+              - '.github/workflows/ci.yml'
+              - 'pnpm-lock.yaml'
       # The ci-wiring job reads more than one workflow: two of its suites scan
       # .github/workflows/ as a directory, so every workflow there is an input.
       # The paths below are the inputs those suites read, each one taken from
@@ -359,6 +447,19 @@ jobs:
               - 'scripts/**'
               - 'services/cloud-agent-next/scripts/**'
               - 'services/usage-ingest/scripts/provision-queues.mjs'
+              - '**/wrangler*.json'
+              - '**/wrangler*.toml'
+              - 'services/**/wrangler*.json*'
+              - 'services/**/wrangler*.toml'
+              - 'services/**/wrangler*.json*/**'
+              - '.wrangler/**'
+              - '.wrangler'
+              - 'services/.wrangler/**'
+              - 'services/.wrangler'
+              - 'services/*/.wrangler'
+              - 'services/*/.wrangler/**'
+              - 'services/sts/policy/ci-deploy-cloud*.yaml'
+              - 'services/sts/test/repo/external-workloads.json'
               - 'packages/harness-sdk/tsconfig.json'
               - 'package.json'
               - '**/package.json'
@@ -381,6 +482,19 @@ jobs:
               - 'scripts/**'
               - 'services/cloud-agent-next/scripts/**'
               - 'services/usage-ingest/scripts/provision-queues.mjs'
+              - '**/wrangler*.json'
+              - '**/wrangler*.toml'
+              - 'services/**/wrangler*.json*'
+              - 'services/**/wrangler*.toml'
+              - 'services/**/wrangler*.json*/**'
+              - '.wrangler/**'
+              - '.wrangler'
+              - 'services/.wrangler/**'
+              - 'services/.wrangler'
+              - 'services/*/.wrangler'
+              - 'services/*/.wrangler/**'
+              - 'services/sts/policy/ci-deploy-cloud*.yaml'
+              - 'services/sts/test/repo/external-workloads.json'
               - 'packages/harness-sdk/tsconfig.json'
               - 'package.json'
               - '**/package.json'
@@ -393,20 +507,22 @@ jobs:
               - '.npmrc'
       # The script chain behind `pnpm run test:scripts`. Every entry below comes
       # from what a suite in that chain imports or reads: scripts/** for the
-      # web-env, mobile-artifacts, mobile-sbom, kilo-app-release,
-      # kilo-mcp-release and kilo-extension-release suites; dev/** for
-      # dev-local; tools/oxlint/** for the plugin suite. The rewrites suite also
+      # mobile-artifacts, mobile-sbom, kilo-app-release, kilo-mcp-release and
+      # kilo-extension-release suites; dev/** for dev-local and the policy
+      # sources it imports; tools/oxlint/** for
       # enumerates the route directories of both apps, the dev-local suites read
-      # the mobile design-gate sources, the web env example, the auto-routing and
+      # the mobile design-gate sources and the mobile route files (the coverage
+      # map needs a row per route), the web env example, the auto-routing and
       # meter dev-vars examples, the fake LLM used by the tunnel tests, the
-      # native build workflow, the web load-env module and three workspace
-      # packages. The extension suite pins the store build's sources allowlist in
-      # apps/extension/wxt.config.ts, and the store release workflow is the other
-      # caller of the notes script it tests, so a change to either starts the
-      # chain. None of this is web source outside those paths, so a web-only diff
-      # no longer starts the chain. Add an entry here when a suite starts reading
-      # a new path: a missing entry stops its suite silently on the change it
-      # protects.
+      # native build workflow, the web load-env module and four workspace
+      # packages (including the `@kilocode/sts-contracts` the dev-local policy
+      # runner imports). The extension suite pins the store build's sources
+      # allowlist in apps/extension/wxt.config.ts, and the store release workflow
+      # is the other caller of the notes script it tests, so a change to either
+      # starts the chain. None of this is web source outside those paths, so a
+      # web-only diff no longer starts the chain. Add an entry here when a suite
+      # starts reading a new path: a missing entry stops its suite silently on the
+      # change it protects.
       - name: Detect script-suite changes
         id: filter_test_scripts
         continue-on-error: true
@@ -423,18 +539,25 @@ jobs:
               - 'apps/web/src/lib/load-env.ts'
               - 'apps/web/.env.development.local.example'
               - 'apps/mobile/src/lib/design-gate/**'
+              - 'apps/mobile/src/app/**'
               - 'services/*/package.json'
               - 'services/*/wrangler.jsonc'
+              - 'services/notifications/src/secrets.ts'
+              - 'services/sts/policy/**'
+              - 'services/sts/src/policy/schema.ts'
+              - 'services/sts/src/policy/local.ts'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
+              - '.github/workflows/deploy-production.yml'
               - 'apps/extension/wxt.config.ts'
               - 'packages/db/**'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
+              - 'packages/sts-contracts/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
@@ -455,18 +578,25 @@ jobs:
               - 'apps/web/src/lib/load-env.ts'
               - 'apps/web/.env.development.local.example'
               - 'apps/mobile/src/lib/design-gate/**'
+              - 'apps/mobile/src/app/**'
               - 'services/*/package.json'
               - 'services/*/wrangler.jsonc'
+              - 'services/notifications/src/secrets.ts'
+              - 'services/sts/policy/**'
+              - 'services/sts/src/policy/schema.ts'
+              - 'services/sts/src/policy/local.ts'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
+              - '.github/workflows/deploy-production.yml'
               - 'apps/extension/wxt.config.ts'
               - 'packages/db/**'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
+              - 'packages/sts-contracts/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
@@ -589,6 +719,13 @@ jobs:
             excludes+=(--exclude packages/harness-sdk)
           fi
           matrix=$(scripts/changed-workspaces.sh "${excludes[@]}" "${includes[@]}")
+          # The STS Worker suite splits by file so its rows run in parallel: each mint file is one
+          # row, and the rest of the suite runs in two shards beside the repo and runtime suites.
+          # One mint file alone ran about as long as every other STS suite combined.
+          matrix=$(jq -c '[.[] | if .name == "cloudflare-sts"
+            then (. + {suite:"mint-core"}), (. + {suite:"mint-policy"}), (. + {suite:"mint-ci"}),
+                 (. + {suite:"mint-refusals"}), (. + {suite:"rest-1"}), (. + {suite:"rest-2"})
+            else . end]' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # The workflow wiring suites and the checks that read the workflows. No job
@@ -604,18 +741,19 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -624,9 +762,11 @@ jobs:
 
       # One install pass links what the remaining steps read: the root project
       # for the wiring suites and the runtime admission, and the usage-ingest
-      # closure because the relay regression executes Wrangler's real config
-      # parser. Lifecycle scripts stay suppressed, as both installs suppressed
-      # them before.
+      # closure because two suites execute Wrangler's real config parser: the
+      # relay regression in scripts/deployment-workflows.test.mjs and the
+      # nonproduction fence in scripts/wrangler-nonproduction-fence.test.mjs.
+      # Lifecycle scripts stay suppressed, as both installs suppressed them
+      # before.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter kilocode-monorepo
 
@@ -642,7 +782,14 @@ jobs:
       # trips the script chain's filter, but that chain names it nowhere, and
       # this list is the only place the suite runs: the `test:mobile-sbom`
       # script that test-scripts reaches must not name it, or one run executes
-      # the file in two jobs.
+      # the file in two jobs. That is why the root `test:mobile-sbom` entry
+      # lists its five files instead of one `scripts/mobile-sbom*.test.mjs`
+      # glob, which would also collect `scripts/mobile-sbom-workflow.test.mjs`.
+      # The catalog mint sender (`scripts/ci/mcp-catalog-token.sh`) is executed
+      # by the catalog, release-notes and changelog workflows. Its suite runs
+      # here alone: the catalog wiring check no longer imports it, and that
+      # check's change filter names no sender path, so a sender-only change
+      # reaches this job and nothing else.
       - name: Test workflow wiring
         run: >-
           node --test
@@ -654,11 +801,27 @@ jobs:
           scripts/changed-workspaces.test.mjs
           scripts/changes-filter-retry.test.mjs
           scripts/typecheck-ci.test.mjs
+          scripts/deploy-bundle.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/preserve-kiloclaw-image.test.mjs
+          scripts/vercel-live-commit.test.mjs
+          scripts/vercel-app-decision.test.mjs
+          scripts/workflow-fingerprint.test.mjs
           scripts/main-workflow-failure.test.mjs
           scripts/production-deploy-failure.test.mjs
           scripts/meta-janitor-approve.test.mjs
           scripts/mobile-sbom-workflow.test.mjs
+          scripts/sts-deployment-watch.test.mjs
+          scripts/wrangler-nonproduction-fence.test.mjs
+          scripts/sts-deploy-token.test.mjs
+          scripts/inherit-secret-bindings.test.mjs
+          scripts/r2-temp-credentials.test.mjs
+          scripts/sts-bundle-action.test.mjs
+          scripts/sts-db-lease-action.test.mjs
+          scripts/prod-operator-runner.test.mjs
+          scripts/sts-github-app-token.test.mjs
+          scripts/vercel-oidc-token-action.test.mjs
+          scripts/ci/mcp-catalog-token.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -668,18 +831,28 @@ jobs:
       - name: Test release workflow wiring
         run: node --test scripts/kilo-app-release-workflow.test.mjs
 
-  # The bundled plugins' contract checks: each plugin's copy of the shared wire
-  # schemas must match the package it is synced from, and every exact runtime pin
-  # must match the version the image installs. Both read product files rather
-  # than the workflows, so a path filter that gates them would have to name those
-  # product paths. This job therefore runs on every run, installs nothing, and
-  # the required `test` job needs it, so a drift still blocks the merge.
+  # The product-source contract checks: each bundled plugin's copy of the shared
+  # wire schemas must match the package it is synced from, every exact runtime
+  # pin must match the version the image installs, and every credential check in
+  # workspace source must belong to a phase 4 surface of design section 9.6 or
+  # carry an exact exception (scripts/verifier-inventory.test.mjs). All of them
+  # read product files rather than the workflows, so a path filter that gates
+  # them would have to name those product paths. This job therefore runs on
+  # every run alongside path detection. It installs nothing, and the required
+  # `test` job needs it, so a drift still blocks the merge.
   plugin-contract:
-    needs: changes
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Allow for a cold checkout and inventory scan.
+    timeout-minutes: 10
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      # The checks read product files at this commit only.
+      # Keep the Blacksmith mirror refresh off this required check.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          # Nothing here pushes, and the repository is public.
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -691,6 +864,21 @@ jobs:
 
       - name: Plugin openclaw peer-dep pin check
         run: bash scripts/check-plugin-openclaw-pin.sh
+
+      - name: Phase 4 verifier inventory
+        run: node --test scripts/verifier-inventory.test.mjs
+
+  # Check actual browser table privileges after all shared migrations.
+  browser-acl:
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Check browser table privileges
+        run: bash services/sts/sql/browser-acl/check-browser-acl.sh
 
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss
@@ -704,16 +892,18 @@ jobs:
     # job. The web and packages typecheck rows and the lint-rest row run in
     # jobs that need `changes` alone and never read packages/trpc/dist.
     if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -729,7 +919,7 @@ jobs:
         run: pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
 
       - name: Restore or build tRPC declarations
-        uses: ./.github/actions/trpc-declarations
+        uses: $/.github/actions/trpc-declarations
 
       - name: Upload tRPC declarations
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -752,16 +942,18 @@ jobs:
     name: typecheck (${{ matrix.group }})
     # tsgo loads the whole web program, which outgrows the 8 GB of the default
     # 2 vCPU runner. The 4 vCPU runner has 16 GB.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -774,12 +966,13 @@ jobs:
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
-        uses: ./.github/actions/ttsc-plugin-cache
+        uses: $/.github/actions/ttsc-plugin-cache
 
       - name: Typecheck
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
-        run: scripts/typecheck-all.sh --group ${{ matrix.group }}
+          GROUP: ${{ matrix.group }}
+        run: scripts/typecheck-all.sh --group "$GROUP"
 
   # The trpc typecheck row: the extension group, the only typecheck row that
   # reads the trpc-declarations artifact. `always()` makes a failed producer
@@ -793,16 +986,18 @@ jobs:
     name: typecheck (trpc)
     # tsgo loads the whole web program, which outgrows the 8 GB of the default
     # 2 vCPU runner. The 4 vCPU runner has 16 GB.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -815,7 +1010,7 @@ jobs:
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
-        uses: ./.github/actions/ttsc-plugin-cache
+        uses: $/.github/actions/ttsc-plugin-cache
 
       - name: Download tRPC declarations
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -835,7 +1030,7 @@ jobs:
   typecheck:
     needs: [changes, typecheck-groups, typecheck-trpc]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Check typecheck results
@@ -858,16 +1053,18 @@ jobs:
         group: ${{ fromJSON(needs.changes.outputs.lint_groups_non_trpc) }}
     name: lint (${{ matrix.group }})
     # Type-aware lint loads the same program as the typecheck groups.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -880,7 +1077,8 @@ jobs:
       - name: Lint
         env:
           KILO_AFFECTED: ${{ needs.changes.outputs.affected }}
-        run: scripts/lint-all.sh --group ${{ matrix.group }}
+          GROUP: ${{ matrix.group }}
+        run: scripts/lint-all.sh --group "$GROUP"
 
   # The trpc lint row: the extension sources lint against the built tRPC types,
   # and the only lint row that reads the trpc-declarations artifact. `always()`
@@ -893,16 +1091,18 @@ jobs:
     if: always() && needs.changes.result == 'success' && contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
     name: lint (trpc)
     # Type-aware lint loads the same program as the typecheck groups.
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -921,7 +1121,7 @@ jobs:
       # A full lint also covers apps/mobile, which needs the harness SDK build.
       - name: Restore or build the harness SDK
         if: contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint')
-        uses: ./.github/actions/harness-sdk-build
+        uses: $/.github/actions/harness-sdk-build
 
       - name: Lint
         env:
@@ -933,7 +1133,7 @@ jobs:
   lint:
     needs: [changes, lint-groups, lint-trpc]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Check lint results
@@ -950,16 +1150,18 @@ jobs:
   # kilo-app-ci.yml add no formatter job of their own). It reads no output of
   # `changes`, so it starts with the run and reports an independent result.
   format-check:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -980,16 +1182,18 @@ jobs:
   drizzle-check:
     needs: changes
     if: fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db')
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1015,12 +1219,12 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1032,7 +1236,7 @@ jobs:
         ports:
           - 5432:5432
       redis:
-        image: redis:7
+        image: redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738 # redis:7
         options: >-
           --tmpfs /data
           --health-cmd "redis-cli ping"
@@ -1040,7 +1244,7 @@ jobs:
           --health-timeout 5s
           --health-retries 25
       redis-http:
-        image: hiett/serverless-redis-http:0.0.10
+        image: hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678 # hiett/serverless-redis-http:0.0.10
         env:
           SRH_MODE: env
           SRH_TOKEN: example_token
@@ -1057,19 +1261,20 @@ jobs:
       NODE_ENV: test
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       POSTGRES_CONNECT_TIMEOUT: 30000
-      POSTGRES_MAX_QUERY_TIME: 30000
       UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
       JEST_MAX_WORKERS: 4
 
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1085,7 +1290,9 @@ jobs:
         run: pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo
 
       - name: Run web tests
-        run: pnpm --filter web test --shard=${{ matrix.shard }}/4
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm --filter web test --shard="$SHARD/4"
 
   test-scripts:
     needs: changes
@@ -1099,12 +1306,12 @@ jobs:
     # The Postgres regressions ran on the large runner in the job this one
     # replaces. The builder cleanup test drives two claims against the same
     # rows, so keep the runner it was written for.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1116,7 +1323,7 @@ jobs:
         ports:
           - 5432:5432
       redis:
-        image: redis:7
+        image: redis@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738 # redis:7
         options: >-
           --tmpfs /data
           --health-cmd "redis-cli ping"
@@ -1124,7 +1331,7 @@ jobs:
           --health-timeout 5s
           --health-retries 25
       redis-http:
-        image: hiett/serverless-redis-http:0.0.10
+        image: hiett/serverless-redis-http@sha256:65128347949bca511e448fd7238780d624573d74c22b79155a7563db19e9b678 # hiett/serverless-redis-http:0.0.10
         env:
           SRH_MODE: env
           SRH_TOKEN: example_token
@@ -1141,7 +1348,6 @@ jobs:
       NODE_ENV: test
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       POSTGRES_CONNECT_TIMEOUT: 30000
-      POSTGRES_MAX_QUERY_TIME: 30000
       UPSTASH_REDIS_REST_URL: http://localhost:8079
       UPSTASH_REDIS_REST_TOKEN: example_token
       JEST_MAX_WORKERS: 2
@@ -1153,13 +1359,15 @@ jobs:
       TERM: xterm-256color
 
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1204,16 +1412,18 @@ jobs:
   dependency-cycle-check:
     needs: changes
     if: needs.changes.outputs.kilocode_backend == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1227,7 +1437,7 @@ jobs:
         run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
 
       - name: Dependency cycle check
-        run: pnpm run dependency-cycle-check
+        run: pnpm run web:dependency-cycle-check
 
   # Required check. A skipped job (nothing relevant changed) passes; a failed
   # or cancelled job fails this one. Besides the web tests it covers the web
@@ -1239,6 +1449,7 @@ jobs:
       - changes
       - ci-wiring
       - plugin-contract
+      - browser-acl
       - web-test
       - test-scripts
       - dependency-cycle-check
@@ -1247,39 +1458,43 @@ jobs:
       - harness-sdk
       - mobile-diagram-host
       - session-sync-postgres
+      - webhook-execution-callbacks
+      - uts-postgres
+      - sts-db-lease-postgres
       - build
       - build-ai-gateway
       - build-ai-gateway-secure-proxy
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          BROWSER_ACL_RESULT: ${{ needs.browser-acl.result }}
         run: |
           echo "$RESULTS"
-          if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
-            exit 1
-          fi
+          [[ "$BROWSER_ACL_RESULT" == success ]] &&
+            jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:
     needs: changes
     if: needs.changes.outputs.kilocode_backend == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         # next.config.mjs fails the build unless public/kilo-anim.mp4 is the
         # real LFS object, so this job keeps LFS.
         with:
+          persist-credentials: false
           lfs: true
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1337,16 +1552,18 @@ jobs:
   build-ai-gateway:
     needs: changes
     if: needs.changes.outputs.ai_gateway == 'true' && (fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, 'ai-gateway'))
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1398,16 +1615,18 @@ jobs:
   build-ai-gateway-secure-proxy:
     needs: changes
     if: needs.changes.outputs.ai_gateway_secure_proxy == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1441,7 +1660,7 @@ jobs:
         # its own part.
         part: ${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}
     name: cloud-agent-next (${{ matrix.part }})
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     env:
@@ -1451,7 +1670,7 @@ jobs:
     # service container.
     services:
       postgres:
-        image: ${{ matrix.part == 'other' && 'pgvector/pgvector:pg16' || '' }}
+        image: ${{ matrix.part == 'other' && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1463,13 +1682,15 @@ jobs:
           - 5432:5432
 
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1489,7 +1710,8 @@ jobs:
       # workspace's own links: src/telemetry/report-consumer.glanceable.test.ts
       # reads services/notifications and apps/web, and
       # test/integration/scm-broker-parity.test.ts reads
-      # services/git-token-service. The suites that read
+      # services/git-token-service. The PostgreSQL admission suite reads
+      # services/session-ingest. The suites that read
       # packages/cloud-agent-sdk, src/websocket/stream.test.ts and
       # test/integration/control-plane-session-v2-history.test.ts, resolve
       # without that package's node_modules. Widen the filter when a step here
@@ -1502,7 +1724,12 @@ jobs:
           --filter 'notifications...'
           --filter 'cloudflare-git-token-service...'
           --filter 'web...'
+          --filter 'cloudflare-session-ingest...'
           --filter kilocode-monorepo
+
+      - name: Typecheck the fake-LLM harness
+        if: matrix.part == 'other'
+        run: pnpm --filter cloud-agent-next typecheck:fake-llm
 
       - name: Run cloud-agent-next unit tests
         if: matrix.part == 'unit'
@@ -1531,6 +1758,14 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
           bun run build.ts --install-dir "$build_dir/bin"
 
+      - name: Test AWS runtime bundle and launch document
+        if: matrix.part == 'other'
+        run: pnpm --filter cloud-agent-next test:aws-runtime-bundle
+
+      - name: Test AWS templates
+        if: matrix.part == 'other'
+        run: pnpm --filter cloud-agent-next test:aws-templates
+
       - name: Test cloud-agent-next checkers
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next test:checkers
@@ -1558,16 +1793,18 @@ jobs:
   harness-sdk:
     needs: changes
     if: needs.changes.outputs.harness_sdk == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1586,7 +1823,7 @@ jobs:
       # The check below builds the SDK, so this job stores the plugin cache.
       - name: Restore compiler plugins
         id: plugins
-        uses: ./.github/actions/ttsc-plugin-cache
+        uses: $/.github/actions/ttsc-plugin-cache
 
       # Everything but the timing gate, which needs a machine nobody else is
       # using. The migration check is why this job exists: the store's SQL is
@@ -1605,18 +1842,19 @@ jobs:
   mobile-diagram-host:
     needs: changes
     if: needs.changes.outputs.mobile_diagram_host == 'true'
-    # Repo variables are not exposed to fork pull requests, and ubuntu-latest is
-    # now 26.04, where the pinned Playwright has no Chromium build.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-24.04' }}
+    # The pinned Playwright has a Chromium build for Ubuntu 24.04.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1655,12 +1893,12 @@ jobs:
   session-sync-postgres:
     needs: changes
     if: needs.changes.outputs.session_sync == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -1676,13 +1914,15 @@ jobs:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1703,6 +1943,229 @@ jobs:
       - name: Run session-sync account database tests
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
 
+  # Applies every pending UTS identity-store migration on each push to main, before CI can report
+  # success. The production deploy starts only from a successful main CI run, so a Worker or web
+  # release can never go live before the migrations of its commit; a failed apply fails CI, and
+  # with it the deploy. The called workflow binds the environment and reads the credential; this
+  # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read
+  # the ledger or to apply by hand.
+  uts-migrations:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/uts-production-migrations.yml
+
+  # The UTS identity-store suite needs a Postgres server; the `test (cloudflare-uts)`
+  # row of workspace-tests runs only the suites that need none. The image is
+  # the release services/uts/scripts/local-db.sh pins, and the server keeps
+  # password authentication, as the local container does, so the UTS logins
+  # authenticate with the random password the suite gives them on each run.
+  uts-postgres:
+    needs: changes
+    if: needs.changes.outputs.uts == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9 # postgres:17.12
+        env:
+          POSTGRES_PASSWORD: uts-local-superuser
+          # The suite clones a database per test file and runs the files in
+          # parallel, which needs more than the default 100 connections. A
+          # service container takes no server options, so initdb writes the
+          # value the local container gets on its command line.
+          POSTGRES_INITDB_ARGS: -c max_connections=200
+        # The image's first-boot server listens only on its socket, so the
+        # health check waits for TCP.
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready --host 127.0.0.1 --username postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+        # Published on the runner's loopback only, as local-db.sh publishes it.
+        ports:
+          - 127.0.0.1:5432:5432
+
+    env:
+      UTS_PG_PORT: 5432
+      # The suite refuses an admin URL whose host is not a loopback address.
+      UTS_TEST_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
+
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        uses: $/.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # Only the UTS closure is installed: every step below runs `pnpm --filter
+      # cloudflare-uts`, and its suite imports @kilocode/sts-contracts, which
+      # the service declares. Widen the filter when a step here imports a
+      # workspace outside the closure.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter 'cloudflare-uts...'
+
+      # The local bootstrap finds the running service container by its id
+      # and creates the admin login and the `uts` database in it.
+      - name: Create the identity-store admin login
+        env:
+          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: pnpm --filter cloudflare-uts db:up
+
+      - name: Run UTS identity-store tests
+        run: pnpm --filter cloudflare-uts test:postgres
+
+      - name: Exercise the UTS migration gate over local TLS
+        env:
+          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          sudo install -d -m 0755 /usr/local/libexec/kilo
+          sudo ln -s "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node
+          trap 'sudo rm /usr/local/libexec/kilo/uts-migration-node' EXIT
+          pnpm --filter cloudflare-uts test:migration-gate
+
+      - name: Exercise UTS issuance receipts over local HTTP
+        env:
+          UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
+          UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
+          UTS_E2E_BASE_URL: http://127.0.0.1:9291/
+          UTS_E2E_INSPECTOR_PORT: '9292'
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgres://uts_app_a:uts-fixture-app@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgres://uts_pat_a:uts-fixture-pat@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgres://uts_reader_a:uts-fixture-reader@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: postgres://uts_import:uts-fixture-import@127.0.0.1:5432/uts
+        run: |
+          pnpm --filter cloudflare-uts db:migrate:local --apply
+          docker exec -i "$UTS_PG_CONTAINER" psql -qX -v ON_ERROR_STOP=1 -U postgres -d uts <<'SQL'
+          ALTER ROLE uts_app_a PASSWORD 'uts-fixture-app';
+          ALTER ROLE uts_pat_a PASSWORD 'uts-fixture-pat';
+          ALTER ROLE uts_reader_a PASSWORD 'uts-fixture-reader';
+          ALTER ROLE uts_import PASSWORD 'uts-fixture-import';
+          SQL
+          pnpm --filter cloudflare-uts test:issuance-receipts
+
+  sts-db-lease-postgres:
+    needs: changes
+    if: needs.changes.outputs.sts_db_lease == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+
+    services:
+      pg15:
+        image: postgres@sha256:822f8795764a670160640888508b2a68ea5c4b045012c2de17e1d0447bdbdc99 # postgres:15.14
+        env:
+          POSTGRES_USER: supabase_admin
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+        ports:
+          - 127.0.0.1:55415:5432
+      pg17:
+        image: postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9 # postgres:17.12
+        env:
+          POSTGRES_USER: supabase_admin
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username supabase_admin"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+        ports:
+          - 127.0.0.1:55417:5432
+
+    env:
+      DB_MIGRATION_LEASE_PG15_URL: postgresql://supabase_admin:postgres@127.0.0.1:55415/postgres
+      DB_MIGRATION_LEASE_PG17_URL: postgresql://supabase_admin:postgres@127.0.0.1:55417/postgres
+
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        uses: $/.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Install dependencies
+        run: >-
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter 'cloudflare-sts...'
+          --filter '@kilocode/sts-contracts...'
+          --filter 'web...'
+          --filter 'kilocode-monorepo'
+
+      - name: Run STS database-lease PostgreSQL tests
+        # The operator-entrypoints suite spawns real `pnpm` per entrypoint, so the two files run
+        # serially against the shared PostgreSQL services.
+        run: >-
+          pnpm --filter cloudflare-sts exec vitest run
+          --config vitest.node.config.ts
+          --no-file-parallelism
+          test/repo/db-migration-lease-pg17.test.ts
+          test/repo/internal-read-proxy-role.test.ts
+          test/repo/prod-operator-entrypoints.test.ts
+
+  webhook-execution-callbacks:
+    needs: changes
+    if: >-
+      needs.changes.outputs.cloud_agent_next == 'true' ||
+      contains(fromJSON(needs.changes.outputs.affected).packages, 'cloud-agent-next') ||
+      contains(fromJSON(needs.changes.outputs.affected).packages, 'cloudflare-webhook-agent-ingest') ||
+      contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'cloudflare-webhook-agent-ingest')
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        uses: $/.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install callback test dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...' --filter 'cloudflare-webhook-agent-ingest...' --filter kilocode-monorepo
+
+      - name: Test webhook callback settlement
+        working-directory: services/webhook-agent-ingest
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: >-
+          ./node_modules/.bin/vitest run --config vitest.workers.config.ts
+          test/integration/execution-callback-settlement.test.ts
+
   workspace-tests:
     needs: changes
     if: ${{ needs.changes.outputs.workspace_matrix != '[]' }}
@@ -1710,17 +2173,19 @@ jobs:
       fail-fast: false
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
-    name: test (${{ matrix.workspace.name }})
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -1748,11 +2213,41 @@ jobs:
       - name: Restore compiler plugins
         id: plugins
         if: matrix.workspace.name == '@kilocode/harness-sdk'
-        uses: ./.github/actions/ttsc-plugin-cache
+        uses: $/.github/actions/ttsc-plugin-cache
 
       - name: Run tests
-        if: matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'
-        run: pnpm --filter ${{ matrix.workspace.name }} test
+        if: matrix.workspace.name != 'cloudflare-sts' && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group')
+        env:
+          WORKSPACE: ${{ matrix.workspace.name }}
+        run: pnpm --filter "$WORKSPACE" test
+
+      # The egress stack ships a CloudFormation template outside the service's vitest include,
+      # so its row also runs the template test that asserts the network and IAM properties.
+      - name: Test AWS templates
+        if: matrix.workspace.name == '@kilocode/github-egress'
+        run: pnpm --filter @kilocode/github-egress test:aws-templates
+
+      # One mint file per row: the matrix names the file, so four rows run the four files in
+      # parallel and no row pays for the others' tests.
+      - name: Run STS mint tests
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-')
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: pnpm --filter cloudflare-sts run test:workers "test/worker/$SUITE.test.ts"
+
+      # The rest of the Worker suite shards by file. The repo and runtime suites need no Postgres
+      # and run in one row, so the second shard carries the Worker files alone. Only the two rest
+      # rows run this: a mint row's own file is its whole suite.
+      - name: Run remaining STS tests
+        if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-')
+        env:
+          SHARD: ${{ matrix.workspace.suite == 'rest-2' && '2' || '1' }}
+        run: |
+          pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/2"
+
+      - name: Run STS repo and runtime tests
+        if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'rest-1'
+        run: pnpm --filter cloudflare-sts run test:node
 
       # Stores what the run compiled, unless this run selected the harness-sdk
       # job, which stores it then.

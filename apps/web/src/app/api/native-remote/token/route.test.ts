@@ -1,21 +1,95 @@
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-preview-test-secret',
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: jest.fn(),
 }));
 
-import { NextResponse } from 'next/server';
-import { z } from 'zod';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
+import { randomUUID } from 'node:crypto';
+import { SignJWT } from 'jose';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  browserSessionCookieNames,
+  browserSessionPepperBinding,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { createKiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
+import {
+  readBrowserAuthority,
+  type BrowserAuthorityRead,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { POST } from './route';
 
-const auth = jest.mocked(getUserFromAuth);
+const origin = 'http://localhost:3000';
+const issuer = 'http://localhost:8800';
+const user = defineTestUser();
+const sid = randomUUID();
+const handle = 'A'.repeat(43);
+const mint = jest.fn();
+const auth = jest.mocked(getUserFromSessionForCredentialIssuance);
+const readAuthority = jest.mocked(readBrowserAuthority);
+
+function request(headers: HeadersInit = { origin }, query = '') {
+  return new Request(`${origin}/api/native-remote/token${query}`, { method: 'POST', headers });
+}
+
+async function token(claims: Record<string, unknown> = {}) {
+  return new SignJWT({
+    iss: issuer,
+    aud: 'session-sync',
+    sub: user.id,
+    sid,
+    client_id: 'kilo-web',
+    scope: 'session-sync:grants.exchange',
+    env: 'development',
+    ...claims,
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime('5m')
+    .setJti(randomUUID())
+    .sign(new TextEncoder().encode('synthetic-preview-test-signing-key'));
+}
 
 beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'development' });
+  jest.mocked(browserSessionSetup).mockReturnValue({
+    environment: 'development',
+    issuer,
+    appOrigin: origin,
+    redirectUri: `${origin}/api/auth/uts/callback`,
+    cookies: browserSessionCookieNames('development'),
+    client: {
+      ...createKiloWebClient({
+        environment: 'development',
+        issuer,
+        signingKey: async () => ({ status: 'unavailable' }),
+      }),
+      mintAccountToken: mint,
+    },
+  });
+  auth.mockResolvedValue({
+    user,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  readAuthority.mockResolvedValue({
+    kind: 'current',
+    authority: { family: 'uts', user_id: user.id },
+    credential: `${handle}.${browserSessionPepperBinding(null)}`,
+  } as BrowserAuthorityRead);
 });
 
 afterEach(() => {
@@ -23,51 +97,65 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-it.each<NodeJS.ProcessEnv['NODE_ENV']>(['production', 'test'])(
-  'denies preview credentials when NODE_ENV is %s',
-  async environment => {
-    jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: environment });
+it.each(['production', 'test'] as const)('rejects credential minting in %s', async environment => {
+  jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: environment });
+  expect((await POST(request())).status).toBe(403);
+  expect(mint).not.toHaveBeenCalled();
+});
 
-    const response = await POST();
+it.each([
+  new Headers({ origin: 'https://other.example' }),
+  new Headers({ origin, authorization: 'Bearer unrelated' }),
+])('rejects cross-origin and bearer requests before minting', async headers => {
+  expect((await POST(request(headers))).status).toBe(403);
+  expect(mint).not.toHaveBeenCalled();
+});
 
-    expect(response.status).toBe(403);
+it('does not mint from a revoked browser binding', async () => {
+  auth.mockResolvedValue({
+    user,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    webSessionId: sid,
+    webSessionPepper: 'rotated-pepper',
+  });
+  expect((await POST(request())).status).toBe(401);
+  expect(mint).not.toHaveBeenCalled();
+});
+
+it('returns only the current personal Session Sync credential without caching it', async () => {
+  const value = await token();
+  mint.mockResolvedValue({ kind: 'ok', value });
+  const response = await POST(request());
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  expect(await response.json()).toEqual({ token: value });
+});
+
+it('returns the credential for only the requested organization', async () => {
+  const org = randomUUID();
+  const value = await token({ org });
+  mint.mockResolvedValue({ kind: 'ok', value });
+
+  const response = await POST(request({ origin }, `?org=${org}`));
+  expect(mint).toHaveBeenCalledWith(handle, { scope: 'session-sync:grants.exchange', org });
+  expect(await response.json()).toEqual({ token: value });
+
+  const other = await POST(request({ origin }, `?org=${randomUUID()}`));
+  expect(other.status).toBe(503);
+});
+
+it('does not mint an account token for an invalid organization parameter', async () => {
+  expect((await POST(request({ origin }, '?org=not-a-uuid'))).status).toBe(400);
+  expect(mint).not.toHaveBeenCalled();
+});
+
+it.each([{ sid: randomUUID() }, { sub: 'other-account' }, { org: randomUUID() }])(
+  'does not expose a minted credential with a different binding',
+  async claims => {
+    mint.mockResolvedValue({ kind: 'ok', value: await token(claims) });
+    const response = await POST(request());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'Session Sync authorization is unavailable' });
   }
 );
-
-it('requires authentication in development', async () => {
-  auth.mockResolvedValue({
-    user: null,
-    authFailedResponse: NextResponse.json(failureResult('Unauthorized'), { status: 401 }),
-  });
-
-  const response = await POST();
-
-  expect(response.status).toBe(401);
-  expect(
-    z.strictObject({ success: z.literal(false), error: z.string() }).parse(await response.json())
-  ).toEqual({ success: false, error: 'Unauthorized' });
-});
-
-it('issues a scoped short-lived development credential for the authenticated user', async () => {
-  const user = defineTestUser();
-  auth.mockResolvedValue({ user, authFailedResponse: null });
-
-  const response = await POST();
-  const body = z
-    .object({ token: z.string(), expiresAt: z.iso.datetime() })
-    .parse(await response.json());
-  const credential = await verifyKiloTokenForPolicy(body.token, 'synthetic-preview-test-secret', {
-    audience: KILO_API_AUDIENCE,
-    mode: 'allow-legacy',
-  });
-
-  expect(credential.userId).toBe(user.id);
-  expect(credential.claims).toMatchObject({
-    aud: KILO_API_AUDIENCE,
-    env: 'development',
-    tokenPurpose: 'human-api',
-    credentialExchange: false,
-  });
-  expect(credential.claims.exp - credential.claims.iat).toBe(300);
-  expect(response.headers.get('Cache-Control')).toBe('no-store');
-});

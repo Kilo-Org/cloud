@@ -8,6 +8,7 @@ import { ProviderSelectView } from '@/components/auth/sign-in/ProviderSelectView
 import { EmailInputForm } from '@/components/auth/sign-in/EmailInputForm';
 import { AuthProviderButtons } from '@/components/auth/sign-in/AuthProviderButtons';
 import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButton';
+import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { SignInButton } from '@/components/auth/SigninButton';
 import { Separator } from '@/components/ui/separator';
 import { FakeLoginForm } from '@/components/auth/FakeLoginForm';
@@ -34,7 +35,9 @@ type SignInFormProps = {
   subtitle?: string;
   emailOnly?: boolean; // If true, only show email input (for SSO page)
   ssoMode?: boolean; // If true, triggers SSO-specific messaging and email input view
-  accountMismatch?: SsoAccountMismatch; // SSO request for a different account than the session
+  // SSO request for a different account than the signed-in session.
+  accountMismatch?: SsoAccountMismatch & { currentUserId?: string };
+  checkPasskeyBrowserSession?: boolean;
   storybookInitialState?: SignInFormInitialState;
   /**
    * True inside the app shell, which may not link to any page outside it: the
@@ -53,9 +56,12 @@ export function SignInForm({
   emailOnly = false,
   ssoMode = false,
   accountMismatch,
+  checkPasskeyBrowserSession,
   storybookInitialState,
   shell = false,
 }: SignInFormProps) {
+  const browserMode = useBrowserSessionMode();
+  const scopedPasskey = checkPasskeyBrowserSession || browserMode === 'uts';
   const flow = useSignInFlow({
     searchParams,
     error: initialError,
@@ -72,7 +78,13 @@ export function SignInForm({
   // session cannot proceed; offer the one-tap switch before any normal
   // sign-in UI renders (including the returning-user hint loading state).
   if (accountMismatch) {
-    return <SsoAccountMismatchNotice mismatch={accountMismatch} searchParams={searchParams} />;
+    return (
+      <SsoAccountMismatchNotice
+        mismatch={accountMismatch}
+        searchParams={searchParams}
+        expectedUserId={accountMismatch.currentUserId}
+      />
+    );
   }
 
   // Show minimal loading state while checking localStorage for returning user hint
@@ -166,6 +178,9 @@ export function SignInForm({
 
   // A passkey sign-in lands where the other providers land.
   const passkeyCallbackUrl = getSignInCallbackUrl(searchParams);
+  const passkeyButton = (
+    <PasskeySignInButton callbackUrl={passkeyCallbackUrl} checkBrowserSession={scopedPasskey} />
+  );
 
   return (
     <>
@@ -221,7 +236,7 @@ export function SignInForm({
                       <SignInButton onClick={() => flow.handleSSOContinue(orgId)}>
                         Sign in with Enterprise SSO
                       </SignInButton>
-                      <PasskeySignInButton callbackUrl={passkeyCallbackUrl} />
+                      {passkeyButton}
                     </div>
                   );
                 }
@@ -241,7 +256,7 @@ export function SignInForm({
                 return (
                   <div className="mx-auto max-w-md space-y-4">
                     {/* A passkey sits beside the remembered provider, never replacing it */}
-                    <PasskeySignInButton callbackUrl={passkeyCallbackUrl} />
+                    {passkeyButton}
 
                     {/* Preferred provider button only */}
                     <AuthProviderButtons
@@ -385,7 +400,7 @@ export function SignInForm({
                 <>
                   <div className="space-y-2">
                     {/* Passkey sign-in sits above the OAuth providers; none of them move */}
-                    <PasskeySignInButton callbackUrl={passkeyCallbackUrl} />
+                    {passkeyButton}
                     {/* OAuth provider buttons - Google first */}
                     <AuthProviderButtons
                       providers={offeredOAuthProviderIds}

@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import * as discordService from '@/lib/integrations/discord-service';
@@ -8,6 +9,7 @@ import {
   resolveAuthorizedOwner,
   optionalOrgInput,
 } from '@/lib/integrations/resolve-owner';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 
@@ -27,7 +29,7 @@ export const discordRouter = createTRPCRouter({
       };
     }
 
-    const isInstalled = integration.integration_status === 'active';
+    const isInstalled = isPlatformIntegrationActive(integration);
     const metadata = integration.metadata as { model_slug?: string } | null;
 
     return {
@@ -43,23 +45,27 @@ export const discordRouter = createTRPCRouter({
   }),
 
   // Uninstall Discord integration
-  uninstallApp: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    const result = await discordService.uninstallApp(owner);
+  uninstallApp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const result = await discordService.uninstallApp(owner);
 
-    if (input?.organizationId) {
-      await createAuditLog({
-        organization_id: input.organizationId,
-        action: 'organization.settings.change',
-        actor_id: ctx.user.id,
-        actor_email: ctx.user.google_user_email,
-        actor_name: ctx.user.google_user_name,
-        message: 'Disconnected Discord integration',
-      });
-    }
+      if (input?.organizationId) {
+        await createAuditLog({
+          organization_id: input.organizationId,
+          action: 'organization.settings.change',
+          actor_id: ctx.user.id,
+          actor_email: ctx.user.google_user_email,
+          actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.disconnected', integration: 'discord' },
+          message: 'Disconnected Discord integration',
+        });
+      }
 
-    return result;
-  }),
+      return result;
+    }),
 
   // Test Discord connection
   testConnection: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
@@ -89,6 +95,11 @@ export const discordRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'integration.modelUpdated',
+            integration: 'discord',
+            model: input.modelSlug,
+          },
           message: `Updated Discord integration model to ${input.modelSlug}`,
         });
       }

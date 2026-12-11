@@ -1,64 +1,84 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Register Jest mocks before loading the component. */
 import { jest } from '@jest/globals';
-import React, { createElement } from 'react';
+import { createRequire } from 'node:module';
+import React, { act, createElement, type ComponentProps } from 'react';
+import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as ProfilesManagerModule from './ProfilesManager';
-import type { ProfileSummary } from '@/hooks/useCloudAgentProfiles';
+import type { ProfileDetailPane } from './ProfileDetailPane';
+import type { ProfileSummary, ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
 
 const mockCanManage = jest.fn<() => { data?: { canManage: boolean }; error?: Error }>();
 const mockProfiles = jest.fn<() => { data: ProfileSummary[] }>(() => ({ data: [] }));
+const mockCombinedProfiles = jest.fn<
+  () => {
+    data?: { orgProfiles: ProfileSummaryWithOwner[]; personalProfiles: ProfileSummaryWithOwner[] };
+    isLoading?: boolean;
+  }
+>();
+const mockDetailPane = jest.fn<(props: ComponentProps<typeof ProfileDetailPane>) => null>(
+  () => null
+);
+const mockCreateProfile =
+  jest.fn<(input: { name: string; organizationId?: string }) => Promise<{ id: string }>>();
+const mockToastError = jest.fn();
+
+const personalProfile: ProfileSummaryWithOwner = {
+  id: 'profile-1',
+  name: 'My Profile',
+  ownerType: 'user',
+  description: null,
+  isDefault: false,
+  createdAt: '2026-04-29T00:00:00.000Z',
+  updatedAt: '2026-04-29T00:00:00.000Z',
+  varCount: 2,
+  commandCount: 0,
+  mcpServerCount: 1,
+  skillCount: 6,
+  agentCount: 0,
+  kiloCommandCount: 0,
+  instructionCount: 0,
+};
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useCloudAgentSettings: () => mockCanManage(),
 }));
 
+jest.mock('sonner', () => ({ toast: { error: mockToastError, success: jest.fn() } }));
+
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useCombinedProfiles: () => ({ data: { orgProfiles: [], personalProfiles: [] } }),
+  useCombinedProfiles: () => mockCombinedProfiles(),
   useProfiles: () => mockProfiles(),
-  useCombinedProfileMutations: () => ({}),
-  useProfileMutations: () => ({}),
+  useCombinedProfileMutations: () => ({ createProfile: { mutateAsync: mockCreateProfile } }),
+  useProfileMutations: () => ({ createProfile: { mutateAsync: mockCreateProfile } }),
 }));
 
-jest.mock('./ProfileDetailPane', () => ({ ProfileDetailPane: () => null }));
+jest.mock('./ProfileDetailPane', () => ({
+  ProfileDetailPane: (props: ComponentProps<typeof ProfileDetailPane>) => mockDetailPane(props),
+}));
 
 const { ProfilesManager } = require('./ProfilesManager') as typeof ProfilesManagerModule;
 
 Object.assign(globalThis, { React });
 
-function renderManager(organizationId: string | undefined = 'org-1'): string {
-  return renderToStaticMarkup(
-    createElement(ProfilesManager, { organizationId, openToNewProfile: true })
-  );
+function renderManager(props: ComponentProps<typeof ProfilesManager>): string {
+  return renderToStaticMarkup(createElement(ProfilesManager, props));
 }
 
-describe('ProfilesManager creation permissions', () => {
-  afterEach(() => {
-    mockProfiles.mockReturnValue({ data: [] });
-  });
+beforeEach(() => {
+  mockCanManage.mockReset().mockReturnValue({});
+  mockProfiles.mockReset().mockReturnValue({ data: [] });
+  mockCombinedProfiles
+    .mockReset()
+    .mockReturnValue({ data: { orgProfiles: [], personalProfiles: [] } });
+  mockDetailPane.mockClear();
+});
 
+describe('ProfilesManager owner scope', () => {
   it('shows profile names without abbreviated collection counts', () => {
-    mockCanManage.mockReturnValue({});
-    mockProfiles.mockReturnValue({
-      data: [
-        {
-          id: 'profile-1',
-          name: 'My Profile',
-          description: null,
-          isDefault: false,
-          createdAt: '2026-04-29T00:00:00.000Z',
-          updatedAt: '2026-04-29T00:00:00.000Z',
-          varCount: 2,
-          commandCount: 0,
-          mcpServerCount: 1,
-          skillCount: 6,
-          agentCount: 0,
-          kiloCommandCount: 0,
-          instructionCount: 0,
-        },
-      ],
-    });
+    mockProfiles.mockReturnValue({ data: [personalProfile] });
 
-    const markup = renderManager('');
+    const markup = renderManager({ owner: 'user' });
 
     expect(markup).toContain('My Profile');
     expect(markup).not.toContain('2v');
@@ -66,14 +86,123 @@ describe('ProfilesManager creation permissions', () => {
     expect(markup).not.toContain('6s');
   });
 
-  it('allows organization creation for managers', () => {
-    mockCanManage.mockReturnValue({ data: { canManage: true } });
+  it.each([
+    ['organization', 'Team Profile', 'My Profile'],
+    ['user', 'My Profile', 'Team Profile'],
+  ] as const)('only lists %s profiles in an organization workspace', (owner, shown, hidden) => {
+    mockCombinedProfiles.mockReturnValue({
+      data: {
+        orgProfiles: [
+          {
+            ...personalProfile,
+            id: 'org-profile',
+            name: 'Team Profile',
+            ownerType: 'organization',
+          },
+        ],
+        personalProfiles: [personalProfile],
+      },
+    });
 
-    const markup = renderManager();
+    const markup = renderManager({ owner, organizationId: 'org-1' });
 
-    expect(markup).toMatch(/<button[^>]*aria-pressed="false"[^>]*>.*?Organization<\/button>/);
-    expect(markup).not.toContain('disabled="" aria-pressed="false"');
-    expect(markup).not.toContain('Only organization owners and admins');
+    expect(markup).toContain(shown);
+    expect(markup).not.toContain(hidden);
+  });
+
+  it('opens an organization profile by ID before the list loads', () => {
+    mockCombinedProfiles.mockReturnValue({ isLoading: true });
+
+    renderManager({
+      owner: 'organization',
+      organizationId: 'org-1',
+      initialSelectedProfileId: 'org-profile',
+    });
+
+    expect(mockDetailPane).toHaveBeenCalledWith(
+      expect.objectContaining({
+        profileId: 'org-profile',
+        ownerType: 'organization',
+        organizationId: 'org-1',
+      })
+    );
+  });
+});
+
+describe('ProfilesManager creation permissions', () => {
+  const requireFromHere = createRequire(__filename);
+  const { parseHTML } = requireFromHere('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  let root: Root;
+  let container: HTMLElement;
+  let restoreGlobals: () => void;
+
+  beforeEach(async () => {
+    const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
+    document.oninput = null;
+    const globals = {
+      window,
+      document,
+      HTMLElement: window.HTMLElement,
+      HTMLInputElement: window.HTMLInputElement,
+      Event: window.Event,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = Object.fromEntries(
+      Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)])
+    );
+    Object.assign(globalThis, globals);
+    restoreGlobals = () => void Object.assign(globalThis, previous);
+    const { createRoot } = await import('react-dom/client');
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    mockCreateProfile.mockReset().mockResolvedValue({ id: 'created-profile' });
+    mockToastError.mockClear();
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    restoreGlobals();
+  });
+
+  function openCreationWithValidName(owner: ComponentProps<typeof ProfilesManager>['owner']) {
+    act(() => {
+      root.render(
+        createElement(ProfilesManager, { owner, organizationId: 'org-1', openToNewProfile: true })
+      );
+    });
+    const name = container.querySelector('input');
+    const create = Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent?.trim() === 'Create'
+    );
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (!name || !create || !setter) throw new Error('Missing profile creation controls');
+    act(() => {
+      setter.call(name, 'New QA profile');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(name.getAttribute('value')).toBe('New QA profile');
+    return { name, create };
+  }
+
+  it.each([
+    ['organization', true, 'org-1'],
+    ['user', false, undefined],
+  ] as const)('submits the profile in %s scope', async (owner, canManage, organizationId) => {
+    mockCanManage.mockReturnValue({ data: { canManage } });
+    const { create } = openCreationWithValidName(owner);
+
+    expect(create.disabled).toBe(false);
+    await act(async () => create.click());
+
+    expect(mockCreateProfile).toHaveBeenCalledTimes(1);
+    expect(mockCreateProfile).toHaveBeenCalledWith({
+      name: 'New QA profile',
+      description: undefined,
+      organizationId,
+    });
   });
 
   it.each([
@@ -93,29 +222,19 @@ describe('ProfilesManager creation permissions', () => {
       { data: { canManage: true }, error: new Error('Permission lookup failed') },
       'Could not check organization permissions.',
     ],
-  ])('disables organization creation for %s', (_state, permissions, message) => {
+  ])('blocks organization creation for %s', async (_state, permissions, message) => {
     mockCanManage.mockReturnValue(permissions);
+    const { name, create } = openCreationWithValidName('organization');
 
-    const markup = renderManager();
-
-    expect(markup).toMatch(
-      /<button[^>]*disabled=""[^>]*aria-pressed="false"[^>]*aria-describedby="organization-profile-permission"[^>]*>.*?Organization<\/button>/
-    );
-    expect(markup).toMatch(/<button[^>]*aria-pressed="true"[^>]*>.*?Personal<\/button>/);
-    expect(markup).not.toContain('disabled="" aria-pressed="true"');
-    expect(markup).toContain(message);
-    expect(markup).toContain('New Profile');
-    expect(markup).toContain('id="new-profile-name"');
-  });
-
-  it('does not show organization ownership in personal context', () => {
-    mockCanManage.mockReturnValue({});
-
-    const markup = renderManager('');
-
-    expect(markup).not.toContain('Organization</button>');
-    expect(markup).not.toContain('Only organization owners and admins');
-    expect(markup).toContain('New Profile');
-    expect(markup).toContain('id="new-profile-name"');
+    expect(create.disabled).toBe(true);
+    expect(
+      document.getElementById(create.getAttribute('aria-describedby') ?? '')?.textContent
+    ).toBe(message);
+    await act(async () => {
+      create.click();
+      name.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true }), { key: 'Enter' }));
+    });
+    expect(mockCreateProfile).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(message);
   });
 });

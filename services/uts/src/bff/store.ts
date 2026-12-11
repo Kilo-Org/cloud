@@ -1,0 +1,236 @@
+import type {
+  BrowserInheritedMembership,
+  DeviceGrant,
+  UtsEnvironment,
+  UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
+import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import type { Minted } from '../grants/store';
+import type { FeedEntry } from '../revocation/entries';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
+import { mintBrowserToken } from '../token/browser-store';
+import type { JtiUse } from './client-auth';
+import { listWebDevices } from './devices';
+import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
+import { currentHandleSession, exchangeWebCode } from './session-exchange';
+import { codeBinding, handleAccountId } from '../sso-authority/prefetch';
+import { acceptClientAssertion, readWebSession } from './session-queries';
+import { issueWebSessionTicket } from './session-tickets';
+
+/** Browser-session operations record the proof JTI and related writes atomically. */
+
+/** A browser session as the BFF sees it; `authTime` and `amr` are the current handle's sign-in. */
+export type WebSession = {
+  sessionId: string;
+  subject: string;
+  authTime: Date;
+  amr: string[];
+  sso: { connection: string; organization: string | null } | null;
+  issuedAt: Date;
+  idleExpiresAt: Date;
+  expiresAt: Date;
+};
+
+type TimedMint = Minted & { mintTime: Date };
+type SessionTokens = TimedMint & { session: WebSession };
+
+export type WebCodeInput = {
+  environment: UtsEnvironment;
+  codeHash: Uint8Array;
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  assertion: JtiUse;
+  handleHash: Uint8Array;
+  scopes: readonly string[] | null;
+  resources: readonly string[] | null;
+  recovery?: { subject: string; freshAfter: Date };
+};
+
+export type WebCodeResult =
+  | ({ outcome: 'issued' } & SessionTokens)
+  /**
+   * A valid code whose account a prepared authority hold masks: retryable, and the code stays
+   * unconsumed so the same callback completes once the hold aborts.
+   */
+  | { outcome: 'account_held' }
+  | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
+
+export type HandleInput = {
+  environment: UtsEnvironment;
+  handleHash: Uint8Array;
+  assertion: JtiUse;
+};
+
+export type ReadResult =
+  | { outcome: 'active'; session: WebSession }
+  | { outcome: 'invalid_session' | 'assertion_replay' }
+  /** A prepared authority hold masks the account: the same handle works once it clears. */
+  | { outcome: 'temporarily_unavailable' };
+
+/** A ticket minted from the live session, for the purpose and audience its scope fixes (C3). */
+export type IssueTicketInput = HandleInput & {
+  ticketHash: Uint8Array;
+  purpose: UtsTicketPurpose;
+  audience: string;
+  resource: string | null;
+  scope: string;
+  orgId: string | null;
+};
+export type IssueTicketResult =
+  | { outcome: 'issued'; expiresAt: Date }
+  | {
+      outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' | 'temporarily_unavailable';
+    };
+
+/** `orgId`: the organization the token binds to, or null for none. */
+export type MintInput = HandleInput & {
+  scope: string;
+  stepUp: boolean;
+  orgId: string | null;
+  inheritedMembership?: BrowserInheritedMembership;
+  /** SHA-256 of the single-use secret-CRUD confirmation code (approve scope only). */
+  confirmationCodeHash?: Uint8Array;
+  /** A staff-only scope's account list: only these accounts may be minted it. */
+  staff?: { accountIds: ReadonlySet<string> };
+};
+/** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
+export type MintResult =
+  | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
+  | {
+      outcome:
+        | 'invalid_session'
+        | 'org_denied'
+        | 'step_up_required'
+        | 'assertion_replay'
+        | 'staff_required'
+        | 'temporarily_unavailable';
+    };
+
+/** A revoking call's outcome and the feed entries to publish (also on a repeat). */
+export type EndResult =
+  | { outcome: 'ended'; sessionId: string; feedEntries: FeedEntry[] }
+  | { outcome: 'already_ended'; feedEntries: FeedEntry[] }
+  /** `invalid_session`: the handle names no stored session (never issued, or replaced). */
+  | { outcome: 'invalid_session' | 'assertion_replay' };
+export type EndAllResult =
+  | { outcome: 'ended'; ended: number; replayed?: true; feedEntries: FeedEntry[] }
+  | { outcome: 'assertion_replay' | 'invalid_session' | 'temporarily_unavailable' };
+export type DeviceRevokeResult =
+  | { outcome: 'ended'; feedEntries: FeedEntry[] }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
+
+/** The caller's live device sign-ins, or the reason the handle names none. */
+export type DeviceListResult =
+  | { outcome: 'listed'; devices: DeviceGrant[] }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
+
+export type WebSessionStore = {
+  exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
+  read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
+  issueTicket(input: IssueTicketInput): Promise<IssueTicketResult>;
+  mint(input: MintInput): Promise<MintResult>;
+  end(input: HandleInput): Promise<EndResult>;
+  endAll(input: HandleInput): Promise<EndAllResult>;
+  revokeDevice(input: HandleInput & { sid: string }): Promise<DeviceRevokeResult>;
+  listDevices(input: HandleInput): Promise<DeviceListResult>;
+};
+
+/** Runs `work` with the statements of one request's identity-store connection. */
+export type WebSessionAccess = <Result>(
+  work: (store: WebSessionStore) => Promise<Result>
+) => Promise<Result>;
+
+export function webSessionAccess(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): WebSessionAccess {
+  return work =>
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreWebSessions(store, ports))
+    );
+}
+
+/**
+ * The authority an organization-bound session action needs, read before its transaction: the
+ * code's or the session handle's account, then that account's live membership.
+ */
+async function authorityOf(
+  ports: AuthorityPorts,
+  accountId: string | null,
+  orgId: string | null
+): Promise<OrgAuthorityAnswer | null> {
+  return accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, orgId);
+}
+
+/** Every browser-session statement over one identity-store connection. */
+export function identityStoreWebSessions(
+  store: IdentityStore,
+  ports: AuthorityPorts
+): WebSessionStore {
+  return {
+    async exchangeCode(input) {
+      const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
+      const authority = await authorityOf(
+        ports,
+        binding?.accountId ?? null,
+        binding?.orgId ?? null
+      );
+      return store.transaction(tx => exchangeWebCode(tx, input, authority));
+    },
+
+    async read(input) {
+      return store.transaction(async tx => {
+        // One snapshot decides all three: an ended, expired or revoked session is
+        // `invalid_session` whatever the account says; a live session whose active account a
+        // prepared hold masks is a retryable 503. Answer that before spending the assertion, so
+        // the retrying client's proof still works.
+        const read = await readWebSession(tx, input.handleHash);
+        if (read.outcome === 'temporarily_unavailable') {
+          return { outcome: 'temporarily_unavailable' };
+        }
+        const { jkt, jti, expiresAt } = input.assertion;
+        if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
+          return { outcome: 'assertion_replay' };
+        }
+        if (read.outcome === 'invalid_session') return { outcome: 'invalid_session' };
+        return { outcome: 'active', session: currentHandleSession(read.session) };
+      });
+    },
+
+    async issueTicket(input) {
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(
+              ports,
+              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              input.orgId
+            );
+      return store.transaction(tx => issueWebSessionTicket(tx, input, authority));
+    },
+
+    async mint(input) {
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(
+              ports,
+              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              input.orgId
+            );
+      return store.transaction(tx => mintBrowserToken(tx, input, authority));
+    },
+
+    end: input => store.transaction(tx => endWebSession(tx, input)),
+    endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
+
+    revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
+    listDevices: input => store.transaction(tx => listWebDevices(tx, input)),
+  };
+}

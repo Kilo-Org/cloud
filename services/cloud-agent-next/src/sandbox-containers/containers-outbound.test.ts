@@ -13,16 +13,23 @@ vi.mock('../sandbox-outbound.js', () => ({
 }));
 
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
-import { ContainersOutbound, type ContainersOutboundProps } from './containers-outbound.js';
-import type { getSentryConfig } from '../shared/sentry.js';
+import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import { logger } from '../logger.js';
+import {
+  ContainersOutbound,
+  type ContainersOutboundEnv,
+  type ContainersOutboundProps,
+} from './containers-outbound.js';
+import { CONTAINER_EGRESS_WEBSOCKET_ATTEMPT_LOG_TAG } from './containers-outbound-diagnostics.js';
+import {
+  RUNTIME_PROXY_ORIGIN_HEADER,
+  runtimeProxyOriginProof,
+} from '../runtime-credential-proxy-origin.js';
 
-function outbound(
-  props: ContainersOutboundProps,
-  env: Partial<Cloudflare.Env> & Parameters<typeof getSentryConfig>[0] = {}
-) {
+function outbound(props: ContainersOutboundProps, env: Partial<ContainersOutboundEnv> = {}) {
   return new ContainersOutbound(
     { props } as ExecutionContext<ContainersOutboundProps>,
-    env as Cloudflare.Env & Parameters<typeof getSentryConfig>[0]
+    env as ContainersOutboundEnv
   );
 }
 
@@ -33,6 +40,7 @@ const sentry = {
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -40,7 +48,7 @@ function auditFixture() {
   const recordEgressRequest = vi.fn(async (_input: unknown) => undefined);
   const get = vi.fn(() => ({ recordEgressRequest }));
   const idFromString = vi.fn((id: string) => id);
-  const env = { SANDBOX_CONTAINERS: { get, idFromString } } as unknown as Cloudflare.Env;
+  const env = { SANDBOX_CONTAINERS: { get, idFromString } } as unknown as ContainersOutboundEnv;
   const props = {
     containerId: 'container-1',
     allocationRef: 'allocation-1',
@@ -51,6 +59,70 @@ function auditFixture() {
 }
 
 describe('ContainersOutbound egress enforcement', () => {
+  it('denies a blocked destination before resolving a network secret', async () => {
+    const { props, env, recordEgressRequest } = auditFixture();
+    const resolveCredential = vi.fn();
+    const sandboxControl = {
+      getByName: () => ({ resolveCredential }),
+    } as unknown as Cloudflare.Env['SANDBOX_CONTROL'];
+    const alias = createControlPlaneCredential('ses-audit', 'secret');
+
+    const response = await outbound(props, { ...env, SANDBOX_CONTROL: sandboxControl }).fetch(
+      new Request('https://outside.test/', { headers: { authorization: `Bearer ${alias}` } })
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).toBe('Egress destination disallowed');
+    expect(resolveCredential).not.toHaveBeenCalled();
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+    expect(recordEgressRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hostname: 'outside.test', decision: 'denied' })
+    );
+  });
+
+  it.each([true, false])(
+    'commits both credential decisions in one audit call (available: %s)',
+    async available => {
+      const { props, env, recordEgressRequest } = auditFixture();
+      const first = createControlPlaneCredential('ses-audit', 'secret');
+      const second = createControlPlaneCredential('ses-audit', 'secret');
+      const resolveCredential = async ({ credential }: { credential: string }) => ({
+        type: 'network',
+        key: credential === first ? 'FIRST' : 'SECOND',
+        value: 'synthetic-upstream-value',
+        allowedHosts: ['example.com'],
+        locations: ['header'],
+      });
+      const sandboxControl = {
+        getByName: () => ({ resolveCredential }),
+      } as unknown as Cloudflare.Env['SANDBOX_CONTROL'];
+      const upstream = vi.fn(async () => new Response('forwarded'));
+      vi.stubGlobal('fetch', upstream);
+      recordEgressRequest.mockImplementation(async () => {
+        expect(upstream).not.toHaveBeenCalled();
+        if (!available) throw new Error('Synthetic audit failure');
+      });
+
+      const response = await outbound(props, { ...env, SANDBOX_CONTROL: sandboxControl }).fetch(
+        new Request('https://example.com/', { headers: { 'x-first': first, 'x-second': second } })
+      );
+
+      expect(response.status).toBe(available ? 200 : 502);
+      expect(recordEgressRequest).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          decision: 'allowed',
+          credentialDecisions: [
+            { credentialKey: 'FIRST', credentialDecision: 'substituted' },
+            { credentialKey: 'SECOND', credentialDecision: 'substituted' },
+          ],
+        })
+      );
+      expect(JSON.stringify(recordEgressRequest.mock.calls)).not.toMatch(
+        /kcp1\.|synthetic-upstream-value/
+      );
+      expect(upstream).toHaveBeenCalledTimes(available ? 1 : 0);
+    }
+  );
   it.each([undefined, false])(
     'does not write audit records when opted out: %s',
     async egressAudit => {
@@ -188,29 +260,30 @@ describe('ContainersOutbound egress enforcement', () => {
     ]);
   });
 
-  it('keeps the same request identity and obtains a fresh physical DO stub on retry', async () => {
+  it('fails closed after one retryable audit persistence error', async () => {
     const { worker, recordEgressRequest, get } = auditFixture();
     recordEgressRequest.mockRejectedValueOnce(
       Object.assign(new Error('temporary secret'), { retryable: true })
     );
     const response = await worker.fetch(new Request('https://example.com/'));
-    expect(response.status).toBe(200);
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(recordEgressRequest.mock.calls[0]?.[0]).toEqual(recordEgressRequest.mock.calls[1]?.[0]);
-    expect(handleManagedScmOutbound).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(502);
+    expect(await response.text()).toBe('Egress audit unavailable');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(recordEgressRequest).toHaveBeenCalledOnce();
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
   });
 
   it.each([
     { url: 'https://example.com/', egressAllowlist: ['example.com'] },
     { url: 'https://evil.test/', egressAllowlist: ['example.com'] },
     { url: 'https://outside.test/', egressAllowlist: undefined },
-  ])('fails closed after bounded retry exhaustion for %s', async ({ url, egressAllowlist }) => {
+  ])('fails closed after one retryable audit failure for %s', async ({ url, egressAllowlist }) => {
     const { props, env, recordEgressRequest } = auditFixture();
     recordEgressRequest.mockRejectedValue(Object.assign(new Error('secret'), { retryable: true }));
     const response = await outbound({ ...props, egressAllowlist }, env).fetch(new Request(url));
     expect(response.status).toBe(502);
     expect(await response.text()).toBe('Egress audit unavailable');
-    expect(recordEgressRequest).toHaveBeenCalledTimes(3);
+    expect(recordEgressRequest).toHaveBeenCalledOnce();
     expect(handleManagedScmOutbound).not.toHaveBeenCalled();
   });
 
@@ -345,7 +418,7 @@ describe('ContainersOutbound egress enforcement', () => {
       {
         props: { containerId: 'container-1', egressAllowlist: [] },
       } as unknown as ExecutionContext<ContainersOutboundProps>,
-      { EGRESS_ALLOWLIST: 'example.com' } as unknown as Cloudflare.Env
+      { EGRESS_ALLOWLIST: 'example.com' } as unknown as ContainersOutboundEnv
     );
     const response = await worker.fetch(
       new Request('https://example.com/', {
@@ -411,7 +484,7 @@ describe('ContainersOutbound egress enforcement', () => {
 
     expect(response.status).toBe(502);
     expect(await response.text()).toBe('Egress audit unavailable');
-    expect(recordEgressRequest).toHaveBeenCalledTimes(3);
+    expect(recordEgressRequest).toHaveBeenCalledOnce();
     expect(handleManagedScmOutbound).not.toHaveBeenCalled();
   });
 
@@ -535,7 +608,7 @@ describe('ContainersOutbound egress enforcement', () => {
     const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
     const worker = outbound(
       { containerId: 'container-1', egressAllowlist: ['session-sync.kiloapps.io'] },
-      { SESSION_SYNC: { fetch: sessionSync } } as unknown as Partial<Cloudflare.Env>
+      { SESSION_SYNC: { fetch: sessionSync } } as unknown as Partial<ContainersOutboundEnv>
     );
     const synced = await worker.fetch(
       new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic', { method: 'PUT' })
@@ -564,5 +637,165 @@ describe('ContainersOutbound egress enforcement', () => {
     );
     expect(response.status).toBe(502);
     expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+});
+
+describe('ContainersOutbound runtime proxy origin', () => {
+  const env = {
+    NEXTAUTH_SECRET: 'origin-test-secret',
+    WORKER_URL: 'https://control.example.com',
+  } as Partial<ContainersOutboundEnv>;
+
+  async function forwardedHeader(url: string): Promise<string | null | undefined> {
+    await outbound({ containerId: 'container-1' }, env).fetch(
+      new Request(url, { headers: { [RUNTIME_PROXY_ORIGIN_HEADER]: 'forged' } })
+    );
+    return vi
+      .mocked(handleManagedScmOutbound)
+      .mock.calls[0]?.[0].headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
+  }
+
+  it('replaces a sandbox-supplied proof with this container proof for the facade', async () => {
+    const expected = await runtimeProxyOriginProof(env, 'container-1');
+    expect(expected).toEqual(expect.any(String));
+    expect(await forwardedHeader('https://control.example.com/api/profile')).toBe(expected);
+    expect(await runtimeProxyOriginProof(env, 'container-2')).not.toBe(expected);
+  });
+
+  it('replaces the proof before sending Session Sync uploads through the binding', async () => {
+    const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
+    const worker = outbound({ containerId: 'container-1' }, {
+      ...env,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    await worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/sessions/ses_synthetic/batches', {
+        method: 'POST',
+        headers: { [RUNTIME_PROXY_ORIGIN_HEADER]: 'forged' },
+      })
+    );
+    expect(sessionSync).toHaveBeenCalledTimes(1);
+    expect(sessionSync.mock.calls[0]?.[0].headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(
+      await runtimeProxyOriginProof(env, 'container-1')
+    );
+  });
+
+  it.each(['https://example.com/api/profile', 'https://control.example.com/kilo/session'])(
+    'strips the proof header from requests outside the facade: %s',
+    async url => {
+      expect(await forwardedHeader(url)).toBeNull();
+    }
+  );
+
+  it('stamps the proof on the personal commit signing route', async () => {
+    const expected = await runtimeProxyOriginProof(env, 'container-1');
+    expect(await forwardedHeader('https://control.example.com/api/git-sign')).toBe(expected);
+  });
+
+  it('stamps the proof on a prefixed deployment facade', async () => {
+    const prefixed = {
+      ...env,
+      WORKER_URL: 'https://control.example.com/preview/kilo',
+    } as Partial<ContainersOutboundEnv>;
+    await outbound({ containerId: 'container-1' }, prefixed).fetch(
+      new Request('https://control.example.com/preview/kilo/api/git-sign', {
+        method: 'POST',
+        headers: { [RUNTIME_PROXY_ORIGIN_HEADER]: 'forged' },
+      })
+    );
+    const proof = vi
+      .mocked(handleManagedScmOutbound)
+      .mock.calls[0]?.[0].headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
+    expect(proof).toBe(await runtimeProxyOriginProof(prefixed, 'container-1'));
+  });
+});
+
+describe('ContainersOutbound WebSocket diagnostics', () => {
+  function captureDiagnostics() {
+    const info = vi.fn();
+    const withFields = vi
+      .spyOn(logger, 'withFields')
+      .mockReturnValue(Object.assign(Object.create(logger), { info }));
+    const attempts = () =>
+      withFields.mock.calls
+        .map(([fields]) => fields as Record<string, unknown>)
+        .filter(fields => fields.logTag === CONTAINER_EGRESS_WEBSOCKET_ATTEMPT_LOG_TAG);
+    return { info, attempts };
+  }
+
+  function upgradeRequest(url: string, headers: Record<string, string> = {}): Request {
+    return new Request(url, {
+      headers: { Upgrade: 'websocket', Connection: 'Upgrade', ...headers },
+    });
+  }
+
+  it('logs one attempt for a WebSocket upgrade and no request details', async () => {
+    const { info, attempts } = captureDiagnostics();
+    const upgrade = { status: 101 } as Response;
+    vi.mocked(handleManagedScmOutbound).mockResolvedValueOnce(upgrade);
+    const request = upgradeRequest('https://realtime.example.com/runner/websocket?vsn=2.0.0', {
+      Authorization: 'Bearer join-secret',
+    });
+
+    const response = await outbound({ containerId: 'container-1' }).fetch(request);
+
+    expect(response).toBe(upgrade);
+    expect(attempts()).toEqual([
+      {
+        logTag: CONTAINER_EGRESS_WEBSOCKET_ATTEMPT_LOG_TAG,
+        containersOutboundRan: true,
+        host: 'realtime.example.com',
+        method: 'GET',
+        status: 101,
+        durationMs: expect.any(Number),
+        threw: false,
+      },
+    ]);
+    expect(info).toHaveBeenCalledExactlyOnceWith('Container egress WebSocket attempt');
+    expect(JSON.stringify(attempts())).not.toMatch(/runner|vsn|join-secret|Bearer/);
+  });
+
+  it('does not log a request without a WebSocket upgrade', async () => {
+    const { attempts } = captureDiagnostics();
+
+    await outbound({ containerId: 'container-1' }).fetch(new Request('https://example.com/'));
+
+    expect(attempts()).toEqual([]);
+  });
+
+  it('logs a rejected upgrade before the egress core runs', async () => {
+    const { attempts } = captureDiagnostics();
+
+    const response = await outbound({
+      containerId: 'container-1',
+      egressAllowlist: ['*'],
+    }).fetch(upgradeRequest('https://example.com/socket'));
+
+    expect(response.status).toBe(502);
+    expect(attempts()).toEqual([
+      expect.objectContaining({ host: 'example.com', status: 502, threw: false }),
+    ]);
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+
+  it('logs a thrown upgrade attempt and rethrows it', async () => {
+    const { attempts } = captureDiagnostics();
+    vi.mocked(handleManagedScmOutbound).mockRejectedValueOnce(
+      new Error('synthetic upstream failure')
+    );
+
+    await expect(
+      outbound({ containerId: 'container-1' }).fetch(upgradeRequest('https://example.com/socket'))
+    ).rejects.toThrow('synthetic upstream failure');
+
+    expect(attempts()).toEqual([
+      expect.objectContaining({
+        host: 'example.com',
+        method: 'GET',
+        status: 0,
+        durationMs: expect.any(Number),
+        threw: true,
+      }),
+    ]);
   });
 });

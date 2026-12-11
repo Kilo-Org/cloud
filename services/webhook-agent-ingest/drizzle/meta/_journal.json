@@ -64,6 +64,34 @@
       "when": 1794947808760,
       "tag": "0008_existing_chat_target",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795855138233,
+      "tag": "0009_callback_capability",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796230800000,
+      "tag": "0010_automation_runtime_claim",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796328912236,
+      "tag": "0011_skip_if_running",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796674512236,
+      "tag": "0012_requests_created_at_index",
+      "breakpoints": true
     }
   ]
 }

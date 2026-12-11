@@ -1,0 +1,374 @@
+import {
+  type AccountImportRequest,
+  type AuthorityHoldAction,
+  type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  type AuthorityHoldCancelRequest,
+  type AuthorityHoldPrepare,
+  type AuthorityHoldReference,
+  type CredentialRemovalRequest,
+  type MembershipRemovedRequest,
+  type SubjectOperation,
+  type UtsEnvironment,
+  type WebMirrorImportRequest,
+} from '@kilocode/uts-contracts';
+import type { IdentityStore } from '../db/client';
+import type { FeedEntry } from '../revocation/entries';
+import type { ImportContinuity } from './import-continuity';
+import { accountEmail } from '../sso-authority/prefetch';
+import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
+import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
+import { abortedImport, importAccountRows } from './account-import';
+import {
+  requiredSsoOrganization,
+  resolveUnmirroredWorkos,
+  unmirroredWorkosOf,
+  workosAnswerOf,
+  type RequiredSso,
+  type SsoRequirement,
+} from './credential-authority';
+import { syncCredentialRemoval } from './credential-removal';
+import { authorityHold, cancelHold } from './hold-store';
+import { syncPrimaryEmail } from './mailbox-sync';
+import { syncMembershipRemoval } from './membership-removal';
+import { freshReadiness } from './readiness-store';
+import { applySubjectOperation } from './revoke-store';
+import { advanceWebInvalidationFloor } from './web-invalidation-floor';
+import {
+  reconcileWebAccount,
+  type MirrorAuthority,
+  type MirrorImportRow,
+} from './web-account-mirror';
+import { orgAuthorityUnavailable } from './selected-sso';
+
+/** The live authority of the one connection a mirror snapshot names, if it names one. */
+async function mirrorConnection(
+  sso: SsoAuthority | null,
+  named: { workos_connection_id: string } | null
+): Promise<OrgAuthority | null> {
+  if (named === null) return null;
+  return sso === null
+    ? { kind: 'unavailable' }
+    : await ssoAuthorityForConnection(sso, named.workos_connection_id);
+}
+
+/** The live policy answer, or a refusal: a failed read never means "no policy applies". */
+function policyOf(required: RequiredSso): SsoRequirement {
+  if (required.kind === 'unavailable') orgAuthorityUnavailable();
+  return required;
+}
+
+/** Who called and what the app said, for every statement here. */
+type Caller = { environment: UtsEnvironment; workload: string };
+
+export type OperationInput = Caller & {
+  operation: SubjectOperation;
+  operationId: string;
+  subject: string;
+  reason: string;
+  actor: string;
+  sourceVersion: number;
+};
+
+export type OperationRow =
+  | { outcome: 'applied' | 'already_applied' | 'no_subject'; feedEntries: FeedEntry[] }
+  | { outcome: 'retry_later'; retryAfterSeconds: number }
+  | { outcome: 'refused'; error: 'account_deleted' | 'credential_recovery_required' };
+
+export type ImportInput = Caller & {
+  request: AccountImportRequest;
+  rpId: string;
+  enforceSsoPolicy?: boolean;
+};
+
+export type ImportRow =
+  | { outcome: 'imported' | 'already_imported' }
+  | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
+  | { outcome: 'unavailable' }
+  | { outcome: 'not_ready' }
+  | {
+      outcome: 'refused';
+      error:
+        | 'deleted'
+        | 'stale'
+        | 'credential_recovery_required'
+        | 'identity_taken'
+        | 'email_taken'
+        | 'passkey_taken'
+        | 'sso_authority_mismatch'
+        | 'provider_continuity_mismatch'
+        | 'unsupported_provider'
+        | 'unverified_primary_email';
+    };
+
+type SyncCommon = Caller & { operationId: string; actor: string; sourceVersion: number };
+
+export type EmailSyncInput = SyncCommon & {
+  subject: string;
+  primaryEmail: string;
+  move?: 'unconfirmed';
+};
+
+export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
+
+export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
+
+export type SyncRow =
+  | {
+      outcome: 'applied' | 'already_applied' | 'no_subject';
+      feedEntries: FeedEntry[];
+      mailboxAction?: 'confirm_with_existing_method';
+      mailboxMove?: 'unconfirmed';
+    }
+  | {
+      outcome: 'refused';
+      error: 'credential_recovery_required';
+      feedEntries: FeedEntry[];
+      mailboxAction?: 'assisted_recovery';
+      mailboxMove?: 'unconfirmed';
+    }
+  | {
+      outcome: 'retry_later';
+      error: 'email_taken';
+    };
+
+export type AuthorityHoldInput = Caller &
+  (
+    | { action: 'prepare'; request: AuthorityHoldPrepare }
+    | { action: Exclude<AuthorityHoldAction, 'prepare'>; request: AuthorityHoldReference }
+  );
+
+export type SubjectStore = {
+  applyOperation(input: OperationInput): Promise<OperationRow>;
+  importAccount(input: ImportInput): Promise<ImportRow>;
+  reconcileWebAccount(
+    request: WebMirrorImportRequest,
+    environment: UtsEnvironment,
+    rpId: string
+  ): Promise<MirrorImportRow>;
+  syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
+  syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
+  syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
+  authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
+  cancelHold(
+    input: Caller & { request: AuthorityHoldCancelRequest }
+  ): Promise<AuthorityHoldCancelAnswer>;
+};
+
+/** Runs `work` with the subject store of one request's identity-store connection. */
+export type SubjectAccess = <Result>(
+  work: (store: SubjectStore) => Promise<Result>
+) => Promise<Result>;
+
+/**
+ * The live authority the subject statements read before a transaction for a WorkOS method the
+ * mirror does not hold: the answers decide whether such a method keeps the account usable. Without
+ * one, an unmirrored method that matters is a retry, never a guess.
+ */
+export type SubjectAuthorityPorts = { sso?: SsoAuthority | null };
+
+/** The providers the bulk import statement admits without an additional-provider setting. */
+const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
+  google: true,
+  github: true,
+  gitlab: true,
+  discord: true,
+  email: true,
+};
+
+const MIRROR_READINESS_EXPIRED = Symbol('Web authority readiness expired during copy');
+
+/** Every subject statement over one identity-store connection. */
+export function identityStoreSubjects(
+  store: IdentityStore,
+  continuity?: ImportContinuity,
+  additionalBulkProviders?: readonly string[],
+  requireFreshHold = false,
+  ports: SubjectAuthorityPorts = {}
+): SubjectStore {
+  return {
+    applyOperation: input =>
+      store.transaction(async tx => {
+        const result = await applySubjectOperation(tx, input);
+        if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.subject,
+            input.sourceVersion,
+            input.operationId
+          );
+        return result;
+      }),
+    async reconcileWebAccount(request, environment, rpId) {
+      if (request.status !== 'deleted') {
+        const admission = await continuity?.admits(request);
+        if (admission === 'unavailable') return { outcome: 'unavailable' };
+        if (admission === 'refused')
+          return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+      }
+      const bulk = additionalBulkProviders !== undefined;
+      const sso = ports.sso ?? null;
+      let authority: MirrorAuthority;
+      if (request.status === 'deleted') {
+        authority = { required: { kind: 'not_required' }, connection: null, unmirrored: new Map() };
+      } else {
+        const required = policyOf(await requiredSsoOrganization(sso, request.primary_email));
+        const connection = await mirrorConnection(sso, request.sso_authority);
+        const ssoConnectionId = request.sso_authority?.workos_connection_id ?? null;
+        // The methods the account already holds and the ones the snapshot wants are both settled
+        // inside the transaction, so every connection either side can name is answered once before
+        // it opens and seeded into `unmirrored` for downstream `remainingMethods` checks.
+        const unmirrored = await resolveUnmirroredWorkos(
+          sso,
+          [
+            ...(await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id))),
+            ...request.verified_identities.flatMap(identity =>
+              identity.provider === 'workos' && identity.workos_connection_id !== null
+                ? [identity.workos_connection_id]
+                : []
+            ),
+          ].filter(id => id !== ssoConnectionId)
+        );
+        authority = {
+          required,
+          connection,
+          unmirrored:
+            ssoConnectionId !== null && connection !== null
+              ? new Map([
+                  ...unmirrored,
+                  [ssoConnectionId, workosAnswerOf(connection, ssoConnectionId)],
+                ])
+              : unmirrored,
+        };
+      }
+      try {
+        return await store.transaction(async tx => {
+          if (bulk && (await freshReadiness(tx, environment)).length === 0)
+            return { outcome: 'not_ready' };
+          const result = await reconcileWebAccount(tx, request, environment, rpId, authority);
+          if (bulk && (await freshReadiness(tx, environment)).length === 0)
+            throw MIRROR_READINESS_EXPIRED;
+          return result;
+        });
+      } catch (error) {
+        if (error === MIRROR_READINESS_EXPIRED) return { outcome: 'not_ready' };
+        throw error;
+      }
+    },
+
+    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy }) {
+      // The bulk import statement admits only its baseline providers plus the configured
+      // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
+      // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
+      // runs only when this list agrees with the statement's own allowlist.
+      if (
+        additionalBulkProviders !== undefined &&
+        request.verified_identities.some(
+          identity =>
+            !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
+            !additionalBulkProviders.includes(identity.provider)
+        )
+      ) {
+        const ready = await store.drizzle(
+          async db => (await freshReadiness(db, environment)).length !== 0
+        );
+        return ready
+          ? { outcome: 'refused', error: 'unsupported_provider' }
+          : { outcome: 'not_ready' };
+      }
+      const admission = await continuity?.admits(request);
+      if (admission === 'unavailable') return { outcome: 'unavailable' };
+      if (admission === 'refused')
+        return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+      const input = {
+        environment,
+        workload,
+        request,
+        rpId,
+        ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
+      };
+      const bulk = additionalBulkProviders !== undefined;
+      const required = policyOf(
+        await requiredSsoOrganization(ports.sso ?? null, request.primary_email)
+      );
+      // The tie names its application organization, whose live authority the import compares
+      // against the snapshot's WorkOS ids and verified domain.
+      const authority =
+        request.sso_authority === null
+          ? null
+          : ports.sso === undefined || ports.sso === null
+            ? ({ kind: 'unavailable' } as const)
+            : await ssoAuthorityForOrganization(
+                ports.sso,
+                request.sso_authority.app_organization_id
+              );
+      try {
+        return await store.transaction(tx =>
+          importAccountRows(tx, input, bulk, { required, authority })
+        );
+      } catch (error) {
+        const aborted = abortedImport(error);
+        if (aborted) return aborted;
+        throw error;
+      }
+    },
+
+    syncPrimaryEmail: async input => {
+      // The live answers are read before the transaction, so no lock spans a Web call.
+      const required = policyOf(
+        await requiredSsoOrganization(ports.sso ?? null, input.primaryEmail)
+      );
+      const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
+      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
+      return await store.transaction(async tx => {
+        const result = await syncPrimaryEmail(tx, input, required, unmirrored);
+        if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.subject,
+            input.sourceVersion,
+            input.operationId
+          );
+        return result;
+      });
+    },
+
+    syncCredentialRemoval: async input => {
+      const subject = input.request.subject;
+      const connections = await store.drizzle(db => unmirroredWorkosOf(db, subject));
+      const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
+      const email = await store.drizzle(db => accountEmail(db, subject));
+      const required =
+        email === null ? null : await requiredSsoOrganization(ports.sso ?? null, email);
+      return await store.transaction(async tx => {
+        const result = await syncCredentialRemoval(
+          tx,
+          input,
+          undefined,
+          required === null
+            ? { kind: 'not_required' }
+            : required.kind === 'unavailable'
+              ? null
+              : required,
+          unmirrored,
+          'credential',
+          email
+        );
+        if (input.workload === 'web' && 'feedEntries' in result)
+          await advanceWebInvalidationFloor(
+            tx,
+            input.request.subject,
+            input.request.source_version,
+            input.request.operation_id
+          );
+        return result;
+      });
+    },
+
+    // A membership change moves no account authority Web copies, so it advances no floor.
+    syncMembershipRemoval: input => store.transaction(tx => syncMembershipRemoval(tx, input)),
+
+    authorityHold: input => authorityHold(store, input, requireFreshHold),
+    cancelHold: input => cancelHold(store, input),
+  };
+}

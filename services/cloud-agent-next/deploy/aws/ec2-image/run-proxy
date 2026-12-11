@@ -1,0 +1,14 @@
+#!/bin/sh
+# Launch the signed SSM proxy release when staged under /var/lib/kilo-proxy/current,
+# otherwise fall back to the AMI-baked /opt/kilo/proxy/stack-proxy.mjs.
+set -eu
+current=/var/lib/kilo-proxy/current
+if [ -f "$current/stack-proxy.mjs" ]; then
+	if [ -f "$current/version.txt" ]; then
+		KILO_PROXY_VERSION=$(tr -d '\r\n' <"$current/version.txt")
+		export KILO_PROXY_VERSION
+	fi
+	exec /usr/local/bin/node "$current/stack-proxy.mjs"
+fi
+export KILO_PROXY_VERSION=baked
+exec /usr/local/bin/node /opt/kilo/proxy/stack-proxy.mjs

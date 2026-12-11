@@ -16,12 +16,20 @@ export type ControlPlaneTimers = {
     acceptedBackstopMs: number;
     sandboxRpcDeadlineMs: number;
     transportRecoveryMs: number;
+    /** How long recovery passes may stay unanswered before queued work fails. */
+    transportRecoveryWindowMs: number;
+    /** Passive status check while work is queued and no recovery pass is due. */
+    queuedStatusCheckMs: number;
     /** Total bound on serving one scope handle through a surviving member. */
     scopeResolutionMs: number;
   };
   sandbox: {
     providerCreateMs: number;
     providerCreateRetryMs: number;
+    /** Pause before each retry of a fast storage-preflight create failure. */
+    createStorageRetryPausesMs: readonly number[];
+    /** Bound on those retries, anchored at the first such failure. */
+    createStorageRetryWindowMs: number;
     billingAdmissionMs: number;
     billingAdmissionMinimumMs: number;
     wrapperFirstConnectMs: number;
@@ -88,6 +96,11 @@ export type ControlPlaneTimers = {
 // scaled) because they bound provider and container work.
 const PROVIDER_CREATE_MS = 2 * MINUTE_MS;
 const PROVIDER_CREATE_RETRY_MS = 10_000;
+// A storage-read outage answers or fails fast, so a fast create failure may
+// retry four times at 10, 30, 90 and 210 s after the first one. The window
+// bounds the ladder even when an attempt is slow.
+const CREATE_STORAGE_RETRY_PAUSES_MS = [10_000, 20_000, 60_000, 120_000];
+const CREATE_STORAGE_RETRY_WINDOW_MS = 4 * MINUTE_MS;
 const PROVIDER_STOP_ATTEMPT_MS = 30_000;
 // A container wedged in a snapshot start can take minutes to destroy. In
 // production, the stop after a timed-out restore was confirmed 38 s, 2 min 13 s
@@ -104,12 +117,19 @@ const CAPTURE_MS = 5 * MINUTE_MS + 10_000;
 const KILO_RUNTIME_START_MS = 2 * MINUTE_MS;
 const KILO_SESSION_MS = 2 * MINUTE_MS;
 
-// Fixed preparation work includes one create retry, one snapshot launch retry
-// (a stop confirmed within its own bound, then its own launch bound) and one
-// retry each for runtime start and session import. Setup retains its
-// per-command bounds; the attempt deadline is its aggregate stop.
+// Fixed preparation work includes the bounded storage-retry window and one
+// budget retry after it, one snapshot launch retry (a stop confirmed within its
+// own bound, then its own launch bound) and one retry each for runtime start and
+// session import. Setup retains its per-command bounds; the attempt deadline is
+// its aggregate stop.
 const ROUTE_PREPARATION_MS =
   PREPARATION_CREATE_MS +
+  // The window bounds every storage retry's start; the last one keeps its own
+  // create bound, which the next term counts.
+  CREATE_STORAGE_RETRY_WINDOW_MS +
+  PREPARATION_CREATE_MS +
+  // Storage retries do not spend the create budget, so a provider, billing or
+  // timeout failure after them still gets its one pause and create.
   PROVIDER_CREATE_RETRY_MS +
   PREPARATION_CREATE_MS +
   SNAPSHOT_RETRY_STOP_MS +
@@ -124,15 +144,18 @@ const ROUTE_PREPARATION_MS =
 // The divisor shortens only internal deadlines whose partner also scales, so
 // their orderings hold (the 90-s reconnect window stays longer than the 30-s
 // max backoff). Timers that bound external work stay real: provider create and
-// container boot, the preparation attempt, the pause before a failed create is retried,
-// restore/clone/save/runtime/session bounds, SSE silence (Kilo heartbeats every
-// 10-15 s), health request, the real-SSE reconnect window, credential grants,
-// the organization membership read and the provider stop ladder.
+// container boot, the preparation attempt, the pause before a failed create is
+// retried and its bounded storage ladder, restore/clone/save/runtime/session
+// bounds, SSE silence (Kilo heartbeats every 10-15 s), health request, the
+// real-SSE reconnect window, credential grants, the organization membership read
+// and the provider stop ladder.
 function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
   const ms = (value: number): number => Math.max(1, Math.round(value / divisor));
   const sandbox = {
     providerCreateMs: PROVIDER_CREATE_MS,
     providerCreateRetryMs: PROVIDER_CREATE_RETRY_MS,
+    createStorageRetryPausesMs: CREATE_STORAGE_RETRY_PAUSES_MS,
+    createStorageRetryWindowMs: CREATE_STORAGE_RETRY_WINDOW_MS,
     wrapperFirstConnectMs: WRAPPER_FIRST_CONNECT_MS,
     wrapperHelloMs: WRAPPER_HELLO_MS,
     billingAdmissionMs: MINUTE_MS,
@@ -205,7 +228,15 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
       // under the facade's retry budget: a handle that cannot be served in this
       // window fails as `unavailable` rather than hanging the proxy response.
       scopeResolutionMs: 6_000,
+      // Recovery passes run 15 s, 30 s and 60 s apart. The first unanswered
+      // pass 90 s after the window started fails queued work: one storage stall
+      // lasts about 30 s before its reset, and a reset object answers again
+      // within about 90 s.
       transportRecoveryMs: ms(15_000),
+      transportRecoveryWindowMs: ms(90_000),
+      // A lost route notification must not leave queued work waiting for the
+      // queued backstop: one passive status read per minute finds the outcome.
+      queuedStatusCheckMs: ms(60_000),
       queuedBackstopMs:
         sandbox.reconnectMs + sandbox.routePreparationMs + QUEUED_BACKSTOP_MARGIN_MS,
       acceptedBackstopMs: wrapper.turnHardCapMs + ACCEPTED_BACKSTOP_MARGIN_MS,
@@ -230,6 +261,10 @@ export type SandboxIdlePolicy = 'interactive' | 'unattended';
  * prepare could reuse.
  */
 export function sandboxIdlePolicyForOrigins(origins: readonly unknown[]): SandboxIdlePolicy {
+  // A sandbox-v1 workspace is created and used by scripts, not by a person
+  // watching a Web UI, so it gets the unattended window. Its own
+  // `idle_timeout_ms` still wins over both policies.
+  if (origins.some(origin => origin === 'sandbox-v1')) return 'unattended';
   return origins.length === 0 ||
     origins.some(
       origin => origin === 'cloud-agent-web' || origin === 'desktop' || origin === 'agent-manager'

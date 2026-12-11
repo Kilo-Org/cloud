@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+// Node's URL: `readFileSync` does not accept the Workers runtime's global `URL`.
+import { URL } from 'node:url';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
 import {
@@ -89,6 +91,7 @@ function fakeAdmissionDb(options: {
   queueRowId?: string | null;
   auditRows?: unknown[];
   writes?: unknown[];
+  findingRow?: unknown;
 }) {
   const updateReturning = vi.fn(async () =>
     options.queueRowId ? [{ id: options.queueRowId }] : []
@@ -147,7 +150,9 @@ function fakeAdmissionDb(options: {
       outerSelectCount += 1;
       if (outerSelectCount === 1) {
         // getSecurityFindingById
-        return { from: () => ({ where: () => ({ limit: async () => [finding] }) }) };
+        return {
+          from: () => ({ where: () => ({ limit: async () => [options.findingRow ?? finding] }) }),
+        };
       }
       if (options.actorRow !== undefined && outerSelectCount === 2) {
         return {
@@ -188,6 +193,7 @@ function manualStartEnv(): CloudflareEnv {
       }),
     },
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
   } as unknown as CloudflareEnv;
@@ -276,6 +282,7 @@ describe('processManualAnalysisStart', () => {
             getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -314,6 +321,7 @@ describe('processManualAnalysisStart', () => {
       env: {
         GIT_TOKEN_SERVICE: { getTokenForRepo: async () => ({ success: true, token: 't' }) },
         NEXTAUTH_SECRET: { get: async () => 's' },
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: async () => 's' },
         CALLBACK_TOKEN_SECRET: { get: async () => 's' },
       } as unknown as CloudflareEnv,
@@ -332,6 +340,7 @@ describe('processManualAnalysisStart', () => {
       env: {
         GIT_TOKEN_SERVICE: { getTokenForRepo: async () => ({ success: true, token: 't' }) },
         NEXTAUTH_SECRET: { get: async () => 's' },
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: async () => 's' },
         CALLBACK_TOKEN_SECRET: { get: async () => 's' },
       } as unknown as CloudflareEnv,
@@ -443,6 +452,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -485,6 +495,53 @@ describe('processManualAnalysisStart', () => {
       },
     });
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('resolves a manual start by the finding repository ID, not its stored name', async () => {
+    const db = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      findingRow: { ...finding, repo_full_name: 'kilo/old-name', provider_repository_id: '4242' },
+    });
+    const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) =>
+        String(input) === 'https://api.github.com/repositories/4242'
+          ? Response.json({ id: 4242, full_name: 'kilo/new-name' })
+          : new Response('Not Found', { status: 404 })
+      )
+    );
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+
+    try {
+      await expect(
+        processManualAnalysisStart({
+          db: db as never,
+          isFinalAttempt: false,
+          env: {
+            ...manualStartEnv(),
+            GIT_TOKEN_SERVICE: { getTokenForRepositoryId, getTokenForRepo },
+          } as unknown as CloudflareEnv,
+          command,
+        })
+      ).resolves.toEqual({ status: 'started' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repositoryId: 4242,
+        expectedIntegrationId: finding.platform_integration_id,
+      })
+    );
+    expect(getTokenForRepo).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ githubToken: 'github-token', githubRepo: 'kilo/new-name' })
+    );
   });
 
   it('restarts an active run without owner capacity and keeps interruption best-effort', async () => {
@@ -561,10 +618,10 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
           CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
-          ENVIRONMENT: 'development',
         } as unknown as CloudflareEnv,
         command: { ...command, restartActive: true },
       })
@@ -632,6 +689,7 @@ describe('processManualAnalysisStart', () => {
             getTokenForRepo: async () => ({ success: false, reason: 'no_installation_found' }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -682,9 +740,9 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
-          ENVIRONMENT: 'development',
         } as unknown as CloudflareEnv,
         command: { ...command, restartActive: true },
       })
@@ -725,6 +783,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -782,6 +841,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,
@@ -913,6 +973,7 @@ describe('processManualAnalysisStart', () => {
             }),
           },
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         } as unknown as CloudflareEnv,

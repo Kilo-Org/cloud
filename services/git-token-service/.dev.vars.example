@@ -1,6 +1,6 @@
-# GITHUB_APP_ID: The numeric App ID from GitHub App settings
-# GITHUB_APP_PRIVATE_KEY: The PEM-encoded private key (base64 encoded for env var storage)
-
+# Local dev GitHub App: `Kilo Code Local Dev` (slug: kilo-code-local-dev)
+# Public identifiers: GITHUB_APP_ID=6166630, GITHUB_APP_CLIENT_ID=Iv23li3QApSLp3FW1fO3
+# Dev secrets from /admin/secrets (DEV tab): /shared (GITHUB_APP_CLIENT_SECRET) and /workloads/git-token-service (GITHUB_APP_PRIVATE_KEY).
 GITHUB_APP_ID=
 # @pkcs8
 GITHUB_APP_PRIVATE_KEY=
@@ -40,7 +40,8 @@ GITHUB_LITE_APP_PRIVATE_KEY=
 GITLAB_CLIENT_ID=
 GITLAB_CLIENT_SECRET=
 
-# Bitbucket Cloud OAuth consumer credentials shared with Web
+# Bitbucket Cloud OAuth consumer credentials shared with Web. Production pins the public client ID
+# in Wrangler vars and `env.dev` pins a synthetic local one.
 BITBUCKET_CLIENT_ID=
 BITBUCKET_CLIENT_SECRET=
 # Shared RSA/AES platform-credential envelope keypair for persisted Bitbucket and GitLab credentials.
@@ -50,7 +51,7 @@ BITBUCKET_CLIENT_SECRET=
 #     --private-env BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY
 # The BITBUCKET-prefixed names are legacy; use the same key ID and public key in Web and keep
 # the private key in this Worker only.
-# Provision these as per-Worker secrets; the key material exceeds Secrets Store's size limit.
+# Production sets the key ID and public key in Wrangler vars and reads its private key from STS.
 BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID=
 BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY=
 BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY=

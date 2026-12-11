@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+import { localWorkers } from '../auth/worker';
 import { detectLanIp } from '../lan-ip';
 import { services } from '../services';
 import { mapWithConcurrency, resolveEnvSyncConcurrency } from './concurrency';
@@ -40,6 +41,7 @@ const GENERATED_LOCAL_SECRET_KEYS = new Set([
   'CALLBACK_TOKEN_SECRET',
   'BYOK_ENCRYPTION_KEY',
   'SESSION_SYNC_SECRET',
+  'CRON_SECRET',
 ]);
 const PUBLIC_SANDBOX_TUNNEL_HOST = /\.trycloudflare\.com(?:\/|$)/i;
 
@@ -403,7 +405,7 @@ function getSecretsStoreQueries(
 ): SecretsStoreQuery[] {
   const queries = new Map<string, SecretsStoreQuery>();
   for (const [name, svc] of services) {
-    if (svc.type !== 'worker') continue;
+    if (svc.type !== 'worker' || Object.hasOwn(localWorkers, path.basename(svc.dir))) continue;
     if (serviceFilter && !serviceFilter.has(name)) continue;
 
     const bindings = extractSecretsStoreBindings(repoRoot, svc.dir);
@@ -552,7 +554,10 @@ function computePlan(
 
   const lanIp = detectLanIp();
   const envLocal = parseEnvFile(fs.readFileSync(envLocalPath, 'utf-8'));
-  const allWorkerDirs = findDevVarsExamples(repoRoot);
+  const allWorkerDirs = findDevVarsExamples(repoRoot).filter(dir => {
+    const local = localWorkers[path.basename(dir)];
+    return local === undefined || local.useDevVars === true;
+  });
 
   // Build dir→useLanIp lookup
   const dirUsesLanIp = new Map<string, boolean>();
@@ -779,7 +784,7 @@ function computePlan(
   const storeOutputCache = new Map(prefetchedStoreOutputs);
 
   for (const [name, svc] of services) {
-    if (svc.type !== 'worker') continue;
+    if (svc.type !== 'worker' || Object.hasOwn(localWorkers, path.basename(svc.dir))) continue;
     if (serviceFilter && !serviceFilter.has(name)) continue;
     const bindings = extractSecretsStoreBindings(repoRoot, svc.dir);
     if (bindings.length === 0) continue;

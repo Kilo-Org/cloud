@@ -3,6 +3,7 @@ import {
   authViaTokenFromHeaders,
   clientIpFromHeaders,
   elevateViaKiloAdmin,
+  emitAdminAccessEvent,
   emitPrivilegedAccessEvent,
   organizationTarget,
   organizationsTarget,
@@ -64,6 +65,19 @@ describe('clientIpFromHeaders', () => {
         new Headers({ 'x-vercel-forwarded-for': '   ', 'x-forwarded-for': '203.0.113.7' })
       )
     ).toBe('203.0.113.7');
+  });
+
+  test('on Vercel never records the client-settable x-forwarded-for', () => {
+    const onVercel = { VERCEL: '1' };
+    expect(
+      clientIpFromHeaders(new Headers({ 'x-forwarded-for': '203.0.113.7' }), onVercel)
+    ).toBeNull();
+    expect(
+      clientIpFromHeaders(
+        new Headers({ 'x-vercel-forwarded-for': '198.51.100.5', 'x-forwarded-for': '203.0.113.7' }),
+        onVercel
+      )
+    ).toBe('198.51.100.5');
   });
 });
 
@@ -207,6 +221,37 @@ describe('kilo admin elevation telemetry', () => {
       issuanceId: null,
     });
   });
+
+  test.each(['admin.utsAccount.importAccount', 'admin.utsAccount.checkAccount'])(
+    '%s keeps guard and denial events but redacts email and IP',
+    route => {
+      const user = defineTestUser({
+        is_admin: true,
+        is_super_admin: true,
+        google_user_email: 'operator@example.test',
+      });
+      const request = {
+        surface: 'trpc',
+        user,
+        tokenSource: null,
+        route,
+        method: 'mutation',
+        ip: '203.0.113.7',
+      } as const;
+      emitAdminAccessEvent({ ...request, kind: 'admin_guard', authViaToken: false });
+      emitPrivilegedAccessEvent({
+        ...request,
+        credential: 'human_bearer',
+        outcome: 'denied',
+        actionClass: 'sensitive_write',
+      });
+
+      expect(events.map(({ kind, route, email, ip }) => ({ kind, route, email, ip }))).toEqual([
+        { kind: 'admin_guard', route, email: '[redacted]', ip: null },
+        { kind: 'privileged_access', route, email: '[redacted]', ip: null },
+      ]);
+    }
+  );
 
   test('carries the token discriminator so a stolen admin token is separable', async () => {
     await recordKiloAdminElevation(ctxFor({ authViaToken: true, tokenSource: 'cloud-agent' }), {
@@ -362,6 +407,46 @@ describe('kilo admin elevation telemetry', () => {
       target: 'organization:org-1',
     });
   });
+
+  test('an explicit route on a REST context wins over the route from headers', async () => {
+    await recordKiloAdminElevation(
+      {
+        user: defineTestUser({ is_admin: true }),
+        auditSurface: 'rest',
+        auditMethod: 'GET',
+        auditRoute: '/admin/api/known-path',
+        headersList: new Headers({ 'x-pathname': '/admin/api/best-effort-path' }),
+      },
+      { reason: 'organization_access_rest', target: organizationTarget('org-1') }
+    );
+
+    expect(events[0]).toMatchObject({
+      surface: 'rest',
+      kind: 'kilo_admin_elevation',
+      route: '/admin/api/known-path',
+      method: 'GET',
+      reason: 'organization_access_rest',
+      target: 'organization:org-1',
+    });
+  });
+
+  test('a request without an explicit route still falls back to headers', async () => {
+    await recordKiloAdminElevationForRequest({
+      user: defineTestUser({ is_admin: true }),
+      surface: 'rest',
+      headersList: new Headers({ 'x-pathname': '/admin/api/best-effort-path' }),
+      reason: 'organization_access_rest',
+      target: organizationTarget('org-1'),
+    });
+
+    expect(events[0]).toMatchObject({
+      surface: 'rest',
+      kind: 'kilo_admin_elevation',
+      route: '/admin/api/best-effort-path',
+      reason: 'organization_access_rest',
+      target: 'organization:org-1',
+    });
+  });
 });
 
 describe('privileged access telemetry', () => {
@@ -423,6 +508,30 @@ describe('privileged access telemetry', () => {
       kind: 'privileged_access',
       kiloUserId: null,
       email: null,
+      adminTier: null,
+      outcome: 'denied',
+    });
+  });
+
+  test('records a resolved non-admin caller by id and email but without a tier', () => {
+    const user = defineTestUser({ is_admin: false });
+
+    emitPrivilegedAccessEvent({
+      surface: 'rest',
+      user,
+      credential: 'human_bearer',
+      outcome: 'denied',
+      actionClass: 'support_read',
+      tokenSource: null,
+      route: '/admin/api/users',
+      method: null,
+      ip: null,
+    });
+
+    expect(events[0]).toMatchObject({
+      kind: 'privileged_access',
+      kiloUserId: user.id,
+      email: user.google_user_email,
       adminTier: null,
       outcome: 'denied',
     });

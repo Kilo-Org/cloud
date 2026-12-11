@@ -1,15 +1,10 @@
 /**
- * Slack notification delivery for SLO, container capacity and queue alerts.
+ * Slack notification delivery for SLO, container allocation and queue alerts.
  */
 
 import type { AlertSeverity } from './slo-config';
-import type { HealthInstances } from './container-capacity';
 import type { ContainerAllocations } from './container-allocations';
-
-type NotifyEnv = {
-  O11Y_SLACK_WEBHOOK_PAGE: SecretsStoreSecret;
-  O11Y_SLACK_WEBHOOK_TICKET: SecretsStoreSecret;
-};
+import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
 
 // ── Discriminated union payload types ───────────────────────────────────────
 
@@ -31,19 +26,6 @@ export type SloAlertPayload = {
   ttfbThresholdMs?: number;
 };
 
-export type ContainerCapacityAlertPayload = {
-  alertType: 'container_capacity';
-  severity: AlertSeverity;
-  provider: string;
-  model: string;
-  clientName: string;
-  usedInstances: number;
-  maxInstances: number;
-  utilizationFraction: number;
-  thresholdFraction: number;
-  health?: HealthInstances;
-};
-
 export type ContainerAllocationAlertPayload = {
   alertType: 'container_capacity';
   severity: AlertSeverity;
@@ -57,6 +39,8 @@ export type ContainerAllocationAlertPayload = {
 
 export type QueueBacklogAlertPayload = {
   alertType: 'queue_backlog';
+  queueName?: string;
+  runbookUrl?: string;
   severity: AlertSeverity;
   provider: string;
   model: string;
@@ -82,10 +66,60 @@ export type DeadLetterQueueAlertPayload = {
 
 export type AlertPayload =
   | SloAlertPayload
-  | ContainerCapacityAlertPayload
   | ContainerAllocationAlertPayload
   | QueueBacklogAlertPayload
   | DeadLetterQueueAlertPayload;
+
+// ── Page next steps and runbooks ─────────────────────────────────────────────
+
+const ON_CALL_RUNBOOK_BASE = 'https://github.com/Kilo-Org/on-call/blob/main/runbooks';
+
+/** Every automation post says so, in the visible header and in the fallback. */
+const BOT_PREFIX = 'bot: ';
+
+export const ERROR_RATE_PAGE_RUNBOOK_URL = `${ON_CALL_RUNBOOK_BASE}/vercel-gateway-error-rate-slo-breach.md`;
+export const TTFB_PAGE_RUNBOOK_URL = `${ON_CALL_RUNBOOK_BASE}/o11y-ttfb-latency-slo-breach.md`;
+export const CONTAINER_CAPACITY_PAGE_RUNBOOK_URL = `${ON_CALL_RUNBOOK_BASE}/cloud-agent-container-capacity-alert.md`;
+
+const CONTAINER_CAPACITY_NEXT_STEP =
+  'corroborate this allocation growth against the live container metrics and the app configuration, then send the evidence to the capacity owner; the owner authorizes any mitigation. Do not drain or delete containers from this alert';
+const QUEUE_BACKLOG_NEXT_STEP =
+  'read backlog age, consumer concurrency and DeleteMessage outcomes on the queue metrics page; if backlog grows while concurrency is flat, check the consumer Worker. Do not purge or pause the queue';
+
+function buildPageGuidance(alertType: 'error_rate' | 'ttfb'): string {
+  if (alertType === 'ttfb') {
+    return `Next step: compare this model's first-byte latency with its recent baseline and the provider status page; if the regression persists, send the affected route to the gateway owner.\nRunbook: ${TTFB_PAGE_RUNBOOK_URL}`;
+  }
+  return `Next step: query this model's errors in the alert window and inspect the evidence to classify upstream versus client-caused; if the upstream is failing, send the affected route to the gateway owner.\nRunbook: ${ERROR_RATE_PAGE_RUNBOOK_URL}`;
+}
+
+function headerBlock(severity: AlertSeverity, text: string): object {
+  return {
+    type: 'header',
+    text: { type: 'plain_text', text: severity === 'page' ? `${BOT_PREFIX}${text}` : text },
+  };
+}
+
+/** Values come from telemetry, so escape Slack's control characters. */
+function escapeSlackText(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+/**
+ * Page messages carry a fallback that names the automation, the affected
+ * entity, the first read-only action and the runbook, which is what Slack
+ * shows in notifications. Ticket messages keep their previous body.
+ */
+function slackBody(
+  severity: AlertSeverity,
+  headerText: string,
+  blocks: object[],
+  pageBody?: string
+): object {
+  if (severity !== 'page') return { blocks };
+  const fallback = pageBody ? `${headerText}\n${pageBody}` : headerText;
+  return { text: `${BOT_PREFIX}${fallback}`, blocks };
+}
 
 // ── Formatting helpers ───────────────────────────────────────────────────────
 
@@ -137,18 +171,15 @@ function buildSloMetricLine(alert: SloAlertPayload): string {
   return `Error rate: ${formatPercent(alert.currentRate ?? 0)} (SLO: ${formatPercent(alert.slo)})`;
 }
 
-function buildSloSlackBlocks(alert: SloAlertPayload): object[] {
-  const severityLabel = formatSeverityLabel(alert.severity);
-  const typeLabel = formatAlertTypeLabel(alert.alertType);
+function buildSloSlackMessage(alert: SloAlertPayload): object {
+  const headerText = `${formatSeverityLabel(alert.severity)} — LLM ${formatAlertTypeLabel(alert.alertType)} SLO Breach`;
+  const pageBody =
+    alert.severity === 'page'
+      ? `Affected: ${escapeSlackText(alert.provider)}/${escapeSlackText(alert.model)} (client ${escapeSlackText(alert.clientName)}).\n${buildPageGuidance(alert.alertType)}`
+      : undefined;
 
-  return [
-    {
-      type: 'header',
-      text: {
-        type: 'plain_text',
-        text: `${severityLabel} — LLM ${typeLabel} SLO Breach`,
-      },
-    },
+  const blocks = [
+    headerBlock(alert.severity, headerText),
     {
       type: 'section',
       fields: [
@@ -168,90 +199,77 @@ function buildSloSlackBlocks(alert: SloAlertPayload): object[] {
         text: `${buildSloMetricLine(alert)}\nRequests in window: ${alert.totalRequests.toLocaleString()}\nClient: ${alert.clientName}`,
       },
     },
+    ...(alert.severity === 'page'
+      ? [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: buildPageGuidance(alert.alertType) },
+          },
+        ]
+      : []),
   ];
+
+  return slackBody(alert.severity, headerText, blocks, pageBody);
 }
 
-function buildCapacitySlackBlocks(
-  alert: ContainerCapacityAlertPayload | ContainerAllocationAlertPayload
-): object[] {
-  const severityLabel = formatSeverityLabel(alert.severity);
-  if ('allocatedInstances' in alert) {
-    return [
-      {
-        type: 'header',
-        text: { type: 'plain_text', text: `${severityLabel} - Container Allocation Alert` },
-      },
-      {
-        type: 'section',
-        fields: [
-          plainTextField('Application', alert.model),
-          { type: 'mrkdwn', text: `*Allocated containers:*\n${alert.allocatedInstances}` },
-          { type: 'mrkdwn', text: `*Alert threshold:*\n${alert.thresholdCount} containers` },
-          { type: 'mrkdwn', text: `*Running:*\n${alert.counts.running}` },
-        ],
-      },
-      {
-        type: 'section',
-        text: {
-          type: 'mrkdwn',
-          text: `Provisioning: ${alert.counts.provisioning}\nStopping: ${alert.counts.stopping}\nAllocation count includes running, provisioning, and stopping containers. Threshold is operational, not a Cloudflare limit.`,
-        },
-      },
-    ];
-  }
-  const utilizationPct = (alert.utilizationFraction * 100).toFixed(1);
-  const thresholdPct = (alert.thresholdFraction * 100).toFixed(1);
+function buildContainerAllocationSlackMessage(alert: ContainerAllocationAlertPayload): object {
+  const headerText = `${formatSeverityLabel(alert.severity)} - Container Allocation Alert`;
+  const pageBody =
+    alert.severity === 'page'
+      ? `Affected: ${escapeSlackText(alert.model)}.\nNext step: ${CONTAINER_CAPACITY_NEXT_STEP}.\nRunbook: ${CONTAINER_CAPACITY_PAGE_RUNBOOK_URL}`
+      : undefined;
 
-  const healthText =
-    alert.health !== undefined
-      ? `\nHealth: active=${alert.health.active}, healthy=${alert.health.healthy}, starting=${alert.health.starting}`
-      : '';
-
-  return [
-    {
-      type: 'header',
-      text: {
-        type: 'plain_text',
-        text: `${severityLabel} — Container Capacity Alert`,
-      },
-    },
+  const blocks = [
+    headerBlock(alert.severity, headerText),
     {
       type: 'section',
       fields: [
         plainTextField('Application', alert.model),
-        {
-          type: 'mrkdwn',
-          text: `*Instances:*\n${alert.usedInstances} / ${alert.maxInstances}`,
-        },
-        { type: 'mrkdwn', text: `*Utilization:*\n${utilizationPct}%` },
-        { type: 'mrkdwn', text: `*Threshold:*\n${thresholdPct}%` },
+        { type: 'mrkdwn', text: `*Allocated containers:*\n${alert.allocatedInstances}` },
+        { type: 'mrkdwn', text: `*Alert threshold:*\n${alert.thresholdCount} containers` },
+        { type: 'mrkdwn', text: `*Running:*\n${alert.counts.running}` },
       ],
     },
     {
       type: 'section',
       text: {
-        type: 'plain_text',
-        text: `Container: ${alert.clientName}${healthText}`,
+        type: 'mrkdwn',
+        text: `Provisioning: ${alert.counts.provisioning}\nStopping: ${alert.counts.stopping}\nAllocation count includes running, provisioning, and stopping containers. Threshold is operational, not a Cloudflare limit.`,
       },
     },
+    ...(alert.severity === 'page'
+      ? [
+          {
+            type: 'section',
+            text: {
+              type: 'mrkdwn',
+              text: `Next step: ${CONTAINER_CAPACITY_NEXT_STEP}.\nRunbook: ${CONTAINER_CAPACITY_PAGE_RUNBOOK_URL}`,
+            },
+          },
+        ]
+      : []),
   ];
+
+  return slackBody(alert.severity, headerText, blocks, pageBody);
 }
 
-function buildQueueBacklogSlackBlocks(alert: QueueBacklogAlertPayload): object[] {
-  const severityLabel = formatSeverityLabel(alert.severity);
+function buildQueueBacklogSlackMessage(alert: QueueBacklogAlertPayload): object {
+  const headerText = `${formatSeverityLabel(alert.severity)} — Queue Backlog Alert`;
   const oldestMessageTimestamp = alert.oldestMessageTimestamp?.toISOString() ?? 'Unknown';
+  // The ingest caller only puts its new name/runbook on the page payload, so a
+  // ticket renders exactly the fields it did before that sender.
+  const pageGuidance = alert.severity === 'page' ? `\nNext step: ${QUEUE_BACKLOG_NEXT_STEP}.` : '';
+  const pageBody =
+    alert.severity === 'page'
+      ? `Affected: ${escapeSlackText(alert.queueName ?? alert.model)}.\nNext step: ${QUEUE_BACKLOG_NEXT_STEP}.${alert.runbookUrl ? `\nRunbook: ${alert.runbookUrl}` : ''}`
+      : undefined;
 
-  return [
-    {
-      type: 'header',
-      text: {
-        type: 'plain_text',
-        text: `${severityLabel} — Queue Backlog Alert`,
-      },
-    },
+  const blocks = [
+    headerBlock(alert.severity, headerText),
     {
       type: 'section',
       fields: [
+        ...(alert.queueName ? [plainTextField('Queue', alert.queueName)] : []),
         plainTextField('Queue ID', alert.model),
         {
           type: 'mrkdwn',
@@ -268,21 +286,20 @@ function buildQueueBacklogSlackBlocks(alert: QueueBacklogAlertPayload): object[]
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `Oldest message: ${oldestMessageTimestamp}`,
+        text: `Oldest message: ${oldestMessageTimestamp}${pageGuidance}${alert.runbookUrl ? `\nRunbook: ${alert.runbookUrl}` : ''}`,
       },
     },
   ];
+
+  return slackBody(alert.severity, headerText, blocks, pageBody);
 }
 
-function buildDeadLetterQueueSlackBlocks(alert: DeadLetterQueueAlertPayload): object[] {
-  const severityLabel = formatSeverityLabel(alert.severity);
+function buildDeadLetterQueueSlackMessage(alert: DeadLetterQueueAlertPayload): object {
+  const headerText = `${formatSeverityLabel(alert.severity)} — Dead-Letter Queue Alert`;
   const oldestMessageTimestamp = alert.oldestMessageTimestamp?.toISOString() ?? 'Unknown';
 
-  return [
-    {
-      type: 'header',
-      text: { type: 'plain_text', text: `${severityLabel} — Dead-Letter Queue Alert` },
-    },
+  const blocks = [
+    headerBlock(alert.severity, headerText),
     {
       type: 'section',
       fields: [
@@ -303,6 +320,8 @@ function buildDeadLetterQueueSlackBlocks(alert: DeadLetterQueueAlertPayload): ob
       },
     },
   ];
+
+  return slackBody(alert.severity, headerText, blocks);
 }
 
 /**
@@ -312,26 +331,26 @@ function buildDeadLetterQueueSlackBlocks(alert: DeadLetterQueueAlertPayload): ob
 export function buildSlackMessage(alert: AlertPayload): object {
   switch (alert.alertType) {
     case 'container_capacity':
-      return { blocks: buildCapacitySlackBlocks(alert) };
+      return buildContainerAllocationSlackMessage(alert);
     case 'queue_backlog':
-      return { blocks: buildQueueBacklogSlackBlocks(alert) };
+      return buildQueueBacklogSlackMessage(alert);
     case 'dead_letter_queue':
-      return { blocks: buildDeadLetterQueueSlackBlocks(alert) };
+      return buildDeadLetterQueueSlackMessage(alert);
     default:
-      return { blocks: buildSloSlackBlocks(alert) };
+      return buildSloSlackMessage(alert);
   }
 }
 
 // ── Notification delivery ───────────────────────────────────────────────────
 
-export async function sendAlertNotification(alert: AlertPayload, env: NotifyEnv): Promise<void> {
-  const webhookSecret =
-    alert.severity === 'page' ? env.O11Y_SLACK_WEBHOOK_PAGE : env.O11Y_SLACK_WEBHOOK_TICKET;
-
-  const webhookUrl = await webhookSecret.get();
-  if (!webhookUrl) {
-    throw new Error(`No Slack webhook configured for severity: ${alert.severity}`);
-  }
+export async function sendAlertNotification(
+  alert: AlertPayload,
+  env: O11ySecretsEnv
+): Promise<void> {
+  const webhookUrl = await readO11ySecret(
+    env,
+    alert.severity === 'page' ? 'O11Y_SLACK_WEBHOOK_PAGE' : 'O11Y_SLACK_WEBHOOK_TICKET'
+  );
 
   const body = buildSlackMessage(alert);
 

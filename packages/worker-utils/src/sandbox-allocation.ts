@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AWS_EC2_INSTANCE_TYPES, type AwsEc2InstanceType } from './aws-ec2';
 import type { SandboxProviderId } from './sandbox-provider-capabilities';
 
 export const sandboxAllocationSchema = z.enum([
@@ -9,6 +10,10 @@ export const sandboxAllocationSchema = z.enum([
   'cloudflare-containers-standard-4',
   'vercel-small',
   'vercel-large',
+  'aws-ec2-4g',
+  'aws-ec2-8g',
+  'aws-ec2-8g-4vcpu',
+  'aws-ec2-16g',
 ]);
 
 export type SandboxAllocation = z.infer<typeof sandboxAllocationSchema>;
@@ -33,6 +38,10 @@ export const SELECTABLE_SANDBOX_ALLOCATIONS = [
   'cloudflare-containers-standard-4',
   'vercel-small',
   'vercel-large',
+  'aws-ec2-4g',
+  'aws-ec2-8g',
+  'aws-ec2-8g-4vcpu',
+  'aws-ec2-16g',
 ] as const satisfies readonly SandboxAllocation[];
 
 /** Allocation auto-routed containers sessions run when the owner picks nothing. */
@@ -70,7 +79,15 @@ const containersAllocationRequestSchema = z
   })
   .strict();
 
+const awsEc2AllocationRequestSchema = z
+  .object({
+    provider: z.object({ id: z.literal('aws-ec2'), account: z.literal('byoc') }).strict(),
+    instanceType: z.enum(AWS_EC2_INSTANCE_TYPES),
+  })
+  .strict();
+
 export const sandboxAllocationRequestSchema = z.union([
+  awsEc2AllocationRequestSchema,
   cloudflareAllocationRequestSchema,
   vercelAllocationRequestSchema,
   containersAllocationRequestSchema,
@@ -80,13 +97,22 @@ export type SandboxAllocationRequest = z.infer<typeof sandboxAllocationRequestSc
 
 type CloudflareContainersAllocationRequest = z.infer<typeof containersAllocationRequestSchema>;
 
+type AwsEc2AllocationRequest = z.infer<typeof awsEc2AllocationRequestSchema>;
+
 function isContainersAllocationRequest(
   request: SandboxAllocationRequest
 ): request is CloudflareContainersAllocationRequest {
   return request.provider.id === 'cloudflare-containers';
 }
 
+function isAwsEc2AllocationRequest(
+  request: SandboxAllocationRequest
+): request is AwsEc2AllocationRequest {
+  return request.provider.id === 'aws-ec2';
+}
+
 const selectableSandboxAllocationRequestSchema = z.union([
+  awsEc2AllocationRequestSchema,
   vercelAllocationRequestSchema,
   containersAllocationRequestSchema,
 ]);
@@ -96,6 +122,13 @@ export type SelectableSandboxAllocationRequest = z.infer<
 >;
 
 const allocationRequests = {
+  'aws-ec2-4g': { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'c7i.large' },
+  'aws-ec2-8g': { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' },
+  'aws-ec2-8g-4vcpu': {
+    provider: { id: 'aws-ec2', account: 'byoc' },
+    instanceType: 'c7i.xlarge',
+  },
+  'aws-ec2-16g': { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.xlarge' },
   'isolated-standard': {
     provider: { id: 'cloudflare', account: 'kilo' },
     instanceType: 'isolated-standard',
@@ -163,6 +196,19 @@ export function getSandboxAllocationInstance(
   return isContainersAllocationRequest(request) ? request.instanceType : undefined;
 }
 
+/**
+ * The EC2 instance type an allocation launches. Every other provider returns
+ * `undefined`. A stored provider configuration without a type keeps the launch
+ * template default, which is the legacy `aws-ec2-8g` size.
+ */
+export function getAwsEc2AllocationInstanceType(
+  allocation: SandboxAllocation | undefined
+): AwsEc2InstanceType | undefined {
+  if (allocation === undefined) return undefined;
+  const request = allocationRequests[allocation];
+  return isAwsEc2AllocationRequest(request) ? request.instanceType : undefined;
+}
+
 export const sandboxAllocationInputSchema = z.union([
   sandboxAllocationRequestSchema,
   sandboxAllocationSchema.transform(allocation => getSandboxAllocationRequest(allocation)),
@@ -178,6 +224,7 @@ export const selectableSandboxAllocationInputSchema = z.union([
 ]);
 
 export const sandboxDestinationSchema = z.union([
+  awsEc2AllocationRequestSchema,
   cloudflareAllocationRequestSchema.extend({
     instanceType: z.enum(['single', 'shared', 'isolated-standard', 'devcontainer']),
   }),

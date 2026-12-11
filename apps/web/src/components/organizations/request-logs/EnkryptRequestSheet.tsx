@@ -12,7 +12,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { apiKindLabel } from '@/lib/api-kind-labels';
 import { useTRPC } from '@/lib/trpc/utils';
 import { ABSENT_CELL, DetailGrid, DetailSection, LabelHint, ToneBadge } from './detail-primitives';
 import {
@@ -29,7 +28,13 @@ import { RequestSheetFrame } from './RequestSheetFrame';
 
 function requestedModel(call: EnkryptUsageRow, details: EnkryptRequestDetails | undefined) {
   const routing = details?.metadata.status === 'available' ? details.metadata.routing : null;
-  return call.model ?? routing?.requested_model ?? null;
+  return (
+    call.requested_model ??
+    details?.inference?.requested_model ??
+    details?.inference?.model ??
+    routing?.requested_model ??
+    null
+  );
 }
 
 function RequestSection({
@@ -58,7 +63,6 @@ function RequestSection({
             label: 'Inference cost',
             value: inference ? formatMicrodollarsAsUsd(inference.cost_microdollars) : ABSENT,
           },
-          { label: 'API', value: apiKindLabel(call.api_kind) },
           copyableItem('Session', call.session_id),
           copyableItem('Request ID', call.request_id),
         ]}
@@ -126,7 +130,7 @@ function CallsSection({ calls, selectedId }: { calls: EnkryptUsageRow[]; selecte
                     {formatMicrodollarsAsUsd(call.charged_microdollars)}
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap tabular-nums">
-                    {formatDurationMs(call.added_latency_ms)}
+                    {formatDurationMs(call.latency_ms)}
                   </TableCell>
                 </TableRow>
               );

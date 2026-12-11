@@ -1,0 +1,485 @@
+'use client';
+
+import { useState, type ReactNode } from 'react';
+import { ArrowRight, ChevronRight, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import type { CustomLlmApiKind, ReasoningEffort, ReasoningOption } from '@kilocode/db/schema-types';
+import { cn } from '@/lib/utils';
+import { API_KIND_LABELS } from '@/lib/api-kind-labels';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import {
+  DEFAULT_REASONING_OPTIONS,
+  PRIVATE_PROVIDER_API_KINDS,
+  PRIVATE_PROVIDER_REASONING_EFFORTS,
+  getReasoningOptionEfforts,
+  hasReasoningToggleOption,
+  setReasoningOptionEffort,
+  setReasoningToggleOption,
+  type EffortMapRow,
+  type HeaderRow,
+} from '@/lib/byok/private-provider-form';
+
+export function FieldHint({ children, className }: { children: ReactNode; className?: string }) {
+  return <p className={cn('text-muted-foreground text-xs', className)}>{children}</p>;
+}
+
+export function FieldWarning({ children }: { children: ReactNode }) {
+  return <p className="text-status-warning text-xs">{children}</p>;
+}
+
+type SelectOption<T extends string> = { value: T; label: string };
+
+/** A select that always has one of its options chosen. */
+export function OptionSelect<T extends string>({
+  id,
+  value,
+  options,
+  onChange,
+}: {
+  id: string;
+  value: T;
+  options: readonly SelectOption<T>[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <Select
+      value={value}
+      onValueChange={next => {
+        const option = options.find(candidate => candidate.value === next);
+        if (option) onChange(option.value);
+      }}
+    >
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(option => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+const INHERIT = 'inherit';
+const ON = 'on';
+const OFF = 'off';
+
+/** An on/off override of a boolean setting, or the inherited value. */
+export function BooleanOverrideSelect({
+  id,
+  value,
+  inheritedValue,
+  onLabel,
+  offLabel,
+  onChange,
+}: {
+  id: string;
+  value: boolean | null;
+  inheritedValue: boolean;
+  onLabel: string;
+  offLabel: string;
+  onChange: (value: boolean | null) => void;
+}) {
+  return (
+    <Select
+      value={value === null ? INHERIT : value ? ON : OFF}
+      onValueChange={next => onChange(next === INHERIT ? null : next === ON)}
+    >
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={INHERIT}>Inherit ({inheritedValue ? onLabel : offLabel})</SelectItem>
+        <SelectItem value={ON}>{onLabel}</SelectItem>
+        <SelectItem value={OFF}>{offLabel}</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
+export function ApiKindCheckboxes({
+  idPrefix,
+  options,
+  value,
+  onChange,
+}: {
+  idPrefix: string;
+  options: readonly CustomLlmApiKind[];
+  value: CustomLlmApiKind[];
+  onChange: (kinds: CustomLlmApiKind[]) => void;
+}) {
+  const toggle = (kind: CustomLlmApiKind, checked: boolean) => {
+    const next = checked ? [...value, kind] : value.filter(k => k !== kind);
+    onChange(PRIVATE_PROVIDER_API_KINDS.filter(k => next.includes(k)));
+  };
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-2">
+      {options.map(kind => (
+        <label
+          key={kind}
+          htmlFor={`${idPrefix}-${kind}`}
+          className="flex items-center gap-2 text-sm"
+        >
+          <Checkbox
+            id={`${idPrefix}-${kind}`}
+            checked={value.includes(kind)}
+            onCheckedChange={checked => toggle(kind, checked)}
+          />
+          {API_KIND_LABELS[kind]}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+export function HeaderRowsEditor({
+  idPrefix,
+  rows,
+  names,
+  onChange,
+}: {
+  idPrefix: string;
+  rows: HeaderRow[];
+  /** The header names that apply; a row keeps a name outside them. */
+  names: readonly string[];
+  onChange: (rows: HeaderRow[]) => void;
+}) {
+  const update = (index: number, change: Partial<HeaderRow>) =>
+    onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
+  const used = new Set(rows.map(row => row.name.toLowerCase()));
+  const canAdd = rows.length < names.length && names.some(name => !used.has(name.toLowerCase()));
+  return (
+    <div className="space-y-2">
+      {rows.map((row, index) => {
+        const rowNames = [...names];
+        if (row.name !== '' && !rowNames.includes(row.name)) rowNames.push(row.name);
+        return (
+          <div key={index} className="flex items-center gap-2">
+            <Select value={row.name} onValueChange={name => update(index, { name })}>
+              <SelectTrigger
+                id={`${idPrefix}-name-${index}`}
+                aria-label={`Header name ${index + 1}`}
+                className="h-8 w-52 shrink-0 font-mono text-xs"
+              >
+                <SelectValue placeholder="Header" />
+              </SelectTrigger>
+              <SelectContent>
+                {rowNames
+                  .filter(
+                    name =>
+                      name === row.name ||
+                      !rows.some(
+                        (other, i) => i !== index && other.name.toLowerCase() === name.toLowerCase()
+                      )
+                  )
+                  .map(name => (
+                    <SelectItem key={name} value={name} className="font-mono text-xs">
+                      {name}
+                    </SelectItem>
+                  ))}
+              </SelectContent>
+            </Select>
+            <Input
+              value={row.value}
+              onChange={e => update(index, { value: e.target.value })}
+              placeholder="Value"
+              aria-label={`Header value ${index + 1}`}
+              maxLength={1000}
+              autoComplete="off"
+              spellCheck={false}
+              className="h-8 font-mono text-xs"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => onChange(rows.filter((_, i) => i !== index))}
+              aria-label={`Remove header ${index + 1}`}
+            >
+              <Trash2 />
+            </Button>
+          </div>
+        );
+      })}
+      {canAdd ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => onChange([...rows, { name: '', value: '' }])}
+        >
+          <Plus />
+          Add header
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function EffortSelect({
+  label,
+  value,
+  placeholder,
+  onChange,
+}: {
+  label: string;
+  value: ReasoningEffort | '';
+  placeholder: string;
+  onChange: (value: ReasoningEffort) => void;
+}) {
+  return (
+    <Select
+      value={value}
+      onValueChange={next => {
+        const effort = PRIVATE_PROVIDER_REASONING_EFFORTS.find(candidate => candidate === next);
+        if (effort) onChange(effort);
+      }}
+    >
+      <SelectTrigger aria-label={label} className="h-8 w-32 text-xs">
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent>
+        {PRIVATE_PROVIDER_REASONING_EFFORTS.map(effort => (
+          <SelectItem key={effort} value={effort}>
+            {effort}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+export function EffortMapEditor({
+  rows,
+  onChange,
+}: {
+  rows: EffortMapRow[];
+  onChange: (rows: EffortMapRow[]) => void;
+}) {
+  const update = (index: number, change: Partial<EffortMapRow>) =>
+    onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
+  return (
+    <div className="space-y-2">
+      {rows.map((row, index) => (
+        <div key={index} className="flex items-center gap-2">
+          <EffortSelect
+            label={`Requested effort ${index + 1}`}
+            placeholder="Requested"
+            value={row.from}
+            onChange={from => update(index, { from })}
+          />
+          <ArrowRight className="text-muted-foreground size-4 shrink-0" aria-hidden />
+          <EffortSelect
+            label={`Effort sent instead ${index + 1}`}
+            placeholder="Sent"
+            value={row.to}
+            onChange={to => update(index, { to })}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => onChange(rows.filter((_, i) => i !== index))}
+            aria-label={`Remove effort mapping ${index + 1}`}
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      ))}
+      {rows.length < PRIVATE_PROVIDER_REASONING_EFFORTS.length ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => onChange([...rows, { from: '', to: '' }])}
+        >
+          <Plus />
+          Add mapping
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+export function CodeTextarea({
+  id,
+  value,
+  placeholder,
+  rows = 3,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  placeholder: string;
+  rows?: number;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Textarea
+      id={id}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      rows={rows}
+      placeholder={placeholder}
+      spellCheck={false}
+      className="font-mono text-xs"
+    />
+  );
+}
+
+export const EXTRA_BODY_PLACEHOLDER = '{\n  "top_k": 40\n}';
+export const REMOVE_FROM_BODY_PLACEHOLDER = 'tools.*.function.strict';
+
+export function SecretInput({
+  id,
+  value,
+  onChange,
+  placeholder,
+  multiline = false,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  multiline?: boolean;
+}) {
+  const [revealed, setRevealed] = useState(false);
+  const secretProps = {
+    id,
+    value,
+    placeholder,
+    autoComplete: 'off',
+    spellCheck: false,
+    'data-1p-ignore': 'true',
+    'data-lpignore': 'true',
+  };
+  return (
+    <div className="relative">
+      {multiline ? (
+        <Textarea
+          {...secretProps}
+          onChange={e => onChange(e.target.value)}
+          rows={5}
+          className={cn(
+            'pr-10 font-mono text-xs',
+            !revealed && '[-webkit-text-security:disc] [text-security:disc]'
+          )}
+        />
+      ) : (
+        <Input
+          {...secretProps}
+          type={revealed ? 'text' : 'password'}
+          onChange={e => onChange(e.target.value)}
+          className="pr-10"
+        />
+      )}
+      <button
+        type="button"
+        aria-label={revealed ? 'Hide value' : 'Reveal value'}
+        aria-pressed={revealed}
+        onClick={() => setRevealed(v => !v)}
+        className={cn(
+          'text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute top-0 right-0 flex w-10 items-center justify-center rounded-r-md focus-visible:ring-2 focus-visible:outline-none',
+          multiline ? 'h-10' : 'h-full'
+        )}
+      >
+        {revealed ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+      </button>
+    </div>
+  );
+}
+
+export function ReasoningOptionsField({
+  idPrefix,
+  value,
+  onChange,
+}: {
+  idPrefix: string;
+  value: ReasoningOption[] | null;
+  onChange: (value: ReasoningOption[] | null) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 text-sm">
+        <Checkbox
+          checked={value !== null}
+          onCheckedChange={checked => onChange(checked ? DEFAULT_REASONING_OPTIONS : null)}
+        />
+        Set reasoning effort levels
+      </label>
+      {value ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-2 pl-6">
+          {PRIVATE_PROVIDER_REASONING_EFFORTS.map(effort => (
+            <label
+              key={effort}
+              htmlFor={`${idPrefix}-${effort}`}
+              className="flex items-center gap-2 text-sm"
+            >
+              <Checkbox
+                id={`${idPrefix}-${effort}`}
+                checked={getReasoningOptionEfforts(value).includes(effort)}
+                onCheckedChange={checked =>
+                  onChange(setReasoningOptionEffort(value, effort, checked))
+                }
+              />
+              {effort}
+            </label>
+          ))}
+          <label htmlFor={`${idPrefix}-toggle`} className="flex items-center gap-2 text-sm">
+            <Checkbox
+              id={`${idPrefix}-toggle`}
+              checked={hasReasoningToggleOption(value)}
+              onCheckedChange={checked => onChange(setReasoningToggleOption(value, checked))}
+            />
+            On/off toggle
+          </label>
+        </div>
+      ) : (
+        <FieldHint>Otherwise clients guess the levels from the model ID.</FieldHint>
+      )}
+    </div>
+  );
+}
+
+/** A collapsed group of settings that opens on its own when one of them is set. */
+export function AdvancedSection({
+  label = 'Advanced',
+  setCount,
+  description,
+  children,
+}: {
+  label?: string;
+  /** How many of the settings inside differ from their defaults. */
+  setCount: number;
+  description?: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(setCount > 0);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="group space-y-4">
+      <CollapsibleTrigger className="type-label focus-visible:ring-ring/50 flex items-center gap-1.5 rounded-sm focus-visible:ring-2 focus-visible:outline-none">
+        <ChevronRight className="size-4 transition-transform group-data-[state=open]:rotate-90" />
+        {label}
+        {setCount > 0 ? <Badge variant="secondary">{setCount} set</Badge> : null}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-5 border-l pl-5">
+        {description ? <FieldHint>{description}</FieldHint> : null}
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}

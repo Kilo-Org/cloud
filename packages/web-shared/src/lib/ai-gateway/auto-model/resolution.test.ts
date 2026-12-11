@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
+import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<typeof GatewayModelsCache>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
-  getOpenRouterModelsFromDatabase: jest.fn(),
+  getOpenRouterChatModelIdsFromDatabase: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config', () => ({
@@ -16,9 +17,27 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config', () 
   getConfiguredAutoFreeModels: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness', () => ({
+  ...jest.requireActual<typeof AutoFreeStickinessModule>(
+    '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
+  ),
+  readAutoFreeStickyModel: jest.fn(async () => null),
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
 }));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
+  getEnhancedOpenRouterModels: jest.fn(),
+}));
+
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => ({
+    getProviderSlugsForModel: jest.fn(async () => new Set(['moonshotai'])),
+  })
+);
 
 import type * as AutoModelResolution from './resolution';
 import {
@@ -39,8 +58,11 @@ import type {
 import type { CustomRouterResolution } from './custom-router';
 import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import type { User } from '@kilocode/db';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
-const { resolveAutoModel, applyResolvedAutoModel } =
+const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
 
 const baseParams = {
@@ -54,12 +76,16 @@ const baseParams = {
 const nullUserPromise = Promise.resolve(null);
 const zeroBalancePromise = Promise.resolve(0);
 const primaryDefaultFallback = { model: PRIMARY_DEFAULT_MODEL };
-const { getOpenRouterModelsFromDatabase: mockedGetOpenRouterModels } = jest.requireMock<
+const { getOpenRouterChatModelIdsFromDatabase: mockedGetOpenRouterChatModelIds } = jest.requireMock<
   jest.Mocked<typeof GatewayModelsCache>
 >('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');
 const { getConfiguredAutoFreeModels: mockedGetConfiguredAutoFreeModels } = jest.requireMock<
   jest.Mocked<typeof AutoFreeConfigModule>
 >('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config');
+const { autoFreeStickyKey, readAutoFreeStickyModel: mockedReadAutoFreeStickyModel } =
+  jest.requireMock<jest.Mocked<typeof AutoFreeStickinessModule>>(
+    '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
+  );
 const { findCustomRouter: mockedFindCustomRouter } = jest.requireMock<
   jest.Mocked<typeof CustomRouters>
 >('@kilocode/web-shared/lib/ai-gateway/custom-routers');
@@ -106,7 +132,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: sampleDecision.model } });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: sampleDecision.model },
+      routingOutcome: 'auto',
+    });
   });
 
   it('resolves to decision.model when the thunk returns a decision', async () => {
@@ -120,7 +150,65 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: 'anthropic/claude-haiku-4' } });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'anthropic/claude-haiku-4' },
+      routingOutcome: 'auto',
+    });
+  });
+
+  it.each([
+    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
+    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
+  ])('never forwards the %s routing record to the upstream request', async (_, model) => {
+    const decision: AutoRoutingDecision = {
+      ...sampleDecision,
+      routing: {
+        labelSource: 'cached',
+        switched: false,
+        mode: {
+          configured: 'cost_per_accuracy',
+          source: 'default',
+          effective: 'cost_per_accuracy',
+          override: null,
+        },
+        freshPick: { model: sampleDecision.model, variant: null },
+        candidates: [
+          {
+            model: sampleDecision.model,
+            variant: null,
+            accuracy: 0.9,
+            avgCostUsd: 0.002,
+            estimatedRequestCostUsd: null,
+          },
+        ],
+        candidateCount: 1,
+      },
+    };
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model,
+        apiKind: 'chat_completions',
+        efficientDecision: async () => decision,
+        frontierDecision: async () => decision,
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: sampleDecision.model },
+      routingOutcome: 'auto',
+    });
+    const request = {
+      kind: 'chat_completions',
+      body: { model, messages: [{ role: 'user', content: 'hi' }] },
+    } as unknown as Parameters<typeof applyResolvedModel>[0];
+    if (result.kind === 'ok') applyResolvedModel(request, result.resolved);
+    expect(JSON.stringify(request)).not.toContain('labelSource');
+    expect(JSON.stringify(request)).not.toContain('candidateCount');
+    expect(request.body).not.toHaveProperty('routing');
   });
 
   it('applies the decision reasoningEffort as a reasoning config', async () => {
@@ -136,6 +224,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: 'anthropic/claude-haiku-4',
         reasoning: { enabled: true, effort: 'minimal' },
@@ -154,7 +243,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: { model: 'anthropic/claude-haiku-4' } });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'anthropic/claude-haiku-4' },
+      routingOutcome: 'auto',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=responses', async () => {
@@ -164,7 +257,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=messages', async () => {
@@ -174,7 +271,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when no thunk is provided and apiKind=chat_completions', async () => {
@@ -184,7 +285,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it.each([KILO_AUTO_BALANCED_MODEL.id, KILO_AUTO_EFFICIENT_MODEL.id])(
@@ -201,7 +306,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
         zeroBalancePromise
       );
 
-      expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+      expect(result).toEqual({
+        kind: 'ok',
+        resolved: primaryDefaultFallback,
+        routingOutcome: 'fallback',
+      });
     }
   );
 
@@ -219,7 +328,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('does not call the thunk more than once', async () => {
@@ -270,6 +383,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(xhighResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: claudeModel,
         reasoning: { enabled: true, effort: 'xhigh' },
@@ -278,6 +392,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
     expect(maxResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: claudeModel,
         reasoning: { enabled: true, effort: 'max' },
@@ -305,6 +420,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: claudeModel,
         reasoning: { enabled: true, effort: 'max' },
@@ -329,7 +445,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('falls back to PRIMARY_DEFAULT_MODEL when the model exposes no variants but decision has a variant', async () => {
@@ -347,7 +467,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 
   it('applies exact thinking and instant variant settings', async () => {
@@ -382,6 +506,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(thinkingResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: binaryModel,
         reasoning: { enabled: true, effort: 'high' },
@@ -389,6 +514,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
     expect(instantResult).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: binaryModel,
         reasoning: { enabled: false, effort: 'none' },
@@ -427,6 +553,7 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
 
     expect(withEffort).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: 'anthropic/claude-haiku-4',
         reasoning: { enabled: true, effort: 'high' },
@@ -434,10 +561,12 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     });
     expect(withoutEffort).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: 'anthropic/claude-haiku-4' },
     });
     expect(nullEffort).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: 'anthropic/claude-haiku-4' },
     });
   });
@@ -457,7 +586,11 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
   });
 });
 
@@ -504,6 +637,7 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: {
         model: 'anthropic/claude-sonnet-5',
         reasoning: { enabled: true, effort: 'xhigh' },
@@ -534,6 +668,49 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
     expect(result).toEqual({ kind: 'auto_routing_unavailable' });
   });
 
+  it('returns auto_routing_unavailable when frontierDecision throws', async () => {
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FRONTIER_MODEL.id,
+        apiKind: 'chat_completions',
+        frontierDecision: async () => {
+          throw new Error('upstream failure');
+        },
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({ kind: 'auto_routing_unavailable' });
+  });
+
+  it.each([
+    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
+    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
+  ] as const)(
+    'rethrows OrganizationFeaturesUnavailableError for %s so resolveModel answers 503',
+    async (tier, modelId) => {
+      const failing = async () => {
+        throw new OrganizationFeaturesUnavailableError();
+      };
+      await expect(
+        resolveAutoModel(
+          {
+            ...baseParams,
+            model: modelId,
+            apiKind: 'chat_completions',
+            ...(tier === 'efficient'
+              ? { efficientDecision: failing }
+              : { frontierDecision: failing }),
+          },
+          nullUserPromise,
+          zeroBalancePromise
+        )
+      ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
+    }
+  );
+
   it('keeps efficient routing independent of a supplied frontier decision', async () => {
     const frontierDecision = jest.fn(async () => sampleDecision);
     const result = await resolveAutoModel(
@@ -542,14 +719,18 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
       zeroBalancePromise
     );
 
-    expect(result).toEqual({ kind: 'ok', resolved: primaryDefaultFallback });
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: primaryDefaultFallback,
+      routingOutcome: 'fallback',
+    });
     expect(frontierDecision).not.toHaveBeenCalled();
   });
 });
 
 describe('resolveAutoModel — kilo-auto/free branch', () => {
   beforeEach(() => {
-    mockedGetOpenRouterModels.mockResolvedValue(
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
       new Set(['poolside/laguna-s-2.1:free', 'nvidia/nemotron-3-ultra-550b-a55b:free'])
     );
     mockedGetConfiguredAutoFreeModels.mockResolvedValue([
@@ -565,6 +746,107 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       },
       { model: 'test/absent:free', weight: 1, reasoning: { enabled: true } },
     ]);
+  });
+
+  describe('session stickiness', () => {
+    const user = { id: 'user-1' } as User;
+    const userPromise = Promise.resolve(user);
+    const stickyKey = autoFreeStickyKey('task-1');
+    const freeParams = {
+      ...baseParams,
+      model: KILO_AUTO_FREE_MODEL.id,
+      apiKind: 'chat_completions' as const,
+      sessionId: 'task-1',
+    };
+
+    beforeEach(() => {
+      mockedReadAutoFreeStickyModel.mockReset().mockResolvedValue(null);
+    });
+
+    it('keeps a session on its remembered model while it is still a candidate', async () => {
+      const unstuck = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      if (unstuck.kind !== 'ok') throw new Error('expected a routed result');
+      const other = ['nvidia/nemotron-3-ultra-550b-a55b:free', 'poolside/laguna-s-2.1:free'].find(
+        model => model !== unstuck.resolved.model
+      );
+      mockedReadAutoFreeStickyModel.mockResolvedValue(other ?? null);
+
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
+      expect(result).toEqual({
+        kind: 'ok',
+        resolved: { model: other, reasoning: { enabled: true, effort: 'high' } },
+        autoFreeStickiness: { key: stickyKey, model: other },
+      });
+    });
+
+    it('returns the weighted pick as the model to remember on a miss', async () => {
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+      expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
+    });
+
+    it.each([
+      ['no longer configured', 'retired/model:free'],
+      ['configured but not eligible', 'test/absent:free'],
+    ])('ignores a remembered model that is %s', async (_, remembered) => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue(remembered);
+      const result = await resolveAutoModel(freeParams, userPromise, zeroBalancePromise);
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+      expect(result.resolved.model).not.toBe(remembered);
+      expect(result.autoFreeStickiness).toEqual({ key: stickyKey, model: result.resolved.model });
+    });
+
+    it('ignores a remembered model the caller is not allowed to use', async () => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue('nvidia/nemotron-3-ultra-550b-a55b:free');
+      const result = await resolveAutoModel(
+        {
+          ...freeParams,
+          isAutoFreeCandidateAllowed: async modelId => modelId === 'poolside/laguna-s-2.1:free',
+        },
+        userPromise,
+        zeroBalancePromise
+      );
+      expect(result).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'poolside/laguna-s-2.1:free' },
+        autoFreeStickiness: { key: stickyKey, model: 'poolside/laguna-s-2.1:free' },
+      });
+    });
+
+    it('keys a session by the session alone, without waiting for the caller', async () => {
+      const result = await resolveAutoModel(
+        freeParams,
+        new Promise<User | null>(() => {}),
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(stickyKey);
+      expect(result).toMatchObject({ kind: 'ok', autoFreeStickiness: { key: stickyKey } });
+    });
+
+    it.each([
+      ['the user', userPromise, '203.0.113.1', 'user-1'],
+      ['the client IP of an anonymous caller', nullUserPromise, '203.0.113.1', '203.0.113.1'],
+    ])('keys a request without a session by %s', async (_, user, clientIp, identity) => {
+      await resolveAutoModel(
+        { ...freeParams, sessionId: null, clientIp },
+        user,
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).toHaveBeenCalledWith(autoFreeStickyKey(identity));
+    });
+
+    it('is not sticky without a session, user or client IP', async () => {
+      const result = await resolveAutoModel(
+        { ...freeParams, sessionId: null },
+        nullUserPromise,
+        zeroBalancePromise
+      );
+      expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ kind: 'ok' });
+      expect(result).not.toHaveProperty('autoFreeStickiness');
+    });
   });
 
   it('excludes candidates denied by the effective organization policy', async () => {
@@ -690,6 +972,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
     );
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: sampleDecision.model },
       routingTarget: KILO_AUTO_BALANCED_MODEL.id,
     });
@@ -756,6 +1039,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'auto',
       resolved: { model: sampleDecision.model },
       routingTarget: 'kilo-auto/frontier',
     });
@@ -925,6 +1209,7 @@ describe('resolveAutoModel — Organization Auto branch', () => {
 
     expect(result).toEqual({
       kind: 'ok',
+      routingOutcome: 'fallback',
       resolved: primaryDefaultFallback,
       routingTarget: 'kilo-auto/balanced',
     });
@@ -1001,6 +1286,45 @@ describe('resolveAutoModel — Organization Auto branch', () => {
     expect(result).toEqual({
       kind: 'organization_auto_configuration_error',
       message: 'Organization Auto cannot target itself.',
+    });
+  });
+
+  it('validates the route target against the US replica', async () => {
+    const { getEnhancedOpenRouterModels: mockedGetEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock<
+        (options: { countryCode: string | null; fromDb?: object }) => Promise<unknown>
+      >;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [{ id: 'moonshotai/kimi-k2.6' }],
+    } as never);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: ORG_AUTO_MODEL.id,
+        apiKind: 'chat_completions',
+        organizationContext: Promise.resolve({
+          organizationId: 'org-1',
+          plan: 'enterprise',
+          settings: {
+            default_model: ORG_AUTO_MODEL.id,
+            org_auto_model: { routes: {}, fallback_model: 'moonshotai/kimi-k2.6' },
+          },
+        }),
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'moonshotai/kimi-k2.6' },
+      routingTarget: 'moonshotai/kimi-k2.6',
+    });
+    expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledWith({
+      countryCode: null,
+      fromDb: readDb,
     });
   });
 });
@@ -1259,5 +1583,26 @@ describe('applyResolvedAutoModel', () => {
       reasoning_effort: 'high',
     });
     expect(request.body).not.toHaveProperty('reasoning');
+  });
+});
+
+describe('applyResolvedModel for generate_content', () => {
+  function request(): Extract<GatewayRequest, { kind: 'generate_content' }> {
+    return { kind: 'generate_content', body: { model: 'kilo-auto/frontier', contents: [] } };
+  }
+
+  it.each([
+    [{ enabled: false }, { thinkingBudget: 0 }],
+    [{ effort: 'none' as const }, { thinkingBudget: 0 }],
+    [{ effort: 'low' as const }, { includeThoughts: true, thinkingLevel: 'LOW' }],
+    [{ effort: 'xhigh' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
+    [{ effort: 'max' as const }, { includeThoughts: true, thinkingLevel: 'HIGH' }],
+  ])('maps reasoning %j to the thinking config %j', (reasoning, thinkingConfig) => {
+    const gatewayRequest = request();
+    applyResolvedModel(gatewayRequest, { model: 'google/gemini-4-argon', reasoning });
+    expect(gatewayRequest.body).toMatchObject({
+      model: 'google/gemini-4-argon',
+      generationConfig: { thinkingConfig },
+    });
   });
 });

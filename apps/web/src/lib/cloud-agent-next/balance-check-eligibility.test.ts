@@ -28,7 +28,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModel: (...args: unknown[]) => mockGetDirectByokModel(...args),
+  findDirectByokProvider: (providerId: string) => ({ id: providerId }),
+  getByokPrivateProviders: (keys: { providerId: string; privateProvider?: unknown }[]) =>
+    keys.flatMap(key => (key.privateProvider ? [{ id: key.providerId }] : [])),
   supportsCatalogMode: (...args: unknown[]) => mockSupportsCatalogMode(...args),
+  servesModelInCatalogMode: (key: { serveCatalogModels: boolean }, provider: unknown) =>
+    key.serveCatalogModels && mockSupportsCatalogMode(provider) === true,
   getDirectByokCatalogModelIds: (...args: unknown[]) => mockGetDirectByokCatalogModelIds(...args),
 }));
 
@@ -63,23 +68,35 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
     mockGetOpenAiChatGptStoredConnection(...args),
 }));
 
-const CONNECTED_CHATGPT = { connection: { status: 'connected' }, isEnabled: true };
+const mockOpenAiChatGptConnectorGone = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector', () => ({
+  openAiChatGptConnectorGone: (...args: unknown[]) => mockOpenAiChatGptConnectorGone(...args),
+}));
+
+const CONNECTED_CHATGPT = {
+  connection: { status: 'connected' },
+  isEnabled: true,
+  createdBy: 'connector',
+};
 
 const mockGetClaudeBillingConnection = jest.fn();
 const mockResolveClaudeBillingModel = jest.fn();
-const mockResolveClaudeBillingConnector = jest.fn();
+const mockResolveConnectionConnector = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/store', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/claude-billing/store'),
   getGrantedClaudeBillingConnection: (...args: unknown[]) =>
     mockGetClaudeBillingConnection(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/routing', () => ({
   resolveClaudeBillingModel: (...args: unknown[]) => mockResolveClaudeBillingModel(...args),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/connector', () => ({
-  resolveClaudeBillingConnector: (...args: unknown[]) => mockResolveClaudeBillingConnector(...args),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/connector', () => ({
+  resolveConnectionConnector: (...args: unknown[]) => mockResolveConnectionConnector(...args),
 }));
 
+import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { computeCloudAgentNextBalanceCheckEligibility } from './balance-check-eligibility';
 
 const PAID_MODEL = 'anthropic/claude-sonnet-4';
@@ -87,26 +104,41 @@ const PAID_MODEL = 'anthropic/claude-sonnet-4';
 const fakeDb = {} as never;
 const fakeUser = { id: 'user-1' };
 
+/** A mocked stored row whose grant gives it to the same scope, so both views agree. */
+function granted(row: Record<string, unknown> | null) {
+  return row
+    ? {
+        connection: row,
+        grant: {
+          kilo_user_id: row.kilo_user_id ?? null,
+          organization_id: row.organization_id ?? null,
+          created_by: row.created_by ?? '',
+        },
+      }
+    : null;
+}
+
 beforeEach(() => {
   jest.resetAllMocks();
-  mockIsFreeModel.mockReturnValue(false);
+  mockIsFreeModel.mockResolvedValue(false);
   mockGetModelUserByokProviders.mockResolvedValue([]);
   mockGetUserByokProviderIds.mockResolvedValue([]);
   mockGetOrganizationByokProviderIds.mockResolvedValue([]);
   mockGetEnabledByokProviders.mockResolvedValue([]);
-  mockGetDirectByokModel.mockResolvedValue({ provider: null, model: null });
+  mockGetDirectByokModel.mockResolvedValue(null);
   mockSupportsCatalogMode.mockReturnValue(false);
   mockGetDirectByokCatalogModelIds.mockResolvedValue(new Set());
   mockGetAllowedDirectByokCatalogModelIds.mockResolvedValue(new Set());
   mockIsCustomLlm.mockResolvedValue(false);
   mockResolveOrganizationMemberModelDecision.mockResolvedValue({ decision: { allowed: true } });
   mockGetOpenAiChatGptStoredConnection.mockResolvedValue(null);
-  mockResolveClaudeBillingConnector.mockResolvedValue({ kind: 'unrecorded' });
+  mockOpenAiChatGptConnectorGone.mockResolvedValue(false);
+  mockResolveConnectionConnector.mockResolvedValue({ kind: 'unrecorded' });
 });
 
 describe('computeCloudAgentNextBalanceCheckEligibility', () => {
   it('returns isFree and skips BYOK when the model is free', async () => {
-    mockIsFreeModel.mockReturnValueOnce(true);
+    mockIsFreeModel.mockResolvedValueOnce(true);
 
     const result = await computeCloudAgentNextBalanceCheckEligibility({
       fromDb: fakeDb,
@@ -200,6 +232,33 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
       kiloUserId: fakeUser.id,
       organizationId: null,
     });
+    expect(mockOpenAiChatGptConnectorGone).not.toHaveBeenCalled();
+  });
+
+  it('does not count a ChatGPT connection the KMS service cannot open', async () => {
+    mockGetOpenAiChatGptStoredConnection.mockRejectedValue(
+      new CredentialKmsError(new Error('BYOK KMS /decrypt failed'))
+    );
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+  });
+
+  it('propagates a database failure reading the ChatGPT connection', async () => {
+    mockGetOpenAiChatGptStoredConnection.mockRejectedValue(new Error('connection timeout'));
+
+    await expect(
+      computeCloudAgentNextBalanceCheckEligibility({
+        fromDb: fakeDb,
+        user: fakeUser,
+        modelId: 'openai/gpt-5',
+      })
+    ).rejects.toThrow('connection timeout');
   });
 
   it("counts the organization's shared-services ChatGPT connection for service runs", async () => {
@@ -220,6 +279,42 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     expect(await eligibility(false)).toEqual({ isFree: false, hasUserByokAvailable: false });
   });
 
+  it('does not count the shared-services row when its connector is gone', async () => {
+    mockGetOpenAiChatGptStoredConnection.mockImplementation(async (owner: { scope?: string }) =>
+      owner.scope === 'shared_services' ? CONNECTED_CHATGPT : null
+    );
+    mockOpenAiChatGptConnectorGone.mockResolvedValue(true);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+      organizationId: 'org-1',
+      includeSharedServicesConnection: true,
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: false });
+    expect(mockOpenAiChatGptConnectorGone).toHaveBeenCalledWith(CONNECTED_CHATGPT, fakeDb);
+  });
+
+  it('counts the shared-services row while its connector is present', async () => {
+    mockGetOpenAiChatGptStoredConnection.mockImplementation(async (owner: { scope?: string }) =>
+      owner.scope === 'shared_services' ? CONNECTED_CHATGPT : null
+    );
+    mockOpenAiChatGptConnectorGone.mockResolvedValue(false);
+
+    const result = await computeCloudAgentNextBalanceCheckEligibility({
+      fromDb: fakeDb,
+      user: fakeUser,
+      modelId: 'openai/gpt-5',
+      organizationId: 'org-1',
+      includeSharedServicesConnection: true,
+    });
+
+    expect(result).toEqual({ isFree: false, hasUserByokAvailable: true });
+    expect(mockOpenAiChatGptConnectorGone).toHaveBeenCalledWith(CONNECTED_CHATGPT, fakeDb);
+  });
+
   describe('Claude billing link', () => {
     const eligibility = (includeSharedServicesConnection: boolean, organizationId?: string) =>
       computeCloudAgentNextBalanceCheckEligibility({
@@ -236,7 +331,7 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     it("counts the organization's Claude link for every request in it", async () => {
       mockGetClaudeBillingConnection.mockImplementation(async (owner: { kind: string }) =>
-        owner.kind === 'organization' ? { status: 'connected' } : null
+        granted(owner.kind === 'organization' ? { status: 'connected' } : null)
       );
       expect(await eligibility(true, 'org-1')).toEqual({
         isFree: false,
@@ -250,7 +345,7 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     it("does not use the person's own Claude link for an organization request", async () => {
       mockGetClaudeBillingConnection.mockImplementation(async (owner: { kind: string }) =>
-        owner.kind === 'personal' ? { status: 'connected' } : null
+        granted(owner.kind === 'personal' ? { status: 'connected' } : null)
       );
 
       expect(await eligibility(true, 'org-1')).toEqual({
@@ -265,7 +360,7 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     it("counts the person's own Claude link outside an organization", async () => {
       mockGetClaudeBillingConnection.mockImplementation(async (owner: { kind: string }) =>
-        owner.kind === 'personal' ? { status: 'connected' } : null
+        granted(owner.kind === 'personal' ? { status: 'connected' } : null)
       );
 
       expect(await eligibility(false)).toEqual({ isFree: false, hasUserByokAvailable: true });
@@ -276,25 +371,26 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
     });
 
     it('does not count an organization link whose recorded connector is gone', async () => {
-      mockGetClaudeBillingConnection.mockImplementation(async () => ({
-        status: 'connected',
-        created_by: 'connector',
-      }));
-      mockResolveClaudeBillingConnector.mockResolvedValue({ kind: 'gone' });
+      mockGetClaudeBillingConnection.mockImplementation(async () =>
+        granted({ status: 'connected', created_by: 'connector' })
+      );
+      mockResolveConnectionConnector.mockResolvedValue({ kind: 'gone' });
 
       expect(await eligibility(true, 'org-1')).toEqual({
         isFree: false,
         hasUserByokAvailable: false,
         reconnectRequired: 'claude_billing',
       });
-      expect(mockResolveClaudeBillingConnector).toHaveBeenCalledWith('connector', fakeDb);
+      expect(mockResolveConnectionConnector).toHaveBeenCalledWith('connector', fakeDb);
     });
 
     it('counts an organization link whose recorded connector still resolves', async () => {
       mockGetClaudeBillingConnection.mockImplementation(async (owner: { kind: string }) =>
-        owner.kind === 'organization' ? { status: 'connected', created_by: 'connector' } : null
+        granted(
+          owner.kind === 'organization' ? { status: 'connected', created_by: 'connector' } : null
+        )
       );
-      mockResolveClaudeBillingConnector.mockResolvedValue({ kind: 'present' });
+      mockResolveConnectionConnector.mockResolvedValue({ kind: 'present' });
 
       expect(await eligibility(true, 'org-1')).toEqual({
         isFree: false,
@@ -304,7 +400,11 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     it('does not count an organization link that cannot bill', async () => {
       mockGetClaudeBillingConnection.mockImplementation(async (owner: { kind: string }) =>
-        owner.kind === 'organization' ? { status: 'billing_unavailable' } : { status: 'connected' }
+        granted(
+          owner.kind === 'organization'
+            ? { status: 'billing_unavailable' }
+            : { status: 'connected' }
+        )
       );
       expect(await eligibility(true, 'org-1')).toEqual({
         isFree: false,
@@ -330,7 +430,9 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
     beforeEach(() => {
       mockGetUserByokProviderIds.mockResolvedValue(['opencode-go']);
-      mockSupportsCatalogMode.mockImplementation(providerId => providerId === 'opencode-go');
+      mockSupportsCatalogMode.mockImplementation(
+        provider => (provider as { id: string }).id === 'opencode-go'
+      );
     });
 
     it('counts an enabled key for its bespoke model', async () => {
@@ -365,6 +467,27 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
       expect(await eligibility(DIRECT_MODEL)).toEqual({
         isFree: false,
         hasUserByokAvailable: false,
+      });
+    });
+
+    it("counts a private provider model of the organization's enabled private provider", async () => {
+      const privateModel = 'private-a1b2c3d4e5/acme/coder';
+      mockGetOrganizationByokProviderIds.mockResolvedValue(['private-a1b2c3d4e5']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'private-a1b2c3d4e5', serveCatalogModels: false, privateProvider: {} },
+      ]);
+      mockGetDirectByokModel.mockImplementation(
+        async (_modelId: string, providers?: { id: string }[]) =>
+          providers?.length ? { provider: providers[0], model: { id: 'acme/coder' } } : {}
+      );
+
+      expect(await eligibility(privateModel, 'org-1')).toEqual({
+        isFree: false,
+        hasUserByokAvailable: true,
+      });
+      expect(mockGetEnabledByokProviders).toHaveBeenCalledWith(fakeDb, {
+        type: 'organization',
+        id: 'org-1',
       });
     });
 
@@ -457,9 +580,7 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
         allowNonMember: true,
         modelId: PAID_MODEL,
       });
-      const getRoutingProviderConfig = mockCanRouteToVercel.mock
-        .calls[0][1] as () => Promise<unknown>;
-      await expect(getRoutingProviderConfig()).resolves.toEqual({ only: ['groq'] });
+      expect(mockCanRouteToVercel).toHaveBeenCalledWith(PAID_MODEL, { only: ['groq'] });
     });
 
     it('does not count the key when routing would fall through to a Kilo-paid route', async () => {

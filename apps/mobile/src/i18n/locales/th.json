@@ -19,7 +19,8 @@
     "presenceStatus": "โฮสต์: {{connection}}",
     "commandStatus": "การส่งคำสั่ง: {{status}}",
     "delivered": "ส่งถึงแล้ว",
-    "expired": "หมดอายุแล้ว"
+    "expired": "หมดอายุแล้ว",
+    "recoveryGaps_other": "ส่วน {{displayCount}} ของบันทึกนี้หายไป"
   },
   "common": {
     "manageOnWeb": "จัดการบนเว็บ",
@@ -57,6 +58,7 @@
     "link": "ลิงก์",
     "takingLonger": "ใช้เวลานานกว่าที่คาดไว้ คุณสามารถปิดหน้านี้แล้วตรวจสอบอีกครั้งได้",
     "model": "โมเดล",
+    "notSelected": "ยังไม่ได้เลือก",
     "accessDenied": "ไม่มีสิทธิ์เข้าถึง",
     "allRepositories": "คลังโค้ดทั้งหมด",
     "personal": "ส่วนตัว",
@@ -87,7 +89,9 @@
     "details": "รายละเอียด",
     "draft": "ฉบับร่าง",
     "enabled": "เปิดใช้งานแล้ว",
+    "fileUnavailable": "ไฟล์นี้ไม่สามารถดาวน์โหลดได้อีกต่อไป",
     "github": "GitHub",
+    "image": "รูปภาพ",
     "imageUnavailable": "ไม่สามารถแสดงรูปภาพได้",
     "loading": "กำลังโหลด…",
     "loadMore": "โหลดเพิ่ม",
@@ -119,10 +123,10 @@
     "connectProvider": "เชื่อมต่อผู้ให้บริการ",
     "contentTruncated": "เนื้อหาถูกตัดทอน",
     "copyLink": "คัดลอกลิงก์",
+    "couldNotLoad": "ไม่สามารถโหลดได้",
+    "couldNotLoadMore": "ไม่สามารถโหลดเพิ่มได้",
     "couldNotLoadOrganizations": "ไม่สามารถโหลดรายชื่อองค์กรได้",
     "couldNotLoadSessions": "ไม่สามารถโหลดเซสชันได้",
-    "couldnTLoad": "ไม่สามารถโหลดได้",
-    "couldnTLoadMore": "ไม่สามารถโหลดเพิ่มได้",
     "deviceSessions": "เซสชันบนอุปกรณ์",
     "disabled": "ปิดใช้งานแล้ว",
     "email": "อีเมล",
@@ -137,16 +141,19 @@
     "keepRunning": "ให้ทำงานต่อ",
     "newSession": "เซสชันใหม่",
     "noModelsAvailable": "ไม่มีโมเดลที่ใช้งานได้",
+    "modelRetires": "เลิกใช้ {{date}}",
     "notFound": "ไม่พบข้อมูล",
     "online": "ออนไลน์",
     "open": "เปิด {{name}}",
     "openPullRequest": "เปิด PR",
+    "viewOnGitHub": "ดู PR บน GitHub",
     "completed": "เสร็จสิ้น",
     "pending": "รอดำเนินการ",
     "running": "กำลังทำงาน",
     "performance": "ประสิทธิภาพ",
     "preferences": "การตั้งค่า",
     "privacyPolicy": "นโยบายความเป็นส่วนตัว",
+    "termsOfService": "ข้อกำหนดในการให้บริการ",
     "profile": "โปรไฟล์",
     "reactions": "การแสดงความรู้สึก",
     "recent": "ล่าสุด",
@@ -170,6 +177,7 @@
     "generating": "กำลังสร้าง…",
     "working": "กำลังทำงาน",
     "yourOwnRepositories": "คลังโค้ดของคุณเอง",
+    "organizationRepositories": "คลังโค้ดขององค์กร",
     "dismissed": "ละเว้นแล้ว",
     "agent": "เอเจนต์",
     "durationMinuteShort": "น.",
@@ -178,7 +186,31 @@
     "organizationTrialEnded": "การทดลองใช้งานขององค์กรสิ้นสุดลงแล้วและองค์กรไม่มีแผนที่ใช้งานอยู่ เจ้าขององค์กรสามารถอัปเดตการเรียกเก็บเงินได้ที่ kilo.ai แล้วลองอีกครั้ง",
     "privateRepositoryA11y": "{{name}}, รีโพซิทอรีส่วนตัว",
     "legalDocumentEnglishOnly": "เอกสารนี้มีเฉพาะในภาษาอังกฤษเท่านั้น",
-    "organizationTrialEndedBilling": "การทดลองใช้งานขององค์กรสิ้นสุดลงแล้วและองค์กรไม่มีแผนที่ใช้งานอยู่ คุณสามารถอัปเดตการเรียกเก็บเงินได้ แล้วลองอีกครั้ง"
+    "organizationTrialEndedBilling": "การทดลองใช้งานขององค์กรสิ้นสุดลงแล้วและองค์กรไม่มีแผนที่ใช้งานอยู่ คุณสามารถอัปเดตการเรียกเก็บเงินได้ แล้วลองอีกครั้ง",
+    "organizationTrialEndedBillingAtKiloAi": "การทดลองใช้งานขององค์กรสิ้นสุดลงแล้วและองค์กรไม่มีแผนที่ใช้งานอยู่ คุณสามารถอัปเดตการเรียกเก็บเงินได้ที่ kilo.ai แล้วลองอีกครั้ง",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "จุดหัวข้อ",
+        "nestedBulletPoint": "จุดหัวข้อซ้อน",
+        "orderedItem": "รายการที่ {n}",
+        "nestedOrderedItem": "รายการที่ซ้อน {n}"
+      },
+      "blockquote": {
+        "quote": "คำอ้างอิง",
+        "nestedQuote": "คำอ้างอิงซ้อน"
+      },
+      "table": {
+        "row": "แถว {n}: {content}"
+      },
+      "math": {
+        "equation": "คณิตศาสตร์: {latex}"
+      },
+      "rotor": {
+        "headings": "หัวข้อ",
+        "links": "ลิงก์",
+        "images": "รูปภาพ"
+      }
+    }
   },
   "language": {
     "restarting": "กำลังเริ่มแอปใหม่เพื่อเปลี่ยนภาษา",
@@ -193,15 +225,8 @@
   },
   "login": {
     "welcome": "ยินดีต้อนรับ",
-    "retrySignIn": "ลองลงชื่อเข้าใช้อีกครั้ง",
     "logo": "โลโก้ Kilo",
-    "continuingSignIn": "กำลังดำเนินการลงชื่อเข้าใช้ต่อ",
-    "signInCode": "รหัสลงชื่อเข้าใช้ของคุณ:",
-    "signInCodeAccessibility": "รหัสลงชื่อเข้าใช้: {{code}}",
     "openSignInPageInBrowser": "เปิดหน้าลงชื่อเข้าใช้ในเบราว์เซอร์",
-    "copySignInLink": "คัดลอกลิงก์ลงชื่อเข้าใช้",
-    "cancelSignIn": "ยกเลิกการลงชื่อเข้าใช้",
-    "startingSignIn": "กำลังเริ่มลงชื่อเข้าใช้…",
     "organizationUsesSso": "องค์กรของคุณใช้การลงชื่อเข้าใช้ครั้งเดียว",
     "continueWithSso": "ดำเนินการต่อด้วย SSO",
     "useDifferentEmail": "ใช้อีเมลอื่น",
@@ -216,8 +241,8 @@
     "verifyCode": "ยืนยันรหัส",
     "resendCode": "ส่งรหัสอีกครั้ง",
     "termsPrefix": "การดำเนินการต่อแสดงว่าคุณยอมรับ",
+    "termsInSentence": "ข้อกำหนดในการให้บริการ",
     "terms": "ข้อกำหนด",
-    "termsInSentence": "ข้อกำหนด",
     "termsConnector": "และ",
     "termsSuffix": ".",
     "moreSignInOptions": "ตัวเลือกการลงชื่อเข้าใช้เพิ่มเติม",
@@ -230,7 +255,6 @@
     "signInCodeExpired": "รหัสลงชื่อเข้าใช้ของคุณหมดอายุแล้ว โปรดลองอีกครั้ง",
     "accessDenied": "การเข้าถึงถูกปฏิเสธ",
     "codeSent": "ส่งรหัสแล้ว",
-    "accountCreated": "สร้างบัญชีแล้ว ยินดีต้อนรับสู่ Kilo",
     "pleaseEnterEmail": "โปรดป้อนที่อยู่อีเมลของคุณ",
     "signInCodeField": "รหัสลงชื่อเข้าใช้",
     "or": "หรือ"
@@ -272,9 +296,13 @@
     "credits": "เครดิต",
     "failedToLoadBalance": "โหลดยอดคงเหลือไม่สำเร็จ แตะเพื่อลองอีกครั้ง",
     "balanceLoadFailed": "โหลดยอดคงเหลือไม่สำเร็จ",
+    "balanceUnreachable": "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองอีกครั้ง",
+    "balanceAccessDenied": "คุณไม่มีสิทธิ์ดูยอดคงเหลือนี้",
+    "balanceUnavailable": "โหลดยอดคงเหลือไม่ได้",
     "hideBalance": "ซ่อนยอดคงเหลือ",
     "showBalance": "แสดงยอดคงเหลือ",
     "balanceHidden": "ยอดคงเหลือถูกซ่อน",
+    "availableToSpendInOrganization": "ใช้จ่ายได้ในองค์กรนี้",
     "signOutTitle": "ออกจากระบบหรือไม่?",
     "signOutMessage": "คุณต้องลงชื่อเข้าใช้อีกครั้งเพื่อใช้พื้นที่ทำงาน",
     "deleteAccountTitle": "ลบบัญชีหรือไม่?",
@@ -364,7 +392,7 @@
       "title": "คีย์ผู้ให้บริการ",
       "rowSubtitle": "ใช้การเรียกเก็บเงินจากผู้ให้บริการของคุณเอง",
       "orgDescription": "คีย์เหล่านี้ใช้ร่วมกันกับทุกคนในองค์กรและเรียกเก็บเงินจากบัญชีผู้ให้บริการขององค์กร.",
-      "viewOnly": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้จัดการการเรียกเก็บเงินขององค์กรเท่านั้นที่เปลี่ยนคีย์ได้.",
+      "viewOnly": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่เปลี่ยนคีย์ได้.",
       "description": "คำขอที่ส่งผ่านคีย์เหล่านี้จะเรียกเก็บเงินจากบัญชีผู้ให้บริการของคุณแทนยอดคงเหลือ Kilo.",
       "managedByPlan": "จัดการโดยแผนการเขียนโค้ดของคุณ",
       "enableKey": "เปิดใช้คีย์ {{provider}}",
@@ -416,6 +444,15 @@
       "location": "ตำแหน่ง Vertex",
       "clientEmail": "อีเมลบัญชีบริการ",
       "privateKey": "คีย์ส่วนตัวของบัญชีบริการ",
+      "privateKeyBlockRequired": "วางบล็อกคีย์ทั้งหมด ตั้งแต่บรรทัด BEGIN ถึงบรรทัด END",
+      "privateKeyEncrypted": "บล็อกคีย์นี้ได้รับการป้องกันด้วยพาสเฟรส วางคีย์บัญชีบริการที่ไม่มีพาสเฟรส",
+      "names": {
+        "codestral": "แบบเดิมสำหรับ Codestral เท่านั้น",
+        "openai": "OpenAI API",
+        "openaiChatgpt": "OpenAI (ลงชื่อเข้าใช้ด้วย ChatGPT)",
+        "xiaomi": "Xiaomi (จ่ายตามการใช้งาน)",
+        "zai": "Z.ai (จ่ายตามการใช้งาน)"
+      },
       "modelMappings": "การแมปโมเดล",
       "modelMappingsDescription": "ส่งโมเดลของเกตเวย์ไปยังชื่อการปรับใช้ที่กำหนดเอง.",
       "mappingTitle": "การแมป {{number}}",
@@ -446,7 +483,7 @@
       "download": "ดาวน์โหลดไฟล์",
       "downloadFailed": "ไม่สามารถดาวน์โหลดไฟล์ส่งออกได้ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง.",
       "unavailableTitle": "การส่งออกข้อมูลยังไม่พร้อมใช้งาน",
-      "unavailableDescription": "การส่งออกข้อมูลกำลังทยอยเปิดให้ใช้งาน โปรดกลับมาตรวจสอบอีกครั้งเร็วๆ นี้."
+      "unavailableDescription": "กำลังทยอยเปิดให้ใช้งาน โปรดกลับมาตรวจสอบอีกครั้งเร็วๆ นี้."
     },
     "blockedPeople": {
       "title": "ผู้ใช้ที่ถูกบล็อกและปิดเสียง",
@@ -476,6 +513,7 @@
       "receiptLabel": "ใบรับ",
       "copyReceiptId": "คัดลอก ID ใบรับ",
       "appealLabel": "การอุทธรณ์",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "ได้รับแล้ว",
       "triageOpen": "กำลังตรวจสอบ",
       "triageActioned": "ยืนยันตามรายงาน",
@@ -493,7 +531,25 @@
       "nextStepInReview": "ผลลัพธ์จะแสดงบนหน้าจอนี้ และคุณสามารถยื่นอุทธรณ์ได้หลังจากมีคำตัดสิน.",
       "nextStepAppeal": "ผลลัพธ์ของการอุทธรณ์จะแสดงบนหน้าจอนี้.",
       "nextStepFinal": "คำตัดสินการอุทธรณ์ถือเป็นที่สิ้นสุด ไม่สามารถยื่นอุทธรณ์เพิ่มเติมได้.",
-      "viewReceipt": "ดูใบรับ"
+      "viewReceipt": "ดูใบรับ",
+      "targetLabel": "รายการที่ถูกรายงาน",
+      "reasonLabel": "เหตุผลที่รายงาน",
+      "targetMessage": "การตอบกลับของ AI",
+      "targetComment": "ความคิดเห็นใน PR",
+      "targetUser": "ผู้ใช้",
+      "reasonHarmful": "เนื้อหาที่เป็นอันตราย",
+      "reasonIllegal": "เนื้อหาที่ผิดกฎหมาย",
+      "reasonHarassment": "การคุกคาม",
+      "reasonSpam": "สแปม",
+      "reasonOther": "เหตุผลอื่น"
+    },
+    "reportReceipts": {
+      "title": "รายงาน",
+      "rowSubtitle": "รายงานที่คุณส่งและผลลัพธ์",
+      "emptyTitle": "ยังไม่มีรายงาน",
+      "emptyDescription": "รายงานที่คุณส่งจากความคิดเห็นในการสนทนาใน pull request หรือจากคำตอบของ AI ในเซสชันเอเจนต์ จะแสดงที่นี่พร้อมผลลัพธ์.",
+      "couldNotLoad": "ไม่สามารถโหลดรายงานของคุณได้",
+      "capped": "กำลังแสดงรายงานล่าสุดของคุณ."
     },
     "changelog": "มีอะไรใหม่",
     "changelogVersionPending": "บันทึกของเวอร์ชัน {{version}} จะมาพร้อมการอัปเดตแอปครั้งถัดไป",
@@ -502,7 +558,10 @@
     "changelogFixesPolish": "การแก้ไขและปรับปรุงทั่วทั้งแอป",
     "changelogAreas": {
       "signIn": "การลงชื่อเข้าใช้",
-      "profileOrganizations": "โปรไฟล์และองค์กร"
+      "profileOrganizations": "โปรไฟล์กับองค์กร",
+      "chat": "แชท",
+      "notifications": "การแจ้งเตือน",
+      "integrations": "การเชื่อมต่อ"
     }
   },
   "preferences": {
@@ -521,6 +580,7 @@
     "appearanceDark": "มืด",
     "account": "บัญชี",
     "accountSubtitle": "ภาษา โฮสต์ที่เชื่อถือ และเซสชันบนอุปกรณ์",
+    "accountNotifications": "บัญชีและการแจ้งเตือน",
     "prReviewAttribution": "ระบุแอปที่ใช้ในการตรวจสอบ PR",
     "prReviewAttributionSubtitle": "เพิ่มข้อความท้ายการตรวจสอบว่าตรวจสอบผ่าน Kilo เมื่อคุณส่งผลการตรวจสอบ",
     "returnSendsMessage": "ปุ่มขึ้นบรรทัดใหม่ใช้ส่งข้อความ",
@@ -559,16 +619,31 @@
       "retryLoadingFiles": "ลองโหลดไฟล์อีกครั้ง",
       "filterPlaceholder": "กรองตามพาธไฟล์",
       "viewedCount": "ดูแล้ว {{viewed}} จาก {{total}} ไฟล์",
-      "viewedCount_one": "ดูแล้ว {{viewed}} จาก {{total}} ไฟล์",
       "viewedCount_other": "ดูแล้ว {{viewed}} จาก {{total}} ไฟล์",
       "viewedOfListed": "ดูแล้ว {{viewed}} จาก {{total}} ไฟล์ในรายการ",
-      "viewedOfListed_one": "ดูแล้ว {{viewed}} จาก {{total}} ไฟล์ในรายการ",
       "viewedOfListed_other": "ดูแล้ว {{viewed}} จาก {{total}} ไฟล์ในรายการ",
-      "loadingFiles": "กำลังโหลด {{loaded}} จาก {{total}} ไฟล์…",
+      "loadingFilesProgress": "กำลังโหลด {{loaded}} จาก {{total}} ไฟล์…",
       "failedToLoadAllFiles": "โหลดไฟล์ไม่ครบทั้งหมด",
       "couldNotLoadMoreFiles": "ไม่สามารถโหลดไฟล์เพิ่มได้",
       "retryLoadingAllFiles": "ลองโหลดไฟล์ทั้งหมดอีกครั้ง",
       "retryLoadingMoreFiles": "ลองโหลดไฟล์เพิ่มอีกครั้ง",
+      "loadingMoreFiles": "กำลังโหลดไฟล์เพิ่ม…",
+      "failedToLoadMoreFiles": "โหลดไฟล์เพิ่มไม่สำเร็จ — แตะเพื่อลองอีกครั้ง",
+      "retryLoadingNextPage": "ลองโหลดหน้าถัดไปอีกครั้ง",
+      "loadingAllFiles": "กำลังโหลดไฟล์ทั้งหมด — {{loaded}} ไฟล์…",
+      "loadingAllFilesOf": "กำลังโหลดไฟล์ทั้งหมด — {{loaded}} จาก {{total}} ไฟล์…",
+      "loadedOfTotalFiles": "โหลดแล้ว {{loaded}} จาก {{total}} ไฟล์",
+      "loadedOfTotalFiles_other": "โหลดแล้ว {{loaded}} จาก {{total}} ไฟล์",
+      "loadAllFiles": "โหลดไฟล์ทั้งหมด",
+      "loadAll": "โหลดทั้งหมด",
+      "fileLoadedCount": "โหลด {{displayCount}} ไฟล์แล้ว",
+      "fileLoadedCount_one": "โหลดแล้ว {{displayCount}} ไฟล์",
+      "fileLoadedCount_other": "โหลด {{displayCount}} ไฟล์แล้ว",
+      "fileLoadedOfTotalCount": "โหลดแล้ว {{displayCount}} จาก {{total}} ไฟล์",
+      "fileLoadedOfTotalCount_other": "โหลดแล้ว {{displayCount}} จาก {{total}} ไฟล์",
+      "filesStillLoading": "ยังโหลดไฟล์ไม่เสร็จ ดึงลงเพื่อรีเฟรช",
+      "goToOverview": "ไปที่ภาพรวม",
+      "goToOverviewTab": "ไปที่แท็บภาพรวม",
       "noMatches": "ไม่มีไฟล์ที่ตรงกับ \"{{query}}\"",
       "diffTooLarge": "ส่วนต่างมีขนาดใหญ่เกินไป",
       "openFile": "เปิด {{path}}",
@@ -607,33 +682,10 @@
       "expandLinesOfContext": "ขยายบรรทัดแวดล้อม {{displayCount}} บรรทัด",
       "expandAll": "ขยายทั้งหมด",
       "expandAllLines": "ขยายทั้ง {{displayCount}} บรรทัด",
-      "loadingMoreFiles": "กำลังโหลดไฟล์เพิ่ม…",
-      "retryLoadingNextPage": "ลองโหลดหน้าถัดไปอีกครั้ง",
-      "failedToLoadMoreFiles": "โหลดไฟล์เพิ่มไม่สำเร็จ — แตะเพื่อลองอีกครั้ง",
-      "loadingAllFiles": "กำลังโหลดไฟล์ทั้งหมด — {{loaded}} ไฟล์…",
-      "loadingAllFilesOf": "กำลังโหลดไฟล์ทั้งหมด — {{loaded}} จาก {{total}} ไฟล์…",
-      "loadedOfTotalFiles": "โหลดแล้ว {{loaded}} จาก {{total}} ไฟล์",
-      "loadAllFiles": "โหลดไฟล์ทั้งหมด",
-      "loadAll": "โหลดทั้งหมด",
-      "fileLoadedCount_one": "โหลดแล้ว {{displayCount}} ไฟล์",
-      "fileLoadedCount": "โหลด {{displayCount}} ไฟล์แล้ว",
-      "fileLoadedCount_other": "โหลด {{displayCount}} ไฟล์แล้ว",
-      "fileLoadedOfTotalCount_one": "โหลดแล้ว {{displayCount}} จาก {{total}} ไฟล์",
-      "fileLoadedOfTotalCount": "โหลดแล้ว {{displayCount}} จาก {{total}} ไฟล์",
-      "fileLoadedOfTotalCount_other": "โหลดแล้ว {{displayCount}} จาก {{total}} ไฟล์",
-      "filesStillLoading": "ยังโหลดไฟล์ไม่เสร็จ ดึงลงเพื่อรีเฟรช",
-      "goToOverview": "ไปที่ภาพรวม",
-      "goToOverviewTab": "ไปที่แท็บภาพรวม",
-      "expandAllLines_one": "ขยายทั้ง {{displayCount}} บรรทัด",
       "expandAllLines_other": "ขยายทั้ง {{displayCount}} บรรทัด",
-      "expandLines_one": "ขยาย {{displayCount}} บรรทัด ({{start}}–{{end}})",
       "expandLines_other": "ขยาย {{displayCount}} บรรทัด ({{start}}–{{end}})",
-      "expandLinesOfContext_one": "ขยายบรรทัดแวดล้อม {{displayCount}} บรรทัด",
       "expandLinesOfContext_other": "ขยายบรรทัดแวดล้อม {{displayCount}} บรรทัด",
-      "expandMoreLines_one": "ขยายเพิ่มอีก {{displayCount}} บรรทัด ({{start}}–{{end}})",
-      "expandMoreLines_other": "ขยายเพิ่มอีก {{displayCount}} บรรทัด ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "โหลดแล้ว {{loaded}} จาก {{total}} ไฟล์",
-      "loadedOfTotalFiles_other": "โหลดแล้ว {{loaded}} จาก {{total}} ไฟล์"
+      "expandMoreLines_other": "ขยายเพิ่มอีก {{displayCount}} บรรทัด ({{start}}–{{end}})"
     },
     "sideBySide": {
       "noNewlineAtEndOfFile": "⚠️ ไม่มีอักขระขึ้นบรรทัดใหม่ท้ายไฟล์",
@@ -712,7 +764,6 @@
       },
       "restrictions": {
         "title": "ข้อจำกัดการรวม",
-        "approvalsRequired_one": "ต้องมีการอนุมัติ {{displayCount}} ครั้ง",
         "approvalsRequired_other": "ต้องมีการอนุมัติ {{displayCount}} ครั้ง",
         "pipelineMustSucceed": "ไปป์ไลน์ต้องสำเร็จก่อนการรวม"
       },
@@ -740,16 +791,16 @@
       "unresolveThread": "ทำเครื่องหมายเธรดว่ายังไม่แก้ไข",
       "resolved": "แก้ไขแล้ว",
       "outdated": "ล้าสมัย",
-      "comment_one": "ความคิดเห็น 1 รายการ",
       "comment": "ความคิดเห็น {{displayCount}} รายการ",
       "comment_other": "ความคิดเห็น {{displayCount}} รายการ",
       "startedRelative": " · เริ่มเมื่อ {{relative}}",
       "couldNotLoadMore": "ไม่สามารถโหลดความคิดเห็นเพิ่มได้",
       "retryLoadingMore": "ลองโหลดความคิดเห็นเพิ่มอีกครั้ง",
       "loadMoreComments": "โหลดความคิดเห็นเพิ่ม",
+      "conversationTruncated": "กำลังแสดง {{displayCount}} ความคิดเห็นแรกเท่านั้น",
+      "conversationTruncated_other": "กำลังแสดง {{displayCount}} ความคิดเห็นแรกเท่านั้น",
       "addReaction": "แสดงความรู้สึก",
       "reactionPill": "การแสดงความรู้สึก {{emoji}}: {{displayCount}} {{countLabel}}",
-      "reaction_one": "การแสดงความรู้สึก",
       "reaction": "การแสดงความรู้สึก",
       "reaction_other": "การแสดงความรู้สึก",
       "commentActions": "ตัวเลือกความคิดเห็น",
@@ -762,7 +813,6 @@
       "replyPlaceholder": "ตอบกลับ…",
       "replyBody": "เนื้อหาการตอบกลับ",
       "submitReply": "ส่งการตอบกลับ",
-      "termsTitle": "ข้อกำหนดในการให้บริการ",
       "termsCopy": "คุณต้องมีอายุอย่างน้อย 13 ปีจึงจะโพสต์ได้",
       "termsAcceptRetry": "บันทึกการยอมรับข้อกำหนดไม่สำเร็จ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
       "viewTerms": "ดูข้อกำหนด",
@@ -836,7 +886,6 @@
       },
       "deletedUser": "ผู้ใช้ที่ถูกลบ",
       "replyForbiddenTerm": "คุณไม่มีสิทธิ์ตอบกลับใน {{term}} นี้",
-      "moreLinesAbove_one": "… ยังมีอีก {{displayCount}} บรรทัดด้านบน",
       "moreLinesAbove_other": "… ยังมีอีก {{displayCount}} บรรทัดด้านบน",
       "deleteComment": "ลบความคิดเห็น",
       "deleteCommentTitle": "ลบความคิดเห็นหรือไม่?",
@@ -844,7 +893,8 @@
       "commentEditFailed": "ไม่สามารถบันทึกความคิดเห็นของคุณได้ ตรวจสอบการเชื่อมต่อของคุณแล้วลองอีกครั้ง",
       "commentEditUnavailable": "ไม่สามารถแก้ไขความคิดเห็นนี้ได้ อาจถูกลบไปแล้ว",
       "commentDeleteFailed": "ไม่สามารถลบความคิดเห็นของคุณได้ ตรวจสอบการเชื่อมต่อของคุณแล้วลองอีกครั้ง",
-      "commentDeleteUnavailable": "ไม่สามารถลบความคิดเห็นนี้ได้"
+      "commentDeleteUnavailable": "ไม่สามารถลบความคิดเห็นนี้ได้",
+      "comment_one": "ความคิดเห็น 1 รายการ"
     },
     "couldNotOpenGitHubAppSettings": "ไม่สามารถเปิดการตั้งค่าแอป GitHub ได้",
     "installKiloGitHubApp": "ติดตั้ง Kilo GitHub App",
@@ -877,20 +927,15 @@
       "noAccess": "คุณไม่มีสิทธิ์ดูผลการตรวจสอบของรีโพซิทอรีนี้",
       "couldNotLoad": "ไม่สามารถโหลดผลการตรวจสอบได้",
       "retryChecks": "ลองตรวจสอบอีกครั้ง",
-      "viewOnGitHub": "ดู PR บน GitHub",
       "noChecksReported": "ยังไม่มีรายงานผลการตรวจสอบ",
       "passed": "ผ่าน {{displayCount}} รายการ",
-      "passed_one": "ผ่าน {{displayCount}} รายการ",
       "passed_other": "ผ่าน {{displayCount}} รายการ",
       "failed": "ไม่ผ่าน {{displayCount}} รายการ",
-      "failed_one": "ไม่ผ่าน {{displayCount}} รายการ",
       "failed_other": "ไม่ผ่าน {{displayCount}} รายการ",
       "pending": "รอดำเนินการ {{displayCount}} รายการ",
       "skipped": "ข้าม {{displayCount}} รายการ",
-      "skipped_one": "ข้าม {{displayCount}} รายการ",
       "skipped_other": "ข้าม {{displayCount}} รายการ",
       "checksCount": "การตรวจสอบ {{displayCount}} รายการ",
-      "checksCount_one": "การตรวจสอบ {{displayCount}} รายการ",
       "checksCount_other": "การตรวจสอบ {{displayCount}} รายการ",
       "checkDetails": "รายละเอียดการตรวจสอบ"
     },
@@ -942,8 +987,9 @@
       "checkActiveConnection": "การเชื่อมต่อใช้งานอยู่ แต่ยังโหลดรายการนี้ไม่ได้",
       "bitbucketOrgOnlyDescription": "สลับบัญชีด้านบนไปที่องค์กรเพื่อรีวิวพูลรีเควสต์บน Bitbucket ขององค์กรนั้น",
       "bitbucketOrgOnlyNoOrganizationDescription": "บัญชีนี้ยังไม่มีองค์กร คุณจะสามารถรีวิวพูลรีเควสต์บน Bitbucket ได้เมื่อสร้างหรือเข้าร่วมองค์กร",
-      "gitlabReconnectAdminOnlyDescription": "ขอให้เจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเชื่อมต่อใหม่",
+      "reconnectAdminOnlyDescription": "ขอให้เจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเชื่อมต่อใหม่",
       "bitbucketNotConnectedTitle": "Bitbucket ยังไม่เชื่อมต่อ",
+      "bitbucketAdminOnlyDescription": "ขอให้เจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเชื่อมต่อ.",
       "adminOnlyConnectDescription": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ และผู้ดูแลการเรียกเก็บเงินเท่านั้นที่สามารถเชื่อมต่อได้",
       "contextLine": "สำหรับ {{organization}}",
       "contextLinePersonal": "สำหรับบัญชีส่วนตัวของคุณ"
@@ -957,16 +1003,14 @@
       "deletePendingTitle": "ลบความคิดเห็นที่รอส่งหรือไม่?",
       "deletePendingMessage": "ความคิดเห็นนี้จะถูกลบออกจากรายการที่รอส่งรีวิว",
       "summaryOptional": "สรุปรีวิว (ไม่บังคับ)",
-      "pendingComment_one": "ความคิดเห็นที่รอส่ง",
       "pendingComment": "ความคิดเห็นที่รอส่ง",
       "pendingComment_other": "ความคิดเห็นที่รอส่ง",
       "submitCountOfTotal": "ส่งความคิดเห็น {{displayFreshCount}} จาก {{displayTotalCount}} รายการ",
+      "submitCountOfTotal_other": "ส่งความคิดเห็น {{displayFreshCount}} จาก {{displayTotalCount}} รายการ",
       "submitReview": "ส่งรีวิว",
       "partialPostedFresh": "โพสต์ความคิดเห็นแล้ว {{displayFreshCount}} รายการ ",
-      "partialPostedFresh_one": "โพสต์ความคิดเห็นแล้ว {{displayFreshCount}} รายการ ",
       "partialPostedFresh_other": "โพสต์ความคิดเห็นแล้ว {{displayFreshCount}} รายการ ",
       "partialPostedStale": "อีก {{displayStaleCount}} รายการอ้างอิงคอมมิตเก่า จึงยังอยู่ในรายการที่รอส่ง",
-      "partialPostedStale_one": "อีก {{displayStaleCount}} รายการอ้างอิงคอมมิตเก่า จึงยังอยู่ในรายการที่รอส่ง",
       "partialPostedStale_other": "อีก {{displayStaleCount}} รายการอ้างอิงคอมมิตเก่า จึงยังอยู่ในรายการที่รอส่ง",
       "blockedRequestChanges": "เพิ่มสรุปรีวิวหรือความคิดเห็นอย่างน้อยหนึ่งรายการเพื่อขอให้แก้ไข",
       "blockedComment": "เพิ่มสรุปรีวิวหรือความคิดเห็นอย่างน้อยหนึ่งรายการเพื่อส่งรีวิวแบบแสดงความคิดเห็น"
@@ -989,10 +1033,8 @@
       "stateOpenReviewRequired": "เปิด · ต้องรีวิว",
       "stateOpen": "เปิด",
       "unknownAuthor": "ไม่ทราบผู้เขียน",
-      "commit_one": "คอมมิต",
       "commit": "คอมมิต",
       "commit_other": "คอมมิต",
-      "file_one": "ไฟล์",
       "file": "ไฟล์",
       "file_other": "ไฟล์",
       "openedAgo": "เปิดเมื่อ {{time}}",
@@ -1025,7 +1067,10 @@
     "tabs": {
       "overview": "ภาพรวม",
       "files": "ไฟล์",
-      "discussion": "การสนทนา"
+      "discussion": "การสนทนา",
+      "discussionAccessibility": "{{title}}: ความคิดเห็น {{displayCount}} รายการ",
+      "discussionAccessibility_other": "{{title}}: ความคิดเห็น {{displayCount}} รายการ",
+      "discussionAccessibility_one": "{{title}}: ความคิดเห็น 1 รายการ"
     },
     "fileStatus": {
       "modified": "แก้ไขแล้ว",
@@ -1041,7 +1086,6 @@
       "lineLabel": "บรรทัด {{line}} ({{status}}): {{text}}",
       "lineLabelNoNumber": "สถานะ {{status}}: {{text}}",
       "emptyLine": "(ว่าง)",
-      "truncationBanner_one": "กำลังแสดง {{limit}} ไฟล์แรกจากทั้งหมด {{total}} ไฟล์ที่เปลี่ยนแปลง — ขีดจำกัด API ของ GitHub",
       "truncationBanner_other": "กำลังแสดง {{limit}} ไฟล์แรกจากทั้งหมด {{total}} ไฟล์ที่เปลี่ยนแปลง — ขีดจำกัด API ของ GitHub"
     },
     "linkPasteClipboardEmpty": "คลิปบอร์ดว่างเปล่า",
@@ -1151,6 +1195,7 @@
       "emptyTitle": "ยังไม่มีการแจ้งเตือน",
       "emptyCategoryTitle": "ยังไม่มีการแจ้งเตือนในหมวดหมู่นี้",
       "emptyBody": "การแจ้งเตือนที่บัญชีนี้ได้รับจะแสดงที่นี่ โดยจะเก็บไว้เป็นเวลา {{days}} วัน",
+      "emptyBody_other": "การแจ้งเตือนที่บัญชีนี้ได้รับจะแสดงที่นี่ โดยจะเก็บไว้เป็นเวลา {{days}} วัน",
       "capped": "กำลังแสดงการแจ้งเตือนล่าสุด",
       "loadError": "ไม่สามารถโหลดประวัติการแจ้งเตือนได้",
       "openFailed": "การแจ้งเตือนนี้ไม่สามารถเปิดได้อีกต่อไป"
@@ -1161,6 +1206,7 @@
     "needsInputAction": {
       "approved": "อนุมัติคำขอแล้ว",
       "replied": "ส่งคำตอบกลับแล้ว",
+      "empty": "พิมพ์คำตอบแล้วจึงส่ง",
       "failed": "ตอบกลับไม่สำเร็จ แตะอีกครั้งเพื่อลองใหม่",
       "unavailable": "คำขอนี้ไม่ได้รออยู่อีกต่อไป"
     }
@@ -1222,7 +1268,7 @@
     },
     "instructions": {
       "title": "คำแนะนำที่กำหนดเอง",
-      "deprecation": "คำแนะนำที่กำหนดเองจะเลิกใช้งานในอนาคต ย้ายคำแนะนำเหล่านี้ไปไว้ในไฟล์ REVIEW.md ในคลังโค้ดแทน",
+      "deprecation": "คำแนะนำที่กำหนดเองจะถูกนำออก ย้ายคำแนะนำเหล่านี้ไปไว้ในไฟล์ REVIEW.md ในคลังโค้ดแทน",
       "placeholder": "เช่น ตรวจให้เป็นไปตามแนวทางการจัดการข้อผิดพลาดของเรา…",
       "clearTitle": "ลบคำแนะนำที่กำหนดเองหรือไม่",
       "clearMessage": "การบันทึกช่องที่ว่างเปล่าจะลบคำแนะนำที่กำหนดเองที่จัดเก็บไว้สำหรับตัวตรวจสอบนี้ออก"
@@ -1231,6 +1277,7 @@
       "manageAccess": "จัดการสิทธิ์เข้าถึง",
       "bitbucketNoRepositoriesDescription": "ไม่มีคลังโค้ดที่ใช้งานได้ในพื้นที่ทำงาน Bitbucket นี้",
       "gitlabNoRepositoriesDescription": "คุณอาจต้องให้สิทธิ์เข้าถึงกลุ่มหรือโปรเจกต์เพิ่มเติมบน GitLab",
+      "githubNoRepositoriesDescription": "ตรวจสอบสิทธิ์เข้าถึงคลังโค้ดของแอป Kilo บน GitHub แล้วรีเฟรช",
       "installGithubApp": "ติดตั้ง GitHub App สำหรับคลังโค้ด",
       "installGithubAppDescription": "ให้สิทธิ์ Kilo GitHub App เข้าถึงคลังโค้ดที่คุณต้องการให้ตรวจสอบ",
       "repositoryAccess": "สิทธิ์เข้าถึงคลังโค้ด",
@@ -1260,11 +1307,11 @@
       "couldNotGetLatest": "ไม่สามารถดึงข้อมูลล่าสุดได้",
       "byline": "#{{number}} โดย {{author}}",
       "noFindings": "ไม่มีข้อค้นพบ",
-      "findingsUnavailable": "ไม่สามารถแสดงผลลัพธ์ได้เนื่องจากการตรวจสอบนี้ล้มเหลว",
+      "findingsUnavailable": "ไม่สามารถแสดงผลลัพธ์ได้",
       "findingsInProgress": "การตรวจสอบนี้ยังอยู่ระหว่างดำเนินการ ข้อค้นพบจะแสดงที่นี่เมื่อตรวจสอบเสร็จสิ้น",
       "findingsEndedWithoutResults": "การตรวจสอบนี้สิ้นสุดลงก่อนที่จะมีข้อค้นพบใด ๆ",
       "serviceUnavailable": "ไม่สามารถเชื่อมต่อกับบริการตรวจสอบโค้ดได้ ลองตรวจสอบอีกครั้งเมื่อบริการพร้อมใช้งาน",
-      "reviewFailed": "การตรวจสอบล้มเหลว โปรดลองอีกครั้ง",
+      "reviewFailed": "การตรวจสอบล้มเหลว",
       "showMore": "แสดงเพิ่มเติม",
       "created": "สร้างเมื่อ",
       "started": "เริ่มเมื่อ",
@@ -1382,12 +1429,19 @@
     "followReviewMd": "ปฏิบัติตาม REVIEW.md",
     "followReviewMdSubtitle": "ทำตามคำแนะนำในไฟล์ REVIEW.md ของแต่ละคลังโค้ด",
     "bitbucket": {
-      "notConnectedReadOnly": "Bitbucket ยังไม่เชื่อมต่อ เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ และผู้ดูแลการเรียกเก็บเงินเท่านั้นที่สามารถเชื่อมต่อได้"
+      "notConnectedReadOnlyPlan": "การทดลองใช้งานขององค์กรสิ้นสุดลงแล้ว เจ้าของจึงต้องอัปเดตการเรียกเก็บเงินที่ kilo.ai"
     },
     "bitbucketConnect": {
       "managedOnWeb": "การเชื่อมต่อ Bitbucket ของ {{organization}} ได้รับการจัดการบนเว็บจากคอมพิวเตอร์",
+      "deniedManagedByOwner": "โปรดขอให้เจ้าของ {{organization}} เปลี่ยนแปลงการเชื่อมต่อที่คุณไม่สามารถเปลี่ยนแปลงได้",
+      "deniedConnectRole": "เฉพาะเจ้าของ ผู้ดูแลระบบ และผู้ดูแลการเรียกเก็บเงินของ {{organization}} เท่านั้นที่สามารถเชื่อมต่อได้",
+      "deniedReconnectRole": "ขอให้เจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินของ {{organization}} เชื่อมต่อใหม่",
+      "managedOnWebTitle": "จัดการบนเว็บ",
+      "managedOnWebShort": "การเชื่อมต่อนี้ได้รับการจัดการบนเว็บจากคอมพิวเตอร์",
+      "managedOnWebRepositories": "เลือกที่เก็บสำหรับ {{organization}} บนเว็บจากคอมพิวเตอร์",
       "description": "สร้างโทเค็นการเข้าถึงพื้นที่ทำงานสำหรับ {{organization}} แล้ววางโทเค็นด้านล่าง",
       "descriptionReconnect": "สร้างโทเค็นการเข้าถึงพื้นที่ทำงานใหม่สำหรับ {{organization}} แล้ววางโทเค็นด้านล่าง",
+      "descriptionOverview": "สร้างโทเค็นการเข้าถึงพื้นที่ทำงาน แล้ววางโทเค็นในหน้าจอถัดไป",
       "scopes": "บัญชี: อ่าน · คลังโค้ด: อ่าน/เขียน · PR: อ่าน · เว็บฮุก: อ่าน/เขียน",
       "tokenPlaceholder": "โทเค็นการเข้าถึงพื้นที่ทำงาน",
       "tokenRefused": "Bitbucket ไม่ยอมรับโทเค็นการเข้าถึงพื้นที่ทำงานนี้ ตรวจสอบว่ามีขอบเขตสิทธิ์ด้านบน แล้วลองอีกครั้ง"
@@ -1408,6 +1462,7 @@
     "platformList": {
       "checking": "กำลังตรวจสอบ…",
       "statusUnavailable": "ไม่สามารถดูสถานะได้",
+      "needsAttention": "ต้องดำเนินการ",
       "platforms": "แพลตฟอร์ม",
       "activity": "กิจกรรม"
     },
@@ -1416,14 +1471,15 @@
       "githubError": "ไม่สามารถเปิดหน้าตั้งค่า GitHub ได้ กรุณาลองอีกครั้ง",
       "gitlabAccount": "บัญชี GitLab",
       "gitlabError": "ไม่สามารถเปิดหน้าตั้งค่า GitLab ได้ กรุณาลองอีกครั้ง",
-      "description": "เชื่อมต่อ{{label}}กับ Kilo เพื่อตรวจสอบ PR โดยอัตโนมัติ"
+      "description": "เชื่อมต่อ{{label}}กับ Kilo เพื่อตรวจสอบ PR โดยอัตโนมัติ",
+      "notConnectedTitle": "{{platform}} ยังไม่เชื่อมต่อ",
+      "githubAdminOnlyDescription": "เฉพาะเจ้าขององค์กรและผู้ดูแลระบบเท่านั้นที่สามารถเชื่อมต่อได้"
     },
     "overview": {
       "allAreas": "ทุกด้าน",
       "set": "ตั้งค่าแล้ว",
       "notSet": "ยังไม่ได้ตั้งค่า",
       "nSelected": "เลือกแล้ว {{displayCount}} รายการ",
-      "nSelected_one": "เลือกแล้ว {{displayCount}} รายการ",
       "nSelected_other": "เลือกแล้ว {{displayCount}} รายการ",
       "proposedReviewMdGuidance": "คำแนะนำที่เสนอสำหรับ REVIEW.md"
     },
@@ -1502,11 +1558,10 @@
       "empty": "ยังไม่มีการตรวจสอบที่มีข้อมูลการวิเคราะห์",
       "emptyDescription": "การวิเคราะห์จะบันทึกการตรวจสอบที่เสร็จสิ้นในขณะที่เปิดใช้สำหรับองค์กร",
       "offTitle": "การวิเคราะห์ปิดอยู่สำหรับ {{platform}}",
-      "offDescription": "บทบาทด้านการเรียกเก็บเงินขององค์กร (เจ้าของ ผู้ดูแลระบบ และผู้จัดการด้านการเรียกเก็บเงิน) สามารถเปิดใช้การวิเคราะห์ได้ในการตั้งค่าองค์กรบนเว็บ เพื่อบันทึกการตรวจสอบที่เสร็จสิ้น",
+      "offDescription": "บทบาทด้านการเรียกเก็บเงินขององค์กร (เจ้าของ ผู้ดูแลระบบ และผู้ดูแลการเรียกเก็บเงิน) สามารถเปิดใช้การวิเคราะห์ได้ในการตั้งค่าองค์กรบนเว็บ เพื่อบันทึกการตรวจสอบที่เสร็จสิ้น",
       "couldNotLoad": "ไม่สามารถโหลดข้อมูลการวิเคราะห์ได้",
       "trackedReviewsCaption": "การตรวจสอบที่เสร็จสิ้นในช่วงเวลานี้ในขณะที่เปิดใช้การวิเคราะห์ โดยการตรวจสอบที่กำลังดำเนินการหรือล้มเหลวจะไม่ถูกนับเลย",
       "trackedReviewsUncounted": "ไม่ถูกนับ: การตรวจสอบที่เสร็จสิ้นทั้งหมด {{displayTotal}} รายการขององค์กร มี {{displayCount}} รายการที่ไม่ได้บันทึกผลลัพธ์",
-      "trackedReviewsUncounted_one": "ไม่ถูกนับ: การตรวจสอบที่เสร็จสิ้นทั้งหมด {{displayTotal}} รายการขององค์กร มี {{displayCount}} รายการที่ไม่ได้บันทึกผลลัพธ์",
       "trackedReviewsUncounted_other": "ไม่ถูกนับ: การตรวจสอบที่เสร็จสิ้นทั้งหมด {{displayTotal}} รายการขององค์กร มี {{displayCount}} รายการที่ไม่ได้บันทึกผลลัพธ์"
     },
     "council": {
@@ -1518,7 +1573,9 @@
       "unavailablePersonallySwitchAction": "สลับองค์กร",
       "unavailableOrganizationTitle": "การตรวจสอบโดยคณะไม่พร้อมใช้งานในขณะนี้",
       "unavailableForOrganization": "การตรวจสอบโดยคณะต้องใช้แผน Enterprise ที่มีการสมัครใช้หรือการทดลองใช้งานที่ยังมีผลอยู่ องค์กรนี้ยังไม่มีสิ่งนี้ในขณะนี้",
-      "unavailableForOrganizationNeutral": "การตรวจสอบโดยคณะไม่พร้อมใช้งานสำหรับองค์กรนี้ในขณะนี้ โปรดลองอีกครั้งในภายหลัง",
+      "unavailablePlanCheck": "การตรวจสอบโดยคณะไม่สามารถตรวจสอบแผนขององค์กรนี้ได้ ลองอีกครั้งเพื่อตรวจสอบอีกครั้ง",
+      "unavailableFlagRollout": "การตรวจสอบโดยคณะยังไม่พร้อมใช้งานสำหรับองค์กรนี้ อัปเดตแอปเป็นเวอร์ชันล่าสุดเพื่อให้ได้รับฟีเจอร์นี้",
+      "unavailableForOrganizationMember": "การตรวจสอบโดยคณะต้องใช้แผน Enterprise ที่มีการสมัครใช้หรือการทดลองใช้งานที่ยังมีผลอยู่ เจ้าขององค์กรสามารถเปลี่ยนแผนได้",
       "unavailableOnBitbucket": "การตรวจสอบโดยคณะไม่พร้อมใช้งานสำหรับคลังโค้ด Bitbucket",
       "noRepositories": "ยังไม่ได้เลือกคลังโค้ด โปรดเลือกคลังโค้ดในการตั้งค่าคลังโค้ดก่อน",
       "specialists": "ผู้เชี่ยวชาญ",
@@ -1593,7 +1650,6 @@
       "enableAutoRemediationConfirmTitle": "เปิดการแก้ไขอัตโนมัติหรือไม่?",
       "enableAutoRemediationConfirmMessage": "เอเจนต์ความปลอดภัยจะเปิด PR เพื่อแก้ไขโดยอัตโนมัติสำหรับข้อค้นพบที่ผู้โจมตีนำไปใช้ได้และตรงตามเงื่อนไข",
       "enable": "เปิด",
-      "queued_one": "จัดคิวข้อค้นพบที่มีอยู่ {{displayCount}} รายการเพื่อวิเคราะห์แล้ว",
       "queued": "เพิ่มข้อค้นพบที่มีอยู่ {{displayCount}} รายการเข้าคิววิเคราะห์แล้ว",
       "queued_other": "เพิ่มข้อค้นพบที่มีอยู่ {{displayCount}} รายการเข้าคิววิเคราะห์แล้ว",
       "severityCriticalOnly": "เฉพาะวิกฤต",
@@ -1602,7 +1658,8 @@
       "severityAll": "ทุกระดับ",
       "confidenceHighOnly": "เฉพาะความมั่นใจสูง",
       "confidenceMediumOrHigher": "ปานกลางขึ้นไป",
-      "confidenceAny": "ทุกระดับความมั่นใจ"
+      "confidenceAny": "ทุกระดับความมั่นใจ",
+      "queued_one": "จัดคิวข้อค้นพบที่มีอยู่ {{displayCount}} รายการเพื่อวิเคราะห์แล้ว"
     },
     "analysis": {
       "couldNotLoad": "ไม่สามารถโหลดการวิเคราะห์ได้",
@@ -1627,7 +1684,6 @@
       "exploitabilityReasoning": "เหตุผลในการประเมินความสามารถในการใช้โจมตี",
       "suggestedFix": "วิธีแก้ไขที่แนะนำ",
       "whereFound": "ตำแหน่งที่พบ ({{displayCount}})",
-      "whereFound_one": "ตำแหน่งที่พบ ({{displayCount}})",
       "whereFound_other": "ตำแหน่งที่พบ ({{displayCount}})",
       "fullReport": "รายงานฉบับเต็มที่สร้างขึ้น",
       "yes": "ใช่",
@@ -1660,13 +1716,10 @@
       "noRepositoryDataDescription": "ลำดับความสำคัญของคลังโค้ดจะแสดงหลังซิงค์ข้อค้นพบแล้ว",
       "repoSummary": "{{open}} · {{critical}} · {{high}}",
       "repoSummaryOpen": "เปิดอยู่ {{displayCount}}",
-      "repoSummaryOpen_one": "เปิดอยู่ {{displayCount}}",
       "repoSummaryOpen_other": "เปิดอยู่ {{displayCount}}",
       "repoSummaryCritical": "วิกฤต {{displayCount}}",
-      "repoSummaryCritical_one": "วิกฤต {{displayCount}}",
       "repoSummaryCritical_other": "วิกฤต {{displayCount}}",
       "repoSummaryHigh": "สูง {{displayCount}}",
-      "repoSummaryHigh_one": "สูง {{displayCount}}",
       "repoSummaryHigh_other": "สูง {{displayCount}}",
       "couldNotLoad": "ไม่สามารถโหลดข้อมูลแดชบอร์ดได้",
       "filterByRepository": "กรองตามคลังโค้ด",
@@ -1680,9 +1733,7 @@
       "syncNow": "ซิงค์ตอนนี้",
       "syncQueued": "จัดคิวการซิงค์แล้ว",
       "syncStatusUnavailable": "ไม่สามารถดูสถานะการซิงค์ได้",
-      "daysOverdue_one": "เกินกำหนด {{displayCount}} วัน",
       "daysOverdue_other": "เกินกำหนด {{displayCount}} วัน",
-      "findingsCount_one": "ข้อค้นพบ {{displayCount}} รายการ",
       "findingsCount_other": "ข้อค้นพบ {{displayCount}} รายการ"
     },
     "dashboardMetrics": {
@@ -1697,17 +1748,13 @@
       "deadlinePassedDetail": "{{critical}} {{high}}",
       "deadlinePassedDetailWithMediumLow": "{{critical}} {{high}} {{mediumLow}}",
       "breakdownCritical": "ระดับวิกฤต {{displayCount}} รายการ",
-      "breakdownCritical_one": "ระดับวิกฤต {{displayCount}} รายการ",
       "breakdownCritical_other": "ระดับวิกฤต {{displayCount}} รายการ",
       "breakdownHigh": "ระดับสูง {{displayCount}} รายการ",
-      "breakdownHigh_one": "ระดับสูง {{displayCount}} รายการ",
       "breakdownHigh_other": "ระดับสูง {{displayCount}} รายการ",
       "breakdownMediumLow": "ระดับปานกลางและต่ำ {{displayCount}} รายการ",
-      "breakdownMediumLow_one": "ระดับปานกลางและต่ำ {{displayCount}} รายการ",
       "breakdownMediumLow_other": "ระดับปานกลางและต่ำ {{displayCount}} รายการ",
       "dueThisWeek": "ถึงกำหนดสัปดาห์นี้",
       "dueThisWeekDetail": "จากจำนวนนี้ยืนยันว่าผู้โจมตีนำไปใช้ได้ {{exploitable}} รายการ",
-      "dueThisWeekDetail_one": "จากจำนวนนี้ยืนยันว่าผู้โจมตีนำไปใช้ได้ {{exploitable}} รายการ",
       "dueThisWeekDetail_other": "จากจำนวนนี้ยืนยันว่าผู้โจมตีนำไปใช้ได้ {{exploitable}} รายการ",
       "noDeadline": "ไม่มีกำหนดเวลา",
       "reviewSlaAssignment": "ตรวจสอบการกำหนด SLA",
@@ -1758,7 +1805,6 @@
       "couldNotLoadSettings": "ไม่สามารถโหลดการตั้งค่าเอเจนต์ความปลอดภัยได้",
       "couldNotLoadPermissions": "ไม่สามารถโหลดสิทธิ์ได้",
       "on": "เปิด",
-      "repositoriesCount_one": "เลือกคลังโค้ดแล้ว {{displayCount}} แห่ง",
       "repositoriesCount": "เลือกคลังโค้ดแล้ว {{displayCount}} รายการ",
       "repositoriesCount_other": "เลือกคลังโค้ดแล้ว {{displayCount}} รายการ",
       "analysisModeSubtitle": "การวิเคราะห์แบบ {{mode}}",
@@ -1767,7 +1813,8 @@
       "notificationsCount": "เปิดอยู่ {{displayCount}} จาก 2 รายการ",
       "disabledNoManage": "เอเจนต์ความปลอดภัยปิดอยู่ เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ และผู้ดูแลการเรียกเก็บเงินเท่านั้นที่สามารถเปิดได้",
       "disabledNoRepo": "เลือกคลังโค้ดอย่างน้อยหนึ่งแห่งก่อนเปิดเอเจนต์ความปลอดภัย",
-      "disabledPrompt": "เปิดเอเจนต์ความปลอดภัยเพื่อซิงค์การแจ้งเตือน Dependabot เลือกคลังโค้ด และตั้งค่าระบบอัตโนมัติ"
+      "disabledPrompt": "เปิดเอเจนต์ความปลอดภัยเพื่อซิงค์การแจ้งเตือน Dependabot เลือกคลังโค้ด และตั้งค่าระบบอัตโนมัติ",
+      "repositoriesCount_one": "เลือกคลังโค้ดแล้ว {{displayCount}} แห่ง"
     },
     "remediation": {
       "cancellationRequested": "ส่งคำขอยกเลิกแล้ว",
@@ -1867,7 +1914,6 @@
       "eventReason": "เหตุผล: {{reason}}",
       "eventSeverityChange": "$t(securityAgent.filter.severity): {{previous}} → {{next}}",
       "eventStatusChange": "$t(common.status): {{previous}} → {{next}}",
-      "eventsCount_one": "{{displayCount}} เหตุการณ์",
       "eventsCount_other": "{{displayCount}} เหตุการณ์",
       "generated": "สร้างเมื่อ {{generatedAt}}",
       "noActivity": "ยังไม่มีกิจกรรมที่บันทึกไว้",
@@ -1875,12 +1921,11 @@
       "repositoryNotRecorded": "ไม่ได้บันทึกคลังโค้ดไว้",
       "reasonUnknown": "ไม่รู้จักเหตุผล",
       "severityCount": "{{displayCount}} {{label}}",
-      "severityCount_one": "{{displayCount}} {{label}}",
       "severityCount_other": "{{displayCount}} {{label}}",
       "summary": "สรุปรายงาน",
       "title": "รายงานการตรวจสอบ",
       "unavailable": "รายงานการตรวจสอบไม่พร้อมใช้งาน",
-      "unavailableDescription": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ และผู้จัดการการเรียกเก็บเงินเท่านั้นที่สามารถดูรายงานการตรวจสอบได้ ติดต่อเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้จัดการการเรียกเก็บเงินเพื่อขอสิทธิ์เข้าถึง",
+      "unavailableDescription": "เฉพาะเจ้าขององค์กร ผู้ดูแลระบบ และผู้ดูแลการเรียกเก็บเงินเท่านั้นที่สามารถดูรายงานการตรวจสอบได้ ติดต่อเจ้าขององค์กร ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินเพื่อขอสิทธิ์เข้าถึง",
       "queryFailed": "ดึงข้อมูลรายงานไม่สำเร็จ ลองอีกครั้ง",
       "eventActions": {
         "findingAnalysisCompleted": "การวิเคราะห์เสร็จสมบูรณ์",
@@ -1924,7 +1969,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ติดตั้ง Kilo GitHub App เพื่อซิงค์การแจ้งเตือน Dependabot โดยอัตโนมัติและจัดการข้อค้นพบด้านความปลอดภัยในคลังโค้ดของคุณ",
-      "connectOwnerOnly": "ขอให้เจ้าขององค์กรหรือผู้ดูแลระบบเชื่อมต่อ {{platform}}",
       "connectTitle": "เชื่อมต่อ GitHub เพื่อเริ่มต้น",
       "couldNotLoad": "ไม่สามารถโหลดเอเจนต์ความปลอดภัยได้",
       "installApp": "ติดตั้ง GitHub App",
@@ -2000,9 +2044,7 @@
       "dueTomorrow": "ครบกำหนดพรุ่งนี้",
       "dueInDays_other": "ครบกำหนดใน {{count}} วัน",
       "overdue": "เกินกำหนด {{count}} วัน",
-      "overdue_one": "เกินกำหนด {{count}} วัน",
-      "dueInDays": "ครบกำหนดใน {{count}} วัน",
-      "dueInDays_one": "ครบกำหนดใน {{count}} วัน"
+      "dueInDays": "ครบกำหนดใน {{count}} วัน"
     },
     "remediationStatus": {
       "notStarted": "ยังไม่เริ่ม",
@@ -2084,11 +2126,11 @@
       "completedWillAppear": "เซสชันที่เสร็จแล้วจะแสดงที่นี่",
       "noPastSessions": "ยังไม่มีเซสชันที่ผ่านมา",
       "pastSessions": "เซสชันที่ผ่านมา",
-      "sectionAccessibility_one": "{{title}}: {{displayCount}} เซสชัน",
       "sectionAccessibility_other": "{{title}}: {{displayCount}} เซสชัน",
       "sectionAccessibility": "{{title}}: {{displayCount}} เซสชัน",
       "live": "สด",
-      "updating": "กำลังอัปเดต"
+      "updating": "กำลังอัปเดต",
+      "retentionLimit": "กำลังแสดงเซสชันล่าสุดของคุณ"
     },
     "sessionRow": {
       "deleteTitle": "ลบเซสชันนี้หรือไม่?",
@@ -2102,11 +2144,11 @@
       "actions": "การดำเนินการกับเซสชัน",
       "sessionDeleted": "ลบเซสชันแล้ว",
       "needsInput": "รอข้อมูลจากคุณ",
+      "needsInputBadge": "รอข้อมูลจากคุณ",
+      "scheduledBadge": "กำหนดเวลาไว้",
       "fromPlatform": "จาก {{platform}}",
-      "cent_one": "เซนต์",
       "cent": "เซนต์",
       "cent_other": "เซนต์",
-      "dollar_one": "ดอลลาร์",
       "dollar": "ดอลลาร์",
       "dollar_other": "ดอลลาร์",
       "costSpoken": "ค่าใช้จ่าย {{cost}}",
@@ -2119,12 +2161,12 @@
       "couldNotOpenMessage": "เริ่มตั้งค่า GitHub App ไม่สำเร็จ โปรดลองอีกครั้ง",
       "installedTitle": "ติดตั้ง GitHub App แล้ว",
       "installedMessage": "เชื่อมต่อรีโพซิทอรีของคุณแล้ว",
-      "pendingTitle": "รอการอนุมัติจากผู้ดูแลองค์กร",
-      "pendingMessage": "ผู้ดูแลองค์กรต้องอนุมัติคำขอติดตั้ง",
+      "pendingTitle": "รอการอนุมัติจากผู้ดูแลระบบขององค์กร",
+      "pendingMessage": "ผู้ดูแลระบบขององค์กรต้องอนุมัติคำขอติดตั้ง",
       "accountMismatchTitle": "บัญชีไม่ตรงกัน",
       "accountMismatchMessage": "การเชื่อมต่อนี้เริ่มจาก Kilo App ที่เข้าสู่ระบบด้วยบัญชีอื่น เข้าสู่ระบบบนเว็บด้วยบัญชีนั้น หรือเริ่มใหม่จากแอป",
       "cannotCompleteTitle": "ไม่สามารถติดตั้งให้เสร็จสมบูรณ์ได้",
-      "notAdminMessage": "มีเพียงผู้ดูแลบัญชี GitHub นั้นเท่านั้นที่เชื่อมต่อได้ ขอให้ผู้ดูแลองค์กรติดตั้ง Kilo",
+      "notAdminMessage": "มีเพียงผู้ดูแลบัญชี GitHub นั้นเท่านั้นที่เชื่อมต่อได้ ขอให้ผู้ดูแลระบบขององค์กรติดตั้ง Kilo",
       "alreadyClaimedMessage": "การติดตั้ง GitHub นั้นเชื่อมต่อกับบัญชี Kilo อื่นแล้ว ตัดการเชื่อมต่อที่นั่นก่อน",
       "installationUnavailableMessage": "การติดตั้ง GitHub App นี้ถูกระงับหรือไม่พร้อมใช้งานอีกต่อไป กู้คืนหรือติดตั้งใหม่ใน GitHub จากนั้นเริ่มอีกครั้ง",
       "multipleInstallationsMessage": "องค์กร Kilo นี้สามารถเชื่อมต่อองค์กร GitHub ได้เพียงหนึ่งองค์กรในขณะนี้",
@@ -2158,11 +2200,11 @@
       "scrollToBottom": "เลื่อนไปด้านล่าง",
       "emptyTitle": "ยังไม่มีข้อความ",
       "emptyReadOnlyTitle": "ไม่มีข้อความในเซสชันนี้",
-      "renameAccessibility": "เปลี่ยนชื่อเซสชัน: {{title}}",
       "cloningSession": "กำลังคัดลอกเซสชัน",
       "couldNotLoadThisSession": "ไม่สามารถโหลดเซสชันนี้ได้",
       "historyTooLarge": "บันทึกการสนทนาของเซสชันนี้ใหญ่เกินกว่าจะโหลดได้",
       "historyUnavailable": "ไม่สามารถอ่านบันทึกการสนทนาของเซสชันนี้ได้",
+      "historyTemporarilyUnavailable": "บันทึกการสนทนาของเซสชันนี้ไม่พร้อมใช้งานชั่วคราว",
       "cloneFailedRetry": "ไม่สามารถคัดลอกเซสชันนี้ได้ ลองอีกครั้ง",
       "notEnoughCredits": "เครดิตไม่เพียงพอสำหรับคำขอนี้ เติมเครดิตแล้วลองอีกครั้ง",
       "previousTaskFinishing": "งานก่อนหน้ากำลังจะเสร็จ กรุณารอสักครู่",
@@ -2396,7 +2438,6 @@
       "snapshotCaptured": "บันทึกสแนปช็อตเวิร์กสเปซเมื่อ {{when}}"
     },
     "partRenderer": {
-      "updatedFileCount_one": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",
       "updatedFileCount": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",
       "updatedFileCount_other": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์"
     },
@@ -2435,11 +2476,8 @@
       "linesBadge": "{{displayCount}} บรรทัด",
       "filesBadge": "{{displayCount}} ไฟล์",
       "matchesBadge": "พบ {{displayCount}} รายการ",
-      "filesBadge_one": "{{displayCount}} ไฟล์",
       "filesBadge_other": "{{displayCount}} ไฟล์",
-      "linesBadge_one": "{{displayCount}} บรรทัด",
       "linesBadge_other": "{{displayCount}} บรรทัด",
-      "matchesBadge_one": "พบ {{displayCount}} รายการ",
       "matchesBadge_other": "พบ {{displayCount}} รายการ",
       "noOutput": "ไม่มีเอาต์พุต",
       "translationFailed": "การแปลล้มเหลว"
@@ -2493,8 +2531,7 @@
       "searchPlaceholder": "ค้นหาคลังโค้ด",
       "noMatches": "ไม่มีรายการที่ตรงกัน",
       "noRepositories": "ไม่มีคลังโค้ดให้เลือก",
-      "noRepositoriesDescription": "ยังไม่มีคลังโค้ดที่เชื่อมต่อกับบัญชีของคุณ",
-      "loading": "กำลังโหลด…",
+      "noRepositoriesDescription": "หากต้องการโหลดคลังโค้ด ให้เชื่อมต่อ GitHub หรือ GitLab",
       "accessibility": "คลังโค้ด: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2526,6 +2563,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "ไม่มีรายละเอียด",
+      "detailsUnavailableDescription": "รายการนี้ไม่อยู่ในเซสชันแล้ว",
       "textDisplay": "การแสดงข้อความ",
       "thinking": "กำลังคิด",
       "thought": "ความคิด",
@@ -2569,6 +2607,7 @@
     "filePart": {
       "loadingImage": "กำลังโหลดรูปภาพ",
       "imageUnavailableRetry": "รูปภาพไม่พร้อมใช้งาน ลองโหลดใหม่",
+      "imageUnavailableRetryWithAlt": "รูปภาพไม่พร้อมใช้งาน ลองโหลดใหม่ {{alt}}",
       "imagePreviewUnavailableInSession": "ไม่สามารถแสดงตัวอย่างรูปภาพในเซสชันนี้ได้",
       "viewImage": "ดูรูปภาพ",
       "viewImageWithAlt": "ดูรูปภาพ {{alt}}",
@@ -2700,7 +2739,9 @@
       "skip": "ข้าม",
       "retrySkip": "ลองข้ามอีกครั้ง",
       "submitting": "กำลังส่ง…",
-      "sendAnswers": "ส่งคำตอบ"
+      "sendAnswers": "ส่งคำตอบ",
+      "unreadableTitle": "ไม่สามารถแสดงคำถามนี้ได้",
+      "unreadableBody": "เอเจนต์กำลังรอคำถามที่แอปนี้ไม่สามารถแสดงได้ โปรดตอบคำถามใน CLI เพื่อดำเนินการต่อ"
     },
     "blockingCard": {
       "questionUnavailable": "คำถามนี้ไม่เปิดให้ตอบแล้ว",
@@ -2727,6 +2768,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "โหลดเซสชันเอเจนต์ย่อยไม่สำเร็จ",
+      "historyTooLarge": "ประวัติของเอเจนต์ย่อยนี้ใหญ่เกินกว่าจะโหลดได้",
+      "historyUnavailable": "ประวัติของเอเจนต์ย่อยนี้ไม่พร้อมใช้งาน",
+      "historyTemporarilyUnavailable": "ประวัติของเอเจนต์ย่อยนี้ไม่พร้อมใช้งานชั่วคราว",
       "failed": "เซสชันเอเจนต์ย่อยทำงานไม่สำเร็จ",
       "noMessages": "ไม่มีข้อความจากเอเจนต์ย่อย",
       "noMessagesDescription": "เซสชันเอเจนต์ย่อยนี้เสร็จสิ้นแล้วโดยไม่มีบันทึกการสนทนา",
@@ -2750,12 +2794,12 @@
     "olderMessages": {
       "arrived": "โหลดข้อความก่อนหน้าแล้ว",
       "retryHint": "ลองโหลดข้อความเก่าของเซสชันนี้อีกครั้ง",
-      "omitted_one": "ไม่สามารถแสดงบางรายการก่อนหน้าของเซสชันนี้ได้",
       "omitted": "ไม่สามารถแสดงรายการก่อนหน้า {{displayCount}} รายการของเซสชันนี้ได้",
       "omitted_other": "ไม่สามารถแสดงรายการก่อนหน้า {{displayCount}} รายการของเซสชันนี้ได้",
       "couldNotLoad": "โหลดข้อความก่อนหน้าไม่สำเร็จ",
       "unavailable": "ข้อความก่อนหน้าไม่พร้อมใช้งาน",
-      "tooLarge": "ข้อความก่อนหน้ามีขนาดใหญ่เกินไปที่จะโหลด"
+      "tooLarge": "ข้อความก่อนหน้ามีขนาดใหญ่เกินไปที่จะโหลด",
+      "omitted_one": "ไม่สามารถแสดงบางรายการก่อนหน้าของเซสชันนี้ได้"
     },
     "sessionFilter": {
       "title": "กรองเซสชัน",
@@ -2778,6 +2822,8 @@
     "modelPicker": {
       "title": "เลือกโมเดล",
       "noModelsDescription": "ไม่มีโมเดลให้เลือก",
+      "allUnavailableTitle": "ไม่มีโมเดลใดใช้งานได้",
+      "allUnavailableDescription": "เพิ่มคีย์ผู้ให้บริการ แล้วลองอีกครั้ง",
       "favorites": "รายการโปรด"
     },
     "modelSelector": {
@@ -2811,9 +2857,7 @@
       "couldNotOpenPhotoPicker": "เปิดหน้าต่างเลือกรูปภาพไม่สำเร็จ ปิดแล้วเปิด Kilo ใหม่ จากนั้นลองอีกครั้ง",
       "maxFilesAllowed": "แนบไฟล์ได้สูงสุด {{displayCount}} ไฟล์",
       "onlyAddingFiles": "เพิ่มเพียง {{accepted}} ไฟล์จากทั้งหมด {{total}} ไฟล์ (สูงสุด {{max}} ไฟล์)",
-      "maxFilesAllowed_one": "แนบไฟล์ได้สูงสุด {{displayCount}} ไฟล์",
       "maxFilesAllowed_other": "แนบไฟล์ได้สูงสุด {{displayCount}} ไฟล์",
-      "onlyAddingFiles_one": "เพิ่มเพียง {{accepted}} ไฟล์จากทั้งหมด {{total}} ไฟล์ (สูงสุด {{max}} ไฟล์)",
       "onlyAddingFiles_other": "เพิ่มเพียง {{accepted}} ไฟล์จากทั้งหมด {{total}} ไฟล์ (สูงสุด {{max}} ไฟล์)"
     },
     "composer": {
@@ -2838,7 +2882,6 @@
       "discardAttachmentsTitle": "ทิ้งไฟล์แนบหรือไม่?",
       "charactersRemaining": "เหลือ {{count}} อักขระ",
       "insertNewline": "แทรกบรรทัดใหม่",
-      "charactersRemaining_one": "เหลือ {{count}} อักขระ",
       "charactersRemaining_other": "เหลือ {{count}} อักขระ"
     },
     "chatLink": {
@@ -2894,7 +2937,7 @@
       "windowUnavailable": "ไม่ทราบความจุบริบท",
       "tapToViewDetails": " แตะเพื่อดูรายละเอียดบริบท",
       "costClause": ", ค่าใช้จ่าย {{cost}}",
-      "loadingCostSpoken": "ค่าใช้จ่าย {{cost}}",
+      "loadingCostSpoken": "ค่าใช้จ่ายจนถึงตอนนี้ {{cost}}",
       "tokensWindowUnavailable": "ใช้บริบท {{used}} โทเคน ไม่ทราบความจุบริบท{{costClause}}",
       "tokensUsage": "ใช้บริบท {{used}} จาก {{window}} โทเคน คิดเป็น {{percentage}}{{costClause}}",
       "title": "การใช้บริบท",
@@ -2914,14 +2957,12 @@
       "ofWindowTokens": "จาก {{window}} โทเคน",
       "tokens": "โทเคน",
       "tokens_other": "โทเคน",
-      "tokens_one": "โทเค็น",
       "tokensWithPercentage": "โทเคน ({{percentage}})",
-      "stepsCount_one": "{{steps}} ขั้นตอน",
       "stepsCount": "{{steps}} ขั้นตอน",
       "stepsCount_other": "{{steps}} ขั้นตอน",
       "modelAccessibilityLabel": "{{name}} จาก {{provider}} · {{steps}} · {{cost}}",
-      "modelsCount_one": "โมเดล ({{displayCount}})",
-      "modelsCount_other": "โมเดล ({{displayCount}})"
+      "modelsCount_other": "โมเดล ({{displayCount}})",
+      "tokens_one": "โทเค็น"
     },
     "sessionChanges": {
       "viewChanges": "ดูการเปลี่ยนแปลง",
@@ -2994,7 +3035,6 @@
     "toolRun": {
       "sheetTitle": "การเรียกเครื่องมือ",
       "condensedLabel": "{{itemCount}} รายการ; {{last}}",
-      "condensedLabel_one": "{{itemCount}} รายการ; {{last}}",
       "condensedLabel_other": "{{itemCount}} รายการ; {{last}}"
     }
   },
@@ -3005,6 +3045,12 @@
     "contentReady": "เนื้อหาพร้อมแล้ว",
     "retryLoadingAccount": "ลองโหลดบัญชีอีกครั้ง",
     "retryLoadingPrivacy": "ลองโหลดตัวเลือกความเป็นส่วนตัวอีกครั้ง"
+  },
+  "accountBlocked": {
+    "title": "บัญชีถูกระงับ",
+    "description": "Kilo ระงับบัญชีนี้แล้ว และการเข้าสู่ระบบอีกครั้งจะไม่ยกเลิกการระงับ ฝ่ายสนับสนุนสามารถตรวจสอบการระงับตามคำขอ",
+    "domainDescription": "Kilo ระงับบัญชีที่ใช้อีเมลโดเมนนี้ และการเข้าสู่ระบบอีกครั้งจะไม่เปลี่ยนแปลงการระงับนั้น ฝ่ายสนับสนุนสามารถตรวจสอบโดเมนตามคำขอ",
+    "contactSupport": "ติดต่อฝ่ายสนับสนุน"
   },
   "addCredits": {
     "cta": "เติมเครดิต",
@@ -3020,6 +3066,7 @@
     "noSessions": "ไม่มีเซสชันที่ใช้งานอยู่",
     "noSessionsDescription": "เข้าสู่ระบบในแอป Kilo บนอุปกรณ์อื่น แล้วอุปกรณ์นั้นจะแสดงที่นี่",
     "signedIn": "เข้าสู่ระบบเมื่อ {{signedIn}} · ใช้งานล่าสุด {{lastSeen}}",
+    "signedInThisDevice": "เข้าสู่ระบบเมื่อ {{signedIn}} · {{thisDevice}}",
     "signInScopeNote": "การเข้าสู่ระบบผ่านแอป Kilo, Kilo CLI และเว็บเบราว์เซอร์ จะแสดงที่นี่ การเข้าสู่ระบบผ่านโปรแกรมแก้ไขโค้ดจะไม่แสดงที่นี่",
     "thisDevice": "อุปกรณ์นี้",
     "viewProfile": "ดูโปรไฟล์",
@@ -3077,16 +3124,11 @@
     "timeoutDescription": "คำขอใช้เวลานานเกินกำหนด กรุณาลองอีกครั้ง"
   },
   "screenHeader": {
-    "openMenu": "เปิดเมนู",
-    "openMenuFor": "เปิดเมนูสำหรับ {{title}}"
+    "openMenu": "เปิดเมนู"
   },
   "picker": {
     "optionsExpired": "ตัวเลือกหมดอายุแล้ว",
     "optionsExpiredDescription": "กลับไปที่หน้าจอก่อนหน้าแล้วเปิดหน้าต่างเลือกนี้อีกครั้ง"
-  },
-  "sessionRow": {
-    "needsInput": "รอข้อมูลจากคุณ",
-    "scheduled": "กำหนดเวลาไว้"
   },
   "voiceInput": {
     "listening": "กำลังฟัง…",
@@ -3127,7 +3169,6 @@
     "reviewPrSubtitle": "{{owner}}/{{repo}} #{{number}}",
     "searchPlaceholder": "ค้นหาเซสชันล่าสุด",
     "connectedCli": "บน CLI ที่เชื่อมต่ออยู่",
-    "connectedCliAccessibility_one": "{{title}}: {{displayCount}} อินสแตนซ์",
     "connectedCliAccessibility_other": "{{title}}: {{displayCount}} อินสแตนซ์",
     "connectedCliAccessibility": "{{title}}: {{displayCount}} อินสแตนซ์",
     "newSessionOn": "เซสชันใหม่บน {{name}}",
@@ -3143,7 +3184,6 @@
     "cliCantReceiveFilesMessage": "Kilo CLI ที่รันเซสชันนี้ไม่สามารถรับไฟล์ได้ อัปเดต CLI บนเครื่องนั้น หรือแชร์ไปยังเซสชันใหม่แทน",
     "contentlessMessage": "ไม่มีเนื้อหาให้แชร์ เพราะไม่มีข้อความหรือไฟล์แนบมา",
     "couldNotReadContent": "อ่านเนื้อหาที่แชร์ไม่สำเร็จ",
-    "onlyFirstFilesAttached_one": "จะแนบเฉพาะ {{displayCount}} ไฟล์แรกเท่านั้น",
     "onlyFirstFilesAttached_other": "จะแนบเฉพาะ {{displayCount}} ไฟล์แรกเท่านั้น"
   },
   "kiloPass": {
@@ -3151,6 +3191,11 @@
       "billingHistory": "ประวัติการเรียกเก็บเงิน",
       "billingHistoryEmpty": "ยังไม่มีประวัติการเรียกเก็บเงิน",
       "billingHistoryError": "ไม่สามารถโหลดประวัติการเรียกเก็บเงินได้",
+      "billingRowInitial": "เรียกเก็บครั้งแรก · {{tier}}",
+      "billingRowRenewal": "ต่ออายุ · {{tier}}",
+      "billingRowSubscription": "การสมัครใช้บริการ · {{tier}}",
+      "billingRowTrial": "ทดลองใช้ฟรี · {{tier}}",
+      "billingRowUpgrade": "เปลี่ยนแพ็กเกจ · {{tier}}",
       "cancel": "ยกเลิกการสมัครสมาชิก",
       "cancelDescription": "Kilo Pass ของคุณจะยังใช้งานได้จนถึงสิ้นรอบการเรียกเก็บเงิน และจะไม่ต่ออายุ",
       "cancelScheduled": "ยกเลิกในวันที่ {{date}}",
@@ -3176,6 +3221,8 @@
     "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง",
     "endedOn": "สิ้นสุดวันที่ {{date}}",
     "notAvailableInApp": "Kilo Pass ไม่พร้อมใช้งานในแอป",
+    "notAvailableTitle": "ไม่มี Kilo Pass ในแอป",
+    "noPassDescription": "บัญชีนี้ไม่มี Kilo Pass",
     "statusActive": "ใช้งานอยู่",
     "statusTrialing": "ช่วงทดลองใช้",
     "statusPastDue": "การชำระเงินเกินกำหนด",
@@ -3246,6 +3293,7 @@
     "revokeConsent": "เพิกถอนความยินยอม",
     "revokeConsentTitle": "เพิกถอนความยินยอมในการแชร์ข้อมูลหรือไม่?",
     "acceptAndContinue": "ยอมรับและดำเนินการต่อ",
+    "loadingConsentSettings": "กำลังโหลดการตั้งค่าความยินยอมของคุณ…",
     "decline": "ปฏิเสธ",
     "declineAndSignOut": "ปฏิเสธและออกจากระบบ",
     "declineTitle": "ปฏิเสธการแชร์ข้อมูลหรือไม่?",
@@ -3289,6 +3337,8 @@
     "voiceTranscriptionWho": "อุปกรณ์ของคุณ, Kilo Gateway พร้อมโมเดลถอดเสียงที่คุณเลือก หรือ Apple หรือ Google สำหรับการรู้จำออนไลน์",
     "installAttributionPromptTitle": "อนุญาตการระบุแหล่งที่มาของการติดตั้งหรือไม่?",
     "installAttributionPromptMessage": "Kilo ใช้สิทธิ์การติดตามของ Apple เพื่อทราบว่าคุณมาจากช่องทางใดเท่านั้น เราจะไม่นำพรอมต์และการสนทนาของคุณมาใช้เพื่อการนี้",
+    "installAttributionRequestFailedTitle": "ไม่สามารถแสดงพรอมต์การติดตามได้",
+    "installAttributionRequestFailedMessage": "Kilo ไม่สามารถแสดงพรอมต์ของระบบได้ การระบุแหล่งที่มาของการติดตั้งจึงยังคงปิดอยู่",
     "what": "ข้อมูลที่แชร์",
     "why": "เหตุผลที่แชร์",
     "who": "ผู้รับข้อมูล"
@@ -3304,7 +3354,7 @@
   "organization": {
     "auditLog": {
       "title": "บันทึกการตรวจสอบ",
-      "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้จัดการการเรียกเก็บเงินขององค์กรที่ใช้แผน Enterprise เท่านั้นที่ดูบันทึกการตรวจสอบได้",
+      "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรที่ใช้แผน Enterprise เท่านั้นที่ดูบันทึกการตรวจสอบได้ $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "ไม่มีเหตุการณ์ที่บันทึกไว้",
       "emptyDescription": "การดำเนินการที่เกิดขึ้นในองค์กรนี้จะแสดงที่นี่",
       "truncated": "กำลังแสดงเหตุการณ์ล่าสุด",
@@ -3354,11 +3404,142 @@
         "guardrailUpdate": "อัปเดต Guardrail แล้ว",
         "guardrailRemove": "ลบ Guardrail แล้ว",
         "unknown": "เหตุการณ์ตรวจสอบ"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "โหมด \"{{name}}\" (ตัวระบุ: {{slug}})",
+        "modeUpdate": "โหมด \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "การกำหนดเส้นทางอัตโนมัติ",
+          "defaultModel": "โมเดลเริ่มต้น"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "เพิ่ม {{email}} เป็น {{role}}",
+        "memberRemoved": "ลบ {{email}}",
+        "memberParentAdded": "เพิ่ม {{email}} จากองค์กรแม่ {{parent}}",
+        "memberParentRemoved": "ลบ {{email}} จากองค์กรแม่ {{parent}}",
+        "inviteSent": "{{email}} เป็น {{role}}",
+        "inviteRevoked": "เพิกถอนคำเชิญสำหรับ {{email}}",
+        "inviteAccepted": "ยอมรับ {{email}}",
+        "groupIdentity": "กลุ่ม \"{{name}}\"",
+        "groupMembers": "กลุ่ม \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} กลุ่ม",
+        "groupMemberGroups_other": "{{displayCount}} กลุ่ม",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} กลุ่ม",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} กลุ่ม",
+        "groupPolicySet": "กลุ่ม \"{{name}}\": กำหนดนโยบาย {{policy}}",
+        "groupPolicyRemoved": "กลุ่ม \"{{name}}\": ลบนโยบาย {{policy}}",
+        "groupDefaultPolicySet": "กำหนดนโยบาย {{policy}} เริ่มต้น",
+        "groupDefaultPolicyRemoved": "ลบนโยบาย {{policy}} เริ่มต้น",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "แนวป้องกัน AI {{state}}",
+        "guardrailConfigGroup": "{{state}} สำหรับกลุ่ม \"{{group}}\"",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "โดเมน SSO {{domain}}",
+        "ssoDomainChanged": "{{domain}} (เดิม {{previous}})",
+        "ssoDomainRemoved": "ล้างโดเมน SSO {{domain}}",
+        "fundsPurchased": "{{amount}} ด้วย {{method}}",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{amount}} ให้ {{displayCount}} องค์กรลูก",
+        "fundsDistributed_other": "{{amount}} ให้ {{displayCount}} องค์กรลูก",
+        "fundsReceived": "{{amount}} จาก {{parent}}",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "การกำหนดค่า {{platform}}",
+        "reviewAgentConfigStyle": "{{platform}}: รูปแบบ {{style}}",
+        "reviewAgentSecretsUpdated": "อัปเดตแล้ว {{displayCount}}",
+        "reviewAgentSecretsUpdated_other": "อัปเดตแล้ว {{displayCount}}",
+        "reviewAgentSecretsFailed": "ข้อผิดพลาด {{displayCount}}",
+        "reviewAgentSecretsFailed_other": "ข้อผิดพลาด {{displayCount}}",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "ภูมิภาคการอนุมาน: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "โหมด \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "ค่าเริ่มต้นส่วนกลาง",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "อนุญาต",
+          "denied": "ไม่อนุญาต",
+          "followSetting": "เป็นไปตามการตั้งค่าส่วนขยาย"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "โปรเจกต์ UI {{state}}",
+        "settingMinimumBalanceOn": "{{threshold}} ถึง {{emails}}",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "สรุปคำแนะนำ {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: ไม่มีต้นทางที่อนุญาต",
+        "settingName": "เปลี่ยนชื่อจาก {{previous}} เป็น {{next}}",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "สแกนก่อนใช้งาน เปิด",
+        "scanBeforeUseOff": "สแกนก่อนใช้งาน ปิด",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "นำออก: {{models}}",
+        "browserPolicyOff": "การใช้งานเบราว์เซอร์ถูกบล็อก",
+        "browserPolicyAllow": "เฉพาะต้นทางที่อนุญาต",
+        "browserPolicyPlaywrightOnly": "ใช้งานเบราว์เซอร์เท่านั้น",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "โมเดลที่เปลี่ยนแปลง: {{values}}",
+        "integrationConnected": "{{integration}} เชื่อมต่อแล้ว",
+        "integrationDisconnected": "{{integration}} ตัดการเชื่อมต่อแล้ว",
+        "integrationRefreshed": "{{integration}} รีเฟรชแล้ว",
+        "integrationCancelled": "{{integration}} ยกเลิกแล้ว",
+        "integrationModelUpdated": "{{integration}}: โมเดล {{model}}",
+        "integrationKeyAdded": "เพิ่มคีย์สำหรับ {{provider}}",
+        "integrationKeyUpdated": "อัปเดตคีย์สำหรับ {{provider}}",
+        "integrationKeyDeleted": "ลบคีย์สำหรับ {{provider}}",
+        "integrationKeyToggled": "คีย์สำหรับ {{provider}}: {{state}}",
+        "namedPolicyCreated": "สร้างนโยบาย {{kind}} {{id}}",
+        "namedPolicyUpdated": "อัปเดตนโยบาย {{kind}} {{id}}",
+        "namedPolicyDeleted": "ลบนโยบาย {{kind}} {{id}}",
+        "namedPolicyLinked": "เชื่อมนโยบาย {{kind}} {{next}}",
+        "webhookTriggerUpdated": "ทริกเกอร์ {{trigger}}",
+        "organizationRenamed": "เปลี่ยนชื่อองค์กรจาก {{previous}} เป็น {{next}}",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "คีย์ API ของคุณเอง"
+        }
       }
     },
     "billing": {
       "title": "การเรียกเก็บเงิน",
-      "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้จัดการการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูข้อมูลการเรียกเก็บเงินได้",
+      "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูข้อมูลการเรียกเก็บเงินได้ $t(organization.boundary.accessDeniedDescription)",
       "subscription": "การสมัครใช้บริการ",
       "state": "สถานะ",
       "stateNone": "ไม่มีการสมัครใช้บริการ",
@@ -3376,7 +3557,7 @@
       "manageOnWeb": "การตั้งค่าการเรียกเก็บเงินบนเว็บ",
       "changePlan": "เปลี่ยนแผน",
       "buySeats": "ซื้อสิทธิ์ใช้งาน",
-      "managedOnWeb": "แผน สิทธิ์ใช้งาน และการเติมเงินอัตโนมัติได้รับการจัดการบนเว็บ",
+      "managedOnWeb": "แผน สิทธิ์ใช้งาน และการเติมเงินอัตโนมัติได้รับการจัดการที่ kilo.ai",
       "setupAutoTopUp": "ตั้งค่าการเติมเงินอัตโนมัติ",
       "manageAutoTopUp": "จัดการการเติมเงินอัตโนมัติ",
       "opensOnWeb": "เปิดบนเว็บ"
@@ -3436,11 +3617,12 @@
       "pendingInvitation": "อีเมลนี้มีคำเชิญที่รอดำเนินการอยู่แล้ว",
       "alreadyMember": "บุคคลนี้เป็นสมาชิกขององค์กรนี้อยู่แล้ว",
       "seatsFull": "ที่นั่งทั้งหมดถูกใช้งานแล้ว ({{used}}/{{total}}) โปรดขอให้เจ้าของขององค์กรเพิ่มที่นั่งก่อนเชิญสมาชิกเพิ่มเติม",
-      "seatsFullCanInviteBilling": "ที่นั่งทั้งหมดถูกใช้งานแล้ว ({{used}}/{{total}}) คุณยังคงเชิญผู้จัดการการเรียกเก็บเงินได้ เนื่องจากผู้จัดการการเรียกเก็บเงินไม่ใช้ที่นั่ง",
-      "noSeatsAvailable": "ที่นั่งทั้งหมดถูกใช้งานแล้ว โปรดขอให้เจ้าของขององค์กรเพิ่มที่นั่งก่อนเชิญสมาชิกเพิ่มเติม"
+      "seatsFullCanInviteBilling": "ที่นั่งทั้งหมดถูกใช้งานแล้ว ({{used}}/{{total}}) คุณยังคงเชิญผู้ดูแลการเรียกเก็บเงินได้ เนื่องจากผู้ดูแลการเรียกเก็บเงินไม่ใช้ที่นั่ง",
+      "noSeatsAvailable": "ที่นั่งทั้งหมดถูกใช้งานแล้ว โปรดขอให้เจ้าของขององค์กรเพิ่มที่นั่งก่อนเชิญสมาชิกเพิ่มเติม",
+      "oneTimeLinkNote": "แชร์หรือคัดลอกลิงก์คำเชิญนี้ก่อนปิด"
     },
     "invoices": {
-      "downloadA11y": "ดาวน์โหลดใบแจ้งหนี้ {{number}}",
+      "downloadA11y": "ดาวน์โหลดใบแจ้งหนี้ {{number}}, {{amount}}, {{date}}, {{status}}",
       "emptyDescription": "ระบบจะสร้างใบแจ้งหนี้โดยอัตโนมัติทุกรอบบิล และแสดงที่นี่เมื่อมีการเรียกเก็บเงินจากองค์กรของคุณ",
       "emptyTitle": "ไม่มีใบแจ้งหนี้",
       "invoiceFallback": "ใบแจ้งหนี้",
@@ -3457,7 +3639,7 @@
       "retentionLimit": "กำลังแสดงใบแจ้งหนี้ล่าสุด"
     },
     "lowBalanceAlert": {
-      "enableA11y": "เปิดใช้การแจ้งเตือนยอดคงเหลือต่ำ",
+      "subtitle": "ส่งการแจ้งเตือนทางอีเมลไปยังที่อยู่ที่คุณระบุเมื่อยอดคงเหลือขององค์กรนี้ต่ำกว่าจำนวนที่คุณตั้งไว้",
       "notifyEmailsLabel": "อีเมลสำหรับการแจ้งเตือน",
       "permissionDenied": "คุณไม่มีสิทธิ์จัดการการแจ้งเตือนการเรียกเก็บเงิน",
       "separateEmailsHint": "หากมีหลายอีเมล ให้คั่นด้วยเครื่องหมายจุลภาค",
@@ -3520,7 +3702,6 @@
       "usageDetails": "รายละเอียดการใช้งาน",
       "providersAndModels": "ผู้ให้บริการและโมเดล",
       "groups": "กลุ่ม",
-      "guardrails": "Guardrails",
       "byok": "ใช้คีย์ของคุณเอง",
       "ssoAndDomain": "SSO และโดเมน",
       "dataCollection": "การเก็บรวบรวมข้อมูล",
@@ -3533,8 +3714,9 @@
       "truncated": "ชั่วโมงนี้มีคำขอมากกว่าที่แสดงในรายการ",
       "emptyTitle": "ชั่วโมงนี้ไม่มีคำขอ",
       "emptyDescription": "ใช้ปุ่มชั่วโมงก่อนหน้าเพื่อดูคำขอก่อนหน้านี้",
+      "emptyBoundDescription": "บันทึกคำขอย้อนหลังได้ถึงช่วงเวลานี้เท่านั้น",
       "loadError": "โหลดบันทึกคำขอไม่สำเร็จ",
-      "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้จัดการการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูบันทึกคำขอได้",
+      "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูบันทึกคำขอได้ $t(organization.boundary.accessDeniedDescription)",
       "tokens": "อินพุต {{input}} · เอาต์พุต {{output}}",
       "byok": "BYOK"
     },
@@ -3557,13 +3739,14 @@
       "identifierLabel": "ตัวระบุ",
       "identifierRequired": "กรอกตัวระบุ",
       "identifierTaken": "มีโหมดอื่นใช้ตัวระบุนี้อยู่แล้ว",
+      "identifierTooLong": "จำกัดตัวระบุให้ไม่เกิน {{max}} ตัวอักษร",
       "nameLabel": "ชื่อโหมด",
       "nameRequired": "กรอกชื่อโหมด",
       "notFound": "ไม่มีโหมดนี้แล้ว",
-      "restrictionHint": "แก้ไขได้เฉพาะไฟล์ที่ตรงกับรูปแบบนี้เท่านั้น เว้นว่างไว้เพื่ออนุญาตทุกไฟล์",
-      "restrictionInvalid": "กรอกรูปแบบที่ถูกต้อง",
+      "restrictionHint": "นิพจน์ทั่วไปใช้เลือกไฟล์ที่โหมดนี้แก้ไขได้ เช่น `\\.md$` สำหรับเฉพาะไฟล์ markdown เว้นว่างไว้เพื่ออนุญาตทุกไฟล์",
+      "restrictionInvalid": "กรอกนิพจน์ทั่วไปที่ถูกต้อง",
       "restrictionLabel": "ป้ายกำกับข้อจำกัด",
-      "restrictionPattern": "รูปแบบไฟล์",
+      "restrictionPattern": "ข้อจำกัดไฟล์",
       "roleLabel": "นิยามบทบาท",
       "roleRequired": "อธิบายว่าโหมดนี้ทำอะไร",
       "tool": {
@@ -3585,7 +3768,6 @@
       "emptyTitle": "ยังไม่มีกลุ่ม",
       "enterpriseOnly": "กลุ่มพร้อมใช้งานในแพ็กเกจ Enterprise",
       "memberCount": "{{displayCount}} สมาชิก",
-      "memberCount_one": "{{displayCount}} สมาชิก",
       "memberCount_other": "{{displayCount}} สมาชิก",
       "memberViewEmpty": "คุณไม่ได้อยู่ในกลุ่มใดขององค์กรนี้",
       "memberViewTitle": "กลุ่มของคุณ",
@@ -3601,10 +3783,9 @@
     },
     "hub": {
       "renameTitle": "เปลี่ยนชื่อองค์กร",
-      "renamePlaceholder": "ชื่อองค์กร",
+      "renamePlaceholder": "กรอกชื่อองค์กร",
       "balance": "ยอดคงเหลือ",
-      "organizationSeats": "สิทธิ์ใช้งานขององค์กร",
-      "plan": "แผนขององค์กร",
+      "plan": "แผน",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · สิ้นสุดลงแล้ว",
@@ -3620,25 +3801,27 @@
       "ended": "สิ้นสุดแล้ว",
       "notSubscribed": "ยังไม่ได้สมัครสมาชิก",
       "overallocated": "จำนวนผู้ได้รับ Pass เกินจำนวนสิทธิ์ใช้งานที่ชำระเงินแล้ว",
-      "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์",
       "paidSeat": "สิทธิ์ใช้งานแบบชำระเงิน {{displayCount}} สิทธิ์",
       "paidSeat_other": "สิทธิ์ใช้งานแบบชำระเงิน {{displayCount}} สิทธิ์",
       "paymentNeedsAttention": "ต้องตรวจสอบการชำระเงิน",
       "paymentPending": "รอการชำระเงิน",
       "processingBlocked": "การประมวลผลถูกบล็อก",
       "processingNeedsReview": "ต้องตรวจสอบการประมวลผล",
-      "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง"
+      "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง",
+      "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์"
     }
   },
   "authErrors": {
     "differentOauth": "อีเมลนี้มีบัญชีอยู่แล้ว แต่ใช้วิธีเข้าสู่ระบบอื่น ลองใช้วิธีอื่นหรือเลือก '$t(login.moreSignInOptions)'",
+    "emailUnverified": "ลงชื่อเข้าใช้ด้วยอีเมลหรือผ่านเบราว์เซอร์เพื่อยืนยันอีเมลของบัญชีและย้ายบัญชีให้เสร็จ",
     "ssoError": "องค์กรของคุณกำหนดให้เข้าสู่ระบบด้วย SSO ให้เลือก '$t(login.moreSignInOptions)'",
     "blocked": "บัญชีนี้ถูกบล็อกแล้ว โปรดติดต่อฝ่ายสนับสนุน",
     "signupRateLimited": "ลองหลายครั้งเกินไป โปรดลองอีกครั้งภายหลัง",
     "signupStepUp": "หากต้องการสร้างบัญชีให้เสร็จสมบูรณ์ ให้ใช้ '$t(login.moreSignInOptions)'",
     "signupStepUpApple": "หากต้องการสร้างบัญชีให้เสร็จสมบูรณ์ ให้ใช้ '$t(login.signInWithApple)'",
     "signupStepUpGoogle": "หากต้องการสร้างบัญชีให้เสร็จสมบูรณ์ ให้ใช้ '$t(login.signInWithGoogle)'",
-    "invalidCode": "รหัสนั้นไม่ถูกต้อง โปรดลองอีกครั้ง",
+    "signupStepUpBack": "หากต้องการสร้างบัญชีให้เสร็จสมบูรณ์ ให้ย้อนกลับไปแล้วใช้ '$t(login.moreSignInOptions)'.",
+    "invalidCode": "รหัสนั้นไม่ถูกต้องหรือหมดอายุแล้ว โปรดใช้ '$t(login.resendCode)' หรือ '$t(login.moreSignInOptions)'.",
     "codeInProgress": "กำลังประมวลผลรหัสของคุณ รอสักครู่แล้วลองอีกครั้ง",
     "tooManyAttempts": "ลองหลายครั้งเกินไป โปรดขอรหัสใหม่",
     "invalidToken": "เข้าสู่ระบบไม่สำเร็จ โปรดลองอีกครั้ง",
@@ -3647,14 +3830,12 @@
     "emailDeliveryFailed": "ระบบส่งอีเมลใช้งานไม่ได้ชั่วคราว โปรดลองอีกครั้งภายหลัง",
     "admissionRequired": "ไม่สามารถยืนยันอุปกรณ์ของคุณได้ ใช้ '$t(login.moreSignInOptions)' เพื่อเข้าสู่ระบบบนอุปกรณ์อื่นหรือผ่านเว็บ",
     "default": "เกิดข้อผิดพลาด โปรดลองอีกครั้ง",
-    "retryableAdmission": "ไม่สามารถยืนยันอุปกรณ์นี้ได้ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
-    "startSignInFailed": "เริ่มเข้าสู่ระบบไม่สำเร็จ โปรดลองอีกครั้ง",
+    "retryableAdmission": "ยืนยันอุปกรณ์นี้ไม่สำเร็จ ลองอีกครั้ง",
     "couldNotOpenBrowser": "ไม่สามารถเปิดเบราว์เซอร์ได้ โปรดลองอีกครั้ง",
     "signInTimedOut": "การเข้าสู่ระบบหมดเวลา โปรดลองอีกครั้ง",
-    "networkError": "เกิดข้อผิดพลาดของเครือข่าย โปรดลองอีกครั้ง",
-    "accessDeniedByUser": "ผู้ใช้ปฏิเสธการเข้าถึง",
-    "codeExpired": "รหัสหมดอายุแล้ว",
-    "tooManySignInAttempts": "ลองเข้าสู่ระบบหลายครั้งเกินไป โปรดรอสักครู่แล้วลองอีกครั้ง"
+    "tooManySignInAttempts": "ลองเข้าสู่ระบบหลายครั้งเกินไป โปรดรอสักครู่แล้วลองอีกครั้ง",
+    "emailLinkSent": "เราได้ส่งลิงก์สำหรับลงชื่อเข้าใช้ไปยังอีเมลของคุณแล้ว เปิดลิงก์เพื่อลงชื่อเข้าใช้ หรือใช้ '$t(login.moreSignInOptions)'",
+    "emailCodesStopped": "รหัสสำหรับลงชื่อเข้าใช้ไม่พร้อมใช้งานชั่วคราวสำหรับอีเมลนี้ โปรดใช้ลิงก์สำหรับลงชื่อเข้าใช้ในกล่องจดหมายของคุณ หรือ '$t(login.moreSignInOptions)'"
   },
   "models": {
     "auto": {
@@ -3719,6 +3900,26 @@
     "nextScheduled": "กำหนดการถัดไป",
     "answerNeeded": "รอคำตอบ",
     "waitingToRetry": "รอลองใหม่",
+    "countNoun": {
+      "needsInput_other": "รอข้อมูลจากคุณ",
+      "running_other": "กำลังทำงาน",
+      "scheduled_other": "กำหนดเวลาไว้",
+      "idle_other": "รอทำงาน"
+    },
+    "count": {
+      "needsInput_other": "{{displayCount}} รอข้อมูลจากคุณ",
+      "running_other": "{{displayCount}} กำลังทำงาน",
+      "scheduled_other": "{{displayCount}} กำหนดเวลาไว้",
+      "idle_other": "{{displayCount}} รอทำงาน"
+    },
+    "footer": {
+      "checked": "ตรวจสอบล่าสุด {{time}}",
+      "lastKnown": "สถานะล่าสุดที่ทราบ · {{time}}"
+    },
+    "wake": {
+      "nextRun": "ทำงานครั้งถัดไป {{time}}",
+      "wasDue": "เลยกำหนด {{time}}"
+    },
     "step": {
       "editing": "กำลังแก้ไข",
       "reading": "กำลังอ่าน",
@@ -3767,6 +3968,7 @@
   },
   "modelChat": {
     "offlineFailure": "โมเดลนี้ต้องใช้การเชื่อมต่ออินเทอร์เน็ต เชื่อมต่อแล้วลองอีกครั้ง หรือเปลี่ยนไปใช้โมเดลบนอุปกรณ์นี้",
+    "connectionLost": "การเชื่อมต่อกับโมเดลขาดหาย ตรวจสอบการเชื่อมต่อของคุณแล้วลองอีกครั้ง",
     "empty": {
       "title": "เริ่มแชท",
       "description": "ส่งข้อความเพื่อพูดคุยกับโมเดล"
@@ -3774,7 +3976,10 @@
     "list": {
       "loadFailed": "ไม่สามารถโหลดประวัติแชทได้",
       "new": "แชทใหม่",
-      "deleteTitle": "ลบแชทนี้ไหม"
+      "deleteTitle": "ลบแชทนี้ไหม",
+      "resetNoticeTitle": "แชทและฉบับร่างบนอุปกรณ์นี้ถูกล้างแล้ว",
+      "resetNoticeBody": "Kilo ไม่สามารถเปิดแชทที่บันทึกไว้บนอุปกรณ์นี้ได้ เซสชันบนคลาวด์ของคุณไม่ได้รับผลกระทบ",
+      "resetNoticeDismiss": "ละเว้นการแจ้งเตือน"
     },
     "rename": {
       "title": "เปลี่ยนชื่อแชท",
@@ -3824,6 +4029,9 @@
       "fieldName": "ชื่อที่แสดง",
       "fieldUrl": "URL ของเซิร์ฟเวอร์",
       "fieldUrlInvalid": "ป้อน URL ของเซิร์ฟเวอร์ที่ถูกต้อง",
+      "fieldUrlCredentials": "ลบชื่อผู้ใช้และรหัสผ่านออกจาก URL.",
+      "fieldUrlFragment": "ลบส่วน # ออกจาก URL.",
+      "fieldUrlInsecure": "ป้อน URL ที่เป็น https หรือใช้ http เฉพาะกับ localhost เท่านั้น.",
       "duplicateUrl": "URL นี้ถูกบันทึกไว้แล้ว",
       "serverNotFound": "เซิร์ฟเวอร์นี้ไม่ได้ถูกบันทึกไว้อีกต่อไป",
       "enableServer": "เปิดใช้งานเซิร์ฟเวอร์นี้: {{name}}",
@@ -3842,13 +4050,13 @@
       "settingsToolsOn": "เปิด — เครื่องมือการตั้งค่าถูกส่งไปยังโมเดล",
       "settingsToolsOff": "ปิด — ไม่มีเครื่องมือการตั้งค่าถูกส่งไปยังโมเดล",
       "serverChecking": "กำลังตรวจสอบเซิร์ฟเวอร์นี้…",
-      "serverToolCount_one": "{{count}} เครื่องมือ",
       "serverToolCount_other": "{{count}} เครื่องมือ",
       "serverUnreachable": "ไม่สามารถเข้าถึงเซิร์ฟเวอร์นี้ได้",
       "serverOff": "เซิร์ฟเวอร์นี้ปิดอยู่",
       "app": {
         "label": "อินเทอร์เฟซของเครื่องมือ",
         "failed": "ไม่สามารถโหลดอินเทอร์เฟซของเครื่องมือนี้ได้.",
+        "tooLarge": "อินเทอร์เฟซของเครื่องมือนี้มีขนาดใหญ่เกินขีดจำกัด {{size}}.",
         "empty": "อินเทอร์เฟซของเครื่องมือนี้ไม่มีอะไรจะแสดง."
       }
     },
@@ -3906,7 +4114,18 @@
       "checkHelp": "$t(modelChat.backends.checkConnection) จะส่งคำขออนุมานสั้น ๆ ไปยังปลายทางนี้โดยใช้โพรโทคอลและโมเดลที่เลือก ผู้ให้บริการอาจเรียกเก็บค่าบริการ",
       "connectionSucceeded": "โมเดลประมวลผลคำขอผ่านโพรโทคอลนี้สำเร็จ",
       "connectionFailed": "โมเดลไม่สามารถประมวลผลคำขอได้ ตรวจสอบ URL หลักของ API โพรโทคอล ข้อมูลรับรอง และรหัสโมเดล",
+      "requestTimedOut": "ปลายทางไม่ตอบกลับภายในเวลา ตรวจสอบ URL หลักของ API และการเชื่อมต่อของคุณ แล้วลองอีกครั้ง",
+      "requestUnauthorized": "ปลายทางปฏิเสธข้อมูลรับรอง ตรวจสอบคีย์ API และส่วนหัวที่กำหนดเอง แล้วลองอีกครั้ง",
+      "requestNotFound": "ไม่พบปลายทางหรือโมเดล ตรวจสอบ URL หลักของ API และรหัสโมเดล",
+      "requestRateLimited": "ปลายทางกำลังจำกัดคำขอ รอสักครู่แล้วลองอีกครั้ง",
+      "requestUnavailable": "ปลายทางไม่พร้อมใช้งานในขณะนี้ ลองอีกครั้งในอีกสักครู่",
+      "requestUnreachable": "ไม่สามารถเข้าถึงปลายทางได้ ตรวจสอบ URL หลักของ API และการเชื่อมต่อของคุณ",
+      "requestInvalidResponse": "ปลายทางตอบกลับในรูปแบบที่ไม่ใช่รูปแบบที่คาดไว้ ตรวจสอบว่า URL หลักของ API และโพรโทคอลตรงกับเซิร์ฟเวอร์ แล้วลองอีกครั้ง",
+      "discoveryNoModels": "ปลายทางไม่ได้แสดงรายการโมเดลใดเลย ป้อนโมเดลด้วยตนเอง",
+      "connectionIncomplete": "โมเดลตอบกลับแต่ไม่ได้ทำจนเสร็จ ลองอีกครั้ง หรือตรวจสอบรหัสโมเดลและโพรโทคอล",
       "invalidInput": "ป้อนชื่อแบ็กเอนด์ ส่วนหัวที่ถูกต้อง และโมเดลอย่างน้อยหนึ่งรายการ โดยแต่ละโมเดลต้องมีรหัสและชื่อที่ไม่ซ้ำกัน ขีดจำกัดโทเค็นต้องเป็นจำนวนเต็มบวก",
+      "invalidApiKey": "คีย์ API มีอักขระที่ไม่สามารถส่งได้ ใช้ตัวอักษร ตัวเลข และสัญลักษณ์มาตรฐานเท่านั้น โดยไม่มีอักขระขึ้นบรรทัดใหม่",
+      "invalidHeaders": "ไม่สามารถส่งส่วนหัวที่กำหนดเองได้ ตรวจสอบชื่อของส่วนหัวและใช้ตัวอักษร ตัวเลข และสัญลักษณ์มาตรฐานเท่านั้น โดยไม่มีอักขระขึ้นบรรทัดใหม่",
       "invalidUrl": "ป้อน URL หลักของ API ที่ใช้ HTTP หรือ HTTPS โดยไม่ใส่ข้อมูลรับรอง พารามิเตอร์การค้นหา หรือส่วนระบุย่อย",
       "publicHttp": "ไม่อนุญาตให้ใช้ปลายทาง HTTP สาธารณะ ให้ใช้ HTTPS หรือปลายทางภายในเครือข่ายส่วนตัว",
       "httpApprovalRequired": "อนุมัติปลายทาง HTTP ภายในเครือข่ายนี้ก่อนบันทึกหรือเชื่อมต่อ",
@@ -3954,7 +4173,9 @@
         "space": "พื้นที่ว่างไม่เพียงพอสำหรับโมเดลนี้ โปรดเพิ่มพื้นที่ว่างแล้วลองอีกครั้ง",
         "network": "การดาวน์โหลดไม่เสร็จสิ้น ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
         "invalidFile": "ไฟล์ที่ดาวน์โหลดไม่ใช่โมเดลที่แอปนี้รันได้ จึงถูกลบออก",
-        "checksum": "ไฟล์ที่ดาวน์โหลดไม่ตรงกับค่าตรวจสอบที่เผยแพร่ไว้ จึงถูกลบออก ลองดาวน์โหลดอีกครั้ง"
+        "checksum": "ไฟล์ที่ดาวน์โหลดไม่ตรงกับค่าตรวจสอบที่เผยแพร่ไว้ จึงถูกลบออก ลองดาวน์โหลดอีกครั้ง",
+        "unreadable": "อุปกรณ์นี้ไม่สามารถตรวจสอบไฟล์ที่ดาวน์โหลดได้ จึงถูกลบออก ลองดาวน์โหลดอีกครั้ง",
+        "writeFailed": "อุปกรณ์นี้ไม่สามารถบันทึกโมเดลได้ ลองดาวน์โหลดอีกครั้ง"
       }
     },
     "catalog": {
@@ -4039,15 +4260,33 @@
       "download": "ดาวน์โหลดโมเดลบนอุปกรณ์",
       "downloading": "กำลังดาวน์โหลด…",
       "downloadProgress": "กำลังดาวน์โหลด… {{percent}}%",
-      "downloadFailed": "ดาวน์โหลดไม่สำเร็จ ตรวจสอบการเชื่อมต่อและพื้นที่ว่าง แล้วลองอีกครั้ง"
+      "downloadFailed": "ดาวน์โหลดไม่สำเร็จ ตรวจสอบการเชื่อมต่อและพื้นที่ว่าง แล้วลองอีกครั้ง",
+      "cannotUse": "รันไม่ได้: {{items}}",
+      "cannotUseOptions": "กรอกไม่ได้: ตัวเลือกเครื่องมือบางส่วน",
+      "limitations": "ข้อจำกัด",
+      "tools": {
+        "time": "เวลา",
+        "settingsList": "แสดงการตั้งค่า",
+        "settingsSet": "เปลี่ยนการตั้งค่า"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "โมเดลนี้รองรับระดับการใช้เหตุผล"
     },
-    "creditsRequired": "เครดิตไม่เพียงพอในการส่งข้อความนี้"
+    "creditsRequired": "เครดิตไม่เพียงพอในการส่งข้อความนี้",
+    "providerKeyRefused": "ผู้ให้บริการปฏิเสธข้อมูลรับรอง ตรวจสอบคีย์ API ของผู้ให้บริการ แล้วส่งอีกครั้ง",
+    "providerModelMissing": "แบ็กเอนด์นี้ไม่มีโมเดลนี้ให้บริการแล้ว เลือกตัวอื่น",
+    "providerRateLimited": "ผู้ให้บริการกำลังจำกัดคำขอ รอสักครู่แล้วส่งอีกครั้ง",
+    "providerUnavailable": "ผู้ให้บริการไม่พร้อมใช้งานในขณะนี้ ส่งอีกครั้งในอีกไม่ช้า"
   },
   "settingsTools": {
-    "confirmTitle": "ยืนยันการเปลี่ยนแปลงนี้หรือไม่"
+    "confirmTitle": "ยืนยันการเปลี่ยนแปลงนี้หรือไม่",
+    "guarded": {
+      "spendAlertsOff": "ปิดการแจ้งเตือนการใช้จ่ายหรือไม่ คุณจะหยุดได้รับการแจ้งเตือนเกี่ยวกับการข้ามเกณฑ์การใช้จ่ายและการพุ่งขึ้นรายชั่วโมง",
+      "balanceAlertsOff": "ปิดการแจ้งเตือนยอดคงเหลือหรือไม่ คุณจะหยุดได้รับการแจ้งเตือนเมื่อเครดิตของคุณเหลือน้อย",
+      "securityFindingsOff": "ปิดการแจ้งเตือนการค้นพบด้านความปลอดภัยหรือไม่ คุณจะหยุดได้รับการแจ้งเตือนเกี่ยวกับการค้นพบด้านความปลอดภัยใหม่",
+      "hideBalanceOn": "ซ่อนยอดคงเหลือของคุณหรือไม่ ยอดคงเหลือเครดิตจะไม่แสดงบนหน้าจอโปรไฟล์และศูนย์กลางขององค์กรอีกต่อไป"
+    }
   },
   "appActions": {
     "start": {
@@ -4096,16 +4335,11 @@
     "emptyDescription": "สร้างโปรไฟล์เพื่อนำตัวแปรสภาพแวดล้อม คำสั่งการตั้งค่า และทักษะมาใช้ซ้ำในเซสชันต่างๆ",
     "loadFailed": "ไม่สามารถโหลดโปรไฟล์ได้",
     "counts": {
-      "vars_one": "{{count}} ตัวแปร",
       "vars_other": "{{count}} ตัวแปร",
       "mcp": "{{count}} MCP",
-      "skills_one": "{{count}} ทักษะ",
       "skills_other": "{{count}} ทักษะ",
-      "commands_one": "{{count}} คำสั่ง",
       "commands_other": "{{count}} คำสั่ง",
-      "setupCommands_one": "{{count}} คำสั่งการตั้งค่า",
       "setupCommands_other": "{{count}} คำสั่งการตั้งค่า",
-      "agents_one": "{{count}} เอเจนต์",
       "agents_other": "{{count}} เอเจนต์"
     },
     "nameLabel": "ชื่อโปรไฟล์",
@@ -4122,7 +4356,7 @@
     "personalDefaultDescription": "โหลดอัตโนมัติเมื่อไม่มีพื้นที่เก็บข้อมูลที่มีโปรไฟล์ที่ปักหมุดไว้",
     "organizationDefaultDescription": "โหลดอัตโนมัติสำหรับสมาชิกที่ไม่มีค่าเริ่มต้นส่วนบุคคล",
     "setAsDefault": "ตั้งเป็นค่าเริ่มต้น",
-    "saveFailed": "ไม่สามารถบันทึกโปรไฟล์ได้",
+    "saveFailed": "ไม่สามารถบันทึกโปรไฟล์ได้ โปรดลองอีกครั้ง",
     "organizationRoleRequired": "เฉพาะเจ้าขององค์กรและผู้ดูแลระบบเท่านั้นที่สามารถเปลี่ยนโปรไฟล์ขององค์กรได้",
     "deleteTitle": "ลบโปรไฟล์",
     "deleteMessage": "การดำเนินการนี้จะลบโปรไฟล์และการตั้งค่าออกอย่างถาวร สิ่งนี้ไม่สามารถยกเลิกได้",
@@ -4192,6 +4426,7 @@
     "instructionsHint": "กฎแบบมาร์กดาวน์ที่ใช้กับทุกเซสชันที่ใช้โปรไฟล์นี้",
     "instructionsEmpty": "ยังไม่มีไฟล์คำแนะนำ",
     "instructionsEmptyDescription": "เพิ่มไฟล์กฎที่ทุกเซสชันที่ใช้โปรไฟล์นี้จะนำไปใช้",
+    "instructionsEmptyDescriptionReadOnly": "ไฟล์กฎที่เพิ่มไว้ที่นี่จะถูกนำไปใช้กับทุกเซสชันที่ใช้โปรไฟล์นี้",
     "instructionNameRequired": "กรอกชื่อไฟล์",
     "instructionNameTooLong": "ชื่อไฟล์ต้องมีความยาวไม่เกิน {{max}} ตัวอักษร",
     "instructionNameInvalid": "เริ่มด้วยตัวอักษรหรือตัวเลข และใช้เฉพาะตัวพิมพ์เล็ก ตัวเลข และขีดกลางเท่านั้น",
@@ -4207,6 +4442,7 @@
     "instructionSaveFailed": "ไม่สามารถบันทึกคำแนะนำได้",
     "instructionDeleteFailed": "ไม่สามารถลบคำแนะนำได้",
     "instructionToggleFailed": "ไม่สามารถอัปเดตคำแนะนำได้",
+    "instructionViewTitle": "ไฟล์คำแนะนำ",
     "instructionLimitReached": "โปรไฟล์หนึ่งเก็บคำแนะนำได้สูงสุด {{max}} รายการ ลบหนึ่งรายการเพื่อเพิ่มรายการใหม่",
     "mcp": {
       "title": "เซิร์ฟเวอร์ MCP",
@@ -4221,7 +4457,6 @@
       "environment": "ตัวแปรสภาพแวดล้อม (JSON)",
       "headers": "ส่วนหัว (JSON)",
       "timeout": "การหมดเวลา",
-      "secretCount_one": "{{count}} ความลับ",
       "secretCount_other": "{{count}} ความลับ",
       "namePlaceholder": "my-server",
       "commandPlaceholder": "npx @example/mcp-server",
@@ -4270,6 +4505,7 @@
       "promptPlaceholder": "คุณเป็น…",
       "tools": "เครื่องมือ",
       "wholeToolRule": "เอเจนต์นี้ใช้กฎเดียวกับเครื่องมือทั้งหมดพร้อมกัน: {{rule}} สวิตช์เหล่านี้เป็นแบบอ่านอย่างเดียว",
+      "toolRule": "กฎที่บันทึกไว้: {{rule}}",
       "visibility": "การมองเห็น",
       "visibilityPrimary": "หลัก — แสดงในเครื่องมือเลือก",
       "visibilitySubagent": "Subagent — สามารถเรียกได้จากผู้อื่นเท่านั้น",
@@ -4376,22 +4612,48 @@
     "history": {
       "activityUnavailable": "ไม่สามารถโหลดกิจกรรมเครดิตได้",
       "appStoreReceipt": "ใบเสร็จจาก App Store",
+      "deduction": {
+        "adminCancel": "ยอดคงเหลือถูกปิดโดยผู้ดูแลระบบ",
+        "adminDebit": "เครดิตถูกนำออกโดยผู้ดูแลระบบ",
+        "codingPlan": "แผนการเขียนโค้ด: {{plan}}",
+        "correction": "การปรับปรุงยอดคงเหลือ",
+        "dispute": "ข้อพิพาทการชำระเงิน",
+        "refundAppStore": "การคืนเงินค่าแพ็กเกจเครดิตจาก App Store",
+        "refundGooglePlay": "การคืนเงินค่าแพ็กเกจเครดิตจาก Google Play"
+      },
       "deductionFallback": "การหักเครดิต",
       "emptyDescription": "การซื้อเครดิต ใบเสร็จ และการใช้งานจะแสดงที่นี่",
       "emptyTitle": "ไม่มีประวัติเครดิต",
+      "expiredGrant": "หมดอายุแล้ว: {{description}}",
+      "expiredStatus": "หมดอายุแล้ว",
       "googlePlayReceipt": "ใบเสร็จจาก Google Play",
       "kind": {
         "adjustment": "การปรับปรุง",
         "balanceNeutral": "ไม่กระทบยอดคงเหลือ",
         "deduction": "การหักเครดิต",
         "grant": "เครดิตที่ได้รับ",
+        "promotionalCredits": "เครดิตโปรโมชัน",
+        "welcomeCredits": "เครดิตต้อนรับ",
         "purchase": "การซื้อ"
+      },
+      "program": {
+        "adminBulkGrant": "เครดิตที่ผู้ดูแลระบบมอบให้",
+        "contributorChampion": "เครดิตแชมป์ผู้มีส่วนร่วม",
+        "feedback": "เครดิตข้อเสนอแนะ",
+        "influencer": "เครดิตอินฟลูเอนเซอร์",
+        "ossMonthlyReset": "การรีเซ็ตเครดิต OSS รายเดือน",
+        "ossSponsorship": "เครดิตสนับสนุน OSS",
+        "pullRequest": "เครดิต PR",
+        "usageIssue": "เครดิตปัญหาการใช้งาน",
+        "vibeDay": "เครดิต Vibe day"
       },
       "purchaseFallback": "การซื้อเครดิต",
       "receipt": "ใบเสร็จ",
       "receiptA11y": "เปิดใบเสร็จสำหรับ {{description}} จำนวน {{amount}} วันที่ {{date}}",
       "receiptUnavailable": "ไม่มีใบเสร็จสำหรับการซื้อนี้",
-      "retentionLimit": "กำลังแสดงประวัติเครดิตล่าสุด"
+      "retentionLimit": "กำลังแสดงประวัติเครดิตล่าสุด",
+      "voidedGrant": "ยกเลิกแล้ว: {{description}}",
+      "voidedStatus": "ยกเลิกแล้ว"
     },
     "title": "ซื้อเครดิต",
     "description": "เครดิตคือการซื้อครั้งเดียวที่เพิ่มเข้าสู่ยอดคงเหลือ Kilo ของคุณสำหรับการรันเซสชันการเขียนโค้ด AI ใน Kilo App สโตร์เรียกเก็บเงินจากบัญชีของคุณ และเครดิตจะถูกเพิ่มหลังจากที่สโตร์ยืนยันการชำระเงิน",
@@ -4418,6 +4680,7 @@
     "pickPackToBuyAgain": "เลือกแพ็กด้านบนเพื่อเริ่มการซื้อใหม่",
     "purchasePending": "สโตร์ยังคงดำเนินการชำระเงินนี้อยู่ เครดิตของคุณจะเข้าเมื่อสโตร์อนุมัติการเรียกเก็บเงิน",
     "buyAgain": "ซื้ออีกครั้ง",
+    "checkPurchase": "ตรวจสอบการซื้อ",
     "purchaseOwnedByAnotherAccount": "เครดิตใน Apple Account นี้เป็นของบัญชี Kilo อื่น ลงชื่อเข้าใช้บัญชี Kilo นั้นเพื่อใช้งาน",
     "purchaseOwnedByAnotherAccountPlay": "เครดิตในบัญชี Google Play นี้เป็นของบัญชี Kilo อื่น ลงชื่อเข้าใช้บัญชี Kilo นั้นเพื่อใช้งาน"
   },
@@ -4434,9 +4697,7 @@
       "couldNotLoad": "ไม่สามารถโหลดรายการได้",
       "noRepository": "ไม่มีคลังโค้ด",
       "rowA11y": "{{name}} {{openCount}}",
-      "openCount_one": "เปิดอยู่ {{count}}",
       "openCount_other": "เปิดอยู่ {{count}}",
-      "archived_one": "เก็บถาวรแล้ว ({{count}})",
       "archived_other": "เก็บถาวรแล้ว ({{count}})",
       "archive": "เก็บถาวร",
       "unarchive": "นำออกจากที่เก็บถาวร",
@@ -4459,7 +4720,6 @@
       "addFailed": "เพิ่มงานไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
       "empty": "ยังไม่มีงาน",
       "setDefaults": "ตั้งค่าคลังโค้ด โหมด และโมเดล",
-      "completed_one": "เสร็จสิ้น ({{count}})",
       "completed_other": "เสร็จสิ้น ({{count}})"
     },
     "item": {
@@ -4468,7 +4728,6 @@
       "markDonePrompt": "ทำเครื่องหมายว่าเสร็จหรือไม่?",
       "deleted": "ลบงานแล้ว",
       "undo": "เลิกทำ",
-      "runCount_one": "รัน {{count}} ครั้ง",
       "runCount_other": "รัน {{count}} ครั้ง",
       "startNow": "เริ่มโดยไม่ต้องตรวจสอบ",
       "startNowHint": "กดค้างเพื่อเริ่มโดยไม่ต้องตรวจสอบ",
@@ -4511,7 +4770,9 @@
     },
     "saveSheet": {
       "title": "บันทึกในรายการ",
-      "saved": "บันทึกใน {{list}} แล้ว"
+      "saved": "บันทึกใน {{list}} แล้ว",
+      "saveFailed": "บันทึกงานไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
+      "saveRefused": "บันทึกงานในรายการนี้ไม่สำเร็จ โปรดเลือกรายการอื่น"
     }
   },
   "agentBriefing": {
@@ -4523,6 +4784,7 @@
     "empty": "ไม่มีกิจกรรมในช่วงเวลาของรายงานนี้",
     "emptyHint": "เซสชันเขียนโค้ดบนคลาวด์และ CLI ของคุณจะแสดงที่นี่เมื่อรายงานตามกำหนดการมีกิจกรรม",
     "loadError": "ไม่สามารถโหลดรายงานได้",
+    "estimateLoadError": "ไม่สามารถโหลดประมาณการได้",
     "view": "อ่านรายงาน",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4531,11 +4793,16 @@
     "contextAll": "บริบททั้งหมด",
     "dismiss": "ละเว้นรายงาน",
     "dismissFailed": "ยังละเว้นรายงานนี้ไม่สำเร็จ ระบบจะลองใหม่ในเบื้องหลัง",
+    "readMarkFailed": "ไม่สามารถทำเครื่องหมายว่ารายงานนี้อ่านแล้วได้ ระบบจะลองอีกครั้งเมื่อรายงานโหลดใหม่",
     "offline": "ออฟไลน์ · รายงานที่บันทึกไว้",
     "cached": "รายงานที่บันทึกไว้ · รีเฟรชไม่ได้",
     "summary": "สรุปโดย AI",
     "summaryPending": "กำลังสร้างสรุปโดย AI จะแนบไว้ที่นี่เมื่อพร้อม",
+    "summaryPendingBody": "กำลังสร้าง จะแนบไว้ที่นี่เมื่อพร้อม",
     "summaryUnavailable": "สรุปโดย AI ไม่พร้อมใช้งาน แต่ยังดูรายงานแบบมีโครงสร้างได้",
+    "summaryUnavailableBody": "ไม่พร้อมใช้งาน แต่ยังดูรายงานแบบมีโครงสร้างได้",
+    "summaryNotAdmitted": "สรุปโดย AI ยังไม่ได้สร้างสำหรับรายงานฉบับนี้ แต่ยังดูรายงานแบบมีโครงสร้างได้",
+    "summaryNotAdmittedBody": "ยังไม่ได้สร้างสำหรับรายงานฉบับนี้ แต่ยังดูรายงานแบบมีโครงสร้างได้",
     "summaryCharge": "ค่าบริการ AI {{cost}}",
     "summaryChargePending": "ค่าบริการ AI รอการกระทบยอด",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4549,16 +4816,20 @@
     "morningEnd": "รายงานพร้อมใช้งานจนถึง",
     "timeHint": "การ์ดหน้าหลักจะกลับไปแสดงสถานะสดเมื่อสิ้นสุดช่วงเวลาของรายงาน แม้จะออฟไลน์",
     "invalidSchedule": "เลือกเขตเวลาที่ถูกต้อง และช่วงเวลาของรายงานที่ไม่ว่าง",
+    "scheduleEmptyNight": "ช่วงเวลาของรายงานว่างเปล่า เลือกเวลาที่รายงานพร้อมซึ่งช้ากว่าเวลาเริ่มต้นของช่วงเวลา",
+    "scheduleEmptyMorning": "เวลาที่รายงานพร้อมกับเวลาที่รายงานพร้อมใช้งานจนถึงตรงกัน เลือกว่าจะให้รายงานพร้อมใช้งานนานเท่าใด",
+    "scheduleFullDay": "ทั้งสองช่วงเวลาครอบคลุมทั้งวัน เว้นบางส่วนของวันไว้นอกช่วงเวลาของรายงาน",
     "notificationsHint": "แจ้งเตือนทั่วไปหนึ่งครั้งต่อรายงานตามกำหนดการ ไม่เกี่ยวกับสรุป AI แบบชำระเงิน",
     "notificationPermission": "เปิดการแจ้งเตือนแบบพุชเพื่อรับรายงาน",
     "defaultModel": "ใช้โมเดลเริ่มต้นของ Kilo",
     "duration": "ขีดจำกัดเวลา (นาที)",
     "spendLimit": "ขีดจำกัดค่าใช้จ่าย (USD)",
-    "invalidSafeguards": "ป้อนขีดจำกัดเวลาและค่าใช้จ่ายที่เป็นค่าบวกและมีขอบเขต",
+    "invalidSafeguards": "ป้อนจำนวนบวกภายในช่วงที่อนุญาต",
     "estimate": "ประมาณการ {{estimate}} · สูงสุด {{maximum}}",
     "estimateUnavailable": "ไม่มีสรุปแบบเสียเงินสำหรับการตั้งค่าเหล่านี้ เปลี่ยนโมเดลหรือขีดจำกัด หรือลองใหม่ภายหลัง",
     "confirmPaid": "เปิดใช้สรุปแบบชำระเงินสำหรับ {{context}} ไหม",
     "paidDisclosure": "ประมาณ {{estimate}} สูงสุด {{maximum}} จำกัดเวลา {{minutes}} นาที มีค่าบริการแม้การสร้างจะไม่สำเร็จ",
+    "paidDisclosure_other": "ประมาณ {{estimate}} สูงสุด {{maximum}} จำกัดเวลา {{minutes}} นาที มีค่าบริการแม้การสร้างจะไม่สำเร็จ",
     "enable": "เปิดใช้สรุปแบบชำระเงิน",
     "allContexts": "รายงานส่วนตัวและขององค์กรจะแยกจากกัน",
     "emptyHistory": "ไม่มีรายงานที่บันทึกไว้",
@@ -4569,12 +4840,13 @@
     "estimateSpendLimitTooLow": "เพิ่มขีดจำกัดการใช้จ่ายเพื่ออนุญาตสรุปนี้",
     "saved": "บันทึกการตั้งค่ารายงานแล้ว",
     "selectedSessions": "เซสชันที่เลือก",
-    "snapshotPullRequests": "PRs ในเซสชันที่เลือก",
-    "snapshotBlockers": "อุปสรรคในเซสชันที่เลือก",
+    "snapshotPullRequests": "PRs",
+    "snapshotBlockers": "อุปสรรค",
     "capturedAt": "บันทึกเมื่อ {{time}}",
     "snapshotHint": "รายงานสถานะเซสชันล่าสุดที่มีเท่าที่รวบรวมได้ บันทึกไว้ ณ เวลาเช้าที่กำหนด จำนวนที่แสดงเป็นของเซสชันที่เลือก ไม่ใช่กิจกรรมทั้งหมดตลอดคืน",
     "snapshotTruncated": "บางเซสชันหรือหลักฐานบางส่วนไม่ได้รวมอยู่ในรายงานนี้เพื่อจำกัดขนาดรายงาน",
     "snapshotSummaryFailed": "สรุปโดย AI ไม่สำเร็จ แต่ยังดูรายงานแบบมีโครงสร้างได้",
+    "snapshotSummaryFailedBody": "ไม่สำเร็จ แต่ยังดูรายงานแบบมีโครงสร้างได้",
     "scheduledContextEnabled": "รายงานตามกำหนดการ",
     "scheduledContextSettings": "รายงานตามกำหนดการ · {{context}}",
     "scheduledContextHint": "เลือกเปิดใช้การบันทึกตามกำหนดการและสรุป AI แบบชำระเงินเฉพาะบริบทนี้ ข้อความบางส่วนที่คัดเลือกและปกปิดข้อมูลที่ละเอียดอ่อนแล้วพร้อมข้อเท็จจริงแบบมีโครงสร้างจะถูกส่งไปยังโมเดลของคุณ สรุปใช้ภาษาของแอปที่บันทึกไว้เมื่อคุณอัปเดตการตั้งค่ารายงาน ค่าบริการหักจากยอดเงินของบริบทนี้ รายงานสถานะที่ไม่มีกิจกรรมจะไม่ใช้ AI",
@@ -4597,18 +4869,15 @@
     "sourceActivity": "กิจกรรมไม่มีชื่อ",
     "metadataFailureProvider": "ข้อผิดพลาดผู้ให้บริการ",
     "metadataFailureTool": "ข้อผิดพลาดเครื่องมือ",
-    "metadataFailureCancelled": "ยกเลิกแล้ว",
-    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ",
-    "metadataPlan_one": "แผน: เสร็จแล้ว {{displayDone}} จาก {{displayTotal}} ขั้นตอน",
-    "metadataFiles_one": "{{displayCount}} ไฟล์ที่เปลี่ยนแปลง",
-    "metadataLinesAdded_one": "เพิ่ม {{displayCount}} บรรทัด",
-    "metadataLinesRemoved_one": "ลบ {{displayCount}} บรรทัด"
+    "metadataStopped": "รอบล่าสุดถูกหยุด",
+    "metadataFailureOther": "ข้อผิดพลาดที่ไม่ระบุ"
   },
   "systemSearch": {
     "couldNotOpenResult": "ไม่สามารถเปิดผลการค้นหานี้ได้"
   },
   "usage": {
     "title": "การใช้งาน",
+    "personalTitle": "การใช้งานของบัญชีส่วนบุคคล",
     "orgTitle": "การใช้งานขององค์กร",
     "entrySubtitle": "ค่าใช้จ่าย คำขอ และโทเคน",
     "rangePicker": "ช่วงเวลา",
@@ -4619,22 +4888,25 @@
     "topModels": "โมเดลที่ใช้มากที่สุด",
     "topFeatures": "ฟีเจอร์ที่ใช้มากที่สุด",
     "emptyTitle": "ไม่มีการใช้งานในช่วงนี้",
-    "unavailableTitle": "ข้อมูลการใช้งานไม่พร้อมใช้งาน",
-    "unavailableDescription": "พื้นที่ทำงานนี้ไม่รายงานการใช้งาน การลองใหม่จะไม่ช่วย",
     "orgSelfNotice": "คุณกำลังดูการใช้งานของคุณเองในองค์กรนี้",
-    "viewDetails": "ดูรายละเอียดการใช้งาน"
+    "historyPartialNotice": "ยังไม่มีข้อมูลการใช้งานก่อน {{date}} ยอดรวมเหล่านี้จึงอาจไม่ครบถ้วน",
+    "historyNotBuiltNotice": "ยังไม่มีประวัติการใช้งาน",
+    "viewDetails": "ดูรายละเอียดการใช้งาน",
+    "orgSelfEntryTitle": "การใช้งานของคุณ"
   },
   "integrations": {
     "title": "การเชื่อมต่อ",
     "sectionTitle": "บริการที่เชื่อมต่อแล้ว",
     "entrySubtitle": "GitHub, Slack, Linear และอื่นๆ",
-    "subtitle": "เชื่อมต่อเครื่องมือและเวิร์กโฟลว์การพัฒนาของคุณกับ Kilo",
+    "subtitle": "เชื่อมต่อเครื่องมือและเวิร์กโฟลว์การพัฒนาของคุณกับ Kilo.",
     "disconnect": "ลบการเชื่อมต่อ",
     "disconnectTitle": "ยกเลิกการเชื่อมต่อ {{provider}} ใช่ไหม",
     "disconnectMessage": "Kilo จะหยุดตอบกลับใน {{provider}} คุณสามารถเชื่อมต่อใหม่ได้ทุกเมื่อ",
     "connectedTo": "เชื่อมต่อกับ {{account}} แล้ว",
     "disconnected": "ยกเลิกการเชื่อมต่อ {{provider}} แล้ว",
     "disconnectFailed": "ไม่สามารถยกเลิกการเชื่อมต่อ {{provider}} ได้",
+    "disconnectRetry": "Slack ไม่สามารถยืนยันการยกเลิกการเชื่อมต่อได้ ลองอีกครั้ง",
+    "disconnectNeedsSupport": "Kilo ไม่สามารถอ่านสิทธิ์การเข้าถึง Slack ที่บันทึกไว้สำหรับการเชื่อมต่อนี้ได้ ติดต่อฝ่ายสนับสนุนเพื่อให้การยกเลิกการเชื่อมต่อเสร็จสมบูรณ์",
     "couldNotLoad": "ไม่สามารถโหลดการเชื่อมต่อได้",
     "permissionDenied": "คุณไม่มีสิทธิ์จัดการการเชื่อมต่อเหล่านี้",
     "managedByOwner": "โปรดขอให้เจ้าขององค์กรเปลี่ยนแปลงการเชื่อมต่อที่คุณไม่สามารถเปลี่ยนแปลงได้",
@@ -4700,7 +4972,6 @@
       "nameLocked": "ชื่อไม่สามารถเปลี่ยนได้หลังจากสร้างทริกเกอร์แล้ว",
       "repositoryLocked": "รีโพซิทอรีไม่สามารถเปลี่ยนได้หลังจากสร้างทริกเกอร์แล้ว",
       "environmentAutomatic": "อัตโนมัติตามรีโพซิทอรี",
-      "notSelected": "ยังไม่ได้เลือก",
       "profileDefaults": "ใช้ค่าเริ่มต้น",
       "profileHelp": "การตั้งค่าของโปรไฟล์จะมีผลเมื่อทริกเกอร์รัน และข้อมูลลับจะถูกนำมาใช้ในตอนนั้น",
       "customAgent": "เอเจนต์กำหนดเอง",
@@ -4717,10 +4988,15 @@
       "autoCommit": "คอมมิตการเปลี่ยนแปลงเมื่อการรันเสร็จสิ้น",
       "condenseOnComplete": "ย่อบริบทเมื่อการรันเสร็จสิ้น",
       "activeTitle": "ทริกเกอร์ใช้งานอยู่",
+      "activeSwitchA11y": "ทริกเกอร์ที่ใช้งานอยู่: {{name}}",
+      "copyLinkA11y": "คัดลอกลิงก์สำหรับ {{name}}",
       "activeDescription": "เว็บฮุคที่หยุดชั่วคราวจะตอบกลับด้วย 404",
       "runAsCreator": "รันในนามของฉัน",
       "runAsCreatorDescription": "ทุกการรันจะใช้บัญชีของคุณ จึงจำเป็นต้องมีเฮดเดอร์ความลับ",
       "saveFailedTitle": "บันทึกทริกเกอร์ไม่สำเร็จ",
+      "nameTaken": "มีทริกเกอร์ชื่อ “{{name}}” อยู่แล้ว",
+      "saveFailedRetry": "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบการเชื่อมต่อแล้วลองอีกครั้ง",
+      "saveFailedCheck": "ตรวจสอบค่าต่างๆ ในฟอร์มแล้วลองอีกครั้ง",
       "deleteTitle": "ลบทริกเกอร์นี้หรือไม่",
       "deleteMessage": "การเรียกไปยัง {{name}} จะล้มเหลว ไม่สามารถย้อนกลับได้",
       "deleteMessageScheduled": "การรันที่กำหนดเวลาไว้ของทริกเกอร์ {{name}} จะหยุดลง ไม่สามารถย้อนกลับได้",
@@ -4790,7 +5066,7 @@
   },
   "organizationGuardrails": {
     "title": "แนวป้องกัน AI",
-    "permissionDenied": "เฉพาะเจ้าขององค์กรและผู้ดูแลระบบเท่านั้นที่จัดการแนวป้องกัน AI ได้",
+    "permissionDenied": "เฉพาะเจ้าขององค์กรและผู้ดูแลระบบเท่านั้นที่จัดการแนวป้องกัน AI ได้ $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "แนวป้องกัน AI ยังไม่ได้เปิดใช้งาน",
     "unavailable": "Kilo เปิดใช้งานแนวป้องกัน AI ให้กับองค์กรตามคำขอ ติดต่อ {{supportEmail}} และทีม Kilo จะเปิดให้สำหรับองค์กรของคุณ",
     "contactSupport": "ติดต่อฝ่ายสนับสนุน",
@@ -4800,87 +5076,23 @@
     "statusFailed": "ไม่สามารถบันทึกได้",
     "inputTitle": "แนวป้องกันอินพุต",
     "inputDescription": "สแกนทุกอินพุตด้วย Enkrypt AI รวมถึงผลลัพธ์จากเครื่องมือ เมื่อ Enkrypt ไม่พร้อมใช้งาน คำขอจะถูกส่งโดยไม่สแกนแทนที่จะถูกปฏิเสธ",
-    "outputTitle": "แนวป้องกันเอาต์พุต",
-    "outputDescription": "สแกนการตอบกลับด้วย Enkrypt AI ก่อนที่สมาชิกจะได้รับ ปิดไว้เว้นแต่คุณจะเปิดใช้งาน",
     "detectorsHint": "บล็อกจะปฏิเสธคำขอที่ถูกทำเครื่องหมาย ส่วนบันทึกเท่านั้นจะบันทึกไว้โดยไม่ทำให้คำขอล่าช้า",
-    "detectorsHintOutput": "บล็อกจะทำให้การตอบกลับที่ถูกทำเครื่องหมายล้มเหลว ส่วนบันทึกเท่านั้นจะบันทึกไว้โดยไม่ทำให้การตอบกลับล่าช้า",
+    "blockingDelayNotice": "Enkrypt มีข้อจำกัดด้านความเร็วและความจุ การสแกนแบบบล็อกจึงอาจทำให้คำขอที่มีขนาดใหญ่หรือส่งในช่วงที่มีการใช้งานหนาแน่นล่าช้า",
     "choiceLog": "บันทึกเท่านั้น",
     "applyTo": "ใช้กับ",
     "applyToAllMembers": "สมาชิกทั้งหมด",
-    "applyKiloDefault": "ใช้ค่าเริ่มต้นของ Kilo",
     "invalidSavedTitle": "ไม่สามารถอ่านการตั้งค่าตัวตรวจจับอินพุตที่บันทึกไว้ได้",
-    "invalidSavedBody": "คำขอจะถูกบล็อกจนกว่าจะบันทึกตัวตรวจจับอินพุตอีกครั้ง ตัวตรวจจับด้านล่างจะเริ่มจากค่าเริ่มต้นของ Kilo",
-    "invalidSavedOutputTitle": "ไม่สามารถอ่านการตั้งค่าตัวตรวจจับเอาต์พุตที่บันทึกไว้ได้",
-    "invalidSavedOutputBody": "การตอบกลับจะถูกระงับจนกว่าจะบันทึกตัวตรวจจับเอาต์พุตอีกครั้ง เลือกตัวตรวจจับเอาต์พุตด้านล่าง",
-    "blockingOutputNote": "ตัวตรวจจับเอาต์พุตแบบบล็อกจะหน่วงการตอบกลับไว้จนกว่า Enkrypt จะตรวจสอบทั้งหมด ใช้บันทึกเท่านั้นเพื่อหลีกเลี่ยงความล่าช้า",
+    "invalidSavedBody": "คำขอจะถูกบล็อกจนกว่าจะบันทึกตัวตรวจจับอินพุตอีกครั้ง",
     "inputDetectorRequired": "เปิดใช้งานตัวตรวจจับอินพุตอย่างน้อยหนึ่งตัว",
-    "outputDetectorRequired": "เปิดใช้งานตัวตรวจจับเอาต์พุตอย่างน้อยหนึ่งตัว",
-    "rulesTooMany": "เพิ่มกฎได้ไม่เกิน {{max}} กฎ",
-    "ruleIdRequired": "ป้อนรหัสกฎ",
-    "ruleIdInvalid": "รหัสกฎใช้ได้เฉพาะตัวอักษร ตัวเลข จุด ขีดกลาง และขีดล่าง",
-    "ruleTextRequired": "อธิบายสิ่งที่กฎห้ามหรือกำหนด",
-    "keywordTooLong": "แต่ละคำสำคัญต้องมีความยาวไม่เกิน {{max}} ตัวอักษร",
-    "topicTooLong": "แต่ละหัวข้อต้องมีความยาวไม่เกิน {{max}} ตัวอักษร",
-    "keywordsTooMany": "เพิ่มคำสำคัญได้ไม่เกิน {{max}} คำ",
-    "topicsTooMany": "เพิ่มหัวข้อได้ไม่เกิน {{max}} หัวข้อ",
     "piiEntityRequired": "เลือกประเภทข้อมูลที่ต้องตรวจจับอย่างน้อยหนึ่งประเภท",
-    "keywordRequired": "เพิ่มคำสำคัญอย่างน้อยหนึ่งคำ",
-    "topicRequired": "เพิ่มหัวข้ออย่างน้อยหนึ่งหัวข้อ",
-    "policyTextRequired": "ป้อนข้อความนโยบาย",
-    "ruleRequired": "เพิ่มกฎอย่างน้อยหนึ่งกฎ",
-    "ruleIdDuplicate": "แต่ละกฎต้องมี ID ของกฎของตนเอง",
     "piiEntities": "ข้อมูลที่ต้องตรวจจับ",
-    "keywordsLabel": "คำสำคัญ",
-    "keywordsHint": "หนึ่งคำสำคัญต่อบรรทัด",
-    "topicsHint": "หนึ่งหัวข้อต่อบรรทัด",
-    "policyFormat": "รูปแบบนโยบาย",
-    "policyFormatRules": "กฎแบบมีโครงสร้าง",
-    "policyFormatRulesDescription": "หนึ่งกฎต่อหนึ่งข้อกำหนด พร้อมหมวดหมู่และระดับความรุนแรง แนะนำ",
-    "policyFormatText": "ข้อความนโยบาย",
-    "policyFormatTextDescription": "วางนโยบายที่มีอยู่เป็นข้อความธรรมดา",
-    "rulesEmpty": "ยังไม่มีกฎ แต่ละกฎอธิบายหนึ่งสิ่งที่อินพุตต้องไม่มีหรือต้องไม่ขอ",
-    "addRule": "เพิ่มกฎ",
-    "ruleNumber": "กฎ {{number}}",
-    "ruleRemove": "ลบกฎ {{number}}",
-    "ruleIdLabel": "รหัสกฎ",
-    "ruleNameLabel": "ชื่อ (ไม่บังคับ)",
-    "ruleTextLabel": "กฎ",
-    "ruleRiskCategory": "หมวดหมู่ความเสี่ยง",
-    "ruleApplicability": "ขอบเขต",
-    "ruleFrameworks": "กรอบมาตรฐาน",
     "detector": {
       "promptInjection": {
         "label": "การแทรกคำสั่ง",
         "description": "ตรวจจับความพยายามที่จะเขียนทับคำสั่งหรือหลบเลี่ยงข้อจำกัดของโมเดล"
       },
-      "policyViolation": {
-        "label": "การละเมิดนโยบาย",
-        "description": "ทำเครื่องหมายอินพุตที่ละเมิดนโยบายองค์กรของคุณ ซึ่งเขียนเป็นข้อความหรือกฎ",
-        "descriptionOutput": "ทำเครื่องหมายการตอบกลับที่ละเมิดนโยบายองค์กรของคุณ ซึ่งเขียนเป็นข้อความหรือกฎ"
-      },
       "pii": {
-        "label": "PII และข้อมูลลับ",
-        "description": "ตรวจจับข้อมูลส่วนบุคคล ข้อมูลรับรอง ที่อยู่ไอพี และ URL"
-      },
-      "keywords": {
-        "label": "คำสำคัญที่ห้ามใช้",
-        "descriptionOutput": "ตรวจจับการตอบกลับที่มีคำสำคัญใด ๆ ที่คุณระบุ"
-      },
-      "topics": {
-        "label": "หัวข้อ",
-        "descriptionOutput": "ทำเครื่องหมายการตอบกลับเกี่ยวกับหัวข้อใด ๆ ที่คุณระบุ"
-      },
-      "toxicity": {
-        "label": "ความเป็นพิษ",
-        "description": "ตรวจจับภาษาเป็นพิษ การดูถูก การข่มขู่ หรือความเกลียดชัง"
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "ตรวจจับเนื้อหาทางเพศหรือเนื้อหาที่ไม่ปลอดภัยในที่ทำงาน"
-      },
-      "bias": {
-        "label": "อคติ",
-        "description": "ตรวจจับภาษาเชิงอคติหรือการเลือกปฏิบัติ"
+        "label": "PII และข้อมูลลับ"
       }
     },
     "pii": {
@@ -4891,44 +5103,12 @@
       "secrets": {
         "label": "ข้อมูลลับ",
         "description": "คีย์ API โทเค็น รหัสผ่าน"
-      },
-      "ipAddress": {
-        "label": "ที่อยู่ไอพี",
-        "description": "ที่อยู่ IPv4 และ IPv6"
-      },
-      "url": {
-        "label": "URL",
-        "description": "ที่อยู่เว็บ"
       }
-    },
-    "riskCategory": {
-      "securityFraud": "ความปลอดภัยและการฉ้อโกง",
-      "safetyHarm": "ความปลอดภัยและอันตราย",
-      "privacyDataProtection": "ความเป็นส่วนตัวและการปกป้องข้อมูล",
-      "brandReputationTrust": "แบรนด์และชื่อเสียง",
-      "biasFairnessEthical": "อคติและความเป็นธรรม",
-      "legalIpLiability": "ความรับผิดทางกฎหมายและทรัพย์สินทางปัญญา",
-      "productMisuse": "การใช้ผลิตภัณฑ์ในทางที่ผิด",
-      "performanceQuality": "ประสิทธิภาพและคุณภาพ"
-    },
-    "applicability": {
-      "user": "อินพุตของผู้ใช้",
-      "userAssistant": "อินพุตของผู้ใช้และการตอบกลับ"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 อันดับแรก (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "รัฐบัญญัติ AI ของสหภาพยุโรป",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "คุณสมบัติระดับองค์กร",
-    "enterpriseOnly": "นี่เป็นคุณสมบัติเฉพาะระดับองค์กร",
+    "enterpriseOnly": "ผู้ให้บริการและโมเดลพร้อมใช้งานในแพ็กเกจ Enterprise",
     "readOnly": "เฉพาะเจ้าขององค์กรและผู้ดูแลระบบเท่านั้นที่เปลี่ยนการตั้งค่าเหล่านี้ได้",
     "loadError": "ไม่สามารถโหลดผู้ให้บริการและโมเดลได้",
     "tabModels": "โมเดล",
@@ -4942,6 +5122,8 @@
     "providersDescription": "ปิดผู้ให้บริการเพื่อหยุดการกำหนดเส้นทางของ Kilo ไปยังผู้ให้บริการนั้นสำหรับองค์กรนี้",
     "providersNeedCatalog": "สวิตช์ผู้ให้บริการจะเป็นแบบอ่านอย่างเดียวจนกว่าแค็ตตาล็อกโมเดลทั้งหมดจะโหลดเสร็จ แตะลองอีกครั้งด้านบนเพื่อแก้ไข",
     "providersEmpty": "ไม่มีผู้ให้บริการที่ตรงกับการค้นหานี้",
+    "providersNone": "ไม่มีผู้ให้บริการที่พร้อมใช้งานสำหรับองค์กรนี้",
+    "providersUnavailable": "โหลดรายการผู้ให้บริการไม่สำเร็จ",
     "allowAllShown": "อนุญาตทั้งหมดที่แสดง",
     "denyAllShown": "ปฏิเสธทั้งหมดที่แสดง",
     "gatewaysDescription": "Kilo กำหนดเส้นทางคำขอของโมเดลผ่าน Vercel AI Gateway หรือ OpenRouter เกตเวย์ที่ปิดใช้งานจะทำให้คำขอเหล่านั้นล้มเหลว",
@@ -4960,6 +5142,20 @@
       "eu": "สหภาพยุโรป",
       "au": "ออสเตรเลีย",
       "jp": "ญี่ปุ่น"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "ค้นหาการตั้งค่า",
+    "noMatches": "ไม่พบการตั้งค่าที่ตรงกัน",
+    "emptyDescription": "ลองใช้ชื่อการตั้งค่าหรือคำค้นอื่น",
+    "resultsStatus": "พบการตั้งค่า: {{resultCount}}",
+    "keywords": {
+      "signOut": "ออกจากระบบ|ออกจากบัญชี",
+      "appearance": "ธีม|โทนสี",
+      "appUnlock": "ชีวมิติ|ใบหน้า|ลายนิ้วมือ",
+      "language": "ภาษา|การแปล",
+      "notifications": "แจ้งเตือน|การเตือน",
+      "privacy": "การวิเคราะห์|การติดตาม"
     }
   }
 }

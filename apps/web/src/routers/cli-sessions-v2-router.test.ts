@@ -1,7 +1,23 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import React from 'react';
+import { PrefetchedCloudChat } from '@/components/cloud-agent-next/server/PrefetchedCloudChat';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type * as TRPCInit from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createBearerCallerForUser,
+  createCallerForUser,
+  createSessionCallerForUser,
+} from '@/routers/test-utils';
+import {
+  ALLOWED_ADMIN_ADDRESS,
+  OFF_NETWORK_ADDRESS,
+  withAdminStepUpEnabled,
+  withEnforcedAdminNetwork,
+} from '@/tests/helpers/admin-network.helper';
+import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   github_branch_pull_requests,
   kilocode_users,
@@ -21,7 +37,10 @@ import {
 } from '@/lib/integrations/platforms/github/pr-observations';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { rootRouter } from '@/routers/root-router';
 import {
+  cliSessionsV2Router,
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
   parseGitHubPrUrl,
@@ -31,9 +50,19 @@ import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
 } from '@/lib/session-ingest-client';
+import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
-import { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
+import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
+} from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
+import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import {
+  SessionIngestCredentialUnavailableError,
+  isExpectedSessionIngestCredentialFailure,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
@@ -42,6 +71,14 @@ function enableSupportAccess(enabled: boolean) {
 
 // Mock the cloud agent client for watermark and runtime-state tests.
 const mockGetSession = jest.fn().mockRejectedValue(new Error('not mocked'));
+// The nullable read mirrors the real client: a caller that treats absence as a
+// value delegates to `getSession`, and a test that covers the absent-session
+// answer resolves null explicitly.
+const readSessionIfPresent = (sessionId: string, organizationId?: string) =>
+  organizationId === undefined
+    ? mockGetSession(sessionId)
+    : mockGetSession(sessionId, organizationId);
+const mockGetSessionIfPresent = jest.fn(readSessionIfPresent);
 const mockGetPreparationAttempts = jest.fn().mockResolvedValue([]);
 const mockDeleteCloudAgentSession = jest.fn().mockResolvedValue({ success: true });
 const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
@@ -53,6 +90,7 @@ const mockDeleteHostedWorkspaceSession = jest.fn().mockResolvedValue({
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(() => ({
     getSession: mockGetSession,
+    getSessionIfPresent: mockGetSessionIfPresent,
     getPreparationAttempts: mockGetPreparationAttempts,
     deleteSession: mockDeleteCloudAgentSession,
     deleteHostedWorkspaceSession: mockDeleteHostedWorkspaceSession,
@@ -70,12 +108,17 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'test-cloud-agent-control-token' })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => {
-  const actual: Record<string, unknown> = jest.requireActual('@kilocode/web-shared/lib/tokens');
+jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
+  const actual = jest.requireActual<typeof TRPCInit>('@kilocode/web-shared/lib/trpc/init');
+  return { ...actual, createTRPCContext: jest.fn(actual.createTRPCContext) };
+});
+
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
   return {
     ...actual,
-    generateApiToken: jest.fn(() => 'test-api-token'),
-    generateInternalServiceToken: jest.fn(() => 'test-internal-token'),
+    generateApiToken: jest.fn(async () => 'test-api-token'),
+    generateInternalServiceToken: jest.fn(async () => 'test-internal-token'),
   };
 });
 
@@ -89,8 +132,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   };
 });
 
-// `after()` only works inside a Next request scope. Capture callbacks so rename
-// notify tests can flush them outside a request context.
+// `after()` requires a Next request scope. Capture callbacks for tests that run outside it.
 const afterCallbacks: Array<() => void | Promise<void>> = [];
 jest.mock('next/server', () => {
   return {
@@ -103,6 +145,7 @@ jest.mock('next/server', () => {
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn().mockResolvedValue({ delivered: true }),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('@sentry/nextjs', () => {
@@ -145,6 +188,20 @@ jest.mock('@/lib/session-ingest-client', () => {
     ...actual,
     fetchSessionMessagesPage: jest.fn(),
     fetchSessionDiff: jest.fn(),
+  };
+});
+
+// Keeps the real credential helper by default, so every other suite still sees
+// the legacy user id; one deadline test drives a slow mint through the mock.
+jest.mock('@/lib/auth/interactive-session-ingest', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@/lib/auth/interactive-session-ingest'
+  );
+  return {
+    ...actual,
+    sessionIngestUserCredential: jest.fn(
+      actual.sessionIngestUserCredential as (...args: unknown[]) => unknown
+    ),
   };
 });
 
@@ -818,7 +875,14 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
     });
 
-    it('returns the bounded page and the opaque next cursor for an owned session', async () => {
+    it('returns the bounded transcript without live metadata for a retired runtime ID', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: 'agent_11111111-1111-4111-8111-111111111111' })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      jest.mocked(createControlTokenForRequest).mockClear();
+      mockGetSession.mockClear();
+      mockGetPreparationAttempts.mockClear();
       const history = {
         messages: [
           {
@@ -865,9 +929,262 @@ describe('cli-sessions-v2-router', () => {
         parentSessionId: null,
         preparationAttempts: [],
       });
+      expect(createControlTokenForRequest).not.toHaveBeenCalled();
+      expect(mockGetSession).not.toHaveBeenCalled();
+      expect(mockGetPreparationAttempts).not.toHaveBeenCalled();
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
+        budgetMs: expect.any(Number),
       });
+    });
+
+    it('caps the transcript read at the remaining mobile procedure window', async () => {
+      fetchSessionMessagesPage.mockResolvedValueOnce({
+        kiloSessionId: sessionId,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      });
+      const caller = await createCallerForUser(regularUser.id, {
+        controlPlaneStartedAt: performance.now() - 7_000,
+      });
+
+      await caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 });
+
+      const options = fetchSessionMessagesPage.mock.calls[0]?.[2] as
+        | { budgetMs?: number }
+        | undefined;
+      expect(options?.budgetMs).toBeGreaterThan(0);
+      expect(options?.budgetMs).toBeLessThanOrEqual(1_100);
+    });
+
+    it('maps two exhausted connects to the retryable SERVICE_UNAVAILABLE', async () => {
+      fetchSessionMessagesPage.mockRejectedValueOnce(
+        new ServiceFetchTimeoutError(8_000, 8_000, 'fetch_headers')
+      );
+
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    });
+
+    describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
+      it.each(['credential', 'fetch_headers', 'response_body'] as const)(
+        'recovers from a %s timeout without losing history',
+        async stage => {
+          const stalled = Promise.withResolvers<void>();
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull: () => {
+                stalled.resolve();
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          if (stage === 'credential') {
+            jest.mocked(sessionIngestUserCredential).mockImplementationOnce(() => {
+              stalled.resolve();
+              return new Promise(() => {});
+            });
+          }
+          const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+            fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+          }>('@/lib/session-ingest-client');
+          fetchSessionMessagesPage.mockImplementation(readPage);
+          const history = {
+            messages: [privateAssistantMessage('/example/workspace')],
+            nextCursor: null,
+            omittedItemCount: 0,
+          };
+          const upstream = jest
+            .spyOn(global, 'fetch')
+            .mockImplementation(async () =>
+              Response.json({ success: true, kiloSessionId: sessionId, history })
+            );
+          if (stage === 'fetch_headers') {
+            upstream.mockImplementationOnce(() => {
+              stalled.resolve();
+              return new Promise(() => {});
+            });
+          } else if (stage === 'response_body') {
+            upstream.mockResolvedValueOnce(new Response(body));
+          }
+          const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+          const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+          jest.mocked(captureException).mockClear();
+          const url = new URL('http://localhost/api/trpc/cliSessionsV2.getSessionMessagesPage');
+          url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+          const headersList = new Headers({
+            'x-kilo-client': 'mobile',
+            'x-kilo-app-platform': 'ios',
+            'x-kilo-app-version': '99.0.0',
+          });
+
+          const requestPage = () =>
+            fetchRequestHandler({
+              endpoint: '/api/trpc',
+              req: new Request(url, { headers: headersList }),
+              router: rootRouter,
+              createContext: () => ({ user: regularUser, headersList }),
+            });
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+          const afterCallbackStart = afterCallbacks.length;
+          try {
+            if (surface === 'prefetch') {
+              Object.assign(globalThis, { React });
+              jest.mocked(createTRPCContext).mockResolvedValueOnce({ user: regularUser });
+              const chat = PrefetchedCloudChat({ sessionId, organizationId: null, children: null });
+              expect(await Promise.race([stalled.promise, chat])).toBeUndefined();
+              await jest.advanceTimersByTimeAsync(1_500);
+              expect((await chat).props.state.queries).toEqual([]);
+              const callbacks = afterCallbacks.splice(afterCallbackStart);
+              expect(callbacks).toHaveLength(1);
+              const [completePrefetch] = callbacks;
+              let completed = false;
+              const postResponse = Promise.resolve(completePrefetch()).then(() => {
+                completed = true;
+              });
+              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1_501);
+              expect(completed).toBe(false);
+              expect(log).not.toHaveBeenCalledWith(
+                expect.stringContaining('session_ingest_timeout')
+              );
+              await jest.advanceTimersByTimeAsync(1);
+              await postResponse;
+            } else {
+              const pending = requestPage();
+              expect(await Promise.race([stalled.promise, pending])).toBeUndefined();
+              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+              const response = await pending;
+              expect(response.status).toBe(503);
+              expect(await response.json()).toMatchObject({
+                error: {
+                  message: 'Failed to fetch session messages page',
+                  data: { code: 'SERVICE_UNAVAILABLE' },
+                },
+              });
+            }
+
+            expect(
+              log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+            ).toEqual([
+              [
+                JSON.stringify({
+                  type: 'session_ingest_timeout',
+                  route: '/api/session/:sessionId/messages',
+                  stage,
+                  budget: 'control_plane_upstream',
+                  durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+                  outcome: 'timeout',
+                }),
+              ],
+            ]);
+            expect(errorLog).not.toHaveBeenCalled();
+            expect(captureException).not.toHaveBeenCalled();
+
+            const retry = await requestPage();
+            expect(retry.status).toBe(200);
+            expect(await retry.json()).toMatchObject({
+              result: { data: { history } },
+            });
+          } finally {
+            afterCallbacks.splice(afterCallbackStart);
+            jest.useRealTimers();
+            upstream.mockRestore();
+            log.mockRestore();
+            errorLog.mockRestore();
+          }
+        }
+      );
+    });
+
+    it('shares one upstream deadline between the credential mint and the page fetch', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: 'workspace_11111111-1111-4111-8111-111111111111' })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      const mintStarted = Promise.withResolvers<void>();
+      const credential = jest.requireMock('@/lib/auth/interactive-session-ingest') as {
+        sessionIngestUserCredential: jest.Mock;
+      };
+      credential.sessionIngestUserCredential.mockImplementationOnce(async () => {
+        mintStarted.resolve();
+        // Virtual time: the fake clock below owns this delay, so the suite
+        // never waits 5 s of wall time.
+        const slowMint = Promise.withResolvers<void>();
+        setTimeout(slowMint.resolve, 5_000);
+        await slowMint.promise;
+        return regularUser.id;
+      });
+      let streamStateStarted = false;
+      mockGetSession.mockImplementationOnce(async () => {
+        streamStateStarted = true;
+        return { latestEventId: null };
+      });
+
+      const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+        fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+      }>('@/lib/session-ingest-client');
+      fetchSessionMessagesPage.mockImplementationOnce(readPage);
+      const fetchStarted = Promise.withResolvers<void>();
+      const neverAnswers = Promise.withResolvers<Response>();
+      const upstream = jest.spyOn(global, 'fetch').mockImplementation(() => {
+        fetchStarted.resolve();
+        return neverAnswers.promise;
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const url = new URL('http://localhost/api/trpc/cliSessionsV2.getSessionMessagesPage');
+      url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+      const headersList = new Headers();
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      try {
+        const pending = fetchRequestHandler({
+          endpoint: '/api/trpc',
+          req: new Request(url, { headers: headersList }),
+          router: rootRouter,
+          createContext: () => ({ user: regularUser, headersList }),
+        });
+        let settled = false;
+        void pending.then(() => {
+          settled = true;
+        });
+
+        await mintStarted.promise;
+        // The independent stream-state read is already in flight while the
+        // mint is still pending instead of waiting behind it.
+        const flushed = Promise.withResolvers<void>();
+        setImmediate(flushed.resolve);
+        await flushed.promise;
+        expect(streamStateStarted).toBe(true);
+
+        // A 5 s mint leaves the fetch only the 3 s left of the shared budget,
+        // so the whole read settles at 8 s instead of 5 s + a fresh 8 s.
+        await jest.advanceTimersByTimeAsync(5_000);
+        await fetchStarted.promise;
+        expect(upstream).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(2_999);
+        expect(settled).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+
+        const response = await pending;
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({
+          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
+        });
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('"durationMs":8000'));
+      } finally {
+        jest.useRealTimers();
+        upstream.mockRestore();
+        log.mockRestore();
+        errorLog.mockRestore();
+        mockGetSession.mockReset();
+        mockGetSession.mockRejectedValue(new Error('not mocked'));
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: null })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
+      }
     });
 
     it('projects the parent session id so a client needs no second session read', async () => {
@@ -1065,6 +1382,7 @@ describe('cli-sessions-v2-router', () => {
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 25,
         before: validCursor,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1084,6 +1402,7 @@ describe('cli-sessions-v2-router', () => {
       // positive limit and never falls back to the legacy unbounded scan.
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1106,6 +1425,7 @@ describe('cli-sessions-v2-router', () => {
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
         before: validCursor,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1342,6 +1662,41 @@ describe('cli-sessions-v2-router', () => {
       expect(rejection.cause).toBe(timeoutError);
     });
 
+    it('records a retryable worker 503 in one line without a session or input value', async () => {
+      const unavailable = new SessionIngestUnavailableError(7);
+      fetchSessionMessagesPage.mockRejectedValueOnce(unavailable);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(err => err);
+
+        expect(rejection).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Failed to fetch session messages page',
+        });
+        expect(rejection.cause).toBe(unavailable);
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = String(log.mock.calls[0]?.[0]);
+        expect(JSON.parse(line)).toEqual({
+          type: 'session_ingest_unavailable',
+          procedure: 'cliSessionsV2.getSessionMessagesPage',
+          endpoint: 'messagesPage',
+          cause: 'SessionIngestUnavailableError',
+          retryAfterSeconds: 7,
+        });
+        expect(line).not.toContain(sessionId);
+        expect(line).not.toContain(regularUser.id);
+        expect(errorLog).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+        errorLog.mockRestore();
+      }
+    });
+
     it('rejects a continuation cursor without a positive limit', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
@@ -1438,6 +1793,7 @@ describe('cli-sessions-v2-router', () => {
           });
           expect(fetchSessionMessagesPage).toHaveBeenCalledWith(stored_id, regularUser.id, {
             limit: 50,
+            budgetMs: expect.any(Number),
           });
         } finally {
           await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, stored_id));
@@ -1446,11 +1802,13 @@ describe('cli-sessions-v2-router', () => {
     );
 
     describe('watermark', () => {
-      const cloudAgentSessionId = 'agent_wm123456-1234-1234-1234-123456789abc';
+      const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
       const watermarkSessionId = 'ses_watermark_test_123456';
 
       beforeEach(async () => {
         mockGetSession.mockReset().mockRejectedValue(new Error('not mocked'));
+        mockGetPreparationAttempts.mockClear();
+        jest.mocked(createControlTokenForRequest).mockClear();
         await db.insert(cli_sessions_v2).values({
           session_id: watermarkSessionId,
           cloud_agent_session_id: cloudAgentSessionId,
@@ -1595,8 +1953,7 @@ describe('cli-sessions-v2-router', () => {
         });
       });
 
-      it('skips the watermark read on cursor pages (continuation reads)', async () => {
-        mockGetSession.mockRejectedValue(new Error('must not be called'));
+      it('skips live stream metadata on cursor pages for supported runtimes', async () => {
         fetchSessionMessagesPage.mockResolvedValueOnce({
           kiloSessionId: watermarkSessionId,
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
@@ -1612,9 +1969,10 @@ describe('cli-sessions-v2-router', () => {
           cursor: validCursor,
         });
 
-        // Cursor pages must skip the Cloud Agent read entirely.
+        expect(createControlTokenForRequest).not.toHaveBeenCalled();
         expect(mockGetSession).not.toHaveBeenCalled();
-        expect(result.watermarkEventId).toBeNull();
+        expect(mockGetPreparationAttempts).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ watermarkEventId: null, preparationAttempts: [] });
       });
 
       it('starts fetchSessionMessagesPage while getSession is still unresolved (concurrency proof)', async () => {
@@ -1805,24 +2163,174 @@ describe('cli-sessions-v2-router', () => {
         'throws an operational failure',
         () => mockDeleteCloudAgentSession.mockRejectedValueOnce(new Error('Worker unavailable')),
       ],
-    ])(
-      'continues ingest cleanup with pending cleanup when the Worker %s',
-      async (_, failDeletion) => {
-        failDeletion();
-        const caller = await createCallerForUser(regularUser.id);
+      [
+        'returns an untyped 404',
+        () =>
+          mockDeleteCloudAgentSession.mockRejectedValueOnce(
+            Object.assign(new TRPCClientError('Worker route missing'), {
+              data: { httpStatus: 404 },
+            })
+          ),
+      ],
+    ])('retains ownership for retry when Cloud Agent %s', async (_, failDeletion) => {
+      failDeletion();
+      const caller = await createCallerForUser(regularUser.id);
 
-        await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
-          success: true,
-          session_id: sessionId,
-          cleanup: 'pending',
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent could not confirm session deletion',
+      });
+
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+      expect(jest.mocked(captureException)).toHaveBeenCalled();
+    });
+
+    it('retries deletion without removing ownership while bot revocation is pending', async () => {
+      const message = 'bot_runtime_revocation_pending';
+      mockDeleteCloudAgentSession.mockRejectedValueOnce(
+        Object.assign(new TRPCClientError(message), {
+          data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+        })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      const input = { session_id: sessionId };
+      const ingestUrl = `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`;
+
+      await expect(caller.cliSessionsV2.delete(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message,
+      });
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+
+      await expect(caller.cliSessionsV2.delete(input)).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'complete',
+      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+    });
+
+    it('preserves committed ingest deletion with pending cleanup', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: null })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'pending',
+      });
+    });
+
+    it.each([false, true])(
+      'checks root absence after a worker refusal (removed: %s)',
+      async removed => {
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: null })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
+        fetchSpy.mockImplementationOnce(async () => {
+          if (removed)
+            await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+          return Response.json({ success: false, error: 'session_not_found' }, { status: 404 });
         });
+        const caller = await createCallerForUser(regularUser.id);
+        const result = caller.cliSessionsV2.delete({ session_id: sessionId });
+        if (removed) {
+          await expect(result).resolves.toEqual({
+            success: true,
+            session_id: sessionId,
+            cleanup: 'pending',
+          });
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        }
+      }
+    );
 
-        expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
-        expect(fetchSpy).toHaveBeenCalledWith(
-          `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
-          expect.objectContaining({ method: 'DELETE' })
+    it.each([false, true])(
+      'rejects a scoped retry without an owner-bound retirement (another owner: %s)',
+      async foreign => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const other = foreign ? await insertTestUser() : null;
+        if (other) {
+          await db.insert(cli_session_retirements).values({
+            kilo_user_id: other.id,
+            session_id: sessionId,
+            erase_root_session_id: sessionId,
+          });
+        }
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => ({ token: 'scoped-fixture' }),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(
+                caller.cliSessionsV2.delete({ session_id: sessionId })
+              ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            }
+          );
+          expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          if (other)
+            await db
+              .delete(cli_session_retirements)
+              .where(
+                and(
+                  eq(cli_session_retirements.kilo_user_id, other.id),
+                  eq(cli_session_retirements.session_id, sessionId)
+                )
+              );
+        }
+      }
+    );
+
+    it.each([false, true])(
+      'delegates a retry for an owned retired root (scoped: %s)',
+      async scoped => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const owner = and(
+          eq(cli_session_retirements.kilo_user_id, regularUser.id),
+          eq(cli_session_retirements.session_id, sessionId)
         );
-        expect(jest.mocked(captureException)).toHaveBeenCalled();
+        await db.insert(cli_session_retirements).values({
+          kilo_user_id: regularUser.id,
+          session_id: sessionId,
+          erase_root_session_id: sessionId,
+        });
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => (scoped ? { token: 'scoped-fixture' } : regularUser.id),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual(
+                { success: true, session_id: sessionId, cleanup: 'pending' }
+              );
+            }
+          );
+        } finally {
+          await db.delete(cli_session_retirements).where(owner);
+        }
       }
     );
 
@@ -1845,7 +2353,7 @@ describe('cli-sessions-v2-router', () => {
         cleanup: 'complete',
       });
 
-      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId, sessionId);
       expect(fetchSpy).toHaveBeenCalledWith(
         `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
         expect.objectContaining({ method: 'DELETE' })
@@ -1940,6 +2448,151 @@ describe('cli-sessions-v2-router', () => {
       await removeCreatorMembership();
     });
 
+    function signedCaller(organizationId = testOrganization.id) {
+      return cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: organizationId,
+      });
+    }
+
+    it('binds stored-session reads and writes to the organization the credential signs', async () => {
+      const personalSessionId = 'ses_signed_scope_personal';
+      await db.insert(cli_sessions_v2).values({
+        session_id: personalSessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+      });
+      try {
+        const caller = signedCaller();
+        await expect(caller.get({ session_id: organizationSessionId })).resolves.toMatchObject({
+          organization_id: testOrganization.id,
+        });
+        await expect(
+          signedCaller(crypto.randomUUID()).get({ session_id: organizationSessionId })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        const input = { session_id: personalSessionId };
+        const refusal = {
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        };
+        await expect(caller.get(input)).rejects.toMatchObject(refusal);
+        await expect(caller.getWithRuntimeState(input)).rejects.toMatchObject(refusal);
+        await expect(caller.rename({ ...input, title: 'Wrong tenant' })).rejects.toMatchObject(
+          refusal
+        );
+        await expect(caller.share(input)).rejects.toMatchObject(refusal);
+        await expect(caller.delete(input)).rejects.toMatchObject(refusal);
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalSessionId));
+      }
+    });
+
+    it.each(['uts', undefined] as const)(
+      'pins lists, search and recent repositories to the signed organization (bearer family %s)',
+      async userBearerFamily => {
+        const title = 'signed-tenant-search';
+        const gitUrl = 'https://github.com/test/signed-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        await db
+          .update(cli_sessions_v2)
+          .set({ title, git_url: gitUrl })
+          .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+        const caller = cliSessionsV2Router.createCaller({
+          user: regularUser,
+          userBearerFamily,
+          signedOrganizationId: testOrganization.id,
+        });
+        const listed = await caller.list({});
+        expect(listed.cliSessions.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const searched = await caller.search({ search_string: title });
+        expect(searched.results.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const recent = await caller.recentRepositories({ updatedSince });
+        expect(recent.repositories.map(row => row.gitUrl)).toEqual([gitUrl]);
+        await expect(caller.list({ organizationId: testOrganization.id })).resolves.toEqual(listed);
+        await expect(
+          caller.search({ search_string: title, organizationId: testOrganization.id })
+        ).resolves.toEqual(searched);
+        await expect(
+          caller.recentRepositories({ updatedSince, organizationId: testOrganization.id })
+        ).resolves.toEqual(recent);
+
+        for (const organizationId of [null, crypto.randomUUID()]) {
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(
+            caller.search({ search_string: title, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+          await expect(
+            caller.recentRepositories({ updatedSince, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        }
+      }
+    );
+
+    it.each([{ userBearerFamily: 'uts' }, { utsPersonalScopeOnly: true }] as const)(
+      'limits unbound UTS and personal delegated callers to personal history: %j',
+      async authority => {
+        const personalId = 'ses_history_scope_personal';
+        const title = 'personal-tenant-search';
+        const gitUrl = 'https://github.com/test/personal-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        const organizationId = testOrganization.id;
+        await db.insert(cli_sessions_v2).values({
+          session_id: personalId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cloud-agent',
+          title,
+          git_url: gitUrl,
+        });
+        try {
+          await db
+            .update(cli_sessions_v2)
+            .set({ title, git_url: 'https://github.com/test/org-tenant' })
+            .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+          const caller = cliSessionsV2Router.createCaller({ user: regularUser, ...authority });
+          expect((await caller.list({})).cliSessions.map(row => row.session_id)).toContain(
+            personalId
+          );
+          expect(
+            (await caller.search({ search_string: title })).results.map(row => row.session_id)
+          ).toEqual([personalId]);
+          expect(
+            (await caller.recentRepositories({ updatedSince })).repositories.map(row => row.gitUrl)
+          ).not.toContain('https://github.com/test/org-tenant');
+          await expect(caller.get({ session_id: organizationSessionId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+        } finally {
+          await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalId));
+        }
+      }
+    );
+
+    it('refuses cross-tenant worktree reads and writes before choosing a workspace', async () => {
+      const caller = signedCaller();
+      const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+      const refusal = { code: 'FORBIDDEN', message: 'Organization does not match the credential' };
+      for (const organizationId of [null, crypto.randomUUID()]) {
+        const scope = { organizationId, worktreeId };
+        const details = { organizationId, worktreeIds: [worktreeId] };
+        await expect(caller.worktreeDetails(details)).rejects.toMatchObject(refusal);
+        await expect(caller.worktreeParent(scope)).rejects.toMatchObject(refusal);
+        await expect(caller.listWorkspaces({ organizationId })).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceSummaries(details)).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceChats(scope)).rejects.toMatchObject(refusal);
+        await expect(
+          caller.renameWorktree({ ...scope, name: 'Wrong tenant' })
+        ).rejects.toMatchObject(refusal);
+        await expect(caller.deleteWorktree(scope)).rejects.toMatchObject(refusal);
+      }
+    });
+
     it('list omits organization sessions after their creator loses membership', async () => {
       const personalSessionId = 'ses_read_auth_personal_1234';
       await db.insert(cli_sessions_v2).values({
@@ -1969,7 +2622,7 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('list omits organization sessions after the organization is soft-deleted', async () => {
+    it('omits soft-deleted organizations in listings and hides their worktrees', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
       try {
@@ -1982,6 +2635,16 @@ describe('cli-sessions-v2-router', () => {
         expect(result.cliSessions.map(session => session.session_id)).not.toContain(
           organizationSessionId
         );
+
+        const scoped = signedCaller();
+        const organizationId = testOrganization.id;
+        const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+        await expect(
+          scoped.worktreeDetails({ organizationId, worktreeIds: [worktreeId] })
+        ).resolves.toEqual({ worktrees: {} });
+        await expect(
+          scoped.renameWorktree({ organizationId, worktreeId, name: 'Unavailable workspace' })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       } finally {
         await db
           .update(organizations)
@@ -1990,43 +2653,179 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('list preserves platform-admin access without organization membership', async () => {
-      const adminSessionId = 'ses_read_auth_admin_1234';
-      await db.insert(cli_sessions_v2).values({
-        session_id: adminSessionId,
-        kilo_user_id: adminUser.id,
-        organization_id: testOrganization.id,
-        created_on_platform: 'cloud-agent',
+    describe('platform-admin view without organization membership', () => {
+      const adminOrganizationSessionId = 'ses_read_auth_admin_1234';
+      const adminPersonalSessionId = 'ses_read_auth_admin_personal_1234';
+      const adminOrganizationGitUrl = 'https://github.com/kilo/admin-organization-repository';
+      const searchTitle = 'admin-cross-org-search';
+      const updatedSince = '2026-01-01T00:00:00.000Z';
+
+      beforeEach(async () => {
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: adminOrganizationSessionId,
+            kilo_user_id: adminUser.id,
+            organization_id: testOrganization.id,
+            created_on_platform: 'cloud-agent',
+            title: searchTitle,
+            git_url: adminOrganizationGitUrl,
+          },
+          {
+            session_id: adminPersonalSessionId,
+            kilo_user_id: adminUser.id,
+            created_on_platform: 'cloud-agent',
+            title: searchTitle,
+          },
+        ]);
+        // Another member's session in the same organization.
+        await db
+          .update(cli_sessions_v2)
+          .set({ title: searchTitle })
+          .where(eq(cli_sessions_v2.session_id, organizationSessionId));
       });
 
-      try {
-        const caller = await createCallerForUser(adminUser.id);
-        const result = await caller.cliSessionsV2.list({});
+      afterEach(async () => {
+        await db
+          .delete(cli_sessions_v2)
+          .where(
+            inArray(cli_sessions_v2.session_id, [
+              adminOrganizationSessionId,
+              adminPersonalSessionId,
+            ])
+          );
+      });
 
-        expect(result.cliSessions.map(session => session.session_id)).toContain(adminSessionId);
-      } finally {
-        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, adminSessionId));
+      function expectOrdinaryRows(sessionIds: string[]) {
+        expect(sessionIds).toContain(adminPersonalSessionId);
+        expect(sessionIds).not.toContain(adminOrganizationSessionId);
+        expect(sessionIds).not.toContain(organizationSessionId);
       }
+
+      async function expectOrdinaryDefaultView(
+        caller: Awaited<ReturnType<typeof createCallerForUser>>
+      ) {
+        const listed = await caller.cliSessionsV2.list({});
+        expectOrdinaryRows(listed.cliSessions.map(session => session.session_id));
+
+        const searched = await caller.cliSessionsV2.search({ search_string: searchTitle });
+        expect(searched.results.map(session => session.session_id)).toEqual([
+          adminPersonalSessionId,
+        ]);
+
+        const recent = await caller.cliSessionsV2.recentRepositories({ updatedSince });
+        expect(recent.repositories.map(repository => repository.gitUrl)).not.toContain(
+          adminOrganizationGitUrl
+        );
+      }
+
+      it('keeps the membership predicate for a bearer caller', async () => {
+        await expectOrdinaryDefaultView(await createBearerCallerForUser(adminUser.id));
+      });
+
+      it('serves the ordinary default view to an off-network browser session without a proof', async () => {
+        await withEnforcedAdminNetwork(() =>
+          withAdminStepUpEnabled(async () => {
+            const caller = await createSessionCallerForUser(adminUser.id, {
+              headers: OFF_NETWORK_ADDRESS,
+            });
+            await expectOrdinaryDefaultView(caller);
+          })
+        );
+      });
+
+      it('serves the same ordinary default view with support access on', async () => {
+        enableSupportAccess(true);
+        try {
+          await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
+        } finally {
+          enableSupportAccess(false);
+        }
+      });
+
+      it('refuses an explicit organization view from an off-network browser session', async () => {
+        await withEnforcedAdminNetwork(async () => {
+          const caller = await createSessionCallerForUser(adminUser.id, {
+            headers: OFF_NETWORK_ADDRESS,
+          });
+          const refusal = {
+            code: 'FORBIDDEN',
+            message: expect.stringContaining('Cloudflare WARP'),
+          };
+          const organizationId = testOrganization.id;
+
+          await expect(caller.cliSessionsV2.list({ organizationId })).rejects.toMatchObject(
+            refusal
+          );
+          await expect(
+            caller.cliSessionsV2.search({ search_string: searchTitle, organizationId })
+          ).rejects.toMatchObject(refusal);
+          await expect(
+            caller.cliSessionsV2.recentRepositories({ updatedSince, organizationId })
+          ).rejects.toMatchObject(refusal);
+        });
+      });
+
+      it('refuses an explicit organization view without a step-up proof', async () => {
+        await withAdminStepUpEnabled(async () => {
+          const caller = await createSessionCallerForUser(adminUser.id);
+          const error: unknown = await caller.cliSessionsV2
+            .list({ organizationId: testOrganization.id })
+            .catch(caught => caught);
+
+          if (!(error instanceof TRPCError)) throw error;
+          expect(error.code).toBe('FORBIDDEN');
+          expect(error.cause).toBeInstanceOf(StepUpRequiredError);
+          expect(error.cause).toMatchObject({ actionClass: 'support_read' });
+        });
+      });
+
+      it('refuses an explicit organization view from a bearer caller', async () => {
+        const caller = await createBearerCallerForUser(adminUser.id);
+
+        await expect(
+          caller.cliSessionsV2.list({ organizationId: testOrganization.id })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
+        });
+      });
+
+      it('lets an admitted browser session see its own rows in the explicit organization', async () => {
+        await withEnforcedAdminNetwork(async () => {
+          const caller = await createSessionCallerForUser(adminUser.id, {
+            headers: ALLOWED_ADMIN_ADDRESS,
+          });
+          const organizationId = testOrganization.id;
+
+          const listed = await caller.cliSessionsV2.list({ organizationId });
+          expect(listed.cliSessions.map(session => session.session_id)).toEqual([
+            adminOrganizationSessionId,
+          ]);
+
+          const searched = await caller.cliSessionsV2.search({
+            search_string: searchTitle,
+            organizationId,
+          });
+          expect(searched.results.map(session => session.session_id)).toEqual([
+            adminOrganizationSessionId,
+          ]);
+
+          const recent = await caller.cliSessionsV2.recentRepositories({
+            updatedSince,
+            organizationId,
+          });
+          expect(recent.repositories.map(repository => repository.gitUrl)).toContain(
+            adminOrganizationGitUrl
+          );
+        });
+      });
     });
 
-    it('support access removes the platform-admin cross-organization list bypass', async () => {
-      const adminSessionId = 'ses_read_auth_admin_enforce_1234';
-      await db.insert(cli_sessions_v2).values({
-        session_id: adminSessionId,
-        kilo_user_id: adminUser.id,
-        organization_id: testOrganization.id,
-        created_on_platform: 'cloud-agent',
-      });
-
-      enableSupportAccess(true);
-      try {
-        const caller = await createCallerForUser(adminUser.id);
-        const result = await caller.cliSessionsV2.list({});
-        expect(result.cliSessions.map(session => session.session_id)).not.toContain(adminSessionId);
-      } finally {
-        enableSupportAccess(false);
-        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, adminSessionId));
-      }
+    it('rejects a search row offset beyond the bounded page window', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.search({ search_string: 'bounded', cursor: 1_000_000 })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('search omits organization sessions after their creator loses membership', async () => {
@@ -2412,6 +3211,8 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
       mockGetSession.mockReset();
       mockGetSession.mockRejectedValue(new Error('not mocked'));
+      mockGetSessionIfPresent.mockReset();
+      mockGetSessionIfPresent.mockImplementation(readSessionIfPresent);
     });
 
     it.each([
@@ -2552,9 +3353,19 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('returns metadata without runtime state when the worker no longer keeps the session', async () => {
+      await insertWorkspaceSession();
+      mockGetSessionIfPresent.mockResolvedValueOnce(null);
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+      ).resolves.toMatchObject({ session_id: sessionId, runtimeState: null });
+      expect(mockGetSession).not.toHaveBeenCalled();
+    });
+
     it('returns metadata without runtime state when the worker reports NOT_FOUND', async () => {
       await insertWorkspaceSession();
-      mockGetSession.mockRejectedValue(workerTrpcError('NOT_FOUND', 404, false));
+      mockGetSessionIfPresent.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
       const caller = await createCallerForUser(regularUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
@@ -3547,6 +4358,93 @@ describe('cli-sessions-v2-router', () => {
       const caller = await createCallerForUser(regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: '  ' });
       expect(result.results).toEqual([]);
+    });
+
+    describe('stored branch needle', () => {
+      const encodedBranchId = 'ses_search_branch_encoded_0001';
+      const plainBranchId = 'ses_search_branch_plain_0001';
+      const malformedBranchId = 'ses_search_branch_malformed_0001';
+      const ampBranchId = 'ses_search_branch_amp_0001';
+      const branchIds = [encodedBranchId, plainBranchId, malformedBranchId, ampBranchId];
+
+      beforeEach(async () => {
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: encodedBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'encoded branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/%E8%AB%8B%E6%B1%82%E6%9B%B8',
+          },
+          {
+            session_id: plainBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'plain branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/checkout-retries',
+          },
+          {
+            session_id: malformedBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'malformed branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/100%',
+          },
+          {
+            session_id: ampBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'encoded ampersand branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/a%26b',
+          },
+        ]);
+      });
+
+      afterEach(async () => {
+        await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.session_id, branchIds));
+      });
+
+      it('matches the decoded branch the row paints, and the stored branch', async () => {
+        const caller = await createCallerForUser(regularUser.id);
+
+        // The row paints `fix/請求書`, so both the branch text a person reads
+        // and the stored percent-encoded ref must find the row.
+        const decoded = await caller.cliSessionsV2.search({ search_string: '請求書' });
+        expect(decoded.results.map(s => s.session_id)).toEqual([encodedBranchId]);
+        const readable = await caller.cliSessionsV2.search({ search_string: 'fix/請求書' });
+        expect(readable.results.map(s => s.session_id)).toEqual([encodedBranchId]);
+
+        // The unrelated branch stays out of both, and still matches its own.
+        expect(decoded.results.map(s => s.session_id)).not.toContain(plainBranchId);
+        expect(readable.results.map(s => s.session_id)).not.toContain(plainBranchId);
+        const plain = await caller.cliSessionsV2.search({ search_string: 'checkout' });
+        expect(plain.results.map(s => s.session_id)).toEqual([plainBranchId]);
+
+        // A lone `%` is stored literally, so the raw arm still matches it.
+        const malformed = await caller.cliSessionsV2.search({ search_string: '100%' });
+        expect(malformed.results.map(s => s.session_id)).toEqual([malformedBranchId]);
+      });
+
+      it('matches a stored escape of an ASCII character the row paints decoded', async () => {
+        const caller = await createCallerForUser(regularUser.id);
+
+        // The row paints `fix/a&b` while the ref stores `fix/a%26b`, so the
+        // encoded arm must be the decoder's inverse, not `encodeURI`, which
+        // leaves `&` literal and would miss this row.
+        const amp = await caller.cliSessionsV2.search({ search_string: 'a&b' });
+        expect(amp.results.map(s => s.session_id)).toEqual([ampBranchId]);
+
+        const readable = await caller.cliSessionsV2.search({ search_string: 'fix/a&b' });
+        expect(readable.results.map(s => s.session_id)).toEqual([ampBranchId]);
+
+        // The stored form still matches through the raw arm.
+        const stored = await caller.cliSessionsV2.search({ search_string: 'a%26b' });
+        expect(stored.results.map(s => s.session_id)).toEqual([ampBranchId]);
+      });
     });
   });
 
@@ -4678,7 +5576,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'web renamed title',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
     });
 
@@ -4699,7 +5598,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'still renamed',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
       expect(mockedCaptureException).toHaveBeenCalledWith(
         notifyError,
@@ -4714,6 +5614,38 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, sessionId));
       expect(persisted?.title).toBe('still renamed');
+    });
+
+    it('reports a rate-limited credential as its own error instead of the dropped caller answer', async () => {
+      const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+      jest.mocked(sessionIngestUserCredential).mockRejectedValueOnce(rateLimited);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.rename({
+        session_id: sessionId,
+        title: 'rate limited rename',
+      });
+
+      expect(result).toEqual({ title: 'rate limited rename' });
+      await flushAfterCallbacks();
+
+      expect(mockedNotifyCliSessionRenamed).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      expect((captured as Error).name).toBe('SessionIngestRenameNotifySkippedError');
+      expect((captured as Error).cause).toBe(rateLimited);
+      expect(context).toEqual({
+        tags: {
+          source: 'cli-sessions-v2-router',
+          endpoint: 'rename-notify',
+          credential_stage: 'mint',
+          credential_reason: 'rate_limited',
+        },
+        extra: { sessionId },
+      });
+      // The server Sentry beforeSend evaluates this value: the report is not the class
+      // it drops for the caller's expected answer.
+      expect(isExpectedSessionIngestCredentialFailure(captured)).toBe(false);
     });
 
     it('does not notify when the session is not found', async () => {

@@ -244,6 +244,50 @@ describe('security remediation launch contract', () => {
       'Create and check out branch security-remediation/handlebars-ghsa-765h-qjxv-5f44/b04cabeb31-1 from the current checkout'
     );
   });
+
+  it('names the file form of the commit and the pull request body', () => {
+    const prompt = buildRemediationPrompt({
+      finding: {
+        repo_full_name: 'Kilo-Org/security-agent-testbed',
+        package_name: 'handlebars',
+        package_ecosystem: 'npm',
+        severity: 'critical',
+        dependency_scope: 'runtime',
+        cve_id: null,
+        ghsa_id: 'GHSA-765h-qjxv-5f44',
+        title: 'Prototype Pollution in handlebars',
+        vulnerable_version_range: '<4.7.7',
+        patched_version: '4.7.7',
+        manifest_path: 'package-lock.json',
+        analysis: {
+          sandboxAnalysis: { isExploitable: 'unknown', suggestedAction: 'manual_review' },
+        },
+      } as never,
+      branchName: 'security-remediation/handlebars-ghsa-765h-qjxv-5f44/b04cabeb31-1',
+      findingUrl: 'https://app.kilo.ai/security-agent/findings?findingId=finding-1',
+    });
+
+    // The policy refuses a command that carries a quote character, so the prompt
+    // must name the file form of both commands it requires.
+    expect(prompt).toContain('git commit -F /tmp/commit-message.txt');
+    // The message file lives outside the checkout, and staging stays explicit.
+    expect(prompt).toContain('outside the checkout');
+    expect(prompt).toContain('do not use git add -A');
+    // The backlink travels in the commit message, because the pull request body
+    // comes from that commit.
+    expect(prompt).toContain('Put the summary and the Kilo finding backlink');
+    // The push names the branch with no option, and the create command names the
+    // pushed branch so it needs no upstream.
+    expect(prompt).toContain(
+      'git push origin security-remediation/handlebars-ghsa-765h-qjxv-5f44/b04cabeb31-1'
+    );
+    expect(prompt).toContain(
+      '--head security-remediation/handlebars-ghsa-765h-qjxv-5f44/b04cabeb31-1'
+    );
+    // The create command is named, and the draft choice stays conditional.
+    expect(prompt).toContain('gh pr create --fill --head');
+    expect(prompt).toContain('Add --draft only when validation is incomplete');
+  });
 });
 
 describe('security lifecycle event mapping', () => {
@@ -283,6 +327,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     await dispatchSecurityLifecycleEventForFinding({
       env: {
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
       } as never,
       db: {} as never,
@@ -305,6 +350,130 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     });
   });
 
+  it('presents a web:security-notifications.lifecycle STS token under sts', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      owned_by_user_id: 'user-1',
+      owned_by_organization_id: null,
+    } as never);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const secret = vi.fn().mockResolvedValue('internal-secret');
+    const minted: unknown[] = [];
+
+    await dispatchSecurityLifecycleEventForFinding({
+      env: {
+        KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'development',
+        INTERNAL_API_SECRET: { get: secret },
+        WEB_INTERNAL_AUTH: 'sts',
+        STS: {
+          async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-push-token',
+                jti: 'jti-push',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      } as never,
+      db: {} as never,
+      findingId,
+      event: 'remediation_queued',
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = init.headers as Record<string, string>;
+    expect(headers.authorization).toBe('Bearer sts-push-token');
+    expect(headers['X-Internal-Secret']).toBeUndefined();
+    expect(secret).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:security-notifications.lifecycle' }] },
+    ]);
+  });
+
+  it('mints the lifecycle token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      owned_by_user_id: 'user-1',
+      owned_by_organization_id: null,
+    } as never);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const secret = vi.fn().mockResolvedValue('internal-secret');
+    const minted: unknown[] = [];
+
+    await dispatchSecurityLifecycleEventForFinding({
+      env: {
+        KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'production',
+        INTERNAL_API_SECRET: { get: secret },
+        WEB_INTERNAL_AUTH: 'legacy',
+        STS: {
+          async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-push-token',
+                jti: 'jti-push',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      } as never,
+      db: {} as never,
+      findingId,
+      event: 'remediation_queued',
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = init.headers as Record<string, string>;
+    expect(headers.authorization).toBe('Bearer sts-push-token');
+    expect(headers['X-Internal-Secret']).toBeUndefined();
+    expect(secret).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:security-notifications.lifecycle' }] },
+    ]);
+  });
+
+  it('drops the push without calling the app when no STS token can be had', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      owned_by_user_id: 'user-1',
+      owned_by_organization_id: null,
+    } as never);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      dispatchSecurityLifecycleEventForFinding({
+        env: {
+          KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
+          INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
+          WEB_INTERNAL_AUTH: 'sts',
+        } as never,
+        db: {} as never,
+        findingId,
+        event: 'analysis_completed',
+      })
+    ).resolves.toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('resolves org owners and posts the org scope', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue({
       id: findingId,
@@ -325,6 +494,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     await dispatchSecurityLifecycleEventForFinding({
       env: {
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
       } as never,
       db: db as never,
@@ -358,6 +528,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: {} as never,
@@ -380,6 +551,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: {} as never,
@@ -404,6 +576,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: {} as never,
@@ -435,6 +608,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: db as never,
@@ -455,6 +629,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
 
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
   } as unknown as CloudflareEnv;
@@ -710,6 +885,7 @@ describe('remediation queued lifecycle emit sites', () => {
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     REMEDIATION_ATTEMPT_QUEUE: { sendBatch: vi.fn().mockResolvedValue(undefined) },
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
   } as unknown as CloudflareEnv;
 
@@ -1026,6 +1202,7 @@ describe('cancelRemediation queued-cancel lifecycle emit', () => {
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
   } as unknown as CloudflareEnv;
 

@@ -8,6 +8,7 @@
  * Returns the explicitly compatibility-projected public acknowledgment shape.
  */
 import { TRPCError } from '@trpc/server';
+import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 
 import type {
   QueueExecutionTurnCommand,
@@ -17,12 +18,8 @@ import type {
 import type { SessionId } from '../types/ids.js';
 import type { Env } from '../types.js';
 import type { QueueAckResponse } from '../router/schemas.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
 import {
   buildControlPlaneMessagePayload,
@@ -35,11 +32,13 @@ import {
   RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { fetchSessionMetadata } from './metadata.js';
 import jwt from 'jsonwebtoken';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
+import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
 import { renewWorkspaceAuthorityForUserSend } from './workspace-authority-renewal.js';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
@@ -123,13 +122,19 @@ export function pendingQueueFullAdmissionFailure(): Extract<
 
 export type QueueMessageInput = {
   cloudAgentSessionId: string;
+  unattendedMode?: 'pause' | 'fail';
 } & QueueExecutionTurnCommand;
 
 export type QueueMessageContext = {
   env: Env;
+  replayBudget?: DOReplayBudget;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  executionCtx?: SecretsExecutionContext;
   userId: string;
   botId?: string;
   authToken?: string;
+  botModelAuthorized?: boolean;
+  utsWrite?: true | 'personal-runtime-control';
 };
 
 /**
@@ -144,6 +149,7 @@ export async function preflightRuntimeAuthorizationRecovery(
   const workspaceSessionId = await preflightChatRuntimeAuthorization(cloudAgentSessionId, ctx);
   await renewWorkspaceAuthorityForUserSend({
     env: ctx.env,
+    ctx: ctx.executionCtx,
     userId: ctx.userId,
     authToken: ctx.authToken,
     workspaceSessionId,
@@ -155,22 +161,23 @@ async function preflightChatRuntimeAuthorization(
   cloudAgentSessionId: string,
   ctx: QueueMessageContext
 ): Promise<string | undefined> {
-  if (!ctx.authToken) return;
-  const claims = jwt.decode(ctx.authToken);
+  const authToken = ctx.authToken;
+  if (!authToken && !ctx.utsWrite) return;
+  const claims = authToken ? jwt.decode(authToken) : null;
+  const scoped = claims !== null && typeof claims === 'object';
   if (
-    !claims ||
-    typeof claims !== 'object' ||
-    !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims)
+    !ctx.utsWrite &&
+    (!scoped || !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims))
   ) {
     return;
   }
-  const cloudAgentScoped = 'cloudAgentAuthority' in claims;
+  const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
   const sessionId = cloudAgentSessionId as SessionId;
-  const state = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    target => target.getRuntimeAuthorizationStatus(),
-    'getRuntimeAuthorizationStatus'
-  );
+  const state = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    sessionId
+  ).getRuntimeAuthorizationStatus();
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
   if (state.state === 'legacy' || state.state === 'active') return state.workspaceSessionId;
@@ -182,25 +189,34 @@ async function preflightChatRuntimeAuthorization(
     );
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   }
-  if (cloudAgentScoped) {
+  if (cloudAgentScoped || !authToken) {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
+    if (ctx.utsWrite === 'personal-runtime-control') {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Runtime access expired. Your reply was not sent.',
+      });
+    }
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
   }
   if (!state.id) return state.workspaceSessionId;
   const expectedOldId = state.id;
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
   if (!metadata || metadata.identity.userId !== ctx.userId) return state.workspaceSessionId;
-  const secret = await resolveSecret(ctx.env.NEXTAUTH_SECRET);
+  const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
+    () => null
+  );
   if (!secret)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
   const created = await createRuntimeAuthorization({
-    token: ctx.authToken,
+    token: authToken,
     secret,
     connectionString: ctx.env.HYPERDRIVE.connectionString,
     resourceKind: 'cloud-agent-next',
     resourceId: metadata.identity.sessionId,
     environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
     ...runtimeAuthorizationLifetime(ctx.env),
+    audienceMode: runtimeTokenAudienceMode(),
     onAdmissionRejected: reason =>
       logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
     ...(metadata.identity.orgId ? { organizationId: metadata.identity.orgId } : {}),
@@ -213,17 +229,17 @@ async function preflightChatRuntimeAuthorization(
     throw error;
   });
   const runtimeAuthorizationSeal = await sealRuntimeAuthorization(created.authorization, secret);
-  const result = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    target =>
-      target.recoverExpiredRuntimeAuthorization({
-        ownerId: ctx.userId,
-        expectedOldId,
-        runtimeAuthorizationSeal,
-        runtimeToken: created.token,
-      }),
-    'recoverExpiredRuntimeAuthorization'
-  );
+  const result = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    sessionId
+  ).recoverExpiredRuntimeAuthorization({
+    ownerId: ctx.userId,
+    expectedOldId,
+    runtimeAuthorizationSeal,
+    runtimeToken: created.tokens['kilo-api'],
+    runtimeTokens: created.tokens,
+  });
   if (result.status === 'denied') {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'recovery_denied');
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
@@ -262,18 +278,24 @@ export async function preflightAndAdmitPromptMessage<T>(
 ): Promise<T> {
   await preflightSessionRuntime({
     env: ctx.env,
+    ctx: ctx.executionCtx,
     userId: ctx.userId,
     cloudAgentSessionId: input.cloudAgentSessionId,
     procedure,
+    replayBudget: ctx.replayBudget,
   });
   await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
-  await preflightExistingPromptModel({
-    env: ctx.env,
-    userId: ctx.userId,
-    cloudAgentSessionId: input.cloudAgentSessionId,
-    requestedModel: input.agent?.model,
-    procedure,
-  });
+  if (!ctx.botModelAuthorized) {
+    await preflightExistingPromptModel({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      userId: ctx.userId,
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      requestedModel: input.agent?.model,
+      procedure,
+      replayBudget: ctx.replayBudget,
+    });
+  }
   return admit(input, ctx);
 }
 
@@ -296,7 +318,7 @@ async function queueControlPlaneMessage(
   ctx: QueueMessageContext
 ): Promise<QueueAckResponse> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
+  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
@@ -304,6 +326,7 @@ async function queueControlPlaneMessage(
   try {
     payload = await buildControlPlaneMessagePayload({
       env: ctx.env,
+      ctx: ctx.executionCtx,
       userId: ctx.userId,
       sessionId,
       metadata,
@@ -320,16 +343,18 @@ async function queueControlPlaneMessage(
     }
     throw error;
   }
-  const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneSendResult>(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    stub => stub.send(payload),
-    'send'
-  );
+  const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).send({
+    ...payload,
+    ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
+  });
   if (result.type === 'session-not-found') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
   if (result.type === 'queue-full') {
     throwAdmissionError(pendingQueueFullAdmissionFailure());
+  }
+  if (result.type === 'bot-runtime-stopped') {
+    throwAdmissionError({ success: false, code: 'FORBIDDEN', error: 'Bot runtime stopped' });
   }
   return {
     cloudAgentSessionId: sessionId,

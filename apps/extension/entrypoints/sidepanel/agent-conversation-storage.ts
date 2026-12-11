@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
+import { scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
@@ -28,6 +29,10 @@ export type { StoredAgentConversation } from '@/src/shared/agent-conversation-ta
 
 const legacyConversationStorageKey = 'local:kiloAgentConversation';
 const conversationStorageKey = 'local:kiloAgentConversations';
+/* Both keys follow the panel's account, so a stale document writes only its own store. */
+const conversationStoreKey = (): `local:${string}` => scopedStoreKey(conversationStorageKey);
+const legacyConversationStoreKey = (): `local:${string}` =>
+  scopedStoreKey(legacyConversationStorageKey);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
 
 // The retired page tools, mapped to the Playwright MCP tool that replaced each.
@@ -262,10 +267,10 @@ const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
 ): Promise<StoredAgentConversationStore> => {
   const storedConversations = normalizeStoredConversationStore(
-    await storage.getItem(conversationStorageKey)
+    await storage.getItem(conversationStoreKey())
   );
   const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(legacyConversationStorageKey)
+    await storage.getItem(legacyConversationStoreKey())
   );
 
   return normalizeStoredConversations({
@@ -281,12 +286,17 @@ export const useStoredAgentConversations = (
   StoredAgentConversationStore,
   Dispatch<SetStateAction<StoredAgentConversationStore>>,
   boolean,
+  boolean,
 ] => {
   const [store, setStore] = useState<StoredAgentConversationStore>(() =>
     normalizeStoredConversations({ defaultEvents: createDefaultEvents() })
   );
   const [isLoaded, setIsLoaded] = useState(false);
-  const { data: loadedStore, isSuccess } = useQuery({
+  const {
+    data: loadedStore,
+    isError,
+    isSuccess,
+  } = useQuery({
     gcTime: 0,
     queryFn: () => loadStoredConversationStore(createDefaultEvents),
     queryKey: conversationStoreQueryKey,
@@ -299,9 +309,9 @@ export const useStoredAgentConversations = (
   }, [isSuccess, loadedStore]);
   useEffect(() => {
     if (isLoaded) {
-      void storage.setItem(conversationStorageKey, toPersistedConversationStore(store));
-      void storage.removeItem(legacyConversationStorageKey);
+      void storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
+      void storage.removeItem(legacyConversationStoreKey());
     }
   }, [isLoaded, store]);
-  return [store, setStore, isLoaded];
+  return [store, setStore, isLoaded, isSuccess || isError];
 };

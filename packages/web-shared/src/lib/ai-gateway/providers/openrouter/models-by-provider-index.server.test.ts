@@ -9,6 +9,7 @@ import type {
 import {
   buildDataCollectionRequiredModelIds,
   buildModelIdToProviderSlugsIndex,
+  buildModelNonTrainingProviderSlugsIndex,
   createModelsByProviderIndexLoader,
   getEndpointProviderSlugs,
   narrowProviderSlugsToVariant,
@@ -112,6 +113,24 @@ describe('buildModelIdToProviderSlugsIndex', () => {
     expect(index.get(MODEL)).toEqual(new Set(['deepinfra', 'coreweave', 'nvidia']));
     expect(index.has('only/byok')).toBe(false);
   });
+
+  it('indexes a mixed-case snapshot provider slug under its canonical slug', () => {
+    const snapshot = makeSnapshot();
+    snapshot.providers = [
+      {
+        name: 'Z-AI',
+        displayName: 'Z-AI',
+        slug: 'Z-AI',
+        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        models: [snapshotModel('z-ai/glm-6', 'standard')],
+      },
+    ];
+
+    const index = buildModelIdToProviderSlugsIndex(snapshot);
+
+    expect(index.get('z-ai/glm-6')).toEqual(new Set(['z-ai']));
+    expect(index.get('z-ai/glm-6')?.has('Z-AI')).toBe(false);
+  });
 });
 
 describe('buildDataCollectionRequiredModelIds', () => {
@@ -172,6 +191,52 @@ describe('buildDataCollectionRequiredModelIds', () => {
     ];
 
     expect(buildDataCollectionRequiredModelIds(snapshot)).toEqual(new Set([FREE_MODEL]));
+  });
+});
+
+describe('buildModelNonTrainingProviderSlugsIndex', () => {
+  it('tracks non-training provider slugs per model variant and skips byokOnly providers', () => {
+    const snapshot = makeSnapshot();
+    snapshot.providers = [
+      {
+        name: 'Novita',
+        displayName: 'Novita',
+        slug: 'Novita',
+        dataPolicy: { training: true, retainsPrompts: true, canPublish: false },
+        models: [
+          snapshotModel('vendor/mixed', 'standard'),
+          snapshotModel('vendor/all-train', 'standard'),
+        ],
+      },
+      {
+        name: 'DeepInfra',
+        displayName: 'DeepInfra',
+        slug: 'DeepInfra',
+        dataPolicy: { training: false, retainsPrompts: true, canPublish: false },
+        models: [snapshotModel('vendor/mixed', 'standard')],
+      },
+      {
+        name: 'Fireworks',
+        displayName: 'Fireworks',
+        slug: 'fireworks',
+        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        models: [snapshotModel('vendor/zdr-ok', 'standard')],
+      },
+      {
+        name: 'Synthetic',
+        displayName: 'Synthetic',
+        slug: 'synthetic',
+        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        byokOnly: true,
+        models: [snapshotModel('vendor/all-train', 'standard')],
+      },
+    ];
+
+    const index = buildModelNonTrainingProviderSlugsIndex(snapshot);
+
+    expect(index.get('vendor/mixed')).toEqual(new Set(['deepinfra']));
+    expect(index.get('vendor/zdr-ok')).toEqual(new Set(['fireworks']));
+    expect(index.get('vendor/all-train')).toEqual(new Set());
   });
 });
 

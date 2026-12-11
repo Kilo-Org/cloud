@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   VercelSandboxRestClient,
   VercelSandboxRestError,
@@ -27,7 +28,7 @@ import type {
   VercelBuilderAllocation,
 } from './builder-provider.js';
 import { vercelBuilderResources } from './target.js';
-import type { NativeCaptureResult } from '../sandbox-containers/SandboxContainers.js';
+import type { SnapshotCaptureResult } from '../sandbox-control/snapshots.js';
 import {
   BuilderCreateUncertainError,
   BuilderRetryableError,
@@ -162,7 +163,8 @@ function createExpiryBound(session: { requestedAt: number; timeout: number }): {
 export async function openVercelBuilder(
   env: Env,
   allocation: VercelBuilderAllocation,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  ctx?: SecretsExecutionContext
 ): Promise<OpenedVercelBuilder> {
   const owner =
     allocation.owner.type === 'organization'
@@ -170,10 +172,14 @@ export async function openVercelBuilder(
       : { userId: allocation.owner.id };
   let config;
   try {
-    config = await resolveByocVercelAccessConfig(env, {
-      ...owner,
-      credentialId: allocation.target.credentialId,
-    });
+    config = await resolveByocVercelAccessConfig(
+      env,
+      {
+        ...owner,
+        credentialId: allocation.target.credentialId,
+      },
+      ctx
+    );
   } catch (error) {
     if (error instanceof ByocCredentialResolverError) {
       // Resolver/network/configuration failures are transient, but a deleted
@@ -344,7 +350,7 @@ function snapshotResult(
   snapshot: VercelSandboxSnapshot,
   capturedAt: number,
   durationMs: number
-): NativeCaptureResult {
+): SnapshotCaptureResult {
   return {
     status: 'stored',
     snapshotId: snapshot.id,
@@ -371,7 +377,7 @@ async function storedFromState(
     now: () => number;
   },
   state: LifecycleState
-): Promise<NativeCaptureResult | null> {
+): Promise<SnapshotCaptureResult | null> {
   if (state.snapshotId === undefined) return null;
   let snapshot: VercelSandboxSnapshot | undefined;
   try {
@@ -403,7 +409,7 @@ export async function captureVercelBuilder(input: {
   client: VercelBuilderClient;
   runtime: VercelSandboxRuntime;
   now?: () => number;
-}): Promise<NativeCaptureResult> {
+}): Promise<SnapshotCaptureResult> {
   void input.captureId;
   const now = input.now ?? Date.now;
   let state = await readState(input.state);

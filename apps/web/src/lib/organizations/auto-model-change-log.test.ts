@@ -70,7 +70,10 @@ function buildEnterpriseOrg(overrides: Partial<Organization> = {}): Organization
     directory_id: null,
     directory_group_id: null,
     directory_idp_id: null,
+    directory_adopted_at: null,
     external_org_id: null,
+    anthropic_user_profile_id: null,
+    organization_numeric_id: 1,
     ...overrides,
   } satisfies Organization;
 }
@@ -91,6 +94,38 @@ describe('computeRelevantChangesForOrg', () => {
     expect(changes.addedByReasonProvider.get('z-ai')).toEqual(['z-ai/glm-5.1']);
     expect(changes.removedFromCatalog).toEqual([]);
     expect(changes.removedFromAllowedProviders).toEqual([]);
+  });
+
+  test('allow-list mode: a stored mixed-case slug names the same provider as the catalog', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['Z-AI'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(changes.addedByReasonProvider.get('z-ai')).toEqual(['z-ai/glm-5.1']);
+    expect(relevantChangesIsEmpty(changes)).toBe(false);
+  });
+
+  test('allow-list mode: a snapshot provider slug in another case still matches the allow list', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['z-ai'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'Z-AI', models: ['z-ai/glm-5'] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'Z-AI', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(changes.addedByReasonProvider.get('Z-AI')).toEqual(['z-ai/glm-5.1']);
+    expect(relevantChangesIsEmpty(changes)).toBe(false);
   });
 
   test('allow-list mode: new model from non-allowed provider is NOT relevant', () => {
@@ -252,35 +287,75 @@ describe('computeRelevantChangesForOrg', () => {
     expect(changes.addedByReasonProvider.get('azure')).toEqual(['openai/gpt-5']);
     expect(changes.addedByReasonProvider.has('openai')).toBe(false);
   });
+
+  test('allow-list mode: virtual-only router under a virtual-only allow list is NOT accessible', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['virtual'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'virtual', models: [] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'virtual', models: ['router/auto'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(relevantChangesIsEmpty(changes)).toBe(true);
+  });
+
+  test('allow-list mode: virtual router keeps the virtual provider label when the allow list also names a real provider', () => {
+    const org = buildEnterpriseOrg({
+      settings: {
+        provider_allow_list: ['virtual', 'openai'],
+      },
+    });
+    const oldSnapshot = buildSnapshot([{ slug: 'virtual', models: [] }]);
+    const newSnapshot = buildSnapshot([{ slug: 'virtual', models: ['router/auto'] }]);
+
+    const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+    const changes = computeRelevantChangesForOrg(org, diff);
+
+    expect(changes.addedByReasonProvider.get('virtual')).toEqual(['router/auto']);
+    expect(changes.addedByReasonProvider.has('openai')).toBe(false);
+  });
 });
 
 describe('buildAutoChangeMessage', () => {
   test('only additions: formats one segment per provider', () => {
-    const message = buildAutoChangeMessage({
-      addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']]]),
-      removedFromCatalog: [],
-      removedFromAllowedProviders: [],
-    });
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']]]),
+        removedFromCatalog: [],
+        removedFromAllowedProviders: [],
+      },
+      { addedModelsDisabled: false }
+    );
 
     expect(message).toBe('Added models from provider z-ai: z-ai/glm-5.1, z-ai/glm-5.1-air');
   });
 
   test('only catalog removals: formats one catalog-removal segment', () => {
-    const message = buildAutoChangeMessage({
-      addedByReasonProvider: new Map(),
-      removedFromCatalog: ['z-ai/glm-4.0'],
-      removedFromAllowedProviders: [],
-    });
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map(),
+        removedFromCatalog: ['z-ai/glm-4.0'],
+        removedFromAllowedProviders: [],
+      },
+      { addedModelsDisabled: false }
+    );
 
     expect(message).toBe('Removed models (no longer available): z-ai/glm-4.0');
   });
 
   test('only allowed-provider removals: formats one allowed-provider-removal segment', () => {
-    const message = buildAutoChangeMessage({
-      addedByReasonProvider: new Map(),
-      removedFromCatalog: [],
-      removedFromAllowedProviders: ['openai/gpt-4o'],
-    });
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map(),
+        removedFromCatalog: [],
+        removedFromAllowedProviders: ['openai/gpt-4o'],
+      },
+      { addedModelsDisabled: false }
+    );
 
     expect(message).toBe(
       'Removed models (no longer offered by any allowed provider): openai/gpt-4o'
@@ -288,26 +363,78 @@ describe('buildAutoChangeMessage', () => {
   });
 
   test('mixed additions and both removal kinds: providers sorted alphabetically', () => {
-    const message = buildAutoChangeMessage({
-      addedByReasonProvider: new Map([
-        ['z-ai', ['z-ai/glm-5.1']],
-        ['anthropic', ['anthropic/claude-4.6-haiku']],
-      ]),
-      removedFromCatalog: ['z-ai/glm-4.0'],
-      removedFromAllowedProviders: ['openai/gpt-4o'],
-    });
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map([
+          ['z-ai', ['z-ai/glm-5.1']],
+          ['anthropic', ['anthropic/claude-4.6-haiku']],
+        ]),
+        removedFromCatalog: ['z-ai/glm-4.0'],
+        removedFromAllowedProviders: ['openai/gpt-4o'],
+      },
+      { addedModelsDisabled: false }
+    );
 
     expect(message).toBe(
       'Added models from provider anthropic: anthropic/claude-4.6-haiku; Added models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0; Removed models (no longer offered by any allowed provider): openai/gpt-4o'
     );
   });
 
+  test('addedModelsDisabled: additions read as disabled, sorted by provider', () => {
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map([
+          ['z-ai', ['z-ai/glm-5.1', 'z-ai/glm-5.1-air']],
+          ['anthropic', ['anthropic/claude-4.6-haiku']],
+        ]),
+        removedFromCatalog: [],
+        removedFromAllowedProviders: [],
+      },
+      { addedModelsDisabled: true }
+    );
+
+    expect(message).toBe(
+      'Disabled new models from provider anthropic: anthropic/claude-4.6-haiku; Disabled new models from provider z-ai: z-ai/glm-5.1, z-ai/glm-5.1-air'
+    );
+  });
+
+  test('addedModelsDisabled: removals keep their wording', () => {
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map([['z-ai', ['z-ai/glm-5.1']]]),
+        removedFromCatalog: ['z-ai/glm-4.0'],
+        removedFromAllowedProviders: ['openai/gpt-4o'],
+      },
+      { addedModelsDisabled: true }
+    );
+
+    expect(message).toBe(
+      'Disabled new models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0; Removed models (no longer offered by any allowed provider): openai/gpt-4o'
+    );
+  });
+
+  test('addedModelsDisabled: removal-only changes are unaffected', () => {
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map(),
+        removedFromCatalog: ['z-ai/glm-4.0'],
+        removedFromAllowedProviders: [],
+      },
+      { addedModelsDisabled: true }
+    );
+
+    expect(message).toBe('Removed models (no longer available): z-ai/glm-4.0');
+  });
+
   test('empty input returns empty string', () => {
-    const message = buildAutoChangeMessage({
-      addedByReasonProvider: new Map(),
-      removedFromCatalog: [],
-      removedFromAllowedProviders: [],
-    });
+    const message = buildAutoChangeMessage(
+      {
+        addedByReasonProvider: new Map(),
+        removedFromCatalog: [],
+        removedFromAllowedProviders: [],
+      },
+      { addedModelsDisabled: false }
+    );
 
     expect(message).toBe('');
   });

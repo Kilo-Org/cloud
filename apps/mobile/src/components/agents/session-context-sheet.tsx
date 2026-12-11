@@ -26,6 +26,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type SessionContextInfo } from '@/lib/session-context-info';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { useTRPC } from '@/lib/trpc';
+import { useAuth } from '@/lib/auth/auth-context';
 
 import { type SessionAutoApproveState } from './session-auto-approve';
 import { SessionAutoApproveRow } from './session-auto-approve-row';
@@ -234,7 +235,7 @@ export function SessionContextSheet({
   } else if (connectionDisplay === 'reconnecting') {
     connectionLabel = t('agentChat.sessionConnection.reconnecting');
   } else if (connectionDisplay === 'scheduled') {
-    // i18n-dup-ok: 'common.scheduled' is the sentence-case connection label and the spoken a11y word; 'sessionRow.scheduled' is the full-caps mono row badge, and each locale cases the badge form itself — the same split as glanceable.needsInput beside sessionRow.needsInput.
+    // i18n-dup-ok: 'common.scheduled' is the sentence-case connection label and the spoken a11y word; 'agents.sessionRow.scheduledBadge' is the full-caps mono row badge, and each locale cases the badge form itself — the same split as glanceable.needsInput beside agents.sessionRow.needsInputBadge.
     connectionLabel = t('common.scheduled');
   }
   const content = getContextSheetContent(info, totalCostMicrodollars);
@@ -670,6 +671,10 @@ function SessionChangesRow({
   onClose,
 }: Readonly<{ sessionId: string; onClose: () => void }>) {
   const { t } = useTranslation();
+  const { utsUserId } = useAuth();
+  if (utsUserId === undefined) {
+    return null;
+  }
   const label = t('agentChat.sessionChanges.viewChanges');
   return (
     <ConfigureRow

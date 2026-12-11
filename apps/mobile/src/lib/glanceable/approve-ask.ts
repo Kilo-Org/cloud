@@ -1,17 +1,21 @@
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
-import { performRefresh } from '@/lib/auth/credentials';
 import { StreamTicketHttpError } from '@/lib/cloud-agent-stream-ticket';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
+import { whenGlanceableAckHydrationSettled } from './ack-hydration';
 import { whenAskBindingSettled } from './ask-binding';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
 import { createGlanceablePublisher } from './create-publisher';
 import { resolveAnsweredRaises } from './attention-rows';
-import { type PendingPermissionTarget, resolvePendingPermissionId } from './pending-permission';
+import {
+  type PendingPermissionTarget,
+  readPendingPermissionIds,
+  resolvePendingPermissionId,
+} from './pending-permission';
 import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
 
 /**
@@ -71,7 +75,9 @@ export type AnswerSessionPermissionInput = {
  * card and the activity action both land here. Keeps the manager's
  * organization/personal branch and its `skipBatch` handling.
  */
-export async function answerSessionPermission(input: AnswerSessionPermissionInput): Promise<void> {
+export async function answerSessionPermission(
+  input: AnswerSessionPermissionInput
+): Promise<{ success: boolean }> {
   let sessionId = input.cloudAgentSessionId ?? null;
   if (!sessionId) {
     if (!input.kiloSessionId) {
@@ -85,13 +91,12 @@ export async function answerSessionPermission(input: AnswerSessionPermissionInpu
     response: input.response,
   };
   if (input.organizationId) {
-    await trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
+    return trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
       { ...payload, organizationId: input.organizationId },
       skipBatchOptions
     );
-    return;
   }
-  await trpcClient.cloudAgentNext.answerPermission.mutate(payload, skipBatchOptions);
+  return trpcClient.cloudAgentNext.answerPermission.mutate(payload, skipBatchOptions);
 }
 
 /** Terminal codes: the ask is already answered or no longer pending. */
@@ -129,7 +134,22 @@ function isUnauthorizedApproveError(error: unknown): boolean {
   return readTrpcErrorField(error, 'code') === UNAUTHORIZED_CODE;
 }
 
+/**
+ * The stream-ticket route's distinct SSO refusal: a 403 whose body names
+ * `sso_required`. The ask is still waiting behind an organization SSO
+ * sign-in the background context cannot perform, so it is never `gone` and
+ * never acked: a tap after the user signs in with SSO can still answer it.
+ */
+const SSO_REQUIRED_TICKET_ERROR = 'sso_required';
+
 function classifyApproveFailure(error: unknown): GlanceableApproveResult {
+  if (
+    error instanceof StreamTicketHttpError &&
+    error.status === 403 &&
+    error.message === SSO_REQUIRED_TICKET_ERROR
+  ) {
+    return { kind: 'retryable' };
+  }
   if (error instanceof StreamTicketHttpError && GONE_TICKET_STATUSES.has(error.status)) {
     return { kind: 'gone' };
   }
@@ -156,13 +176,9 @@ function classifyApproveFailure(error: unknown): GlanceableApproveResult {
  * it, so the tap stays retryable and the notification keeps Approve with the
  * retry line.
  */
-async function classifyUnauthorized(): Promise<GlanceableApproveResult> {
-  try {
-    await performRefresh();
-  } catch {
-    // A transient refresh failure is the same retryable outcome as a refused one.
-  }
-  return { kind: 'retryable' };
+function classifyUnauthorized(): Promise<GlanceableApproveResult> {
+  // The grant renews its own token on the next request; a 401 here stays retryable.
+  return Promise.resolve({ kind: 'retryable' });
 }
 
 /**
@@ -282,13 +298,26 @@ async function answerPendingPermission(
       };
     }
     const permissionId = match.permissionId;
-    await answerSessionPermission({
+    const answered = await answerSessionPermission({
       kiloSessionId: target.kiloSessionId,
       cloudAgentSessionId,
       organizationId: target.organizationId,
       requestId: permissionId,
       response: 'once',
     });
+    if (!answered.success) {
+      const pendingIds = await readPendingPermissionIds(
+        { cloudAgentSessionId, organizationId: target.organizationId },
+        options.now ? { now: options.now } : undefined
+      );
+      if (pendingIds.length === 0) {
+        return { kind: 'gone' };
+      }
+      if (pendingIds.some(id => id !== permissionId)) {
+        return { kind: 'gone', replaced: true };
+      }
+      return { kind: 'retryable' };
+    }
     return { kind: 'approved' };
   } catch (error) {
     if (isUnauthorizedApproveError(error)) {
@@ -379,6 +408,10 @@ function hasWaitingAnsweredSession(
  * raw rows would republish the pre-action snapshot — the answered session still
  * counted as waiting — immediately after the user answered it. The poll below
  * still reads the raw row, because that is what proves the sync landed.
+ *
+ * The first derive also waits (bounded) for the ack store to hydrate: this
+ * refresh can run in a fresh headless process, where the store reads every
+ * raise answered in an earlier launch as unanswered until its KV read lands.
  */
 export async function refreshGlanceableSnapshot(
   input: {
@@ -421,6 +454,11 @@ export async function refreshGlanceableSnapshot(
   const pollMs = deps?.pollIntervalMs ?? GLANCEABLE_REFRESH_POLL_MS;
   const deadlineMs = deps?.deadlineMs ?? GLANCEABLE_REFRESH_DEADLINE_MS;
   const publisher = createPublisher();
+  // Armed once, before the loop: this refresh can run in a fresh headless
+  // process whose ack store has not read its KV yet, so the first derive holds
+  // for hydration to settle (bounded). A tick only awaits the one promise, so no
+  // poll tick accumulates the deadline.
+  const hydrationSettled = whenGlanceableAckHydrationSettled();
   let elapsedMs = 0;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop -- one fetch per poll tick
@@ -429,6 +467,8 @@ export async function refreshGlanceableSnapshot(
       // The last published snapshot stays; nothing is fabricated.
       break;
     }
+    // eslint-disable-next-line no-await-in-loop -- armed once above; already racing the fetch
+    await hydrationSettled;
     publisher.handleSessions(resolveAnsweredRaises(rows), ctx);
     if (elapsedMs >= deadlineMs || !hasWaitingAnsweredSession(rows, input.answeredKiloSessionId)) {
       break;

@@ -4,9 +4,12 @@ import { captureMessage } from '@sentry/nextjs';
 import {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS,
-  GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER,
-  GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY,
+  isConfirmedProductionRuntime,
 } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { z } from 'zod';
+import { invalidateVercelWifAccessToken, mintVercelWifAccessToken } from '../gcp/vercel-wif-auth';
+import { countAdmissionCondition } from './native-admission-counters';
 
 /**
  * Google Play Integrity verifier.
@@ -17,6 +20,15 @@ import {
  */
 
 const PLAY_INTEGRITY_API_BASE = 'https://playintegrity.googleapis.com/v1';
+const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+/** The service account production impersonates through Vercel OIDC. */
+const PLAY_INTEGRITY_SERVICE_ACCOUNT =
+  'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com';
+const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
+const PLAY_INTEGRITY_WIF = {
+  serviceAccountEmail: PLAY_INTEGRITY_SERVICE_ACCOUNT,
+  scopes: [PLAY_INTEGRITY_SCOPE],
+};
 
 /** Abort budget for both outbound Google calls. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
@@ -35,9 +47,41 @@ const accessTokenCache = new Map<
   { token: string; refreshAt: number; inflight?: Promise<string> }
 >();
 
+/**
+ * Parsed Play Integrity service-account document, memoized per raw credential
+ * string. The document is a process constant until the configured string
+ * changes, and re-parsing it only to read `client_email` makes every
+ * cached-token admission pay a full-document parse.
+ */
+const serviceAccountKeySchema = z.object({
+  client_email: z.string(),
+  private_key: z.string(),
+  token_uri: z.string().nullish(),
+});
+
+type ServiceAccountKey = z.infer<typeof serviceAccountKeySchema>;
+
+let serviceAccountKeyCache: { raw: string; parsed: ServiceAccountKey } | null = null;
+
+/**
+ * Parse the credential document once per raw string. A failed parse is not
+ * memoized, so a malformed document throws on every call exactly as an
+ * unmemoized parse would.
+ */
+function parseServiceAccountKey(raw: string): ServiceAccountKey {
+  if (serviceAccountKeyCache?.raw === raw) {
+    return serviceAccountKeyCache.parsed;
+  }
+
+  const parsed = serviceAccountKeySchema.parse(JSON.parse(raw));
+  serviceAccountKeyCache = { raw, parsed };
+  return parsed;
+}
+
 /** Exported for tests: clear the cache so each test exercises a cold start. */
 export function resetAccessTokenCacheForTests(): void {
   accessTokenCache.clear();
+  serviceAccountKeyCache = null;
 }
 
 // Required integrity labels per the plan
@@ -51,6 +95,70 @@ export type PlayIntegrityError =
   | 'PACKAGE_MISMATCH'
   | 'CERT_DIGEST_MISMATCH';
 
+/**
+ * Allowlisted classifications of Google's verdict for telemetry. Every value is
+ * one this module names itself: the raw verdict strings and the certificate
+ * digests Google returned never leave it, so a log record built from these can
+ * only say which fixed bucket a proof landed in.
+ */
+export type PlayIntegrityAppRecognition =
+  | 'play_recognized'
+  | 'unrecognized_version'
+  | 'unevaluated'
+  | 'unknown'
+  | 'missing';
+
+export type PlayIntegrityDeviceIntegrity =
+  | 'meets_device_integrity'
+  | 'other_integrity_label'
+  | 'no_known_label'
+  | 'empty'
+  | 'missing';
+
+export type PlayIntegrityDiagnostics = {
+  appRecognition: PlayIntegrityAppRecognition;
+  certificatePresent: boolean;
+  deviceIntegrity: PlayIntegrityDeviceIntegrity;
+};
+
+/** Google's `appRecognitionVerdict` values this module distinguishes by name. */
+const PLAY_RECOGNIZED = 'PLAY_RECOGNIZED';
+const UNRECOGNIZED_VERSION = 'UNRECOGNIZED_VERSION';
+const UNEVALUATED = 'UNEVALUATED';
+
+/** Integrity labels Google may put in `deviceRecognitionVerdict`. */
+const KNOWN_INTEGRITY_LABELS = [
+  REQUIRED_INTEGRITY_LABEL,
+  'MEETS_BASIC_INTEGRITY',
+  'MEETS_STRONG_INTEGRITY',
+  'MEETS_VIRTUAL_INTEGRITY',
+] as const;
+
+function classifyAppRecognition(verdict: string | undefined): PlayIntegrityAppRecognition {
+  switch (verdict) {
+    case PLAY_RECOGNIZED:
+      return 'play_recognized';
+    case UNRECOGNIZED_VERSION:
+      return 'unrecognized_version';
+    case UNEVALUATED:
+      return 'unevaluated';
+    case undefined:
+      return 'missing';
+    default:
+      return 'unknown';
+  }
+}
+
+function classifyDeviceIntegrity(verdicts: string[] | undefined): PlayIntegrityDeviceIntegrity {
+  if (!Array.isArray(verdicts)) return 'missing';
+  if (verdicts.length === 0) return 'empty';
+  if (verdicts.includes(REQUIRED_INTEGRITY_LABEL)) return 'meets_device_integrity';
+  if (verdicts.some(verdict => KNOWN_INTEGRITY_LABELS.some(label => label === verdict))) {
+    return 'other_integrity_label';
+  }
+  return 'no_known_label';
+}
+
 /** Obtain a GCP access token from a service-account key via JWT bearer assertion. */
 async function requestAccessToken(
   clientEmail: string,
@@ -62,7 +170,7 @@ async function requestAccessToken(
   const claimSet = Buffer.from(
     JSON.stringify({
       iss: clientEmail,
-      scope: 'https://www.googleapis.com/auth/playintegrity',
+      scope: PLAY_INTEGRITY_SCOPE,
       aud: tokenUri,
       exp: now + 3600,
       iat: now,
@@ -136,34 +244,79 @@ async function getAccessToken(
 }
 
 /**
- * Required server-side environment variables for Play Integrity.
+ * Drop the cache entry for this client email, but only while it still holds the
+ * token the caller sent. A concurrent caller may already have replaced the
+ * entry with a fresh token; that entry must survive.
  */
-interface PlayIntegrityConfig {
-  serviceAccountKey: string;
-  expectedPackageName: string;
-  expectedCertDigests: string[];
+function dropRejectedAccessToken(clientEmail: string, rejectedToken: string): void {
+  const entry = accessTokenCache.get(clientEmail);
+  if (entry && entry.inflight === undefined && entry.token === rejectedToken) {
+    accessTokenCache.delete(clientEmail);
+  }
 }
 
-function getPlayIntegrityConfig(): PlayIntegrityConfig | null {
-  const projectNumber = GOOGLE_PLAY_INTEGRITY_PROJECT_NUMBER;
-  const serviceAccountKey = GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY;
+type PlayIntegrityConfig =
+  | { auth: 'vercel-wif'; expectedPackageName: string; expectedCertDigests: string[] }
+  | {
+      auth: 'service-account';
+      expectedPackageName: string;
+      expectedCertDigests: string[];
+      serviceAccountKey: string;
+    };
 
-  if (!projectNumber || !serviceAccountKey || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
-    return null;
+function getPlayIntegrityConfig(): PlayIntegrityConfig {
+  const production = isConfirmedProductionRuntime();
+  // A production deployment authenticates through Vercel OIDC and reads no
+  // static key; every other target keeps the environment key.
+  const legacyKey = production ? '' : getEnvVariable(PLAY_INTEGRITY_ENV_NAME);
+  if ((!production && !legacyKey) || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
+    captureMessage('google_play_integrity_missing_credentials');
+    throw new Error('Google Play Integrity credentials not configured');
   }
 
-  const expectedCertDigests = GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS
-    ? GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS.split(',')
-        .map(s => s.trim())
-        .filter(Boolean)
-    : [];
+  const expectedCertDigests = parseCertDigestAllowlist();
+  if (expectedCertDigests.length === 0) {
+    captureMessage('play_integrity_cert_digest_allowlist_missing');
+    throw new Error('Google Play Integrity certificate allowlist not configured');
+  }
 
+  if (production) {
+    return {
+      auth: 'vercel-wif',
+      expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
+      expectedCertDigests,
+    };
+  }
   return {
-    serviceAccountKey,
+    auth: 'service-account',
     expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
     expectedCertDigests,
+    serviceAccountKey: legacyKey,
   };
 }
+
+/** The configured signing-certificate digests, or an empty list when unset. */
+function parseCertDigestAllowlist(): string[] {
+  return (
+    GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS?.split(',')
+      .map(s => s.trim())
+      .filter(Boolean) ?? []
+  );
+}
+
+export type PlayIntegrityResult =
+  | { ok: true; packageName: string }
+  | { ok: false; error: PlayIntegrityError; diagnostics: PlayIntegrityDiagnostics };
+
+/**
+ * The classification of a verdict that was never parsed, so a refusal before the
+ * payload exists still reports a complete, log-safe shape.
+ */
+const UNPARSED_VERDICT_DIAGNOSTICS: PlayIntegrityDiagnostics = {
+  appRecognition: 'missing',
+  certificatePresent: false,
+  deviceIntegrity: 'missing',
+};
 
 /**
  * Verify a Play Integrity verdict token.
@@ -178,24 +331,25 @@ function getPlayIntegrityConfig(): PlayIntegrityConfig | null {
 export async function verifyPlayIntegrity(
   integrityToken: string,
   challenge: string
-): Promise<{ ok: true; packageName: string } | { ok: false; error: PlayIntegrityError }> {
+): Promise<PlayIntegrityResult> {
   const config = getPlayIntegrityConfig();
-
-  if (!config) {
-    captureMessage('google_play_integrity_missing_credentials');
-    // Fail-closed: missing credentials in production means we cannot verify.
-    throw new Error('Google Play Integrity credentials not configured');
-  }
 
   // Decode and verify the integrity token
   let accessToken: string;
+  let clientEmail: string | null = null;
   try {
-    const saKey = JSON.parse(config.serviceAccountKey);
-    accessToken = await getAccessToken(
-      saKey.client_email,
-      saKey.private_key,
-      saKey.token_uri || 'https://oauth2.googleapis.com/token'
-    );
+    if (config.auth === 'vercel-wif') {
+      const minted = await mintVercelWifAccessToken(PLAY_INTEGRITY_WIF);
+      accessToken = minted.accessToken;
+    } else {
+      const saKey = parseServiceAccountKey(config.serviceAccountKey);
+      clientEmail = saKey.client_email;
+      accessToken = await getAccessToken(
+        clientEmail,
+        saKey.private_key,
+        saKey.token_uri || 'https://oauth2.googleapis.com/token'
+      );
+    }
   } catch (err) {
     captureMessage('google_play_integrity_auth_failure');
     throw new Error('Failed to obtain Play Integrity access token', { cause: err });
@@ -217,6 +371,17 @@ export async function verifyPlayIntegrity(
   );
 
   if (!response.ok) {
+    // A refused credential (401/403) must not be replayed: the next admission
+    // mints a fresh access token instead of resending a rejected one for the
+    // rest of its lifetime. Every other status is a verdict or provider
+    // condition, so its token stays cached.
+    if (response.status === 401 || response.status === 403) {
+      if (config.auth === 'vercel-wif') {
+        invalidateVercelWifAccessToken(PLAY_INTEGRITY_WIF, accessToken);
+      } else if (clientEmail) {
+        dropRejectedAccessToken(clientEmail, accessToken);
+      }
+    }
     captureMessage(`play_integrity_api_status: ${response.status}`);
     throw new Error(`Play Integrity API returned ${response.status}`);
   }
@@ -246,7 +411,17 @@ export async function verifyPlayIntegrity(
   };
 
   const payload = result.tokenPayloadExternal;
-  if (!payload) return { ok: false, error: 'INVALID_TOKEN' };
+  if (!payload) {
+    countAdmissionCondition('play_integrity_invalid_token');
+    return { ok: false, error: 'INVALID_TOKEN', diagnostics: UNPARSED_VERDICT_DIAGNOSTICS };
+  }
+
+  const certDigests = payload.appIntegrity?.certificateSha256Digest ?? [];
+  const diagnostics: PlayIntegrityDiagnostics = {
+    appRecognition: classifyAppRecognition(payload.appIntegrity?.appRecognitionVerdict),
+    certificatePresent: certDigests.length > 0,
+    deviceIntegrity: classifyDeviceIntegrity(payload.deviceIntegrity?.deviceRecognitionVerdict),
+  };
 
   // ── Challenge binding ───────────────────────────────────────────────────
   // Standard requests bind through `requestHash`, returned verbatim; classic
@@ -256,56 +431,52 @@ export async function verifyPlayIntegrity(
   // against the same digest, so accepting either binds the same challenge.
   const binding = payload.requestDetails?.requestHash ?? payload.requestDetails?.nonce;
   if (!binding) {
-    captureMessage('play_integrity_missing_request_hash');
-    return { ok: false, error: 'NONCE_MISMATCH' };
+    countAdmissionCondition('play_integrity_missing_request_hash');
+    return { ok: false, error: 'NONCE_MISMATCH', diagnostics };
   }
 
   const expectedBinding = createHash('sha256').update(challenge, 'utf8').digest('base64');
   if (binding !== expectedBinding) {
-    captureMessage('play_integrity_request_hash_mismatch');
-    return { ok: false, error: 'NONCE_MISMATCH' };
+    countAdmissionCondition('play_integrity_request_hash_mismatch');
+    return { ok: false, error: 'NONCE_MISMATCH', diagnostics };
   }
 
   // ── Package identity ────────────────────────────────────────────────────
   const actualPackageName =
     payload.requestDetails?.requestPackageName ?? payload.appIntegrity?.packageName;
   if (!actualPackageName || actualPackageName !== config.expectedPackageName) {
-    captureMessage(
-      `play_integrity_package_mismatch: expected=${config.expectedPackageName} got=${actualPackageName ?? 'null'}`
-    );
-    return { ok: false, error: 'PACKAGE_MISMATCH' };
-  }
-
-  // ── Signing certificate digest ──────────────────────────────────────────
-  const certDigests = payload.appIntegrity?.certificateSha256Digest ?? [];
-  const hasMatch = config.expectedCertDigests.some(expected =>
-    certDigests.some(actual => actual.toLowerCase() === expected.toLowerCase())
-  );
-  if (!hasMatch) {
-    captureMessage(
-      `play_integrity_cert_digest_mismatch: expected=[${config.expectedCertDigests.join(',')}] got=[${certDigests.join(',')}]`
-    );
-    return { ok: false, error: 'CERT_DIGEST_MISMATCH' };
+    countAdmissionCondition('play_integrity_package_mismatch');
+    return { ok: false, error: 'PACKAGE_MISMATCH', diagnostics };
   }
 
   // ── App recognition ─────────────────────────────────────────────────────
   const appVerdict = payload.appIntegrity?.appRecognitionVerdict;
-  if (appVerdict !== 'PLAY_RECOGNIZED') {
-    captureMessage(`play_integrity_app_unrecognized: ${appVerdict ?? 'null'}`);
-    return { ok: false, error: 'APP_NOT_RECOGNIZED' };
+  if (appVerdict !== PLAY_RECOGNIZED) {
+    countAdmissionCondition('play_integrity_app_unrecognized');
+    return { ok: false, error: 'APP_NOT_RECOGNIZED', diagnostics };
+  }
+
+  // ── Signing certificate digest ──────────────────────────────────────────
+  const hasMatch = config.expectedCertDigests.some(expected =>
+    certDigests.some(actual => actual.toLowerCase() === expected.toLowerCase())
+  );
+  if (!hasMatch) {
+    countAdmissionCondition('play_integrity_cert_digest_mismatch');
+    return { ok: false, error: 'CERT_DIGEST_MISMATCH', diagnostics };
   }
 
   // ── Device integrity: must contain MEETS_DEVICE_INTEGRITY in the array ──
   const deviceVerdicts = payload.deviceIntegrity?.deviceRecognitionVerdict;
   if (!deviceVerdicts || !Array.isArray(deviceVerdicts) || deviceVerdicts.length === 0) {
-    return { ok: false, error: 'DEVICE_NOT_RECOGNIZED' };
+    // Same refusal reason as an array without the required label: the verdict
+    // did not establish device integrity, so both count on one metric.
+    countAdmissionCondition('play_integrity_device_verdict_insufficient');
+    return { ok: false, error: 'DEVICE_NOT_RECOGNIZED', diagnostics };
   }
 
   if (!deviceVerdicts.includes(REQUIRED_INTEGRITY_LABEL)) {
-    captureMessage(
-      `play_integrity_device_verdict_insufficient: got=[${deviceVerdicts.join(',')}] needed=${REQUIRED_INTEGRITY_LABEL}`
-    );
-    return { ok: false, error: 'DEVICE_NOT_RECOGNIZED' };
+    countAdmissionCondition('play_integrity_device_verdict_insufficient');
+    return { ok: false, error: 'DEVICE_NOT_RECOGNIZED', diagnostics };
   }
 
   return { ok: true, packageName: actualPackageName };

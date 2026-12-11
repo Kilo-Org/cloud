@@ -19,7 +19,10 @@
     "presenceStatus": "Resursdatori: {{connection}}",
     "commandStatus": "Komandas piegāde: {{status}}",
     "delivered": "Piegādāts",
-    "expired": "Termiņš beidzies"
+    "expired": "Termiņš beidzies",
+    "recoveryGaps_zero": "Nav pazudušu šī ieraksta daļu.",
+    "recoveryGaps_one": "Trūkst {{displayCount}} šī ieraksta daļas.",
+    "recoveryGaps_other": "Trūkst {{displayCount}} šī ieraksta daļu."
   },
   "common": {
     "manageOnWeb": "Pārvaldi tīmeklī",
@@ -57,6 +60,7 @@
     "link": "saite",
     "takingLonger": "Tas aizņem vairāk laika, nekā gaidīts. Vari aizvērt šo ekrānu un pārbaudīt vēlreiz.",
     "model": "Modelis",
+    "notSelected": "Nav atlasīts",
     "accessDenied": "Piekļuve liegta",
     "allRepositories": "Visi repozitoriji",
     "personal": "Personīgais",
@@ -87,7 +91,9 @@
     "details": "Informācija",
     "draft": "Melnraksts",
     "enabled": "Iespējots",
+    "fileUnavailable": "Šo failu vairs nevar lejupielādēt",
     "github": "GitHub",
+    "image": "Attēls",
     "imageUnavailable": "Attēls nav pieejams.",
     "loading": "Ielādē…",
     "loadMore": "Ielādēt vairāk",
@@ -119,10 +125,10 @@
     "connectProvider": "Pievieno pakalpojuma sniedzēju",
     "contentTruncated": "Saturs saīsināts",
     "copyLink": "Kopēt saiti",
+    "couldNotLoad": "Neizdevās ielādēt.",
+    "couldNotLoadMore": "Neizdevās ielādēt vairāk.",
     "couldNotLoadOrganizations": "Neizdevās ielādēt organizācijas.",
     "couldNotLoadSessions": "Neizdevās ielādēt sesijas.",
-    "couldnTLoad": "Neizdevās ielādēt.",
-    "couldnTLoadMore": "Neizdevās ielādēt vairāk.",
     "deviceSessions": "Ierīču sesijas",
     "disabled": "Atspējots",
     "email": "E-pasts",
@@ -137,6 +143,7 @@
     "keepRunning": "Turpināt izpildi",
     "newSession": "Jauna sesija",
     "noModelsAvailable": "Nav pieejamu modeļu",
+    "modelRetires": "Tiks pārtraukts {{date}}",
     "notFound": "Neizdevās atrast meklēto.",
     "online": "Tiešsaistē",
     "open": "Atvērt {{name}}",
@@ -147,6 +154,7 @@
     "performance": "Veiktspēja",
     "preferences": "Lietotāja iestatījumi",
     "privacyPolicy": "Privātuma politika",
+    "termsOfService": "Lietošanas noteikumi",
     "profile": "Profils",
     "reactions": "Reakcijas",
     "recent": "Jaunākie",
@@ -170,6 +178,7 @@
     "generating": "Ģenerē…",
     "working": "Strādā",
     "yourOwnRepositories": "Tavi repozitoriji",
+    "organizationRepositories": "Organizācijas repozitoriji",
     "dismissed": "Noraidīts",
     "agent": "Aģents",
     "durationMinuteShort": "min",
@@ -178,7 +187,32 @@
     "organizationTrialEnded": "Organizācijas izmēģinājuma periods ir beidzies, un tai nav aktīva plāna. Organizācijas īpašnieks var atjaunināt norēķinu informāciju vietnē kilo.ai un pēc tam mēģināt vēlreiz.",
     "privateRepositoryA11y": "{{name}}, privāts repozitorijs",
     "legalDocumentEnglishOnly": "Šis dokuments ir pieejams tikai angļu valodā.",
-    "organizationTrialEndedBilling": "Organizācijas izmēģinājuma periods ir beidzies, un tai nav aktīva plāna. Jūs varat atjaunināt norēķinu informāciju un pēc tam mēģināt vēlreiz."
+    "organizationTrialEndedBilling": "Organizācijas izmēģinājuma periods ir beidzies, un tai nav aktīva plāna. Jūs varat atjaunināt norēķinu informāciju un pēc tam mēģināt vēlreiz.",
+    "organizationTrialEndedBillingAtKiloAi": "Organizācijas izmēģinājuma periods ir beidzies, un tai nav aktīva plāna. Jūs varat atjaunināt norēķinu informāciju vietnē kilo.ai un pēc tam mēģināt vēlreiz.",
+    "viewOnGitHub": "Skatīt PR GitHub",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "Saraksta punkts",
+        "nestedBulletPoint": "Iekļautais saraksta punkts",
+        "orderedItem": "Saraksta vienums {n}",
+        "nestedOrderedItem": "Iekļautais saraksta vienums {n}"
+      },
+      "blockquote": {
+        "quote": "Citāts",
+        "nestedQuote": "Iekļautais citāts"
+      },
+      "table": {
+        "row": "Rinda {n}: {content}"
+      },
+      "math": {
+        "equation": "Matemātika: {latex}"
+      },
+      "rotor": {
+        "headings": "Virsraksti",
+        "links": "Saites",
+        "images": "Attēli"
+      }
+    }
   },
   "language": {
     "restarting": "Notiek restartēšana, lai lietotu izvēlēto valodu",
@@ -193,15 +227,8 @@
   },
   "login": {
     "welcome": "Laipni lūdzam",
-    "retrySignIn": "Mēģināt pierakstīties vēlreiz",
     "logo": "Kilo logotips",
-    "continuingSignIn": "Tiek turpināta tava pierakstīšanās.",
-    "signInCode": "Tavs pierakstīšanās kods:",
-    "signInCodeAccessibility": "Pierakstīšanās kods: {{code}}",
     "openSignInPageInBrowser": "Atvērt pierakstīšanās lapu pārlūkā",
-    "copySignInLink": "Kopēt pierakstīšanās saiti",
-    "cancelSignIn": "Atcelt pierakstīšanos",
-    "startingSignIn": "Tiek sākta pierakstīšanās…",
     "organizationUsesSso": "Tava organizācija izmanto vienoto pierakstīšanos.",
     "continueWithSso": "Turpināt ar SSO",
     "useDifferentEmail": "Izmantot citu e-pasta adresi",
@@ -216,8 +243,8 @@
     "verifyCode": "Pārbaudīt kodu",
     "resendCode": "Nosūtīt kodu vēlreiz",
     "termsPrefix": "Turpinot, tu piekrīti mūsu ",
+    "termsInSentence": "Pakalpojuma noteikumiem",
     "terms": "Noteikumiem",
-    "termsInSentence": "Noteikumiem",
     "termsConnector": " un ",
     "termsSuffix": ".",
     "moreSignInOptions": "Citas pierakstīšanās iespējas",
@@ -230,7 +257,6 @@
     "signInCodeExpired": "Tava pierakstīšanās koda derīguma termiņš ir beidzies. Lūdzu, mēģini vēlreiz.",
     "accessDenied": "Piekļuve tika liegta.",
     "codeSent": "Kods nosūtīts",
-    "accountCreated": "Konts izveidots. Laipni lūdzam Kilo.",
     "pleaseEnterEmail": "Lūdzu, ievadi savu e-pasta adresi.",
     "signInCodeField": "Pierakstīšanās kods",
     "or": "vai"
@@ -272,9 +298,13 @@
     "credits": "Kredīti",
     "failedToLoadBalance": "Neizdevās ielādēt atlikumu. Pieskaries, lai mēģinātu vēlreiz.",
     "balanceLoadFailed": "Neizdevās ielādēt atlikumu",
+    "balanceUnreachable": "Neizdevās sazināties ar serveri. Mēģiniet vēlreiz.",
+    "balanceAccessDenied": "Jums nav atļaujas skatīt šo atlikumu.",
+    "balanceUnavailable": "Atlikumu neizdevās ielādēt.",
     "hideBalance": "Slēpt atlikumu",
     "showBalance": "Rādīt atlikumu",
     "balanceHidden": "Atlikums ir paslēpts",
+    "availableToSpendInOrganization": "Pieejams iztērēšanai šajā organizācijā",
     "signOutTitle": "Izrakstīties?",
     "signOutMessage": "Lai piekļūtu savai darbvietai, tev būs jāpierakstās vēlreiz.",
     "deleteAccountTitle": "Dzēst kontu?",
@@ -416,6 +446,15 @@
       "location": "Vertex atrašanās vieta",
       "clientEmail": "Pakalpojuma konta e-pasts",
       "privateKey": "Pakalpojuma konta privātā atslēga",
+      "privateKeyBlockRequired": "Ielīmē visu atslēgas bloku, no BEGIN rindas līdz END rindai.",
+      "privateKeyEncrypted": "Šis atslēgas bloks ir aizsargāts ar atslēgfrāzi. Ielīmē pakalpojuma konta atslēgu, kurai nav atslēgfrāzes.",
+      "names": {
+        "codestral": "Mantotais tikai Codestral",
+        "openai": "OpenAI API",
+        "openaiChatgpt": "OpenAI (Pierakstīties ar ChatGPT)",
+        "xiaomi": "Xiaomi (maksa pēc patēriņa)",
+        "zai": "Z.ai (maksa pēc patēriņa)"
+      },
       "modelMappings": "Modeļu kartējumi",
       "modelMappingsDescription": "Novirzi vārtejas modeli uz pielāgotu izvietojuma nosaukumu.",
       "mappingTitle": "Kartējums {{number}}",
@@ -446,7 +485,7 @@
       "download": "Lejupielādēt failu",
       "downloadFailed": "Neizdevās lejupielādēt eksportu. Pārbaudi savienojumu un mēģini vēlreiz.",
       "unavailableTitle": "Datu eksports vēl nav pieejams",
-      "unavailableDescription": "Datu eksports tiek ieviests pakāpeniski. Drīzumā ieskaties vēlreiz."
+      "unavailableDescription": "Funkcija tiek ieviesta pakāpeniski. Drīzumā ieskaties vēlreiz."
     },
     "blockedPeople": {
       "title": "Bloķētie un apklusinātie cilvēki",
@@ -476,6 +515,7 @@
       "receiptLabel": "Apstiprinājums",
       "copyReceiptId": "Kopēt apstiprinājuma ID",
       "appealLabel": "Pārsūdzība",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "Saņemts",
       "triageOpen": "Tiek izskatīts",
       "triageActioned": "Apstiprināts",
@@ -493,7 +533,25 @@
       "nextStepInReview": "Rezultāts parādīsies šajā ekrānā, un pēc lēmuma varēsiet iesniegt pārsūdzību.",
       "nextStepAppeal": "Pārsūdzības rezultāts parādīsies šajā ekrānā.",
       "nextStepFinal": "Pārsūdzības lēmums ir galīgs. Papildu pārsūdzību iesniegt nevar.",
-      "viewReceipt": "Skatīt apstiprinājumu"
+      "viewReceipt": "Skatīt apstiprinājumu",
+      "targetLabel": "Ziņotā vienība",
+      "reasonLabel": "Ziņojuma iemesls",
+      "targetMessage": "AI atbilde",
+      "targetComment": "Izmaiņu pieprasījuma komentārs",
+      "targetUser": "Lietotājs",
+      "reasonHarmful": "Kaitīgs saturs",
+      "reasonIllegal": "Nelikumīgs saturs",
+      "reasonHarassment": "Uzmākšanās",
+      "reasonSpam": "Mēstules",
+      "reasonOther": "Cits iemesls"
+    },
+    "reportReceipts": {
+      "title": "Ziņojumi",
+      "rowSubtitle": "Jūsu iesniegtie ziņojumi un to rezultāti",
+      "emptyTitle": "Vēl nav ziņojumu",
+      "emptyDescription": "Ziņojumi, kurus iesniedzat no komentāra PR diskusijā vai no AI atbildes aģenta sesijā, šeit parādās kopā ar to rezultātu.",
+      "couldNotLoad": "Neizdevās ielādēt jūsu ziņojumus",
+      "capped": "Tiek rādīti jūsu jaunākie ziņojumi."
     },
     "changelog": "Kas jauns",
     "changelogVersionPending": "Versijas {{version}} piezīmes pienāks ar nākamo atjauninājumu.",
@@ -501,8 +559,11 @@
     "changelogFixesIn": "Labojumi un uzlabojumi šajās jomās: {{areas}}.",
     "changelogFixesPolish": "Labojumi un uzlabojumi visā lietotnē.",
     "changelogAreas": {
-      "signIn": "Pierakstīšanās",
-      "profileOrganizations": "Profils un organizācijas"
+      "signIn": "pierakstīšanās",
+      "profileOrganizations": "profils & organizācijas",
+      "chat": "tērzēšana",
+      "notifications": "paziņojumi",
+      "integrations": "integrācijas"
     }
   },
   "preferences": {
@@ -521,6 +582,7 @@
     "appearanceDark": "Tumšs",
     "account": "Konts",
     "accountSubtitle": "Valoda, uzticamie resursdatori un ierīču sesijas",
+    "accountNotifications": "Konts un paziņojumi",
     "prReviewAttribution": "Pievienot lietotnes norādi PR pārbaudēm",
     "prReviewAttributionSubtitle": "Iesniedzot pārbaudes rezultātus, pievienot norādi „Pārbaudīts, izmantojot Kilo”.",
     "returnSendsMessage": "Ievades taustiņš nosūta ziņojumu",
@@ -566,11 +628,33 @@
       "viewedOfListed_zero": "apskatīti {{viewed}} no {{total}} saraksta failiem",
       "viewedOfListed_one": "apskatīti {{viewed}} no {{total}} saraksta failiem",
       "viewedOfListed_other": "apskatīti {{viewed}} no {{total}} saraksta failiem",
-      "loadingFiles": "Ielādē failus: {{loaded}} no {{total}}…",
+      "loadingFilesProgress": "Ielādē failus: {{loaded}} no {{total}}…",
       "failedToLoadAllFiles": "Neizdevās ielādēt visus failus.",
       "couldNotLoadMoreFiles": "Neizdevās ielādēt papildu failus.",
       "retryLoadingAllFiles": "Mēģināt ielādēt visus failus vēlreiz",
       "retryLoadingMoreFiles": "Mēģināt vēlreiz ielādēt papildu failus",
+      "loadingMoreFiles": "Tiek ielādēti papildu faili…",
+      "failedToLoadMoreFiles": "Neizdevās ielādēt papildu failus — pieskaries, lai mēģinātu vēlreiz",
+      "retryLoadingNextPage": "Mēģināt ielādēt nākamo lapu vēlreiz",
+      "loadingAllFiles": "Tiek ielādēti visi faili — {{loaded}}…",
+      "loadingAllFilesOf": "Tiek ielādēti visi faili — {{loaded}} no {{total}}…",
+      "loadedOfTotalFiles": "Ielādētie faili: {{loaded}} no {{total}}",
+      "loadedOfTotalFiles_one": "Ielādētie faili: {{loaded}} no {{total}}",
+      "loadedOfTotalFiles_other": "Ielādētie faili: {{loaded}} no {{total}}",
+      "loadedOfTotalFiles_zero": "Ielādētie faili: {{loaded}} no {{total}}",
+      "loadAllFiles": "Ielādēt visus failus",
+      "loadAll": "Ielādēt visu",
+      "fileLoadedCount": "Ielādēti {{displayCount}} faili",
+      "fileLoadedCount_one": "ielādēts {{displayCount}} fails",
+      "fileLoadedCount_other": "Ielādēti {{displayCount}} faili",
+      "fileLoadedCount_zero": "Ielādēts {{displayCount}} failu",
+      "fileLoadedOfTotalCount": "Ielādēti {{displayCount}} faili no {{total}}",
+      "fileLoadedOfTotalCount_one": "ielādēts {{displayCount}} fails no {{total}}",
+      "fileLoadedOfTotalCount_other": "Ielādēti {{displayCount}} faili no {{total}}",
+      "fileLoadedOfTotalCount_zero": "Ielādēts {{displayCount}} failu no {{total}}",
+      "filesStillLoading": "Faili vēl tiek ielādēti. Velc uz leju, lai atsvaidzinātu.",
+      "goToOverview": "Doties uz pārskatu",
+      "goToOverviewTab": "Doties uz pārskata cilni",
       "noMatches": "Neviens fails neatbilst meklējumam “{{query}}”.",
       "diffTooLarge": "izmaiņu salīdzinājums ir pārāk liels",
       "openFile": "Atvērt {{path}}",
@@ -609,25 +693,6 @@
       "expandLinesOfContext": "Izvērst konteksta rindas: {{displayCount}}",
       "expandAll": "Izvērst visu",
       "expandAllLines": "Izvērst visas rindas: {{displayCount}}",
-      "loadingMoreFiles": "Tiek ielādēti papildu faili…",
-      "retryLoadingNextPage": "Mēģināt ielādēt nākamo lapu vēlreiz",
-      "failedToLoadMoreFiles": "Neizdevās ielādēt papildu failus — pieskaries, lai mēģinātu vēlreiz",
-      "loadingAllFiles": "Tiek ielādēti visi faili — {{loaded}}…",
-      "loadingAllFilesOf": "Tiek ielādēti visi faili — {{loaded}} no {{total}}…",
-      "loadedOfTotalFiles": "Ielādētie faili: {{loaded}} no {{total}}",
-      "loadAllFiles": "Ielādēt visus failus",
-      "loadAll": "Ielādēt visu",
-      "fileLoadedCount_one": "ielādēts {{displayCount}} fails",
-      "fileLoadedCount": "Ielādēti {{displayCount}} faili",
-      "fileLoadedCount_other": "Ielādēti {{displayCount}} faili",
-      "fileLoadedOfTotalCount_one": "ielādēts {{displayCount}} fails no {{total}}",
-      "fileLoadedOfTotalCount": "Ielādēti {{displayCount}} faili no {{total}}",
-      "fileLoadedOfTotalCount_other": "Ielādēti {{displayCount}} faili no {{total}}",
-      "filesStillLoading": "Faili vēl tiek ielādēti. Velc uz leju, lai atsvaidzinātu.",
-      "goToOverview": "Doties uz pārskatu",
-      "goToOverviewTab": "Doties uz pārskata cilni",
-      "fileLoadedCount_zero": "Ielādēts {{displayCount}} failu",
-      "fileLoadedOfTotalCount_zero": "Ielādēts {{displayCount}} failu no {{total}}",
       "expandAllLines_one": "Izvērst visas rindas: {{displayCount}}",
       "expandAllLines_other": "Izvērst visas rindas: {{displayCount}}",
       "expandAllLines_zero": "Izvērst visas rindas: {{displayCount}}",
@@ -639,10 +704,7 @@
       "expandLinesOfContext_zero": "Izvērst konteksta rindas: {{displayCount}}",
       "expandMoreLines_one": "Izvērst papildu rindas: {{displayCount}} ({{start}}–{{end}})",
       "expandMoreLines_other": "Izvērst papildu rindas: {{displayCount}} ({{start}}–{{end}})",
-      "expandMoreLines_zero": "Izvērst papildu rindas: {{displayCount}} ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "Ielādētie faili: {{loaded}} no {{total}}",
-      "loadedOfTotalFiles_other": "Ielādētie faili: {{loaded}} no {{total}}",
-      "loadedOfTotalFiles_zero": "Ielādētie faili: {{loaded}} no {{total}}"
+      "expandMoreLines_zero": "Izvērst papildu rindas: {{displayCount}} ({{start}}–{{end}})"
     },
     "sideBySide": {
       "noNewlineAtEndOfFile": "faila beigās nav rindas pārtraukuma.",
@@ -757,6 +819,10 @@
       "couldNotLoadMore": "Neizdevās ielādēt vairāk komentāru.",
       "retryLoadingMore": "Mēģināt ielādēt vairāk komentāru vēlreiz",
       "loadMoreComments": "Ielādēt vairāk komentāru",
+      "conversationTruncated": "Tiek rādīti tikai pirmie {{displayCount}} komenti.",
+      "conversationTruncated_zero": "Tiek rādīti tikai pirmie {{displayCount}} komenti.",
+      "conversationTruncated_one": "Tiek rādīti tikai pirmie {{displayCount}} komenti.",
+      "conversationTruncated_other": "Tiek rādīti tikai pirmie {{displayCount}} komenti.",
       "addReaction": "Pievienot reakciju",
       "reactionPill": "{{emoji}} reakcija, {{displayCount}} {{countLabel}}",
       "reaction_one": "reakcija",
@@ -772,7 +838,6 @@
       "replyPlaceholder": "Atbilde…",
       "replyBody": "Atbildes teksts",
       "submitReply": "Nosūtīt atbildi",
-      "termsTitle": "Lietošanas noteikumi",
       "termsCopy": "Publicēt saturu drīkst no 13 gadu vecuma.",
       "termsAcceptRetry": "Neizdevās pieņemt noteikumus. Pārbaudi savienojumu un mēģini vēlreiz.",
       "viewTerms": "Skatīt noteikumus",
@@ -890,7 +955,6 @@
       "noAccess": "Tev nav piekļuves šī repozitorija pārbaudēm.",
       "couldNotLoad": "Neizdevās ielādēt pārbaudes.",
       "retryChecks": "Mēģināt vēlreiz ielādēt pārbaudes",
-      "viewOnGitHub": "Skatīt PR GitHub",
       "noChecksReported": "Nav informācijas par pārbaudēm",
       "passed": "sekmīgas: {{displayCount}}",
       "passed_one": "sekmīgas: {{displayCount}}",
@@ -959,8 +1023,9 @@
       "checkActiveConnection": "Savienojums ir aktīvs, bet šo vienumu joprojām nevar ielādēt.",
       "bitbucketOrgOnlyDescription": "Pārslēdz augstāk redzamo kontu uz organizāciju, lai pārskatītu tās Bitbucket izmaiņu pieprasījumus.",
       "bitbucketOrgOnlyNoOrganizationDescription": "Šim kontam vēl nav organizāciju. Bitbucket izmaiņu pieprasījumus varēs pārskatīt, kad izveidosi organizāciju vai tai pievienosies.",
-      "gitlabReconnectAdminOnlyDescription": "Lūdziet organizācijas īpašniekam, administratoram vai norēķinu pārvaldniekam to pievienot no jauna.",
+      "reconnectAdminOnlyDescription": "Lūdziet organizācijas īpašniekam, administratoram vai norēķinu pārvaldniekam to pievienot no jauna.",
       "bitbucketNotConnectedTitle": "Bitbucket nav pievienots",
+      "bitbucketAdminOnlyDescription": "Lūdziet īpašniekam, administratoram vai norēķinu pārvaldniekam to pievienot.",
       "adminOnlyConnectDescription": "To var pievienot tikai organizācijas īpašnieki, administratori un norēķinu pārvaldnieki.",
       "contextLine": "Priekš {{organization}}",
       "contextLinePersonal": "Priekš personīgā konta"
@@ -978,6 +1043,9 @@
       "pendingComment": "neiesniegti komentāri",
       "pendingComment_other": "neiesniegti komentāri",
       "submitCountOfTotal": "Iesniegt {{displayFreshCount}} no {{displayTotalCount}} komentāriem",
+      "submitCountOfTotal_zero": "Iesniegt {{displayFreshCount}} no {{displayTotalCount}} komentāriem",
+      "submitCountOfTotal_one": "Iesniegt {{displayFreshCount}} no {{displayTotalCount}} komentāriem",
+      "submitCountOfTotal_other": "Iesniegt {{displayFreshCount}} no {{displayTotalCount}} komentāriem",
       "submitReview": "Iesniegt pārskatīšanas rezultātus",
       "partialPostedFresh": "Publicēto komentāru skaits: {{displayFreshCount}}. ",
       "partialPostedFresh_zero": "Publicēto komentāru skaits: {{displayFreshCount}}. ",
@@ -1047,7 +1115,11 @@
     "tabs": {
       "overview": "Pārskats",
       "files": "Faili",
-      "discussion": "Diskusija"
+      "discussion": "Diskusija",
+      "discussionAccessibility_one": "{{title}}: {{displayCount}} komentārs",
+      "discussionAccessibility": "{{title}}: {{displayCount}} komentāri",
+      "discussionAccessibility_other": "{{title}}: {{displayCount}} komentāri",
+      "discussionAccessibility_zero": "{{title}}: {{displayCount}} komentāru"
     },
     "fileStatus": {
       "modified": "Mainīts",
@@ -1154,16 +1226,16 @@
     },
     "category": {
       "agentAttentionTitle": "Aģents gaida tavu rīcību",
-      "agentAttentionSubtitle": "jautājumi, atļauju pieprasījumi un nepieciešamās atbildes",
+      "agentAttentionSubtitle": "Jautājumi, atļauju pieprasījumi un nepieciešamās atbildes",
       "agentUpdatesTitle": "Aģenta jaunumi",
-      "agentUpdatesSubtitle": "aģenta ziņojumi uzdevuma izpildes laikā",
+      "agentUpdatesSubtitle": "Aģenta ziņojumi uzdevuma izpildes laikā",
       "sessionStatusTitle": "Sesijas statuss",
-      "sessionStatusSubtitle": "sesija pabeigta / kļūda / gatava vadīšanai",
-      "balanceAlertsSubtitle": "brīdinājumi par mazu organizācijas kredītu atlikumu",
+      "sessionStatusSubtitle": "Sesija pabeigta / kļūda / gatava vadīšanai",
+      "balanceAlertsSubtitle": "Brīdinājumi par mazu organizācijas kredītu atlikumu",
       "balanceAlertsUnavailable": "Pievienojieties organizācijai, lai saņemtu bilances brīdinājumus.",
-      "securityFindingsSubtitle": "jaunas konstatētās problēmas un SLA atgādinājumi",
+      "securityFindingsSubtitle": "Jaunas konstatētās problēmas un SLA atgādinājumi",
       "securityFindingsUnavailable": "Iespējojiet Kilo drošības aģentu tvērumā, lai saņemtu drošības konstatējumus.",
-      "spendAlertsSubtitle": "sliekšņu pārsniegumi un stundas lēcieni",
+      "spendAlertsSubtitle": "Sliekšņu pārsniegumi un stundas lēcieni",
       "spendAlertsToggle": "Izdevumu brīdinājumu kategorija"
     },
     "history": {
@@ -1174,6 +1246,9 @@
       "emptyTitle": "Vēl nav paziņojumu",
       "emptyCategoryTitle": "Šajā kategorijā nav paziņojumu",
       "emptyBody": "Paziņojumi, ko šis konts saņem, parādās šeit. Tie tiek glabāti {{days}} dienas.",
+      "emptyBody_zero": "Paziņojumi, ko šis konts saņem, parādās šeit. Tie tiek glabāti {{days}} dienas.",
+      "emptyBody_one": "Paziņojumi, ko šis konts saņem, parādās šeit. Tie tiek glabāti {{days}} dienas.",
+      "emptyBody_other": "Paziņojumi, ko šis konts saņem, parādās šeit. Tie tiek glabāti {{days}} dienas.",
       "capped": "Tiek rādīti jaunākie paziņojumi.",
       "loadError": "Neizdevās ielādēt paziņojumu vēsturi.",
       "openFailed": "Šis paziņojums vairs nekur neatveras."
@@ -1184,6 +1259,7 @@
     "needsInputAction": {
       "approved": "Pieprasījums apstiprināts",
       "replied": "Atbilde nosūtīta",
+      "empty": "Ievadiet atbildi un pēc tam to nosūtiet.",
       "failed": "Neizdevās atbildēt. Pieskarieties vēlreiz, lai mēģinātu vēlreiz.",
       "unavailable": "Šis pieprasījums vairs negaida."
     }
@@ -1245,7 +1321,7 @@
     },
     "instructions": {
       "title": "Pielāgoti norādījumi",
-      "deprecation": "Pielāgoto norādījumu funkcijas atbalstu plānots pārtraukt. Tā vietā pārvieto šos norādījumus uz REVIEW.md failu savā repozitorijā.",
+      "deprecation": "Pielāgotie norādījumi tiks noņemti. Tā vietā pārvieto šos norādījumus uz REVIEW.md failu savā repozitorijā.",
       "placeholder": "piemēram, ievērot mūsu kļūdu apstrādes noteikumus…",
       "clearTitle": "Noņemt pielāgotos norādījumus?",
       "clearMessage": "Saglabājot tukšu lauku, tiks dzēsti šim recenzentam saglabātie pielāgotie norādījumi."
@@ -1254,6 +1330,7 @@
       "manageAccess": "Pārvaldīt piekļuvi",
       "bitbucketNoRepositoriesDescription": "Šajā Bitbucket darbvietā nav pieejamu repozitoriju.",
       "gitlabNoRepositoriesDescription": "Iespējams, tev jāpiešķir piekļuve papildu grupām vai projektiem pakalpojumā GitLab.",
+      "githubNoRepositoriesDescription": "Pārbaudi Kilo GitHub lietotnes piekļuvi repozitorijiem, pēc tam atsvaidzini sarakstu.",
       "installGithubApp": "Instalē GitHub lietotni repozitorijos",
       "installGithubAppDescription": "Piešķir Kilo GitHub lietotnei piekļuvi repozitorijiem, kuru kodu vēlies pārskatīt.",
       "repositoryAccess": "piekļuve repozitorijiem",
@@ -1283,11 +1360,11 @@
       "couldNotGetLatest": "Neizdevās iegūt jaunākos datus.",
       "byline": "#{{number}} autors: {{author}}",
       "noFindings": "Nav konstatējumu.",
-      "findingsUnavailable": "Rezultāti nav pieejami, jo šī koda pārskatīšana neizdevās.",
+      "findingsUnavailable": "Rezultāti nav pieejami.",
       "findingsInProgress": "Šī pārskatīšana vēl notiek. Konstatējumi šeit parādīsies, kad tā tiks pabeigta.",
       "findingsEndedWithoutResults": "Šī pārskatīšana tika pārtraukta, pirms tika iegūti kādi konstatējumi.",
       "serviceUnavailable": "Neizdevās izveidot savienojumu ar koda pārskatīšanas pakalpojumu. Atkārtojiet koda pārskatīšanu, kad pakalpojums būs pieejams.",
-      "reviewFailed": "Koda pārskatīšana neizdevās. Lūdzu, mēģiniet vēlreiz.",
+      "reviewFailed": "Koda pārskatīšana neizdevās.",
       "showMore": "Rādīt vairāk",
       "created": "Izveidota",
       "started": "Sākta",
@@ -1405,12 +1482,19 @@
     "followReviewMd": "Ievērot REVIEW.md norādījumus",
     "followReviewMdSubtitle": "Ievērot katra repozitorija REVIEW.md failā sniegtos norādījumus",
     "bitbucket": {
-      "notConnectedReadOnly": "Bitbucket nav pievienots. To var pievienot tikai organizācijas īpašnieki, administratori un norēķinu pārvaldnieki."
+      "notConnectedReadOnlyPlan": "Organizācijas izmēģinājuma periods ir beidzies, tāpēc īpašniekam ir jāatjaunina norēķini vietnē kilo.ai."
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} Bitbucket savienojums tiek pārvaldīts tīmeklī no datora.",
+      "deniedManagedByOwner": "Lūdziet {{organization}} īpašniekam mainīt savienojumu, kuru nevarat mainīt.",
+      "deniedConnectRole": "To var pievienot tikai {{organization}} īpašnieki, administratori un norēķinu pārvaldnieki.",
+      "deniedReconnectRole": "Lūdziet {{organization}} īpašniekam, administratoram vai norēķinu pārvaldniekam to pievienot no jauna.",
+      "managedOnWebTitle": "Pārvaldīts tīmeklī",
+      "managedOnWebShort": "Šis savienojums tiek pārvaldīts tīmeklī no datora.",
+      "managedOnWebRepositories": "Izvēlies repozitorijus priekš {{organization}} tīmeklī no datora.",
       "description": "Izveido darbvietas piekļuves pilnvaru priekš {{organization}} un ielīmē to zemāk.",
       "descriptionReconnect": "Izveido jaunu darbvietas piekļuves pilnvaru priekš {{organization}} un ielīmē to zemāk.",
+      "descriptionOverview": "Izveido darbvietas piekļuves pilnvaru un ielīmē to nākamajā ekrānā.",
       "scopes": "Konts: lasīšana · Repozitoriji: lasīšana/rakstīšana · Izmaiņu pieprasījumi: lasīšana · Tīmekļa aizķeres: lasīšana/rakstīšana",
       "tokenPlaceholder": "Darbvietas piekļuves pilnvara",
       "tokenRefused": "Bitbucket nepieņēma šo darbvietas piekļuves pilnvaru. Pārbaudi, vai tai ir iepriekš norādītās atļaujas, un pēc tam mēģini vēlreiz."
@@ -1431,6 +1515,7 @@
     "platformList": {
       "checking": "Pārbauda…",
       "statusUnavailable": "Statuss nav pieejams",
+      "needsAttention": "Nepieciešama rīcība",
       "platforms": "Platformas",
       "activity": "Darbības"
     },
@@ -1439,7 +1524,9 @@
       "githubError": "Neizdevās atvērt GitHub iestatīšanu. Lūdzu, mēģini vēlreiz.",
       "gitlabAccount": "GitLab konts",
       "gitlabError": "Neizdevās atvērt GitLab iestatīšanu. Lūdzu, mēģini vēlreiz.",
-      "description": "Pievieno Kilo integrāciju ({{label}}), lai automātiski pārskatītu izmaiņu pieprasījumus."
+      "description": "Pievieno Kilo integrāciju ({{label}}), lai automātiski pārskatītu izmaiņu pieprasījumus.",
+      "notConnectedTitle": "{{platform}} nav pievienots",
+      "githubAdminOnlyDescription": "To var pievienot tikai organizācijas īpašnieki un administratori."
     },
     "overview": {
       "allAreas": "Visas jomas",
@@ -1543,7 +1630,9 @@
       "unavailablePersonallySwitchAction": "Pārslēgt organizāciju",
       "unavailableOrganizationTitle": "Padomes pārskatīšana šobrīd nav pieejama",
       "unavailableForOrganization": "Padomes pārskatīšanai ir nepieciešams Enterprise plāns ar aktīvu abonementu vai izmēģinājuma periodu. Šai organizācijai tas šobrīd nav pieejams.",
-      "unavailableForOrganizationNeutral": "Padomes pārskatīšana šai organizācijai šobrīd nav pieejama. Mēģiniet vēlreiz vēlāk.",
+      "unavailablePlanCheck": "Padomes pārskatīšana nevarēja pārbaudīt šīs organizācijas plānu. Mēģiniet vēlreiz, lai pārbaudītu vēlreiz.",
+      "unavailableFlagRollout": "Padomes pārskatīšana šai organizācijai vēl nav pieejama. Atjauniniet lietotni uz jaunāko versiju, lai to iegūtu.",
+      "unavailableForOrganizationMember": "Padomes pārskatīšanai ir nepieciešams Enterprise plāns ar aktīvu abonementu vai izmēģinājuma periodu. Organizācijas īpašnieks var mainīt plānu.",
       "unavailableOnBitbucket": "Padomes pārskatīšana nav pieejama Bitbucket repozitorijiem.",
       "noRepositories": "Vēl nav izvēlēts neviens repozitorijs. Vispirms izvēlies repozitorijus repozitoriju iestatījumos.",
       "specialists": "Speciālisti",
@@ -1963,7 +2052,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalē Kilo GitHub lietotni, lai automātiski sinhronizētu Dependabot brīdinājumus un pārvaldītu drošības konstatējumus savos repozitorijos.",
-      "connectOwnerOnly": "Lūdziet organizācijas īpašniekam vai administratoram pievienot {{platform}}.",
       "connectTitle": "Pievieno GitHub, lai sāktu",
       "couldNotLoad": "Neizdevās ielādēt drošības aģentu.",
       "installApp": "Instalēt GitHub lietotni",
@@ -2130,7 +2218,8 @@
       "sectionAccessibility_other": "{{title}}: {{displayCount}} sesijas",
       "sectionAccessibility": "{{title}}: {{displayCount}} sesijas",
       "live": "REĀLLAIKĀ",
-      "updating": "Notiek atjaunināšana"
+      "updating": "Notiek atjaunināšana",
+      "retentionLimit": "Tiek rādītas jūsu jaunākās sesijas."
     },
     "sessionRow": {
       "deleteTitle": "Dzēst sesiju?",
@@ -2144,6 +2233,8 @@
       "actions": "Darbības ar sesiju",
       "sessionDeleted": "Sesija dzēsta",
       "needsInput": "gaida ievadi",
+      "needsInputBadge": "GAIDA IEVADI",
+      "scheduledBadge": "IEPLĀNOTA",
       "fromPlatform": "no {{platform}}",
       "cent_one": "cents",
       "cent": "centi",
@@ -2202,11 +2293,11 @@
       "scrollToBottom": "Ritināt līdz apakšai",
       "emptyTitle": "Ziņojumu vēl nav",
       "emptyReadOnlyTitle": "Šajā sesijā nav ziņojumu",
-      "renameAccessibility": "Pārdēvēt sesiju: {{title}}",
       "cloningSession": "Klonē sesiju…",
       "couldNotLoadThisSession": "Neizdevās ielādēt šo sesiju.",
       "historyTooLarge": "Šīs sesijas ieraksts ir pārāk liels, lai to ielādētu.",
       "historyUnavailable": "Šīs sesijas ierakstu nevar nolasīt.",
+      "historyTemporarilyUnavailable": "Šīs sesijas ieraksts īslaicīgi nav pieejams.",
       "cloneFailedRetry": "Neizdevās klonēt šo sesiju. Mēģini vēlreiz.",
       "notEnoughCredits": "Nepietiek kredītu šim pieprasījumam. Papildini kredītus un mēģini vēlreiz.",
       "previousTaskFinishing": "Iepriekšējā uzdevuma izpilde vēl nav beigusies. Lūdzu, nedaudz uzgaidi.",
@@ -2541,8 +2632,7 @@
       "searchPlaceholder": "Meklēt repozitorijus",
       "noMatches": "Nav atbilstību",
       "noRepositories": "Nav pieejamu repozitoriju",
-      "noRepositoriesDescription": "Tavam kontam nav pievienotu repozitoriju.",
-      "loading": "Ielādē…",
+      "noRepositoriesDescription": "Lai ielādētu repozitorijus, pievieno GitHub vai GitLab kontu.",
       "accessibility": "Repozitorijs: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2574,6 +2664,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "Detalizēta informācija nav pieejama.",
+      "detailsUnavailableDescription": "Šis vienums sesijā vairs nav.",
       "textDisplay": "Teksta attēlojums",
       "thinking": "Domā",
       "thought": "Domas",
@@ -2617,6 +2708,7 @@
     "filePart": {
       "loadingImage": "Ielādē attēlu",
       "imageUnavailableRetry": "Attēls nav pieejams, mēģināt ielādēt vēlreiz",
+      "imageUnavailableRetryWithAlt": "Attēls nav pieejams, {{alt}}, mēģināt ielādēt vēlreiz",
       "imagePreviewUnavailableInSession": "Attēla priekšskatījums šajā sesijā nav pieejams.",
       "viewImage": "Skatīt attēlu",
       "viewImageWithAlt": "Skatīt attēlu {{alt}}",
@@ -2748,7 +2840,9 @@
       "skip": "Izlaist",
       "retrySkip": "Mēģināt izlaist vēlreiz",
       "submitting": "Nosūta…",
-      "sendAnswers": "Nosūtīt atbildes"
+      "sendAnswers": "Nosūtīt atbildes",
+      "unreadableTitle": "Šo jautājumu nevarēja parādīt",
+      "unreadableBody": "Aģents gaida jautājumu, ko šī lietotne nevar parādīt. Atbildēt uz to CLI, lai turpinātu."
     },
     "blockingCard": {
       "questionUnavailable": "Šis jautājums vairs nav pieejams.",
@@ -2775,6 +2869,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "Neizdevās ielādēt apakšaģenta sesiju.",
+      "historyTooLarge": "Šī apakšaģenta vēsture ir pārāk liela, lai to ielādētu.",
+      "historyUnavailable": "Šī apakšaģenta vēsture nav pieejama.",
+      "historyTemporarilyUnavailable": "Šī apakšaģenta vēsture īslaicīgi nav pieejama.",
       "failed": "Apakšaģenta sesija beidzās ar kļūdu.",
       "noMessages": "Nav apakšaģenta ziņojumu",
       "noMessagesDescription": "Šī apakšaģenta sesija beidzās bez sarakstes.",
@@ -2827,6 +2924,8 @@
     "modelPicker": {
       "title": "Modeļa izvēle",
       "noModelsDescription": "Nav pieejamu modeļu, ko izvēlēties.",
+      "allUnavailableTitle": "Nevienu modeli nevar izmantot",
+      "allUnavailableDescription": "Pievieno nodrošinātāja atslēgu un mēģini vēlreiz.",
       "favorites": "Izlase"
     },
     "modelSelector": {
@@ -2946,7 +3045,7 @@
       "windowUnavailable": "Konteksta loga lielums nav pieejams",
       "tapToViewDetails": " Pieskaries, lai skatītu detalizētu informāciju par kontekstu.",
       "costClause": ", izmaksas {{cost}}",
-      "loadingCostSpoken": "izmaksas {{cost}}.",
+      "loadingCostSpoken": "līdzšinējās izmaksas {{cost}}.",
       "tokensWindowUnavailable": "Kontekstā izmantotie tokeni: {{used}}, konteksta loga lielums nav pieejams{{costClause}}.",
       "tokensUsage": "Konteksts: {{used}} no {{window}} tokeniem, izmantoti {{percentage}}{{costClause}}.",
       "title": "Konteksta izmantojums",
@@ -3062,6 +3161,12 @@
     "retryLoadingAccount": "Mēģināt ielādēt kontu vēlreiz",
     "retryLoadingPrivacy": "Mēģināt ielādēt privātuma iestatījumus vēlreiz"
   },
+  "accountBlocked": {
+    "title": "Konts bloķēts",
+    "description": "Kilo ir bloķējis šo kontu, un atkārtota pieteikšanās to neatbloķēs. Atbalsta dienests var pārskatīt bloķējumu pēc pieprasījuma.",
+    "domainDescription": "Kilo bloķē kontus šajā e-pasta domēnā, un atkārtota pieteikšanās to nemainīs. Atbalsta dienests var pārskatīt domēnu pēc pieprasījuma.",
+    "contactSupport": "Sazināties ar atbalsta dienestu"
+  },
   "addCredits": {
     "cta": "Papildināt kredītus",
     "billingPage": "norēķinu lapa"
@@ -3076,6 +3181,7 @@
     "noSessions": "Nav aktīvu sesiju",
     "noSessionsDescription": "Pieraksties Kilo lietotnē citā ierīcē, un tā būs redzama šeit.",
     "signedIn": "Pierakstīšanās: {{signedIn}} · Pēdējā aktivitāte: {{lastSeen}}",
+    "signedInThisDevice": "Pierakstīšanās: {{signedIn}} · {{thisDevice}}",
     "signInScopeNote": "Šeit ir redzamas Kilo lietotnes, Kilo CLI un tīmekļa pārlūka sesijas. Redaktora sesijas nav iekļautas.",
     "thisDevice": "Šī ierīce",
     "viewProfile": "Skatīt profilu",
@@ -3133,16 +3239,11 @@
     "timeoutDescription": "Pieprasījums tika pārtraukts, jo netika pabeigts laikā. Lūdzu, mēģini vēlreiz."
   },
   "screenHeader": {
-    "openMenu": "Atvērt izvēlni",
-    "openMenuFor": "Atvērt {{title}} izvēlni"
+    "openMenu": "Atvērt izvēlni"
   },
   "picker": {
     "optionsExpired": "Izvēles vairs nav pieejamas",
     "optionsExpiredDescription": "Atgriezies iepriekšējā ekrānā un vēlreiz atver šo izvēlni."
-  },
-  "sessionRow": {
-    "needsInput": "GAIDA IEVADI",
-    "scheduled": "IEPLĀNOTA"
   },
   "voiceInput": {
     "listening": "Klausās…",
@@ -3209,6 +3310,11 @@
       "billingHistory": "Norēķinu vēsture",
       "billingHistoryEmpty": "Norēķinu vēstures vēl nav.",
       "billingHistoryError": "Neizdevās ielādēt norēķinu vēsturi",
+      "billingRowInitial": "Pirmais maksājums · {{tier}}",
+      "billingRowRenewal": "Atjaunošana · {{tier}}",
+      "billingRowSubscription": "Abonements · {{tier}}",
+      "billingRowTrial": "Bezmaksas izmēģinājums · {{tier}}",
+      "billingRowUpgrade": "Plāna maiņa · {{tier}}",
       "cancel": "Atcelt abonementu",
       "cancelDescription": "Jūsu Kilo Pass paliek aktīvs līdz norēķinu perioda beigām un netiks atjaunots.",
       "cancelScheduled": "Tiks atcelts {{date}}",
@@ -3234,6 +3340,8 @@
     "retryHint": "Atkārtoti ielādē Kilo Pass stāvokli.",
     "endedOn": "Beidzies {{date}}",
     "notAvailableInApp": "Kilo Pass lietotnē nav pieejams.",
+    "notAvailableTitle": "Kilo Pass lietotnē netiek piedāvāts",
+    "noPassDescription": "Šim kontam nav Kilo Pass.",
     "statusActive": "Aktīvs",
     "statusTrialing": "Izmēģinājuma periods",
     "statusPastDue": "Maksājums nokavēts",
@@ -3304,6 +3412,7 @@
     "revokeConsent": "Atsaukt piekrišanu",
     "revokeConsentTitle": "Atsaukt piekrišanu datu kopīgošanai?",
     "acceptAndContinue": "Pieņemt un turpināt",
+    "loadingConsentSettings": "Notiek tavu piekrišanas iestatījumu ielāde…",
     "decline": "Noraidīt",
     "declineAndSignOut": "Noraidīt un izrakstīties",
     "declineTitle": "Noraidīt datu kopīgošanu?",
@@ -3347,6 +3456,8 @@
     "voiceTranscriptionWho": "Jūsu ierīce, Kilo Gateway ar jūsu izvēlēto transkripcijas modeli, vai Apple vai Google tiešsaistes atpazīšanai.",
     "installAttributionPromptTitle": "Atļaut noteikt instalēšanas avotu?",
     "installAttributionPromptMessage": "Kilo izmanto Apple izsekošanas atļauju tikai tam, lai noteiktu, kurā kanālā uzzināji par lietotni. Tavas uzvednes un sarunas šim nolūkam nekad netiek izmantotas.",
+    "installAttributionRequestFailedTitle": "Neizdevās parādīt izsekošanas uzvedni",
+    "installAttributionRequestFailedMessage": "Kilo neizdevās parādīt sistēmas uzvedni, tāpēc instalēšanas avota noteikšana paliek izslēgta.",
     "what": "Kādi dati",
     "why": "Kāpēc",
     "who": "Kas saņem datus"
@@ -3362,7 +3473,7 @@
   "organization": {
     "auditLog": {
       "title": "Audita žurnāls",
-      "permissionDenied": "Organizācijas audita žurnālu var skatīt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks, ja organizācijai ir Enterprise plāns.",
+      "permissionDenied": "Organizācijas audita žurnālu var skatīt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks, ja organizācijai ir Enterprise plāns. $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "Nav audita notikumu",
       "emptyDescription": "Šeit tiek rādītas šajā organizācijā veiktās darbības.",
       "truncated": "Tiek rādīti jaunākie notikumi.",
@@ -3412,11 +3523,152 @@
         "guardrailUpdate": "Drošības ierobežojums atjaunināts",
         "guardrailRemove": "Drošības ierobežojums noņemts",
         "unknown": "Audita notikums"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "Režīms \"{{name}}\" (identifikators: {{slug}})",
+        "modeUpdate": "Režīms \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "Automātiskā maršrutēšana",
+          "defaultModel": "Noklusējuma modelis"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "Pievienots {{email}} kā {{role}}",
+        "memberRemoved": "Noņemts {{email}}",
+        "memberParentAdded": "Pievienots {{email}} no mātes organizācijas {{parent}}",
+        "memberParentRemoved": "Noņemts {{email}} no mātes organizācijas {{parent}}",
+        "inviteSent": "{{email}} kā {{role}}",
+        "inviteRevoked": "Atsaukts uzaicinājums {{email}}",
+        "inviteAccepted": "Pieņemts {{email}}",
+        "groupIdentity": "Grupa \"{{name}}\"",
+        "groupMembers": "Grupa \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} grupas",
+        "groupMemberGroups_one": "{{displayCount}} grupa",
+        "groupMemberGroups_other": "{{displayCount}} grupas",
+        "groupMemberGroups_zero": "{{displayCount}} grupu",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} grupas",
+        "groupMemberGroupsOf_one": "{{email}}: {{displayCount}} grupa",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} grupas",
+        "groupMemberGroupsOf_zero": "{{email}}: {{displayCount}} grupu",
+        "groupPolicySet": "Grupa \"{{name}}\": iestatīta politika \"{{policy}}\"",
+        "groupPolicyRemoved": "Grupa \"{{name}}\": noņemta politika \"{{policy}}\"",
+        "groupDefaultPolicySet": "Iestatīta noklusējuma politika \"{{policy}}\"",
+        "groupDefaultPolicyRemoved": "Noņemta noklusējuma politika \"{{policy}}\"",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "MI aizsargbarjeras {{state}}",
+        "guardrailConfigGroup": "{{state}} grupai \"{{group}}\"",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "SSO domēns {{domain}}",
+        "ssoDomainChanged": "{{domain}} (iepriekš {{previous}})",
+        "ssoDomainRemoved": "Notīrīts SSO domēns {{domain}}",
+        "fundsPurchased": "{{amount}} ar {{method}}",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{amount}} uz {{displayCount}} meitas organizācijām",
+        "fundsDistributed_one": "{{amount}} uz {{displayCount}} meitas organizāciju",
+        "fundsDistributed_other": "{{amount}} uz {{displayCount}} meitas organizācijām",
+        "fundsDistributed_zero": "{{amount}} uz {{displayCount}} meitas organizācijām",
+        "fundsReceived": "{{amount}} no {{parent}}",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "{{platform}} konfigurācija",
+        "reviewAgentConfigStyle": "{{platform}}: stils {{style}}",
+        "reviewAgentSecretsUpdated": "{{displayCount}} atjaunināti",
+        "reviewAgentSecretsUpdated_one": "{{displayCount}} atjaunināta",
+        "reviewAgentSecretsUpdated_other": "{{displayCount}} atjaunināti",
+        "reviewAgentSecretsUpdated_zero": "{{displayCount}} atjaunināti",
+        "reviewAgentSecretsFailed": "{{displayCount}} kļūdas",
+        "reviewAgentSecretsFailed_one": "{{displayCount}} kļūda",
+        "reviewAgentSecretsFailed_other": "{{displayCount}} kļūdas",
+        "reviewAgentSecretsFailed_zero": "{{displayCount}} kļūdas",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "Secināšanas reģions: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "Režīms \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "Globālais noklusējums",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "Atļauta",
+          "denied": "Aizliegta",
+          "followSetting": "Ievēro paplašinājuma iestatījumu"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "Projekts UI {{state}}",
+        "settingMinimumBalanceOn": "{{threshold}} uz {{emails}}",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "Ieteikumu kopsavilkums {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: nav atļautu izcelsmju",
+        "settingName": "Pārdēvēts no {{previous}} par {{next}}",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "Skenēšana pirms lietošanas ieslēgta",
+        "scanBeforeUseOff": "Skenēšana pirms lietošanas izslēgta",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "Noņemti: {{models}}",
+        "browserPolicyOff": "Pārlūka lietošana bloķēta",
+        "browserPolicyAllow": "Tikai atļautās izcelsmes",
+        "browserPolicyPlaywrightOnly": "Tikai pārlūka lietošana",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "Mainīti modeļi: {{values}}",
+        "integrationConnected": "{{integration}} pievienots",
+        "integrationDisconnected": "{{integration}} atvienots",
+        "integrationRefreshed": "{{integration}} atjaunināts",
+        "integrationCancelled": "{{integration}} atcelts",
+        "integrationModelUpdated": "{{integration}}: modelis {{model}}",
+        "integrationKeyAdded": "{{provider}} API atslēga pievienota",
+        "integrationKeyUpdated": "{{provider}} API atslēga atjaunināta",
+        "integrationKeyDeleted": "{{provider}} API atslēga noņemta",
+        "integrationKeyToggled": "{{provider}} API atslēga: {{state}}",
+        "namedPolicyCreated": "{{kind}} politika {{id}} izveidota",
+        "namedPolicyUpdated": "{{kind}} politika {{id}} atjaunināta",
+        "namedPolicyDeleted": "{{kind}} politika {{id}} noņemta",
+        "namedPolicyLinked": "{{kind}} politika saistīta ar {{next}}",
+        "webhookTriggerUpdated": "Trigeris {{trigger}}",
+        "organizationRenamed": "Organizācija pārdēvēta no {{previous}} uz {{next}}",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "Sava API atslēga"
+        }
       }
     },
     "billing": {
       "title": "Norēķini",
-      "permissionDenied": "Organizācijas norēķinus var redzēt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks.",
+      "permissionDenied": "Organizācijas norēķinus var redzēt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks. $t(organization.boundary.accessDeniedDescription)",
       "subscription": "Abonements",
       "state": "Statuss",
       "stateNone": "Nav abonementa",
@@ -3434,7 +3686,7 @@
       "manageOnWeb": "Norēķinu iestatījumi tīmeklī",
       "changePlan": "Mainīt plānu",
       "buySeats": "Pirkt vietas",
-      "managedOnWeb": "Plāns, vietas un automātiskā papildināšana tiek pārvaldīti tīmeklī.",
+      "managedOnWeb": "Plāns, vietas un automātiskā papildināšana tiek pārvaldīti vietnē kilo.ai.",
       "setupAutoTopUp": "Iestatīt automātisko papildināšanu",
       "manageAutoTopUp": "Pārvaldi automātisko papildināšanu",
       "opensOnWeb": "Tiek atvērts tīmeklī"
@@ -3495,10 +3747,11 @@
       "alreadyMember": "Šis cilvēks jau ir šīs organizācijas dalībnieks.",
       "seatsFull": "Visas vietas ir aizņemtas ({{used}}/{{total}}). Palūdz organizācijas īpašniekam pievienot vietas, pirms uzaicini vairāk dalībnieku.",
       "seatsFullCanInviteBilling": "Visas vietas ir aizņemtas ({{used}}/{{total}}). Tu joprojām vari uzaicināt norēķinu pārvaldniekus, kuri neaizņem vietu.",
-      "noSeatsAvailable": "Visas vietas ir aizņemtas. Palūdz organizācijas īpašniekam pievienot vietas, pirms uzaicini vairāk dalībnieku."
+      "noSeatsAvailable": "Visas vietas ir aizņemtas. Palūdz organizācijas īpašniekam pievienot vietas, pirms uzaicini vairāk dalībnieku.",
+      "oneTimeLinkNote": "Kopīgo vai nokopē šo uzaicinājuma saiti pirms aizvēršanas."
     },
     "invoices": {
-      "downloadA11y": "Lejupielādēt rēķinu {{number}}",
+      "downloadA11y": "Lejupielādēt rēķinu {{number}}, {{amount}}, {{date}}, {{status}}",
       "emptyDescription": "Rēķini tiek izveidoti automātiski katrā norēķinu periodā. Tie būs redzami šeit, kad tavai organizācijai būs izrakstīts rēķins.",
       "emptyTitle": "Nav rēķinu",
       "invoiceFallback": "Rēķins",
@@ -3515,7 +3768,7 @@
       "retentionLimit": "Tiek rādīti jaunākie rēķini."
     },
     "lowBalanceAlert": {
-      "enableA11y": "Iespējot brīdinājumu par mazu atlikumu",
+      "subtitle": "Sūti brīdinājumu pa e-pastu uz norādītajām adresēm, kad šīs organizācijas atlikums nokrītas zem iestatītās summas.",
       "notifyEmailsLabel": "Paziņojumu saņēmēju e-pasta adreses",
       "permissionDenied": "Tev nav atļaujas pārvaldīt norēķinu brīdinājumus.",
       "separateEmailsHint": "Atdali vairākas e-pasta adreses ar komatiem.",
@@ -3578,7 +3831,6 @@
       "usageDetails": "Lietojuma informācija",
       "providersAndModels": "Nodrošinātāji un modeļi",
       "groups": "Grupas",
-      "guardrails": "Drošības ierobežojumi",
       "byok": "Izmantot savu atslēgu",
       "ssoAndDomain": "SSO un domēns",
       "dataCollection": "Datu vākšana",
@@ -3591,8 +3843,9 @@
       "truncated": "Šajā stundā ir vairāk pieprasījumu, nekā parādīts sarakstā.",
       "emptyTitle": "Šajā stundā nav pieprasījumu",
       "emptyDescription": "Izmantojiet pogu „Iepriekšējā stunda”, lai apskatītu iepriekšējos pieprasījumus.",
+      "emptyBoundDescription": "Pieprasījumu žurnāli tālāk pagātnē nesniedzas.",
       "loadError": "Neizdevās ielādēt pieprasījumu žurnālus.",
-      "permissionDenied": "Organizācijas pieprasījumu žurnālus var skatīt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks.",
+      "permissionDenied": "Organizācijas pieprasījumu žurnālus var skatīt tikai tās īpašnieks, administrators vai norēķinu pārvaldnieks. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ievade · {{output}} izvade",
       "byok": "BYOK"
     },
@@ -3615,13 +3868,14 @@
       "identifierLabel": "Identifikators",
       "identifierRequired": "Ievadiet identifikatoru.",
       "identifierTaken": "Cits režīms jau izmanto šo identifikatoru.",
+      "identifierTooLong": "Identifikators nedrīkst būt garāks par {{max}} rakstzīmēm.",
       "nameLabel": "Režīma nosaukums",
       "nameRequired": "Ievadiet režīma nosaukumu.",
       "notFound": "Šis režīms vairs neeksistē.",
-      "restrictionHint": "Rediģēt var tikai failus, kas atbilst šim šablonam. Atstājiet tukšu, lai atļautu visus failus.",
-      "restrictionInvalid": "Ievadiet derīgu šablonu.",
+      "restrictionHint": "Regulārā izteiksme izvēlas failus, ko šis režīms drīkst rediģēt, piemēram, `\\.md$` tikai markdown failiem. Atstājiet to tukšu, lai atļautu visus failus.",
+      "restrictionInvalid": "Ievadiet derīgu regulāro izteiksmi.",
       "restrictionLabel": "Ierobežojuma apzīmējums",
-      "restrictionPattern": "Faila šablons",
+      "restrictionPattern": "Failu ierobežojums",
       "roleLabel": "Lomas definīcija",
       "roleRequired": "Aprakstiet, ko šis režīms dara.",
       "tool": {
@@ -3660,10 +3914,9 @@
     },
     "hub": {
       "renameTitle": "Pārdēvēt organizāciju",
-      "renamePlaceholder": "Organizācijas nosaukums",
+      "renamePlaceholder": "Ievadiet organizācijas nosaukumu",
       "balance": "Atlikums",
-      "organizationSeats": "Organizācijas vietas",
-      "plan": "Organizācijas plāns",
+      "plan": "Plāns",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · Beidzies",
@@ -3692,13 +3945,15 @@
   },
   "authErrors": {
     "differentOauth": "Ar šo e-pasta adresi jau ir izveidots konts, kurā izmanto citu pierakstīšanās veidu. Izmēģini citu veidu vai izvēlies “$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Lai pabeigtu konta pārcelšanu, pieraksties ar e-pastu vai pārlūkprogrammā un apstiprini sava konta e-pasta adresi.",
     "ssoError": "Tava organizācija pieprasa SSO. Izvēlies “$t(login.moreSignInOptions)”.",
     "blocked": "Šis konts ir bloķēts. Sazinies ar atbalsta dienestu.",
     "signupRateLimited": "Pārāk daudz mēģinājumu. Mēģini vēlreiz vēlāk.",
     "signupStepUp": "Lai pabeigtu konta izveidi, izvēlies “$t(login.moreSignInOptions)”.",
     "signupStepUpApple": "Lai pabeigtu konta izveidi, izvēlies “$t(login.signInWithApple)”.",
     "signupStepUpGoogle": "Lai pabeigtu konta izveidi, izvēlies “$t(login.signInWithGoogle)”.",
-    "invalidCode": "Kods nav pareizs. Mēģini vēlreiz.",
+    "signupStepUpBack": "Lai pabeigtu konta izveidi, atgriezies iepriekšējā ekrānā un izvēlies “$t(login.moreSignInOptions)”.",
+    "invalidCode": "Kods ir nepareizs vai tam beidzies derīguma termiņš. Izmanto “$t(login.resendCode)” vai “$t(login.moreSignInOptions)”.",
     "codeInProgress": "Tavs kods tiek apstrādāts. Uzgaidi mirkli un mēģini vēlreiz.",
     "tooManyAttempts": "Pārāk daudz mēģinājumu. Pieprasi jaunu kodu.",
     "invalidToken": "Pierakstīšanās neizdevās. Lūdzu, mēģini vēlreiz.",
@@ -3707,14 +3962,12 @@
     "emailDeliveryFailed": "E-pasta nosūtīšana īslaicīgi nav pieejama. Mēģini vēlreiz vēlāk.",
     "admissionRequired": "Tavu ierīci nevar pārbaudīt. Izvēlies “$t(login.moreSignInOptions)”, lai pierakstītos citā ierīcē vai tīmeklī.",
     "default": "Radās kļūda. Lūdzu, mēģini vēlreiz.",
-    "retryableAdmission": "Neizdevās pārbaudīt šo ierīci. Pārbaudi savienojumu un mēģini vēlreiz.",
-    "startSignInFailed": "Neizdevās sākt pierakstīšanos. Mēģini vēlreiz.",
+    "retryableAdmission": "Neizdevās pārbaudīt šo ierīci. Mēģini vēlreiz.",
     "couldNotOpenBrowser": "Neizdevās atvērt pārlūku. Mēģini vēlreiz.",
     "signInTimedOut": "Pierakstīšanās laiks ir beidzies. Mēģini vēlreiz.",
-    "networkError": "Tīkla kļūda. Mēģini vēlreiz.",
-    "accessDeniedByUser": "Lietotājs liedza piekļuvi.",
-    "codeExpired": "Koda derīguma termiņš ir beidzies.",
-    "tooManySignInAttempts": "Pārāk daudz pierakstīšanās mēģinājumu. Uzgaidi un mēģini vēlreiz."
+    "tooManySignInAttempts": "Pārāk daudz pierakstīšanās mēģinājumu. Uzgaidi un mēģini vēlreiz.",
+    "emailLinkSent": "Mēs nosūtījām pierakstīšanās saiti uz tavu e-pastu. Atver to, lai pierakstītos, vai izmanto “$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Pierakstīšanās kodi šim e-pastam īslaicīgi nav pieejami. Izmanto pierakstīšanās saiti savā iesūtnē vai “$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {
@@ -3779,6 +4032,42 @@
     "nextScheduled": "Nākamie ieplānotie",
     "answerNeeded": "Nepieciešama atbilde",
     "waitingToRetry": "Gaida atkārtotu mēģinājumu",
+    "countNoun": {
+      "needsInput_one": "Gaida ievadi",
+      "needsInput_other": "Gaida ievadi",
+      "needsInput_zero": "Gaida ievadi",
+      "running_one": "Strādā",
+      "running_other": "Strādā",
+      "running_zero": "Strādā",
+      "scheduled_one": "Ieplānota",
+      "scheduled_other": "Ieplānotas",
+      "scheduled_zero": "Ieplānotu",
+      "idle_one": "Dīkstāvē",
+      "idle_other": "Dīkstāvē",
+      "idle_zero": "Dīkstāvē"
+    },
+    "count": {
+      "needsInput_one": "{{displayCount}} Gaida ievadi",
+      "needsInput_other": "{{displayCount}} Gaida ievadi",
+      "needsInput_zero": "{{displayCount}} Gaida ievadi",
+      "running_one": "{{displayCount}} Strādā",
+      "running_other": "{{displayCount}} Strādā",
+      "running_zero": "{{displayCount}} Strādā",
+      "scheduled_one": "{{displayCount}} Ieplānota",
+      "scheduled_other": "{{displayCount}} Ieplānotas",
+      "scheduled_zero": "{{displayCount}} Ieplānotu",
+      "idle_one": "{{displayCount}} Dīkstāvē",
+      "idle_other": "{{displayCount}} Dīkstāvē",
+      "idle_zero": "{{displayCount}} Dīkstāvē"
+    },
+    "footer": {
+      "checked": "Pārbaudīts {{time}}",
+      "lastKnown": "Pēdējais zināmais · {{time}}"
+    },
+    "wake": {
+      "nextRun": "Nākamā palaišana {{time}}",
+      "wasDue": "Bija jābūt {{time}}"
+    },
     "step": {
       "editing": "Rediģēšana",
       "reading": "Lasīšana",
@@ -3827,6 +4116,7 @@
   },
   "modelChat": {
     "offlineFailure": "Šim modelim nepieciešams interneta savienojums. Izveido savienojumu un mēģini vēlreiz vai pārslēdzies uz modeli šajā ierīcē.",
+    "connectionLost": "Savienojums ar modeli tika pārtraukts. Pārbaudi savienojumu un mēģini vēlreiz.",
     "empty": {
       "title": "Sākt tērzēšanu",
       "description": "Nosūti ziņojumu, lai sarunātos ar modeli."
@@ -3834,7 +4124,10 @@
     "list": {
       "loadFailed": "Neizdevās ielādēt tērzēšanas vēsturi.",
       "new": "Jauna tērzēšana",
-      "deleteTitle": "Vai dzēst šo tērzēšanu?"
+      "deleteTitle": "Vai dzēst šo tērzēšanu?",
+      "resetNoticeTitle": "Vietējās tērzēšanas un melnraksti notīrīti",
+      "resetNoticeBody": "Kilo nevarēja atvērt šajā ierīcē saglabātās tērzēšanas. Jūsu sesijas mākonī nav skartas.",
+      "resetNoticeDismiss": "Noraidīt paziņojumu"
     },
     "rename": {
       "title": "Pārdēvēt tērzēšanu",
@@ -3884,6 +4177,9 @@
       "fieldName": "Parādāmais nosaukums",
       "fieldUrl": "Servera URL",
       "fieldUrlInvalid": "Ievadi derīgu servera URL.",
+      "fieldUrlCredentials": "Noņem lietotājvārdu un paroli no adreses.",
+      "fieldUrlFragment": "Noņem no adreses # daļu.",
+      "fieldUrlInsecure": "Ievadi https adresi; http drīkst izmantot tikai localhost.",
       "duplicateUrl": "Šis URL jau ir saglabāts.",
       "serverNotFound": "Šis serveris vairs nav saglabāts.",
       "enableServer": "Iespējot šo serveri: {{name}}",
@@ -3907,6 +4203,7 @@
       "app": {
         "label": "Rīka saskarne",
         "failed": "Neizdevās ielādēt šī rīka saskarni.",
+        "tooLarge": "Šī rīka saskarne ir lielāka par {{size}} ierobežojumu.",
         "empty": "Šī rīka saskarnē nav ko parādīt."
       },
       "serverToolCount_zero": "{{count}} rīku",
@@ -3967,7 +4264,18 @@
       "checkHelp": "$t(modelChat.backends.checkConnection) nosūta īsu secināšanas pieprasījumu šim galapunktam, izmantojot izvēlēto protokolu un modeli. Pakalpojuma sniedzējs par to var iekasēt maksu.",
       "connectionSucceeded": "Modelis izpildīja pieprasījumu, izmantojot šo protokolu.",
       "connectionFailed": "Modelis nevarēja izpildīt pieprasījumu. Pārbaudi API saknes adresi, protokolu, piekļuves datus un modeļa ID.",
+      "requestTimedOut": "Galapunkts neatbildēja laikā. Pārbaudi API sakni un savienojumu, tad mēģini vēlreiz.",
+      "requestUnauthorized": "Galapunkts noraidīja piekļuves datus. Pārbaudi API atslēgu un pielāgotās galvenes, tad mēģini vēlreiz.",
+      "requestNotFound": "Galapunkts vai modelis nav atrasts. Pārbaudi API sakni un modeļa ID.",
+      "requestRateLimited": "Galapunkts ierobežo pieprasījumus. Nogaidi brīdi un mēģini vēlreiz.",
+      "requestUnavailable": "Galapunkts šobrīd nav pieejams. Mēģini vēlreiz pēc brīža.",
+      "requestUnreachable": "Galapunkts nav sasniedzams. Pārbaudi API sakni un savienojumu.",
+      "requestInvalidResponse": "Galapunkts neatbildēja paredzētajā formātā. Pārbaudi, vai API sakne un protokols atbilst serverim, un mēģini vēlreiz.",
+      "discoveryNoModels": "Galapunkts neuzrādīja nevienu modeli. Ievadi modeļus manuāli.",
+      "connectionIncomplete": "Modelis atbildēja, bet nepabeidza pieprasījumu. Mēģini vēlreiz vai pārbaudi modeļa ID un protokolu.",
       "invalidInput": "Ievadi aizmugursistēmas nosaukumu, derīgas galvenes un vismaz vienu modeli ar unikālu ID un nosaukumu. Tokenu ierobežojumiem jābūt pozitīviem veseliem skaitļiem.",
+      "invalidApiKey": "API atslēga satur rakstzīmi, kuru nevar nosūtīt. Izmanto tikai burtus, ciparus un standarta simbolus, bez rindas pārtraukumiem.",
+      "invalidHeaders": "Pielāgotu galveni nevar nosūtīt. Pārbaudi tās nosaukumu un izmanto tikai burtus, ciparus un standarta simbolus, bez rindas pārtraukumiem.",
       "invalidUrl": "Ievadi HTTP vai HTTPS API saknes adresi bez piekļuves datiem, vaicājuma vai fragmenta.",
       "publicHttp": "Publiski HTTP galapunkti nav atļauti. Izmanto HTTPS vai privātu lokālu galapunktu.",
       "httpApprovalRequired": "Pirms saglabāšanas vai savienošanās apstiprini šo lokālo HTTP galapunktu.",
@@ -4015,7 +4323,9 @@
         "space": "Šim modelim nav pietiekami daudz brīvas krātuves vietas. Atbrīvojiet vietu un mēģiniet vēlreiz.",
         "network": "Lejupielāde netika pabeigta. Pārbaudiet savienojumu un mēģiniet vēlreiz.",
         "invalidFile": "Lejupielādētais fails nav modelis, ko šī lietotne var palaist, tāpēc tas tika noņemts.",
-        "checksum": "Lejupielādētais fails neatbilst publicētajai kontrolsummai, tāpēc tas tika noņemts. Mēģiniet lejupielādēt vēlreiz."
+        "checksum": "Lejupielādētais fails neatbilst publicētajai kontrolsummai, tāpēc tas tika noņemts. Mēģiniet lejupielādēt vēlreiz.",
+        "unreadable": "Šī ierīce nevarēja pārbaudīt lejupielādēto failu, tāpēc tas tika noņemts. Mēģiniet lejupielādēt vēlreiz.",
+        "writeFailed": "Šī ierīce nevarēja saglabāt modeli. Mēģiniet lejupielādēt vēlreiz."
       }
     },
     "catalog": {
@@ -4100,15 +4410,33 @@
       "download": "Lejupielādēt ierīces modeli",
       "downloading": "Notiek lejupielāde…",
       "downloadProgress": "Notiek lejupielāde… {{percent}}%",
-      "downloadFailed": "Lejupielāde netika pabeigta. Pārbaudiet savienojumu un brīvo krātuvi, pēc tam mēģiniet vēlreiz."
+      "downloadFailed": "Lejupielāde netika pabeigta. Pārbaudiet savienojumu un brīvo krātuvi, pēc tam mēģiniet vēlreiz.",
+      "cannotUse": "Nevar palaist: {{items}}.",
+      "cannotUseOptions": "Nevar aizpildīt: dažas rīka opcijas.",
+      "limitations": "Ierobežojumi",
+      "tools": {
+        "time": "Laiks",
+        "settingsList": "Rādīt iestatījumus",
+        "settingsSet": "Mainīt iestatījumus"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "Šis modelis atbalsta domāšanas intensitāti"
     },
-    "creditsRequired": "Nepietiek kredītu, lai nosūtītu šo ziņojumu."
+    "creditsRequired": "Nepietiek kredītu, lai nosūtītu šo ziņojumu.",
+    "providerKeyRefused": "Pakalpojumu sniedzējs noraidīja piekļuves datus. Pārbaudi tā API atslēgu, tad nosūti vēlreiz.",
+    "providerModelMissing": "Šis aizmugurējais serviss vairs nenodrošina šo modeli. Izvēlies citu.",
+    "providerRateLimited": "Pakalpojumu sniedzējs ierobežo pieprasījumus. Nogaidi brīdi un nosūti vēlreiz.",
+    "providerUnavailable": "Pakalpojumu sniedzējs šobrīd nav pieejams. Nosūti vēlreiz pēc brīža."
   },
   "settingsTools": {
-    "confirmTitle": "Apstiprināt šo izmaiņu?"
+    "confirmTitle": "Apstiprināt šo izmaiņu?",
+    "guarded": {
+      "spendAlertsOff": "Vai izslēgt tēriņu brīdinājumus? Jūs vairs nesaņemsit paziņojumus par tēriņu sliekšņu pārsniegšanu un pēkšņiem tēriņu kāpumiem stundas laikā.",
+      "balanceAlertsOff": "Vai izslēgt atlikuma brīdinājumus? Jūs vairs nesaņemsit paziņojumus, kad jūsu kredītu atlikums kļūs zems.",
+      "securityFindingsOff": "Vai izslēgt drošības atklājumus? Jūs vairs nesaņemsit paziņojumus par jauniem drošības atklājumiem.",
+      "hideBalanceOn": "Vai paslēpt savus atlikumus? Kredītu atlikumi vairs neparādīsies profila ekrānos un organizācijas centrā."
+    }
   },
   "appActions": {
     "start": {
@@ -4188,7 +4516,7 @@
     "personalDefaultDescription": "Automātiski ielādēts, ja nevienai krātuvei nav piesprausta profila.",
     "organizationDefaultDescription": "Automātiski ielādēts dalībniekiem, kuriem nav personisku noklusējuma.",
     "setAsDefault": "Iestatīt kā noklusējumu",
-    "saveFailed": "Nevarēja saglabāt profilu",
+    "saveFailed": "Nevarēja saglabāt profilu. Mēģiniet vēlreiz.",
     "organizationRoleRequired": "Organizācijas profilus var mainīt tikai organizācijas īpašnieki un administratori.",
     "deleteTitle": "Dzēst profilu",
     "deleteMessage": "Tādējādi profils un tā iestatījumi tiek neatgriezeniski noņemti. Šo darbību nevar atsaukt.",
@@ -4258,6 +4586,7 @@
     "instructionsHint": "Noteikumu markdown, kas tiek piemērots katrai sesijai, kura izmanto šo profilu.",
     "instructionsEmpty": "Vēl nav instrukciju failu",
     "instructionsEmptyDescription": "Pievienojiet noteikumu failus, ko piemēro katra sesija, kura izmanto šo profilu.",
+    "instructionsEmptyDescriptionReadOnly": "Šeit pievienotie noteikumu faili tiek piemēroti visām sesijām, kurās tiek izmantots šis profils.",
     "instructionNameRequired": "Ievadiet faila nosaukumu",
     "instructionNameTooLong": "Faila nosaukumā drīkst būt ne vairāk kā {{max}} rakstzīmes",
     "instructionNameInvalid": "Sāciet ar burtu vai ciparu un izmantojiet tikai mazos burtus, ciparus un domuzīmes",
@@ -4273,6 +4602,7 @@
     "instructionSaveFailed": "Instrukciju neizdevās saglabāt",
     "instructionDeleteFailed": "Instrukciju neizdevās dzēst",
     "instructionToggleFailed": "Instrukciju neizdevās atjaunināt",
+    "instructionViewTitle": "Instrukcijas fails",
     "instructionLimitReached": "Profils var ietvert līdz {{max}} instrukcijām. Dzēsiet vienu, lai pievienotu citu.",
     "mcp": {
       "title": "MCP serveri",
@@ -4337,6 +4667,7 @@
       "promptPlaceholder": "Tu esi…",
       "tools": "Rīki",
       "wholeToolRule": "Šis aģents vienlaikus piemēro vienu noteikumu visiem rīkiem: {{rule}}. Šie slēdži ir tikai lasāmi.",
+      "toolRule": "Saglabātais noteikums: {{rule}}",
       "visibility": "Redzamība",
       "visibilityPrimary": "Primārais — parādīts atlasītājā",
       "visibilitySubagent": "Subaģents — izsaucams tikai no citiem",
@@ -4443,22 +4774,48 @@
     "history": {
       "activityUnavailable": "Neizdevās ielādēt kredīta aktivitāti.",
       "appStoreReceipt": "Kvīts veikalā App Store",
+      "deduction": {
+        "adminCancel": "Administratora slēgta bilance",
+        "adminDebit": "Administratora noņemti kredīti",
+        "codingPlan": "Kodēšanas plāns: {{plan}}",
+        "correction": "Bilances korekcija",
+        "dispute": "Maksājuma strīds",
+        "refundAppStore": "Kredītu paketes atmaksa no App Store",
+        "refundGooglePlay": "Kredītu paketes atmaksa no Google Play"
+      },
       "deductionFallback": "Kredītu norakstīšana",
       "emptyDescription": "Šeit būs redzami kredītu pirkumi, kvītis un lietojums.",
       "emptyTitle": "Nav kredītu vēstures",
+      "expiredGrant": "Termiņš beidzies: {{description}}",
+      "expiredStatus": "Termiņš beidzies",
       "googlePlayReceipt": "Kvīts pakalpojumā Google Play",
       "kind": {
         "adjustment": "Korekcija",
         "balanceNeutral": "Neietekmē atlikumu",
         "deduction": "Norakstīšana",
         "grant": "Kredītu piešķīrums",
+        "promotionalCredits": "Promocijas kredīti",
+        "welcomeCredits": "Sveiciena kredīti",
         "purchase": "Pirkums"
+      },
+      "program": {
+        "adminBulkGrant": "Administratora kredītu piešķīrums",
+        "contributorChampion": "Līdzstrādnieku čempiona kredīts",
+        "feedback": "Kredīts par atsauksmi",
+        "influencer": "Influenceru kredīts",
+        "ossMonthlyReset": "OSS sponsorēšanas ikmēneša atiestatīšana",
+        "ossSponsorship": "OSS sponsorēšanas kredīts",
+        "pullRequest": "Kredīts par izmaiņu pieprasījumu",
+        "usageIssue": "Kredīts par lietojuma problēmu",
+        "vibeDay": "Vibe dienas kredīts"
       },
       "purchaseFallback": "Kredītu pirkums",
       "receipt": "Kvīts",
       "receiptA11y": "Atvērt kvīti: {{description}}, {{amount}}, {{date}}",
       "receiptUnavailable": "Šim pirkumam kvīts nav pieejama.",
-      "retentionLimit": "Tiek rādīta jaunākā kredītu vēsture."
+      "retentionLimit": "Tiek rādīta jaunākā kredītu vēsture.",
+      "voidedGrant": "Anulēts: {{description}}",
+      "voidedStatus": "Anulēts"
     },
     "title": "Pirkt kredītus",
     "description": "Kredīti ir vienreizējs pirkums, kas tiek pievienots tavam Kilo bilancei AI kodēšanas sesiju vadīšanai Kilo App. Veikals iekasē maksu no tava konta, un kredīti tiek pievienoti pēc tam, kad veikals apstiprina maksājumu.",
@@ -4485,6 +4842,7 @@
     "pickPackToBuyAgain": "Izvēlieties paketi augstāk, lai sāktu jaunu pirkumu.",
     "purchasePending": "Veikals joprojām apstrādā šo maksājumu. Kredītus saņemsiet, tiklīdz veikals apstiprinās darījumu.",
     "buyAgain": "Pirkt vēlreiz",
+    "checkPurchase": "Pārbaudīt pirkumu",
     "purchaseOwnedByAnotherAccount": "Kredīti šajā Apple Account kontā pieder citam Kilo kontam. Lai tos izmantotu, pieraksties attiecīgajā Kilo kontā.",
     "purchaseOwnedByAnotherAccountPlay": "Kredīti šajā Google Play kontā pieder citam Kilo kontam. Lai tos izmantotu, piesakieties tajā Kilo kontā."
   },
@@ -4582,7 +4940,9 @@
     },
     "saveSheet": {
       "title": "Saglabāt sarakstā",
-      "saved": "Saglabāts sarakstā {{list}}"
+      "saved": "Saglabāts sarakstā {{list}}",
+      "saveFailed": "Neizdevās saglabāt uzdevumu. Pārbaudiet savienojumu un mēģiniet vēlreiz.",
+      "saveRefused": "Neizdevās saglabāt uzdevumu šajā sarakstā. Izvēlieties citu sarakstu."
     }
   },
   "agentBriefing": {
@@ -4594,6 +4954,7 @@
     "empty": "Nav aktivitātes šajā atskaites periodā",
     "emptyHint": "Jūsu mākoņa un CLI kodēšanas sesijas parādīsies šeit, kad plānotajā atskaitē būs aktivitāte.",
     "loadError": "Neizdevās ielādēt atskaites",
+    "estimateLoadError": "Neizdevās ielādēt novērtējumu.",
     "view": "Lasīt atskaiti",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4602,11 +4963,16 @@
     "contextAll": "Visi konteksti",
     "dismiss": "Noraidīt atskaiti",
     "dismissFailed": "Šo atskaiti vēl neizdevās noraidīt. Mēģinājums tiks atkārtots fonā.",
+    "readMarkFailed": "Neizdevās atzīmēt šo atskaiti kā lasītu. Mēģinājums tiks atkārtots, kad atskaite pārlādēsies.",
     "offline": "Bezsaistē · saglabāta atskaite",
     "cached": "Saglabāta atskaite · atsvaidzināšana nav pieejama",
     "summary": "AI kopsavilkums",
     "summaryPending": "AI kopsavilkums tiek veidots. Tas parādīsies šeit, kad būs gatavs.",
+    "summaryPendingBody": "Notiek veidošana. Parādīsies šeit, kad būs gatavs.",
     "summaryUnavailable": "AI kopsavilkums nav pieejams. Jūsu strukturētā atskaite joprojām ir pieejama.",
+    "summaryUnavailableBody": "Nav pieejams. Jūsu strukturētā atskaite joprojām ir pieejama.",
+    "summaryNotAdmitted": "AI kopsavilkums netika izveidots šai atskaitei. Jūsu strukturētā atskaite joprojām ir pieejama.",
+    "summaryNotAdmittedBody": "Netika izveidots šai atskaitei. Jūsu strukturētā atskaite joprojām ir pieejama.",
     "summaryCharge": "AI maksa: {{cost}}",
     "summaryChargePending": "AI maksa gaida saskaņošanu",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4620,16 +4986,22 @@
     "morningEnd": "Atskaite pieejama līdz",
     "timeHint": "Sākuma kartīte atjauno aktuālo statusu, kad atskaites periods beidzas, arī bezsaistē.",
     "invalidSchedule": "Izvēlieties derīgu laika joslu un netukšu atskaites periodu.",
+    "scheduleEmptyNight": "Atskaites periods ir tukšs. Izvēlieties gatavības laiku, kas ir vēlāks par perioda sākumu.",
+    "scheduleEmptyMorning": "Gatavības laiks un laiks, līdz kuram atskaite ir pieejama, sakrīt. Izvēlieties, cik ilgi atskaite paliek pieejama.",
+    "scheduleFullDay": "Abi periodi nosedz visu dienu. Atstājiet daļu dienas ārpus atskaites.",
     "notificationsHint": "Viens vispārīgs paziņojums par katru plānoto atskaiti. Neatkarīgs no maksas AI kopsavilkumiem.",
     "notificationPermission": "Ieslēdziet push paziņojumus, lai saņemtu savu atskaiti.",
     "defaultModel": "Izmantot Kilo noklusējuma modeli",
     "duration": "Laika ierobežojums (minūtes)",
     "spendLimit": "Izdevumu ierobežojums (USD)",
-    "invalidSafeguards": "Ievadiet pozitīvus, galīgus laika un izdevumu ierobežojumus.",
+    "invalidSafeguards": "Ievadiet pozitīvu skaitli atļautajā intervālā.",
     "estimate": "Novērtējums {{estimate}} · maksimums {{maximum}}",
     "estimateUnavailable": "Apmaksāts kopsavilkums šiem iestatījumiem nav pieejams. Mainiet modeli vai ierobežojumus, vai arī mēģiniet vēlreiz vēlāk.",
     "confirmPaid": "Iespējot maksas kopsavilkumus kontekstam {{context}}?",
-    "paidDisclosure": "Aplēse {{estimate}}, līdz {{maximum}}, ar {{minutes}} min ierobežojumu. Maksa tiek piemērota arī tad, ja ģenerēšana neizdodas.",
+    "paidDisclosure_zero": "Aplēse {{estimate}}, līdz {{maximum}}, ar {{minutes}} minūšu ierobežojumu. Maksa tiek piemērota arī tad, ja ģenerēšana neizdodas.",
+    "paidDisclosure_one": "Aplēse {{estimate}}, līdz {{maximum}}, ar {{minutes}} minūtes ierobežojumu. Maksa tiek piemērota arī tad, ja ģenerēšana neizdodas.",
+    "paidDisclosure": "Aplēse {{estimate}}, līdz {{maximum}}, ar {{minutes}} minūšu ierobežojumu. Maksa tiek piemērota arī tad, ja ģenerēšana neizdodas.",
+    "paidDisclosure_other": "Aplēse {{estimate}}, līdz {{maximum}}, ar {{minutes}} minūšu ierobežojumu. Maksa tiek piemērota arī tad, ja ģenerēšana neizdodas.",
     "enable": "Iespējot maksas kopsavilkumus",
     "allContexts": "Personīgās un organizācijas atskaites tiek glabātas atsevišķi.",
     "emptyHistory": "Nav saglabātu atskaišu",
@@ -4640,12 +5012,13 @@
     "estimateSpendLimitTooLow": "Palieliniet tēriņu ierobežojumu, lai atļautu šo kopsavilkumu.",
     "saved": "Atskaites iestatījumi saglabāti",
     "selectedSessions": "Atlasītās sesijas",
-    "snapshotPullRequests": "PRs atlasītajās sesijās",
-    "snapshotBlockers": "Šķēršļi atlasītajās sesijās",
+    "snapshotPullRequests": "PRs",
+    "snapshotBlockers": "Šķēršļi",
     "capturedAt": "Fiksēts {{time}}",
     "snapshotHint": "Plānotajā rīta laikā fiksēts jaunākā pieejamā sesiju stāvokļa momentuzņēmums, kas var būt nepilnīgs. Skaitļi attiecas uz atlasītajām sesijām, nevis visu nakts aktivitāti.",
     "snapshotTruncated": "Dažas sesijas vai pierādījumi nav iekļauti, lai ierobežotu šī momentuzņēmuma apjomu.",
     "snapshotSummaryFailed": "AI kopsavilkums neizdevās. Jūsu strukturētā atskaite joprojām ir pieejama.",
+    "snapshotSummaryFailedBody": "Neizdevās. Jūsu strukturētā atskaite joprojām ir pieejama.",
     "scheduledContextEnabled": "Plānotās atskaites",
     "scheduledContextSettings": "Plānotās atskaites · {{context}}",
     "scheduledContextHint": "Iespējojiet plānotu stāvokļa fiksēšanu un maksas AI kopsavilkumus tikai šim kontekstam. Atlasīti fragmenti ar aizklātu sensitīvo informāciju un strukturēti fakti tiek nosūtīti jūsu modelim. Kopsavilkumiem tiek izmantota lietotnes valoda, kas tiek saglabāta, kad maināt atskaites iestatījumus. Maksa tiek ņemta no šī konteksta bilances. Momentuzņēmumiem bez aktivitātes AI netiek izmantots.",
@@ -4676,7 +5049,7 @@
     "sourceActivity": "Aktivitāte bez nosaukuma",
     "metadataFailureProvider": "nodrošinātāja kļūda",
     "metadataFailureTool": "rīka kļūda",
-    "metadataFailureCancelled": "Atcelts",
+    "metadataStopped": "Pēdējais gājiens tika apturēts",
     "metadataFailureOther": "nenorādīta kļūda"
   },
   "systemSearch": {
@@ -4684,6 +5057,7 @@
   },
   "usage": {
     "title": "Lietojums",
+    "personalTitle": "Personīgā konta lietojums",
     "orgTitle": "Organizācijas lietojums",
     "entrySubtitle": "Tēriņi, pieprasījumi un tokeni",
     "rangePicker": "Laika periods",
@@ -4694,22 +5068,25 @@
     "topModels": "Populārākie modeļi",
     "topFeatures": "Populārākās funkcijas",
     "emptyTitle": "Šajā periodā nav lietojuma",
-    "unavailableTitle": "Lietojums nav pieejams",
-    "unavailableDescription": "Šī darbvieta neziņo par lietojumu. Atkārtots mēģinājums nepalīdzēs.",
     "orgSelfNotice": "Jūs redzat savu lietojumu šajā organizācijā.",
-    "viewDetails": "Skatīt lietojuma informāciju"
+    "historyPartialNotice": "Lietojums pirms {{date}} vēl nav pieejams, tāpēc šīs kopsummas var būt nepilnīgas.",
+    "historyNotBuiltNotice": "Lietojuma vēsture vēl nav pieejama.",
+    "viewDetails": "Skatīt lietojuma informāciju",
+    "orgSelfEntryTitle": "Jūsu lietojums"
   },
   "integrations": {
     "title": "Integrācijas",
     "sectionTitle": "Pievienotie pakalpojumi",
     "entrySubtitle": "GitHub, Slack, Linear un citi",
-    "subtitle": "Savienojiet savus izstrādes rīkus un darbplūsmas ar Kilo",
+    "subtitle": "Savienojiet savus izstrādes rīkus un darbplūsmas ar Kilo.",
     "disconnect": "Atvienot",
     "disconnectTitle": "Vai atvienot {{provider}}?",
     "disconnectMessage": "Kilo vairs neatbildēs pakalpojumā {{provider}}. Savienojumu varat atjaunot jebkurā laikā.",
     "connectedTo": "Savienots ar {{account}}",
     "disconnected": "Pakalpojums {{provider}} atvienots",
     "disconnectFailed": "Neizdevās atvienot {{provider}}",
+    "disconnectRetry": "Slack neizdevās apstiprināt atvienošanu. Mēģini vēlreiz.",
+    "disconnectNeedsSupport": "Kilo neizdevās nolasīt šim savienojumam saglabāto Slack piekļuvi. Lai pabeigtu atvienošanu, sazinies ar atbalsta dienestu.",
     "couldNotLoad": "Neizdevās ielādēt integrācijas",
     "permissionDenied": "Jums nav atļaujas pārvaldīt šīs integrācijas.",
     "managedByOwner": "Lūdziet organizācijas īpašniekam mainīt savienojumu, kuru nevarat mainīt.",
@@ -4775,7 +5152,6 @@
       "nameLocked": "Nosaukumu nevar mainīt pēc trigera izveides.",
       "repositoryLocked": "Repozitoriju nevar mainīt pēc trigera izveides.",
       "environmentAutomatic": "Automātiski pēc repozitorija",
-      "notSelected": "Nav atlasīts",
       "profileDefaults": "Izmantot noklusējumus",
       "profileHelp": "Profila iestatījumi tiek piemēroti, kad trigeris tiek palaists. Tad tiek atrisināti arī tā noslēpumi.",
       "customAgent": "Pielāgots aģents",
@@ -4792,10 +5168,15 @@
       "autoCommit": "Fiksēt izmaiņas, kad palaišana beidzas",
       "condenseOnComplete": "Saspiest kontekstu, kad palaišana beidzas",
       "activeTitle": "Trigeris aktīvs",
+      "activeSwitchA11y": "Trigeris aktīvs: {{name}}",
+      "copyLinkA11y": "Kopēt trigera saiti: {{name}}",
       "activeDescription": "Apturēti tīmekļa āķi atbild ar 404.",
       "runAsCreator": "Palaist manā vārdā",
       "runAsCreatorDescription": "Katra palaišana izmanto jūsu kontu, tāpēc noslēpuma galvene ir obligāta.",
       "saveFailedTitle": "Neizdevās saglabāt trigeri",
+      "nameTaken": "Trigeris ar nosaukumu „{{name}}” jau pastāv.",
+      "saveFailedRetry": "Neizdevās sazināties ar serveri. Pārbaudiet savienojumu un mēģiniet vēlreiz.",
+      "saveFailedCheck": "Pārbaudiet veidlapas vērtības un mēģiniet vēlreiz.",
       "deleteTitle": "Dzēst šo trigeri?",
       "deleteMessage": "Izsaukumi uz {{name}} neizdosies. To nevar atsaukt.",
       "deleteMessageScheduled": "Trigera {{name}} ieplānotās palaišanas apstāsies. To nevar atsaukt.",
@@ -4865,7 +5246,7 @@
   },
   "organizationGuardrails": {
     "title": "MI aizsargbarjeras",
-    "permissionDenied": "MI aizsargbarjeras var pārvaldīt tikai organizācijas īpašnieki un administratori.",
+    "permissionDenied": "MI aizsargbarjeras var pārvaldīt tikai organizācijas īpašnieki un administratori. $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "MI aizsargbarjeras nav iespējotas",
     "unavailable": "Kilo pēc pieprasījuma iespējo MI aizsargbarjeras organizācijai. Sazinieties ar {{supportEmail}}, un Kilo komanda tās ieslēdz jūsu organizācijai.",
     "contactSupport": "Sazināties ar atbalsta dienestu",
@@ -4875,87 +5256,23 @@
     "statusFailed": "Neizdevās saglabāt.",
     "inputTitle": "Ievades aizsargbarjeras",
     "inputDescription": "Pārbauda katru ievadi ar Enkrypt AI, tostarp rīku rezultātus. Kad Enkrypt nav pieejams, pieprasījumi tiek nosūtīti bez pārbaudes, nevis noraidīti.",
-    "outputTitle": "Izvades aizsargbarjeras",
-    "outputDescription": "Pārbauda atbildes ar Enkrypt AI, pirms dalībnieki tās saņem. Izslēgts, ja vien to neieslēdzat.",
     "detectorsHint": "Bloķēt noraida atzīmētu pieprasījumu. Tikai reģistrēt to ieraksta, neaizkavējot pieprasījumu.",
-    "detectorsHintOutput": "Bloķēt noraida atzīmētu atbildi. Tikai reģistrēt to ieraksta, neaizkavējot atbildi.",
+    "blockingDelayNotice": "Enkrypt ātrums un jauda ir ierobežota, tāpēc bloķējošas pārbaudes var aizkavēt lielus pieprasījumus vai pieprasījumus, kas nosūtīti noslogotā laikā.",
     "choiceLog": "Tikai reģistrēt",
     "applyTo": "Attiecināt uz",
     "applyToAllMembers": "Visiem dalībniekiem",
-    "applyKiloDefault": "Lietot Kilo noklusējumu",
     "invalidSavedTitle": "Saglabātos ievades detektora iestatījumus nevar nolasīt",
-    "invalidSavedBody": "Pieprasījumi tiek bloķēti, līdz ievades detektori tiek saglabāti vēlreiz. Tālāk esošie detektori sāk no Kilo noklusējuma.",
-    "invalidSavedOutputTitle": "Saglabātos izvades detektora iestatījumus nevar nolasīt",
-    "invalidSavedOutputBody": "Atbildes tiek aizturētas, līdz izvades detektori tiek saglabāti vēlreiz. Tālāk izvēlieties izvades detektorus.",
-    "blockingOutputNote": "Bloķējošs izvades detektors aiztur atbildi, līdz Enkrypt to pilnībā pārbauda. Lai izvairītos no aizkaves, izmantojiet opciju Tikai reģistrēt.",
+    "invalidSavedBody": "Pieprasījumi tiek bloķēti, līdz ievades detektori tiek saglabāti vēlreiz.",
     "inputDetectorRequired": "Ieslēdziet vismaz vienu ievades detektoru.",
-    "outputDetectorRequired": "Ieslēdziet vismaz vienu izvades detektoru.",
-    "rulesTooMany": "Pievienojiet līdz {{max}} noteikumiem.",
-    "ruleIdRequired": "Ievadiet noteikuma identifikatoru.",
-    "ruleIdInvalid": "Noteikuma identifikatorā var izmantot tikai burtus, ciparus, punktus, domuzīmes un pasvītrojumus.",
-    "ruleTextRequired": "Aprakstiet, ko noteikums aizliedz vai pieprasa.",
-    "keywordTooLong": "Katrs atslēgvārds var būt ne garāks par {{max}} rakstzīmēm.",
-    "topicTooLong": "Katra tēma var būt ne garāka par {{max}} rakstzīmēm.",
-    "keywordsTooMany": "Pievienojiet līdz {{max}} atslēgvārdiem.",
-    "topicsTooMany": "Pievienojiet līdz {{max}} tēmām.",
     "piiEntityRequired": "Atlasiet vismaz vienu datu veidu, kas jāatklāj.",
-    "keywordRequired": "Pievienojiet vismaz vienu atslēgvārdu.",
-    "topicRequired": "Pievienojiet vismaz vienu tēmu.",
-    "policyTextRequired": "Ievadiet politikas tekstu.",
-    "ruleRequired": "Pievienojiet vismaz vienu noteikumu.",
-    "ruleIdDuplicate": "Katram noteikumam jābūt savam noteikuma ID.",
     "piiEntities": "Atklājamie dati",
-    "keywordsLabel": "Atslēgvārdi",
-    "keywordsHint": "Viens atslēgvārds katrā rindā.",
-    "topicsHint": "Viena tēma katrā rindā.",
-    "policyFormat": "Politikas formāts",
-    "policyFormatRules": "Strukturēti noteikumi",
-    "policyFormatRulesDescription": "Viens noteikums uz katru prasību, ar kategoriju un smaguma pakāpi. Ieteicams.",
-    "policyFormatText": "Politikas teksts",
-    "policyFormatTextDescription": "Ielīmējiet esošo politiku kā vienkāršu tekstu.",
-    "rulesEmpty": "Vēl nav noteikumu. Katrs noteikums apraksta vienu lietu, ko ievade nedrīkst saturēt vai pieprasīt.",
-    "addRule": "Pievienot noteikumu",
-    "ruleNumber": "Noteikums {{number}}",
-    "ruleRemove": "Noņemt noteikumu {{number}}",
-    "ruleIdLabel": "Noteikuma identifikators",
-    "ruleNameLabel": "Nosaukums (neobligāts)",
-    "ruleTextLabel": "Noteikums",
-    "ruleRiskCategory": "Riska kategorija",
-    "ruleApplicability": "Darbības joma",
-    "ruleFrameworks": "Ietvari",
     "detector": {
       "promptInjection": {
         "label": "Uzvednes injekcija",
         "description": "Atklāj mēģinājumus ignorēt norādījumus vai apiet modeļa drošības ierobežojumus."
       },
-      "policyViolation": {
-        "label": "Politikas pārkāpums",
-        "description": "Atzīmē ievades, kas pārkāpj jūsu organizācijas politiku, kas uzrakstīta kā teksts vai noteikumi.",
-        "descriptionOutput": "Atzīmē atbildes, kas pārkāpj jūsu organizācijas politiku, kas uzrakstīta kā teksts vai noteikumi."
-      },
       "pii": {
-        "label": "PII un noslēpumi",
-        "description": "Atklāj personas datus, akreditācijas datus, IP adreses un URL."
-      },
-      "keywords": {
-        "label": "Aizliegtie atslēgvārdi",
-        "descriptionOutput": "Atklāj atbildes, kas satur jebkuru jūsu uzskaitīto atslēgvārdu."
-      },
-      "topics": {
-        "label": "Tēmas",
-        "descriptionOutput": "Atzīmē atbildes par jebkuru jūsu uzskaitīto tēmu."
-      },
-      "toxicity": {
-        "label": "Toksiskums",
-        "description": "Atklāj toksisku, aizvainojošu, draudīgu vai naidīgu valodu."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Atklāj seksuālu vai citādi darbam nepiemērotu saturu."
-      },
-      "bias": {
-        "label": "Aizspriedumi",
-        "description": "Atklāj aizspriedumainu vai diskriminējošu valodu."
+        "label": "PII un noslēpumi"
       }
     },
     "pii": {
@@ -4966,44 +5283,12 @@
       "secrets": {
         "label": "Noslēpumi",
         "description": "API atslēgas, marķieri, paroles."
-      },
-      "ipAddress": {
-        "label": "IP adreses",
-        "description": "IPv4 un IPv6 adreses."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Tīmekļa adreses."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Drošība un krāpšana",
-      "safetyHarm": "Drošība un kaitējums",
-      "privacyDataProtection": "Privātums un datu aizsardzība",
-      "brandReputationTrust": "Zīmols un reputācija",
-      "biasFairnessEthical": "Aizspriedumi un taisnīgums",
-      "legalIpLiability": "Juridiskā un intelektuālā īpašuma atbildība",
-      "productMisuse": "Produkta nepareiza lietošana",
-      "performanceQuality": "Veiktspēja un kvalitāte"
-    },
-    "applicability": {
-      "user": "Lietotāja ievade",
-      "userAssistant": "Lietotāja ievade un atbildes"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "VDAR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "ES MI akts",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Uzņēmuma funkcija",
-    "enterpriseOnly": "Šī funkcija ir pieejama tikai uzņēmuma līmenī.",
+    "enterpriseOnly": "Nodrošinātāji un modeļi ir pieejami Enterprise plānā.",
     "readOnly": "Šos iestatījumus var mainīt tikai organizācijas īpašnieki un administratori.",
     "loadError": "Neizdevās ielādēt nodrošinātājus un modeļus",
     "tabModels": "Modeļi",
@@ -5017,6 +5302,8 @@
     "providersDescription": "Izslēdziet nodrošinātāju, lai Kilo pārtrauktu maršrutēšanu uz to šai organizācijai.",
     "providersNeedCatalog": "Nodrošinātāju slēdži paliek tikai lasāmi, līdz tiek ielādēts pilns modeļu katalogs. Lai tos rediģētu, augstāk nospiediet Mēģināt vēlreiz.",
     "providersEmpty": "Neviens nodrošinātājs neatbilst šim meklējumam.",
+    "providersNone": "Šai organizācijai nav pieejams neviens nodrošinātājs.",
+    "providersUnavailable": "Neizdevās ielādēt nodrošinātāju sarakstu.",
     "allowAllShown": "Atļaut visus redzamos",
     "denyAllShown": "Liegt visus redzamos",
     "gatewaysDescription": "Kilo maršrutē modeļu pieprasījumus caur Vercel AI Gateway vai OpenRouter. Atspējota vārteja liek šiem pieprasījumiem neizdoties.",
@@ -5035,6 +5322,20 @@
       "eu": "Eiropas Savienība",
       "au": "Austrālija",
       "jp": "Japāna"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "Iestatījumu meklēšana",
+    "noMatches": "Nav atbilstošu iestatījumu",
+    "emptyDescription": "Mēģiniet citu iestatījuma nosaukumu vai atslēgvārdu.",
+    "resultsStatus": "Atrastie iestatījumi: {{resultCount}}",
+    "keywords": {
+      "signOut": "izrakstīties|iziet|beigt sesiju",
+      "appearance": "tēma|krāsu shēma",
+      "appUnlock": "biometrija|sejas atpazīšana|pirksta nospiedums",
+      "language": "valoda|tulkojums",
+      "notifications": "brīdinājumi|paziņojumi",
+      "privacy": "analītika|izsekošana"
     }
   }
 }

@@ -52,11 +52,11 @@ describe('isAutoFreeEligibleModelId', () => {
     ['stealth/space-bunny-alpha', true],
     ['provider/paid-model', false],
     ['kilo-auto/free', false],
-    ['anthropic/claude-sonnet-4:free', false],
+    ['anthropic/claude-sonnet-4:free', true],
     ['openai/gpt-oss-120b:free', true],
-    ['openai/gpt-5:free', false],
-  ])('%s -> %s', (model, expected) => {
-    expect(isAutoFreeEligibleModelId(model, undefined)).toBe(expected);
+    ['openai/gpt-5:free', true],
+  ])('%s -> %s', async (model, expected) => {
+    await expect(isAutoFreeEligibleModelId(model, undefined)).resolves.toBe(expected);
   });
 
   function customLlm(definition: CustomLlmDefinition, publicId = 'acme/model-free'): CustomLlm {
@@ -85,6 +85,28 @@ describe('isAutoFreeEligibleModelId', () => {
     ],
     ['a private custom LLM', customLlmDefinition(), false],
     [
+      'a public custom LLM that requires authentication',
+      publicCustomLlmDefinition(['acme'], {
+        public: {
+          inference_providers: ['acme'],
+          description: 'A public custom LLM',
+          require_authentication: true,
+        },
+      }),
+      false,
+    ],
+    [
+      'a public custom LLM that requires data consent',
+      publicCustomLlmDefinition(['acme'], {
+        public: {
+          inference_providers: ['acme'],
+          description: 'A public custom LLM',
+          require_data_consent: true,
+        },
+      }),
+      false,
+    ],
+    [
       'a public custom LLM with a country deny list',
       publicCustomLlmDefinition(['acme'], { country_deny_list: ['CU'] }),
       false,
@@ -94,22 +116,24 @@ describe('isAutoFreeEligibleModelId', () => {
       publicCustomLlmDefinition(['acme'], { country_deny_list: [] }),
       true,
     ],
-  ])('%s', (_name, definition, expected) => {
-    expect(isAutoFreeEligibleModelId('acme/model-free', customLlm(definition))).toBe(expected);
+  ])('%s', async (_name, definition, expected) => {
+    await expect(isAutoFreeEligibleModelId('acme/model-free', customLlm(definition))).resolves.toBe(
+      expected
+    );
   });
 
-  it('rejects a public custom LLM whose id is not free', () => {
-    expect(
+  it('rejects a public custom LLM whose id is not free', async () => {
+    await expect(
       isAutoFreeEligibleModelId(
         'acme/model',
         customLlm(publicCustomLlmDefinition(['acme']), 'acme/model')
       )
-    ).toBe(false);
+    ).resolves.toBe(false);
   });
 });
 
 describe('getIneligibleAutoFreeModelIds', () => {
-  it('accepts public custom LLMs and rejects private ones', () => {
+  it('accepts public custom LLMs and rejects private ones', async () => {
     const customLlms: CustomLlm[] = [
       {
         public_id: 'Acme/Public-free',
@@ -123,7 +147,7 @@ describe('getIneligibleAutoFreeModelIds', () => {
       },
     ];
 
-    expect(
+    await expect(
       getIneligibleAutoFreeModelIds(
         {
           models: ['acme/public-free', 'acme/private-free', 'provider/paid-model'].map(model => ({
@@ -134,6 +158,6 @@ describe('getIneligibleAutoFreeModelIds', () => {
         },
         customLlms
       )
-    ).toEqual(['acme/private-free', 'provider/paid-model']);
+    ).resolves.toEqual(['acme/private-free', 'provider/paid-model']);
   });
 });

@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import type { PaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy';
@@ -18,7 +19,7 @@ import {
   getKiloPassStateForUser,
   type KiloPassSubscriptionState,
 } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getAffiliateAttribution } from '@/lib/affiliate-attribution';
 import {
@@ -41,8 +42,11 @@ import {
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { KILO_PASS_REFERRER_REWARD_CAP } from '@/lib/impact/kilo-pass-referrals';
 import { TRPCError } from '@trpc/server';
+import { isKiloClawPaidHostingAvailable } from '@kilocode/db/kiloclaw-paid-hosting';
 import {
+  compute_usage_charge,
   credit_transactions,
+  exa_usage_log,
   impact_referral_reward_decisions,
   impact_referral_rewards,
   kilo_pass_issuance_items,
@@ -73,7 +77,7 @@ import {
   ImpactReferralRewardStatus,
 } from '@kilocode/db/schema-types';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { and, asc, desc, eq, inArray, isNull, ne, sql, sum } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, gte, inArray, isNull, ne, sql, sum } from 'drizzle-orm';
 import * as z from 'zod';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
@@ -96,6 +100,7 @@ import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
   billingHistoryResponseSchema,
+  mapKiloPassInvoiceLine,
   mapStripeInvoiceToBillingHistoryEntry,
 } from '@/lib/subscriptions/subscription-center';
 import type Stripe from 'stripe';
@@ -366,6 +371,12 @@ function getUsageStartInclusiveIso(params: {
   return usageStartInclusiveIso;
 }
 
+function isAtOrAfterIso(timestampIso: string, boundaryIso: string): boolean {
+  const timestamp = dayjs(timestampIso).utc();
+  const boundary = dayjs(boundaryIso).utc();
+  return timestamp.isValid() && boundary.isValid() && !timestamp.isBefore(boundary);
+}
+
 function getStripePeriodEndSeconds(subscription: Stripe.Subscription): number | null {
   return subscription.items.data[0]?.current_period_end ?? null;
 }
@@ -406,14 +417,17 @@ function assertStripeManagedSubscription(
   }
 }
 
-async function getLatestBonusLikeItemForSubscriptionId(subscriptionId: string): Promise<{
+async function getLatestBonusLikeItemForSubscriptionId(params: {
+  subscriptionId: string;
+  periodStartIso: string;
+}): Promise<{
   kind: KiloPassBonusKind;
   amountUsd: number;
 } | null> {
   const lastIssuance = await db
     .select({ id: kilo_pass_issuances.id })
     .from(kilo_pass_issuances)
-    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId))
+    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId))
     // Keep the existing latest-issuance interpretation; the id tie-breaker
     // makes duplicate issue months deterministic.
     .orderBy(desc(kilo_pass_issuances.issue_month), desc(kilo_pass_issuances.id))
@@ -421,6 +435,22 @@ async function getLatestBonusLikeItemForSubscriptionId(subscriptionId: string): 
 
   const issuanceId = lastIssuance[0]?.id;
   if (!issuanceId) return null;
+
+  // A bonus written after renewal can still belong to the previous base issuance.
+  const currentPeriodBase = db
+    .select({ id: kilo_pass_issuance_items.id })
+    .from(kilo_pass_issuance_items)
+    .innerJoin(
+      credit_transactions,
+      eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
+    )
+    .where(
+      and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base),
+        gte(credit_transactions.created_at, params.periodStartIso)
+      )
+    );
 
   const unlockedItems = await db
     .select({
@@ -431,7 +461,9 @@ async function getLatestBonusLikeItemForSubscriptionId(subscriptionId: string): 
     .where(
       and(
         eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
-        inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS)
+        inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS),
+        gte(kilo_pass_issuance_items.created_at, params.periodStartIso),
+        exists(currentPeriodBase)
       )
     )
     .orderBy(asc(kilo_pass_issuance_items.kind))
@@ -493,7 +525,11 @@ async function getLatestBaseCreditsForSubscription(subscriptionId: string): Prom
         eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
       )
     )
-    .orderBy(desc(kilo_pass_issuances.issue_month))
+    .orderBy(
+      desc(kilo_pass_issuances.issue_month),
+      desc(credit_transactions.created_at),
+      desc(kilo_pass_issuances.id)
+    )
     .limit(1);
 
   const row = rows[0];
@@ -618,7 +654,7 @@ async function getStoreUpgradeCreditHistoryRows(params: {
   }));
 }
 
-async function getCurrentPeriodUsageUsd(params: {
+async function getCurrentPeriodInferenceMicrodollars(params: {
   kiloUserId: string;
   startInclusiveIso: string;
   endExclusiveIso: string;
@@ -649,17 +685,15 @@ async function getCurrentPeriodUsageUsd(params: {
         )
   );
 
-  const raw = Number(result[0]?.totalCost_mUsd);
-  const totalCost_mUsd = isNaN(raw) ? 0 : raw;
-  return roundToCents(fromMicrodollars(totalCost_mUsd));
+  return Number(result[0]?.totalCost_mUsd ?? 0);
 }
 
 /**
  * Sum KiloClaw credit deductions (negative credit_transactions with a
  * `kiloclaw-subscription` category prefix) within a time window. Returns a
- * positive USD value representing hosting costs in the period.
+ * positive value in microdollars.
  */
-async function getCurrentPeriodHostingCostUsd(params: {
+async function getCurrentPeriodHostingMicrodollars(params: {
   kiloUserId: string;
   startInclusiveIso: string;
   endExclusiveIso: string;
@@ -682,9 +716,45 @@ async function getCurrentPeriodHostingCostUsd(params: {
       )
     );
 
-  const raw = Number(result[0]?.totalDeduction_mUsd);
-  const totalDeduction_mUsd = isNaN(raw) ? 0 : raw;
-  return roundToCents(fromMicrodollars(totalDeduction_mUsd));
+  return Number(result[0]?.totalDeduction_mUsd ?? 0);
+}
+
+async function getCurrentPeriodExaAndComputeMicrodollars(params: {
+  kiloUserId: string;
+  startInclusiveIso: string;
+  endExclusiveIso: string;
+}): Promise<number> {
+  const [exaRows, computeRows] = await Promise.all([
+    db
+      .select({
+        totalCost_mUsd: sql<unknown>`COALESCE(${sum(exa_usage_log.cost_microdollars)}, 0)`,
+      })
+      .from(exa_usage_log)
+      .where(
+        and(
+          eq(exa_usage_log.kilo_user_id, params.kiloUserId),
+          isNull(exa_usage_log.organization_id),
+          eq(exa_usage_log.charged_to_balance, true),
+          sql`${exa_usage_log.created_at} >= ${params.startInclusiveIso}`,
+          sql`${exa_usage_log.created_at} < ${params.endExclusiveIso}`
+        )
+      ),
+    db
+      .select({
+        totalCost_mUsd: sql<unknown>`COALESCE(${sum(compute_usage_charge.amount_microdollars)}, 0)`,
+      })
+      .from(compute_usage_charge)
+      .where(
+        and(
+          eq(compute_usage_charge.user_id, params.kiloUserId),
+          isNull(compute_usage_charge.organization_id),
+          sql`${compute_usage_charge.created_at} >= ${params.startInclusiveIso}`,
+          sql`${compute_usage_charge.created_at} < ${params.endExclusiveIso}`
+        )
+      ),
+  ]);
+
+  return Number(exaRows[0]?.totalCost_mUsd ?? 0) + Number(computeRows[0]?.totalCost_mUsd ?? 0);
 }
 
 async function getCurrentPeriodSpendUsd(params: {
@@ -696,40 +766,36 @@ async function getCurrentPeriodSpendUsd(params: {
   currentPeriodUsageUsd: number;
   currentPeriodHostingCostUsd: number;
 }> {
-  const [userRows, currentPeriodHostingCostUsdValue] = await Promise.all([
-    params.usageBaselineMicrodollars === null
+  const { kiloUserId, startInclusiveIso, endExclusiveIso, usageBaselineMicrodollars } = params;
+  const usageWindow = { kiloUserId, startInclusiveIso, endExclusiveIso };
+  const [userRows, hostingMicrodollars] = await Promise.all([
+    usageBaselineMicrodollars === null
       ? Promise.resolve([])
       : db
           .select({ microdollarsUsed: kilocode_users.microdollars_used })
           .from(kilocode_users)
-          .where(eq(kilocode_users.id, params.kiloUserId))
+          .where(eq(kilocode_users.id, kiloUserId))
           .limit(1),
-    getCurrentPeriodHostingCostUsd({
-      kiloUserId: params.kiloUserId,
-      startInclusiveIso: params.startInclusiveIso,
-      endExclusiveIso: params.endExclusiveIso,
-    }),
+    getCurrentPeriodHostingMicrodollars(usageWindow),
   ]);
 
   const currentMicrodollarsUsed = userRows[0]?.microdollarsUsed;
-  // Bonus issuance is driven by this same cumulative usage counter. Its delta from the
-  // base-credit transaction baseline includes every qualifying credit-funded product.
-  const currentPeriodUsageUsd =
-    params.usageBaselineMicrodollars !== null && currentMicrodollarsUsed !== undefined
-      ? roundToCents(
-          fromMicrodollars(Math.max(0, currentMicrodollarsUsed - params.usageBaselineMicrodollars))
-        )
-      : await getCurrentPeriodUsageUsd({
-          kiloUserId: params.kiloUserId,
-          startInclusiveIso: params.startInclusiveIso,
-          endExclusiveIso: params.endExclusiveIso,
-        }).then(inferenceUsageUsd =>
-          roundToCents(inferenceUsageUsd + currentPeriodHostingCostUsdValue)
+  // Bonus issuance uses the cumulative counter. Without a current baseline, the display
+  // counts only personal inference, KiloClaw hosting, balance-charged Exa, and settled compute.
+  const usageMicrodollars =
+    usageBaselineMicrodollars !== null && currentMicrodollarsUsed !== undefined
+      ? Math.max(0, currentMicrodollarsUsed - usageBaselineMicrodollars)
+      : await Promise.all([
+          getCurrentPeriodInferenceMicrodollars(usageWindow),
+          getCurrentPeriodExaAndComputeMicrodollars(usageWindow),
+        ]).then(
+          ([inferenceMicrodollars, exaAndComputeMicrodollars]) =>
+            inferenceMicrodollars + exaAndComputeMicrodollars + hostingMicrodollars
         );
 
   return {
-    currentPeriodUsageUsd,
-    currentPeriodHostingCostUsd: currentPeriodHostingCostUsdValue,
+    currentPeriodUsageUsd: roundToCents(fromMicrodollars(usageMicrodollars)),
+    currentPeriodHostingCostUsd: roundToCents(fromMicrodollars(hostingMicrodollars)),
   };
 }
 
@@ -742,6 +808,12 @@ async function buildActiveKiloPassSubscriptionState(params: {
   nowUtc: ReturnType<typeof dayjs>;
 }): Promise<KiloPassSubscriptionStateResponse> {
   const baseAmountUsd = getMonthlyPriceUsd(params.subscription.tier);
+  const currentPeriodUsageStartIso = getUsageStartInclusiveIso({
+    subscription: params.subscription,
+    baseCreditsIssuedAtIso: null,
+    periodStartIso: params.periodStartIso,
+    nowUtc: params.nowUtc,
+  });
   const [
     isFirstTimeSubscriberEver,
     latestBonusLikeItem,
@@ -753,13 +825,21 @@ async function buildActiveKiloPassSubscriptionState(params: {
       kiloUserId: params.kiloUserId,
       subscriptionId: params.subscription.subscriptionId,
     }),
-    getLatestBonusLikeItemForSubscriptionId(params.subscription.subscriptionId),
+    getLatestBonusLikeItemForSubscriptionId({
+      subscriptionId: params.subscription.subscriptionId,
+      periodStartIso: currentPeriodUsageStartIso,
+    }),
     getHasKiloPassThreshold(params.kiloUserId),
     getLatestBaseCreditsForSubscription(params.subscription.subscriptionId),
     getInitialWelcomePromoContextForSubscription(db, {
       subscriptionId: params.subscription.subscriptionId,
     }),
   ]);
+  const currentPeriodBaseCredits =
+    latestBaseCredits !== null &&
+    isAtOrAfterIso(latestBaseCredits.issuedAtIso, currentPeriodUsageStartIso)
+      ? latestBaseCredits
+      : null;
   const isBonusUnlocked = latestBonusLikeItem !== null;
   const isBonusAvailableToUnlock = hasKiloPassThreshold && !isBonusUnlocked;
   const welcomePromoPolicy = getKiloPassWelcomePromoPolicy({
@@ -769,7 +849,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
   const welcomePromoEligibilityReason = initialWelcomePromoContext?.eligibilityReason ?? null;
   const usageStartInclusiveIso = getUsageStartInclusiveIso({
     subscription: params.subscription,
-    baseCreditsIssuedAtIso: latestBaseCredits?.issuedAtIso ?? null,
+    baseCreditsIssuedAtIso: currentPeriodBaseCredits?.issuedAtIso ?? null,
     periodStartIso: params.periodStartIso,
     nowUtc: params.nowUtc,
   });
@@ -777,7 +857,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
     kiloUserId: params.kiloUserId,
     startInclusiveIso: usageStartInclusiveIso,
     endExclusiveIso: params.spendEndExclusiveIso,
-    usageBaselineMicrodollars: latestBaseCredits?.usageBaselineMicrodollars ?? null,
+    usageBaselineMicrodollars: currentPeriodBaseCredits?.usageBaselineMicrodollars ?? null,
   });
 
   const projectedAmountUsd =
@@ -892,6 +972,7 @@ const ActivateCheckoutHostingOutputSchema = z.discriminatedUnion('outcome', [
       'destroyed_instance',
       'requires_reprovision',
       'signup_unavailable',
+      'hosting_ended',
       'insufficient_credits',
       'expired_commit',
       'unexpected_error',
@@ -974,7 +1055,7 @@ const GetPurchasePresentationInputSchema = z.object({
 
 const PurchasePresentationCtaOutputSchema = z.object({
   label: z.string().nullable(),
-  action: z.enum(['none', 'open_web', 'open_native']),
+  action: z.enum(['none', 'open_web']),
 });
 
 const GetPurchasePresentationOutputSchema = z.object({
@@ -1115,7 +1196,9 @@ export type PersonalKiloPassCheckoutDependencies = ServiceFeeCheckoutDependencie
   retrievePriceUnitAmount?: typeof resolveFixedUsdPriceUnitAmount;
 };
 
-function createDefaultPersonalKiloPassCheckoutDependencies(): PersonalKiloPassCheckoutDependencies {
+function createDefaultPersonalKiloPassCheckoutDependencies(
+  stripe: Stripe
+): PersonalKiloPassCheckoutDependencies {
   const stores = createServiceFeeStores();
   return {
     store: stores.assessments,
@@ -1148,8 +1231,9 @@ export async function createPersonalKiloPassCheckoutSession(params: {
   paidCreditTerms?: PaidCreditTerms;
 }): Promise<CheckoutSessionLike & { amountCents: number }> {
   const paidCreditTerms = params.paidCreditTerms ?? getPaidCreditTerms('pass', params.deps?.now);
+  const stripe = await getStripeClient();
   const deps = {
-    ...createDefaultPersonalKiloPassCheckoutDependencies(),
+    ...createDefaultPersonalKiloPassCheckoutDependencies(stripe),
     ...params.deps,
   };
   const retrievePrice = deps.retrievePriceUnitAmount ?? resolveFixedUsdPriceUnitAmount;
@@ -1371,50 +1455,123 @@ export const kiloPassRouter = createTRPCRouter({
       };
     }),
 
-  getState: baseProcedure.output(GetStateOutputSchema).query(async ({ ctx }) => {
-    const subscriptionBase = await getKiloPassStateForUser(db, ctx.user.id);
-    if (!subscriptionBase) {
-      return {
-        subscription: null,
-        isEligibleForFirstMonthPromo: true,
-      };
-    }
+  getState: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .output(GetStateOutputSchema)
+    .query(async ({ ctx }) => {
+      const subscriptionBase = await getKiloPassStateForUser(db, ctx.user.id);
+      if (!subscriptionBase) {
+        return {
+          subscription: null,
+          isEligibleForFirstMonthPromo: true,
+        };
+      }
 
-    // A pass that already ended is final: the stored status and end date are
-    // the whole answer, and no provider read can revive it. Reading the
-    // provider here turned a lapsed pass into a load error whenever that read
-    // failed, so every terminal state answers before the provider is touched.
-    if (isStripeSubscriptionEnded(subscriptionBase.status)) {
-      return {
-        subscription: await buildEndedKiloPassSubscriptionState({
+      // A pass that already ended is final: the stored status and end date are
+      // the whole answer, and no provider read can revive it. Reading the
+      // provider here turned a lapsed pass into a load error whenever that read
+      // failed, so every terminal state answers before the provider is touched.
+      if (isStripeSubscriptionEnded(subscriptionBase.status)) {
+        return {
+          subscription: await buildEndedKiloPassSubscriptionState({
+            kiloUserId: ctx.user.id,
+            subscription: subscriptionBase,
+            status: subscriptionBase.status,
+          }),
+          isEligibleForFirstMonthPromo: false,
+        };
+      }
+
+      if (subscriptionBase.paymentProvider !== KiloPassPaymentProvider.Stripe) {
+        const latestStorePurchase = await db.query.kilo_pass_store_purchases.findFirst({
+          where: and(
+            eq(
+              kilo_pass_store_purchases.kilo_pass_subscription_id,
+              subscriptionBase.subscriptionId
+            ),
+            eq(kilo_pass_store_purchases.payment_provider, subscriptionBase.paymentProvider)
+          ),
+          orderBy: desc(kilo_pass_store_purchases.purchased_at),
+        });
+        const nextBillingAt =
+          normalizeTimestampToIso(latestStorePurchase?.expires_at) ??
+          getNextBillingAtFromSubscriptionStart(subscriptionBase);
+        const nowUtc = dayjs().utc();
+        const nowIso = nowUtc.toISOString();
+        const subscription = await buildActiveKiloPassSubscriptionState({
           kiloUserId: ctx.user.id,
           subscription: subscriptionBase,
-          status: subscriptionBase.status,
-        }),
-        isEligibleForFirstMonthPromo: false,
-      };
-    }
+          periodStartIso:
+            normalizeTimestampToIso(latestStorePurchase?.purchased_at) ??
+            subscriptionBase.startedAt ??
+            nowIso,
+          spendEndExclusiveIso: nowIso,
+          nextBillingAt,
+          nowUtc,
+        });
 
-    if (subscriptionBase.paymentProvider !== KiloPassPaymentProvider.Stripe) {
-      const latestStorePurchase = await db.query.kilo_pass_store_purchases.findFirst({
-        where: and(
-          eq(kilo_pass_store_purchases.kilo_pass_subscription_id, subscriptionBase.subscriptionId),
-          eq(kilo_pass_store_purchases.payment_provider, subscriptionBase.paymentProvider)
-        ),
-        orderBy: desc(kilo_pass_store_purchases.purchased_at),
-      });
-      const nextBillingAt =
-        normalizeTimestampToIso(latestStorePurchase?.expires_at) ??
-        getNextBillingAtFromSubscriptionStart(subscriptionBase);
+        return {
+          subscription,
+          isEligibleForFirstMonthPromo: false,
+        };
+      }
+
+      assertStripeManagedSubscription(subscriptionBase);
+
+      const stripeCustomerId = ctx.user.stripe_customer_id;
+      if (!stripeCustomerId) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Missing Stripe customer for user.',
+        });
+      }
+
+      const stripe = await getStripeClient();
+      const stripeSubscription = await stripe.subscriptions.retrieve(
+        subscriptionBase.stripeSubscriptionId
+      );
+
+      if (isStripeSubscriptionEnded(stripeSubscription.status)) {
+        return {
+          subscription: await buildEndedKiloPassSubscriptionState({
+            kiloUserId: ctx.user.id,
+            subscription: subscriptionBase,
+            status: stripeSubscription.status,
+            providerEndedAt: getStripeReportedEndedAtIso(stripeSubscription),
+          }),
+          isEligibleForFirstMonthPromo: false,
+        };
+      }
+
+      const periodEndSeconds = getStripePeriodEndSeconds(stripeSubscription);
+      if (typeof periodEndSeconds !== 'number') {
+        throw new KiloPassError(
+          `Stripe subscription missing billing period end: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
+          {
+            kilo_user_id: ctx.user.id,
+            stripe_subscription_id: stripeSubscription.id,
+          }
+        );
+      }
+
+      const periodStartSeconds = getStripePeriodStartSeconds(stripeSubscription);
+      if (typeof periodStartSeconds !== 'number') {
+        throw new KiloPassError(
+          `Stripe subscription missing billing period start: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
+          {
+            kilo_user_id: ctx.user.id,
+            stripe_subscription_id: stripeSubscription.id,
+          }
+        );
+      }
+
+      const nextBillingAt = secondsToIso(periodEndSeconds);
       const nowUtc = dayjs().utc();
       const nowIso = nowUtc.toISOString();
       const subscription = await buildActiveKiloPassSubscriptionState({
         kiloUserId: ctx.user.id,
         subscription: subscriptionBase,
-        periodStartIso:
-          normalizeTimestampToIso(latestStorePurchase?.purchased_at) ??
-          subscriptionBase.startedAt ??
-          nowIso,
+        periodStartIso: secondsToIso(periodStartSeconds),
         spendEndExclusiveIso: nowIso,
         nextBillingAt,
         nowUtc,
@@ -1424,73 +1581,7 @@ export const kiloPassRouter = createTRPCRouter({
         subscription,
         isEligibleForFirstMonthPromo: false,
       };
-    }
-
-    assertStripeManagedSubscription(subscriptionBase);
-
-    const stripeCustomerId = ctx.user.stripe_customer_id;
-    if (!stripeCustomerId) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Missing Stripe customer for user.',
-      });
-    }
-
-    const stripeSubscription = await stripe.subscriptions.retrieve(
-      subscriptionBase.stripeSubscriptionId
-    );
-
-    if (isStripeSubscriptionEnded(stripeSubscription.status)) {
-      return {
-        subscription: await buildEndedKiloPassSubscriptionState({
-          kiloUserId: ctx.user.id,
-          subscription: subscriptionBase,
-          status: stripeSubscription.status,
-          providerEndedAt: getStripeReportedEndedAtIso(stripeSubscription),
-        }),
-        isEligibleForFirstMonthPromo: false,
-      };
-    }
-
-    const periodEndSeconds = getStripePeriodEndSeconds(stripeSubscription);
-    if (typeof periodEndSeconds !== 'number') {
-      throw new KiloPassError(
-        `Stripe subscription missing billing period end: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
-        {
-          kilo_user_id: ctx.user.id,
-          stripe_subscription_id: stripeSubscription.id,
-        }
-      );
-    }
-
-    const periodStartSeconds = getStripePeriodStartSeconds(stripeSubscription);
-    if (typeof periodStartSeconds !== 'number') {
-      throw new KiloPassError(
-        `Stripe subscription missing billing period start: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
-        {
-          kilo_user_id: ctx.user.id,
-          stripe_subscription_id: stripeSubscription.id,
-        }
-      );
-    }
-
-    const nextBillingAt = secondsToIso(periodEndSeconds);
-    const nowUtc = dayjs().utc();
-    const nowIso = nowUtc.toISOString();
-    const subscription = await buildActiveKiloPassSubscriptionState({
-      kiloUserId: ctx.user.id,
-      subscription: subscriptionBase,
-      periodStartIso: secondsToIso(periodStartSeconds),
-      spendEndExclusiveIso: nowIso,
-      nextBillingAt,
-      nowUtc,
-    });
-
-    return {
-      subscription,
-      isEligibleForFirstMonthPromo: false,
-    };
-  }),
+    }),
 
   /**
    * Intended for the Stripe Checkout return flow: poll until the subscription exists and
@@ -1510,6 +1601,7 @@ export const kiloPassRouter = createTRPCRouter({
         };
       }
 
+      const stripe = await getStripeClient();
       const checkoutSession = await stripe.checkout.sessions.retrieve(input.sessionId);
       const checkoutHostingIntent = checkoutSession.metadata?.kiloclawHostingPlan;
       let hostingIntent: 'none' | 'expired_commit' | 'standard' | 'commit' =
@@ -1567,6 +1659,7 @@ export const kiloPassRouter = createTRPCRouter({
         user_id: ctx.user.id,
         checkout_session_id: input.sessionId,
       });
+      const stripe = await getStripeClient();
       const checkoutSession = await stripe.checkout.sessions.retrieve(input.sessionId);
       const metadata = checkoutSession.metadata ?? {};
       if (
@@ -1776,6 +1869,17 @@ export const kiloPassRouter = createTRPCRouter({
         return { outcome: 'activated', hostingIntent: hostingPlan };
       }
 
+      if (!isKiloClawPaidHostingAvailable()) {
+        logHostingActivationWarning('Kilo Pass hosting activation blocked at end of life', {
+          user_id: ctx.user.id,
+          checkout_session_id: input.sessionId,
+          instance_id: instance.id,
+          reason: 'hosting_ended',
+          duration_ms: Date.now() - startedAt,
+        });
+        return { outcome: 'action_required', hostingIntent: hostingPlan, reason: 'hosting_ended' };
+      }
+
       const expectedPriceVersion = resolveKiloClawEnrollmentPriceVersion(
         existingSubscription
           ? {
@@ -1929,7 +2033,9 @@ export const kiloPassRouter = createTRPCRouter({
         assertStripeManagedSubscription(subscription);
       }
 
-      const session = await stripe.billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: stripeCustomerId,
         return_url: input.returnUrl ?? `${APP_URL}/profile`,
       });
@@ -1938,6 +2044,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   cancelSubscription: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -1965,6 +2072,7 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
+      const stripe = await getStripeClient();
       const scheduledChange = await db.query.kilo_pass_scheduled_changes.findFirst({
         columns: {
           stripe_schedule_id: true,
@@ -2014,6 +2122,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   resumeCancelledSubscription: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -2047,7 +2156,9 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
-      await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
+      await (
+        await getStripeClient()
+      ).subscriptions.update(subscription.stripeSubscriptionId, {
         cancel_at_period_end: false,
       });
 
@@ -2070,6 +2181,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   resumePausedSubscription: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelSubscriptionOutputSchema)
     .mutation(async ({ ctx }) => {
       const stripeCustomerId = ctx.user.stripe_customer_id;
@@ -2097,7 +2209,9 @@ export const kiloPassRouter = createTRPCRouter({
       }
 
       // Clear pause_collection on Stripe to resume immediately
-      await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
+      await (
+        await getStripeClient()
+      ).subscriptions.update(subscription.stripeSubscriptionId, {
         pause_collection: '',
       });
 
@@ -2113,6 +2227,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getScheduledChange: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .output(GetScheduledChangeOutputSchema)
     .query(async ({ ctx }) => {
       const subscription = await getKiloPassStateForUser(db, ctx.user.id);
@@ -2149,6 +2264,7 @@ export const kiloPassRouter = createTRPCRouter({
         scheduledChange.status === KiloPassScheduledChangeStatus.NotStarted ||
         scheduledChange.status === KiloPassScheduledChangeStatus.Active;
       if (isPending && !dayjs(scheduledChange.effective_at).isAfter(dayjs())) {
+        const stripe = await getStripeClient();
         try {
           const stripeSchedule = await stripe.subscriptionSchedules.retrieve(
             scheduledChange.stripe_schedule_id
@@ -2277,6 +2393,7 @@ export const kiloPassRouter = createTRPCRouter({
 
       let effectiveAtIso: string;
       let effectiveAtUnix: number;
+      const stripe = await getStripeClient();
 
       if (shouldUseBillingCycleEnd) {
         const stripeSubscription = await stripe.subscriptions.retrieve(
@@ -2446,6 +2563,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   cancelScheduledChange: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingWrite })
     .output(CancelScheduledChangeOutputSchema)
     .mutation(async ({ ctx }) => {
       const subscription = await getKiloPassStateForUser(db, ctx.user.id);
@@ -2475,7 +2593,7 @@ export const kiloPassRouter = createTRPCRouter({
       const scheduleId = scheduledChange.stripe_schedule_id;
       await releaseScheduledChangeForSubscription({
         dbOrTx: db,
-        stripe,
+        stripe: await getStripeClient(),
         stripeSubscriptionId: subscription.stripeSubscriptionId,
         stripeScheduleIdIfMissingRow: scheduleId,
         kiloUserIdIfMissingRow: ctx.user.id,
@@ -2486,6 +2604,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getBillingHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CursorInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -2496,7 +2615,9 @@ export const kiloPassRouter = createTRPCRouter({
       assertStripeManagedSubscription(subscription);
 
       const limit = input.limit ?? 10;
-      const invoices = await stripe.invoices.list({
+      const invoices = await (
+        await getStripeClient()
+      ).invoices.list({
         subscription: subscription.stripeSubscriptionId,
         limit: limit + 1,
         starting_after: input.cursor ?? undefined,
@@ -2504,7 +2625,10 @@ export const kiloPassRouter = createTRPCRouter({
 
       const hasMore = invoices.data.length > limit;
       const page = hasMore ? invoices.data.slice(0, limit) : invoices.data;
-      const entries = page.map(mapStripeInvoiceToBillingHistoryEntry);
+      const entries = page.map(invoice => ({
+        ...mapStripeInvoiceToBillingHistoryEntry(invoice),
+        line: mapKiloPassInvoiceLine(invoice),
+      }));
       const lastInvoice = page[page.length - 1];
       const cursor = hasMore && lastInvoice ? lastInvoice.id : null;
 
@@ -2512,6 +2636,7 @@ export const kiloPassRouter = createTRPCRouter({
     }),
 
   getCreditHistory: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(CursorInputSchema)
     .output(KiloPassCreditHistoryResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -2644,7 +2769,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
 
       return {
-        hash: computeChurnkeyAuthHash(stripeCustomerId),
+        hash: await computeChurnkeyAuthHash(stripeCustomerId),
         customerId: stripeCustomerId,
       };
     }),

@@ -1,4 +1,6 @@
 import { TRPCError } from '@trpc/server';
+import { z } from 'zod';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import {
   deleteWorkspaceArtifactOutputSchema,
@@ -18,50 +20,79 @@ import { classifySandboxId, generateSandboxId } from '../../sandbox-id.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
-import { protectedProcedure } from '../auth.js';
+import {
+  readCloudAgentNextAttachmentsR2Credentials,
+  type CloudAgentNextSecretsEnv,
+} from '../../secrets.js';
+import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
+import { readSessionDO } from '../../session/session-read-rpc.js';
+import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 
 type SandboxControlStub = ReturnType<typeof getSandboxControlStub>;
-type SandboxTransferEnv = Pick<
-  Env,
-  | 'R2_ENDPOINT'
-  | 'WORKSPACE_ARTIFACTS_BUCKET_NAME'
-  | 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'
-  | 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY'
->;
+type SandboxTransferEnv = Pick<Env, 'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_NAME'> &
+  CloudAgentNextSecretsEnv;
 
 const ListWorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
+  organizationId: z.string().optional(),
 });
 
 const GetWorkspaceArtifactDownloadUrlInput = workspaceArtifactDownloadInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
+  organizationId: z.string().optional(),
 });
 
 const DeleteWorkspaceArtifactInput = workspaceArtifactDeleteInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
 });
 
-async function resolveWorkspaceArtifactSandboxId(
+/** Stable searchable tag for one artifacts read on a retired shared sandbox. */
+export const WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG = 'workspace_artifacts_retired_shared';
+
+/** Which stored marker named a retired shared sandbox. */
+export type RetiredSharedArtifactReason =
+  | 'legacy-workspace'
+  | 'shared-sandbox-id'
+  | 'legacy-shared-sandbox-id';
+
+type WorkspaceArtifactSandbox =
+  | { kind: 'ready'; sandboxId: string }
+  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason }
+  | { kind: 'unregistered' };
+
+async function resolveWorkspaceArtifactSandbox(
   env: Env,
   userId: string,
-  cloudAgentSessionId: string
-): Promise<string> {
+  cloudAgentSessionId: string,
+  expectedOrganizationId?: string | null,
+  budget?: DOReplayBudget
+): Promise<WorkspaceArtifactSandbox> {
   const access = await requireCurrentSessionAccess({
     env,
     kiloUserId: userId,
     cloudAgentSessionId,
+    expectedOrganizationId,
   });
 
-  const metadata = await withDORetry(
-    () => getSandboxSessionStub(env, userId, cloudAgentSessionId),
-    (session): Promise<SessionMetadata | null> => session.getMetadata(),
-    'getMetadata'
-  );
+  const metadata = budget
+    ? await readSessionDO(
+        env,
+        userId,
+        cloudAgentSessionId,
+        'getMetadata',
+        async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
+        budget
+      )
+    : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   if (!metadata) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+    // Access came from the database, so this session exists. Its Durable
+    // Object has no metadata until preparation registers it, which a later
+    // read settles. Answering "not found" would make a temporary state look
+    // permanent.
+    return { kind: 'unregistered' };
   }
   if (
     metadata.identity.userId !== userId ||
@@ -77,16 +108,30 @@ async function resolveWorkspaceArtifactSandboxId(
       createdOnPlatform: metadata.identity.createdOnPlatform,
     }));
   // A retired shared sandbox can be named by sessions of other users, so its
-  // artifact index is not this session's to read or change.
+  // artifact index is not this session's to read or change. Writing to that
+  // index stays refused; the list read answers empty instead, because the
+  // session owns no index of its own and the panel must not offer a retry
+  // that can never succeed.
   const sandboxClass = classifySandboxId(sandboxId);
-  if (
-    isLegacySharedSandboxWorkspace(metadata.workspace) ||
-    sandboxClass === 'shared' ||
-    sandboxClass === 'legacy-shared'
-  ) {
+  if (isLegacySharedSandboxWorkspace(metadata.workspace)) {
+    return { kind: 'retired-shared', sandboxId, reason: 'legacy-workspace' };
+  }
+  if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') {
+    return { kind: 'retired-shared', sandboxId, reason: `${sandboxClass}-sandbox-id` };
+  }
+  return { kind: 'ready', sandboxId };
+}
+
+function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): string {
+  if (sandbox.kind === 'unregistered') {
+    // A download or delete is user-initiated after a successful list, so this
+    // keeps the existing not-found refusal rather than the list's retry copy.
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+  }
+  if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });
   }
-  return sandboxId;
+  return sandbox.sandboxId;
 }
 
 function workspaceArtifactsFor<T>(
@@ -94,18 +139,20 @@ function workspaceArtifactsFor<T>(
   sandboxId: string,
   operation: (stub: SandboxControlStub) => Promise<T>
 ): Promise<T> {
-  return withDORetry(() => getSandboxControlStub(env, sandboxId), operation, 'workspaceArtifacts');
+  return operation(getSandboxControlStub(env, sandboxId));
 }
 
-function requireDownloadConfig(env: SandboxTransferEnv): {
+function requireDownloadConfig(
+  env: SandboxTransferEnv,
+  accessKeyId: string | undefined,
+  secretAccessKey: string | undefined
+): {
   bucketName: string;
   accessKeyId: string;
   secretAccessKey: string;
   endpoint: string;
 } {
   const bucketName = env.WORKSPACE_ARTIFACTS_BUCKET_NAME;
-  const accessKeyId = env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID;
-  const secretAccessKey = env.R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY;
   const endpoint = env.R2_ENDPOINT;
 
   if (!bucketName || !accessKeyId || !secretAccessKey || !endpoint) {
@@ -148,34 +195,61 @@ function attachmentDisposition(relativePath: string): string {
 
 export function createSessionWorkspaceArtifactsHandlers() {
   return {
-    listWorkspaceArtifacts: protectedProcedure
+    listWorkspaceArtifacts: cloudAgentManagedProcedure
       .input(ListWorkspaceArtifactsInput)
       .output(listWorkspaceArtifactsOutputSchema)
-      .query(({ input, ctx }) =>
+      .query(({ input, ctx, signal }) =>
         withLogTags({ source: 'listWorkspaceArtifacts' }, async () => {
-          const sandboxId = await resolveWorkspaceArtifactSandboxId(
+          const sandbox = await resolveWorkspaceArtifactSandbox(
             ctx.env,
             ctx.userId,
-            input.cloudAgentSessionId
+            input.cloudAgentSessionId,
+            expectedSessionOrganizationId(ctx),
+            createDOReplayBudget(signal)
           );
+          if (sandbox.kind === 'unregistered') {
+            // The database granted access, so preparation is still registering
+            // the session in its Durable Object. The panel retries this read.
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: SESSION_READ_UNAVAILABLE_MESSAGES.listWorkspaceArtifacts,
+            });
+          }
+          if (sandbox.kind === 'retired-shared') {
+            // A retired shared key can carry identifying data, and the caller's
+            // identity and session are not this event's to keep. Report only
+            // the bounded reason.
+            logger
+              .withFields({
+                logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
+                reason: sandbox.reason,
+              })
+              .info('Workspace artifacts are unavailable on a retired shared sandbox');
+            return { revision: 0, entries: [] };
+          }
           logger.setTags({
             userId: ctx.userId,
             sessionId: input.cloudAgentSessionId,
-            sandboxId,
+            sandboxId: sandbox.sandboxId,
           });
-          return workspaceArtifactsFor(ctx.env, sandboxId, stub => stub.listWorkspaceArtifacts());
+          return workspaceArtifactsFor(ctx.env, sandbox.sandboxId, stub =>
+            stub.listWorkspaceArtifacts()
+          );
         })
       ),
 
-    getWorkspaceArtifactDownloadUrl: protectedProcedure
+    getWorkspaceArtifactDownloadUrl: cloudAgentManagedProcedure
       .input(GetWorkspaceArtifactDownloadUrlInput)
       .output(getWorkspaceArtifactDownloadUrlOutputSchema)
       .query(({ input, ctx }) =>
         withLogTags({ source: 'getWorkspaceArtifactDownloadUrl' }, async () => {
-          const sandboxId = await resolveWorkspaceArtifactSandboxId(
-            ctx.env,
-            ctx.userId,
-            input.cloudAgentSessionId
+          const sandboxId = requireWorkspaceArtifactSandboxId(
+            await resolveWorkspaceArtifactSandbox(
+              ctx.env,
+              ctx.userId,
+              input.cloudAgentSessionId,
+              expectedSessionOrganizationId(ctx)
+            )
           );
           logger.setTags({
             userId: ctx.userId,
@@ -183,7 +257,18 @@ export function createSessionWorkspaceArtifactsHandlers() {
             sandboxId,
           });
 
-          const config = requireDownloadConfig(ctx.env);
+          // Both key halves come from one bundle snapshot, so a rotation takes effect without a
+          // redeploy and never pairs the old id with the new secret. A missing or unreadable
+          // secret keeps the explicit configuration error.
+          const credentials = await readCloudAgentNextAttachmentsR2Credentials(
+            ctx.env,
+            ctx.executionCtx
+          );
+          const config = requireDownloadConfig(
+            ctx.env,
+            credentials?.accessKeyId,
+            credentials?.secretAccessKey
+          );
           const artifact = await workspaceArtifactsFor(ctx.env, sandboxId, stub =>
             stub.getWorkspaceArtifact(input.relativePath)
           );
@@ -220,10 +305,13 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .output(deleteWorkspaceArtifactOutputSchema)
       .mutation(({ input, ctx }) =>
         withLogTags({ source: 'deleteWorkspaceArtifact' }, async () => {
-          const sandboxId = await resolveWorkspaceArtifactSandboxId(
-            ctx.env,
-            ctx.userId,
-            input.cloudAgentSessionId
+          const sandboxId = requireWorkspaceArtifactSandboxId(
+            await resolveWorkspaceArtifactSandbox(
+              ctx.env,
+              ctx.userId,
+              input.cloudAgentSessionId,
+              expectedSessionOrganizationId(ctx)
+            )
           );
           logger.setTags({
             userId: ctx.userId,

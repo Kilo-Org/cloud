@@ -5,6 +5,14 @@ import {
   recordLlmUsage,
   type LlmUsageWriteOutcome,
 } from '@kilocode/worker-utils/usage-writer-client';
+import {
+  STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
+  productionWebInternalAuth,
+  resolveWebInternalCredential,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const GRADER_USAGE_MODEL = 'auto-routing/grader';
 
@@ -35,34 +43,24 @@ export async function buildGraderUsage(
       provider: 'openrouter',
       model: GRADER_USAGE_MODEL,
       requested_model: null,
-      cache_discount: null,
       has_error: false,
-      abuse_classification: 0,
       organization_id: billing.organizationId,
       inference_provider: null,
       project_id: null,
     },
     metadata: {
       id,
-      message_id: '<missing>',
       created_at: createdAt,
       http_x_forwarded_for: null,
       http_x_vercel_ip_city: null,
       http_x_vercel_ip_country: null,
-      http_x_vercel_ip_latitude: null,
-      http_x_vercel_ip_longitude: null,
       http_x_vercel_ja4_digest: null,
-      user_prompt_prefix: billing.organizationId ? null : '',
-      system_prompt_prefix: billing.organizationId ? null : '',
       system_prompt_length: 0,
       http_user_agent: null,
       max_tokens: null,
-      has_middle_out_transform: null,
       status_code: 200,
-      upstream_id: null,
       finish_reason: null,
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       is_byok: false,
       is_user_byok: false,
@@ -81,8 +79,7 @@ export async function buildGraderUsage(
       market_cost: microdollars,
       non_inference_cost: null,
       is_free: false,
-      abuse_delay: null,
-      abuse_downgraded_from: null,
+      system_prompt_kind: null,
     },
     prior_microdollar_usage: 0,
     posthog_distinct_id: null,
@@ -90,11 +87,28 @@ export async function buildGraderUsage(
 }
 
 export async function writeGraderUsage(
-  env: Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_WEB_API_BASE_URL'>,
-  usage: UsageRecordRequest
+  env: Pick<Env, 'KILO_WEB_API_BASE_URL'> &
+    Omit<WebInternalAuthEnv, 'STS'> & {
+      STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
+      STS_ENVIRONMENT?: string;
+    },
+  usage: UsageRecordRequest,
+  ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
-  return recordLlmUsage(usage, {
-    url: new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href,
-    secret: await env.INTERNAL_API_SECRET_PROD.get(),
-  });
+  const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
+  // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
+  // `web:usage.benchmark-grader.record` STS token.
+  const credential = await resolveWebInternalCredential(
+    productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+    STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
+    () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
+    url
+  );
+  if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
+  return recordLlmUsage(
+    usage,
+    credential.kind === 'sts'
+      ? { url, serviceToken: credential.token }
+      : { url, secret: credential.secret }
+  );
 }

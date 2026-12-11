@@ -1,0 +1,337 @@
+import { createHash } from 'node:crypto';
+import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
+import { and, eq, sql } from 'drizzle-orm';
+import { IdentityStoreError, type UtsDb } from '../db/client';
+import { authorityHolds, browserSessions } from '../db/schema';
+import {
+  browserSessionProofMatches,
+  proofMatches,
+  type OrgAuthority,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
+
+export function isCliOrgPermissionPolicy(
+  clientId: string,
+  orgId: string | null,
+  scopes: readonly string[]
+) {
+  return (
+    clientId === KILO_CLI_CLIENT_ID &&
+    orgId !== null &&
+    scopes.includes(KILO_API_UTS_SCOPES.permissionPolicyRead)
+  );
+}
+
+/** A stored WorkOS proof: the connection and organization a grant or session signed in through. */
+export type OrgProof = {
+  connection: string;
+  organization: string;
+  activation: string;
+};
+
+/**
+ * A live authority read failed. A gated action refuses and the caller retries: it never falls back
+ * to a stale membership, a weaker policy or an absent proof.
+ */
+export function orgAuthorityUnavailable(): never {
+  throw new IdentityStoreError('retryable', {
+    sqlState: '40001',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+function authorityChanging(): never {
+  throw new IdentityStoreError('retryable', {
+    sqlState: '40001',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+/**
+ * Whether a prepared user hold fences the subject right now: the subject's shared advisory lock is
+ * held for the statement, so a hold either committed before this read (it answers true) or waits
+ * for it. An exclusive holder also answers true, because an authority change is in progress. This
+ * is the zero-mirror fence a selected-organization answer reads.
+ */
+export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ locked: boolean }>(sql`
+    select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
+  `);
+  if (!rows[0]?.locked) return true;
+  const [hold] = await tx
+    .select({ subject: authorityHolds.subject })
+    .from(authorityHolds)
+    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
+    .limit(1);
+  return hold !== undefined;
+}
+
+/**
+ * The subject's own hold, under its shared advisory lock. Web's organization authority hold no
+ * longer fences a live read: UTS reads Web's current answer, which is already applied or not.
+ */
+export async function lockSelectedOrgAuthority(tx: UtsDb, subject: string, _orgId: string) {
+  if (await subjectAuthorityHeld(tx, subject)) authorityChanging();
+}
+
+/**
+ * The local activation marker a selected-organization SSO flow binds to its browser session and
+ * its grants. It is derived from the session and the organization, so the flow's start can verify
+ * the value the preflight answered without reading a mirror row or keeping server state.
+ */
+export function localSsoActivation(sessionId: string, orgId: string): string {
+  const bytes = createHash('sha256')
+    .update(`kilo-uts-cli-org-sso:${sessionId.toLowerCase()}:${orgId.toLowerCase()}`)
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * The selected organization's SSO requirement for the account, from the hoisted answer. A failed
+ * read refuses; a missing membership is `not_member`; any other organization is `open` unless its
+ * policy requires SSO.
+ */
+export function selectedOrgSsoRequirement(
+  answer: OrgAuthorityAnswer | null
+): 'not_member' | 'open' | 'required' {
+  if (answer === null) return 'open';
+  if (answer.kind === 'unavailable') orgAuthorityUnavailable();
+  if (answer.kind === 'not_member') return 'not_member';
+  return answer.organization.ssoEnforcement === 'required' ? 'required' : 'open';
+}
+
+/**
+ * The authority for a row whose organization the transaction itself learned. A `null` answer
+ * means the pre-transaction read found no organization; when the bound row names one, that
+ * earlier miss proves nothing, so the caller retries instead of minting against an unmetered org.
+ */
+export function authorityForBoundRow(
+  orgId: string | null,
+  answer: OrgAuthorityAnswer | null
+): OrgAuthorityAnswer | null {
+  if (orgId !== null && answer === null) orgAuthorityUnavailable();
+  return answer;
+}
+
+/**
+ * The live authority a proof must name, where the answer admits the account and the organization
+ * requires SSO. Null means no proof is needed: no organization, no membership requirement, or an
+ * open policy.
+ */
+function requiredSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
+  if (answer === null) return null;
+  if (answer.kind === 'unavailable') orgAuthorityUnavailable();
+  if (answer.kind === 'not_member') return null;
+  if (answer.organization.ssoEnforcement !== 'required') return null;
+  return answer.sso.kind === 'not_checked' ? null : answer.sso;
+}
+
+/**
+ * The live authority a proof must name for this answer: a policy that requires SSO always names
+ * one, and a caller that asked for the authority even under an optional or off policy (a selected
+ * organization scope) names it too. Null means the read was skipped: a checked answer with
+ * `{ kind: 'absent' }` is returned as-is, so a proof comparison against it always refuses.
+ */
+function enforcedSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
+  if (answer === null) return null;
+  if (answer.kind === 'unavailable') orgAuthorityUnavailable();
+  if (answer.kind === 'not_member') return null;
+  return answer.sso.kind === 'not_checked' ? null : answer.sso;
+}
+
+/**
+ * Whether the selected organization still permits the account and, where it requires SSO or the
+ * caller's scope carries the organization's proof, whether `proof` names its live authority.
+ */
+export function selectedOrgAuthorityIsCurrent(
+  answer: OrgAuthorityAnswer | null,
+  proof: { connection: string | null; organization: string | null }
+): boolean {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement === 'not_member') return false;
+  const sso = enforcedSsoOf(answer);
+  return sso === null || proofMatches(sso, proof);
+}
+
+/**
+ * Whether a stored grant's organization authority still holds, with the role its scopes are gated
+ * on. `null` names no organization, which needs no membership.
+ */
+export function storedOrgAuthority(
+  answer: OrgAuthorityAnswer | null,
+  proof: { connection: string | null; organization: string | null }
+): { allowed: boolean; role: UtsOrgRole | null } {
+  if (answer === null) return { allowed: true, role: null };
+  if (answer.kind === 'unavailable') orgAuthorityUnavailable();
+  if (answer.kind === 'not_member') return { allowed: false, role: null };
+  return {
+    allowed: selectedOrgAuthorityIsCurrent(answer, proof),
+    role: answer.organization.role,
+  };
+}
+
+/** Whether the account holds an active membership, the fact an org-bound grant is bound to. */
+export function orgAuthorityIsMember(answer: OrgAuthorityAnswer | null): boolean {
+  if (answer === null) return true;
+  if (answer.kind === 'unavailable') orgAuthorityUnavailable();
+  return answer.kind === 'member';
+}
+
+/** The account's effective role, which an organization-bound scope is gated on. */
+export function orgAuthorityRole(answer: OrgAuthorityAnswer | null): UtsOrgRole | null {
+  if (answer === null) return null;
+  if (answer.kind === 'unavailable') orgAuthorityUnavailable();
+  return answer.kind === 'member' ? answer.organization.role : null;
+}
+
+export type CliOrgAuthority =
+  | { kind: 'not_member' }
+  | { kind: 'open' }
+  | {
+      kind: 'required';
+      connection: string;
+      organization: string;
+      /** The policy source that owns the connection, which a flow records as its organization. */
+      appOrganizationId: string;
+    }
+  | { kind: 'invalid_sso' };
+
+/**
+ * The organization authority a CLI permission-policy request needs. A required organization must
+ * name exactly one connection and hold a verified domain; otherwise the app refuses the grant
+ * rather than guessing which provider to trust.
+ */
+export function selectedCliOrgAuthority(answer: OrgAuthorityAnswer | null): CliOrgAuthority {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return { kind: requirement };
+  const live = requiredSsoOf(answer);
+  if (
+    live === null ||
+    live.kind !== 'ok' ||
+    live.workosConnectionIds.length !== 1 ||
+    live.verifiedDomains.length === 0
+  ) {
+    return { kind: 'invalid_sso' };
+  }
+  const [connection] = live.workosConnectionIds;
+  return {
+    kind: 'required',
+    connection,
+    organization: live.workosOrganizationId,
+    appOrganizationId: live.appOrganizationId,
+  };
+}
+
+/**
+ * Whether a CLI permission-policy grant still holds the authority it was issued under: the app
+ * issued it only for exactly one live connection with a verified domain, so a second connection
+ * (or a lost domain) invalidates the grant even though the stored proof still names a live one.
+ */
+export function cliOrgAuthorityIsCurrent(
+  answer: OrgAuthorityAnswer | null,
+  proof: { connection: string | null; organization: string | null }
+): boolean {
+  const selected = selectedCliOrgAuthority(answer);
+  if (selected.kind !== 'required') return selected.kind === 'open';
+  return proof.connection === selected.connection && proof.organization === selected.organization;
+}
+
+/**
+ * Whether a live browser session admits the account to the selected organization. A membership
+ * that no longer holds admits nobody; an organization that does not require SSO admits the member
+ * on the caller's membership check alone; a required one admits only a session whose SSO proof
+ * names the organization's live authority, so an SSO sign-in for another organization does not
+ * count.
+ */
+export function browserSessionSatisfiesOrgSso(
+  answer: OrgAuthorityAnswer | null,
+  session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
+): boolean {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
+  const sso = requiredSsoOf(answer);
+  return sso !== null && browserSessionProofMatches(sso, session);
+}
+
+/**
+ * The same browser-session check for a caller that holds only the session id: the session row is
+ * UTS's own, so it is read here and its proof compared with the organization's live authority.
+ */
+export async function browserSessionSatisfiesOrgSsoById(
+  tx: UtsDb,
+  answer: OrgAuthorityAnswer | null,
+  browserSessionId: string,
+  accountId: string
+): Promise<boolean> {
+  const sso = requiredSsoOf(answer);
+  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
+  const [session] = await tx
+    .select({
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.id, browserSessionId),
+        eq(browserSessions.accountId, accountId),
+        eq(browserSessions.status, 'active'),
+        sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`
+      )
+    )
+    .for('share', { noWait: true });
+  return session !== undefined && browserSessionProofMatches(sso, session);
+}
+
+/**
+ * The SSO proof a live browser session carries, where the organization admits it. The session row
+ * is UTS's own; a failed read answers null. The activation marker binds the flow to the session
+ * and to the grant it creates. A connection the mirror never saw leaves the session's marker null
+ * (its flow could name no mirror row to pin), so the session's own derived marker stands in; the
+ * session still has to prove the organization's live connection and WorkOS organization.
+ */
+export async function selectedOrgSsoFromBrowser(
+  tx: UtsDb,
+  answer: OrgAuthorityAnswer | null,
+  browserSessionId: string,
+  subject: string,
+  authTime: string,
+  orgId: string
+): Promise<OrgProof | null> {
+  if (answer?.kind === 'unavailable') orgAuthorityUnavailable();
+  if (answer?.kind === 'not_member') return null;
+  const [proof] = await tx
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+      activation: browserSessions.selectedSsoActivation,
+    })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.id, browserSessionId),
+        eq(browserSessions.accountId, subject),
+        eq(browserSessions.status, 'active'),
+        sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`,
+        sql`date_trunc('milliseconds', ${browserSessions.authTime}) = ${authTime}::timestamptz`,
+        sql`'sso' = any(${browserSessions.amr})`
+      )
+    )
+    .for('share', { noWait: true });
+  if (!proof || proof.connection === null || proof.organization === null) return null;
+  const sso = enforcedSsoOf(answer);
+  if (sso !== null && !proofMatches(sso, proof)) return null;
+  return {
+    connection: proof.connection,
+    organization: proof.organization,
+    activation: proof.activation ?? localSsoActivation(browserSessionId, orgId),
+  };
+}

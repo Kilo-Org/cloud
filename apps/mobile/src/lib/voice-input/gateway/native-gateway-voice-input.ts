@@ -2,7 +2,7 @@ import { AudioModule, AudioQuality, RecordingPresets, setAudioModeAsync } from '
 import { File } from 'expo-file-system';
 import * as SecureStore from '@/lib/auth/secure-store';
 
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { fetchTranscriptionModels } from '@/lib/hooks/use-transcription-models';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -100,8 +100,6 @@ export const gatewayVoiceInputNative = createGatewayVoiceInputEngine({
       get uri(): string | null {
         return recorder.uri;
       },
-      // The shimmed `prepareToRecordAsync` flattens the nested preset into the
-      // active platform's native options shape before the native call.
       prepareToRecordAsync: async () => {
         await recorder.prepareToRecordAsync(HIGH_QUALITY);
       },
@@ -117,7 +115,13 @@ export const gatewayVoiceInputNative = createGatewayVoiceInputEngine({
     };
   },
   readModelId: resolveGatewayTranscriptionModelId,
-  readAuthToken: getAuthTokenForRequest,
+  readAuthToken: async () => {
+    try {
+      return await gatewayAccessToken();
+    } catch {
+      return null;
+    }
+  },
   readOrganizationId: readStoredOrganizationId,
   deleteRecording: (uri: string) => {
     // `release()` frees the native object, not the file: delete the recording

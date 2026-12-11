@@ -1,5 +1,6 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { use, useCallback, useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -7,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
+import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -111,11 +113,11 @@ export function EditWebhookTriggerContent({
     () =>
       (modelsData?.data || []).map(model => ({
         id: model.id,
-        name: model.name,
+        name: modelNameWithRetirement(model),
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: findModelVariantKeys(model.opencode),
       })),
     [modelsData?.data]
   );
@@ -143,6 +145,7 @@ export function EditWebhookTriggerContent({
       bodySchema: triggerData.bodySchema,
       autoCommit: triggerData.autoCommit ?? undefined,
       condenseOnComplete: triggerData.condenseOnComplete ?? undefined,
+      skipIfRunning: triggerData.skipIfRunning ?? false,
       isActive: triggerData.isActive,
       webhookAuthHeader: triggerData.webhookAuthHeader ?? undefined,
       webhookAuthConfigured: triggerData.webhookAuthConfigured,
@@ -198,6 +201,7 @@ export function EditWebhookTriggerContent({
         bodySchema: formData.bodySchema,
         autoCommit: formData.autoCommit ?? null,
         condenseOnComplete: formData.condenseOnComplete ?? null,
+        skipIfRunning: formData.skipIfRunning,
         isActive: formData.isActive,
         webhookAuth: formData.webhookAuth.enabled
           ? {

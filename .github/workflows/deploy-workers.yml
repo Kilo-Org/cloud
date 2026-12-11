@@ -14,7 +14,6 @@ on:
         type: choice
         options:
           - production
-          - staging
   # A call does one of two things, decided by its inputs:
   #
   # * detection: `base_sha` is set and `worker_matrix` is empty, so only
@@ -46,6 +45,31 @@ on:
         required: false
         default: 'false'
         type: string
+      deploy_cloud_agent_after_session_sync:
+        description: 'Deploy session-sync and then cloud-agent-next ahead of the parallel matrix'
+        required: false
+        default: 'false'
+        type: string
+      deploy_uts:
+        description: 'Deploy uts through its own workflow and STS policy'
+        required: false
+        default: ''
+        type: string
+      deploy_uts_feed:
+        description: 'Deploy uts-feed through its own workflow and STS policy'
+        required: false
+        default: ''
+        type: string
+      deploy_sts_first:
+        description: 'Deploy sts ahead of every Worker that reads its secret bundle'
+        required: false
+        default: ''
+        type: string
+      deploy_o11y:
+        description: 'Deploy o11y through its own workflow and STS policy'
+        required: false
+        default: ''
+        type: string
       source_sha:
         description: 'Exact tested commit to deploy (defaults to the caller SHA)'
         required: false
@@ -56,11 +80,30 @@ on:
         required: false
         default: production
         type: string
+      pinned_worker:
+        description: Production Cloudflare Worker name from worker-version-deploy.yml
+        type: string
+      pinned_version_id:
+        description: Existing Worker version to deploy from worker-version-deploy.yml
+        type: string
+      pinned_reason:
+        description: Reason for the pinned deployment from worker-version-deploy.yml
+        type: string
     outputs:
       matrix:
         value: ${{ jobs.detect-changes.outputs.matrix }}
       deploy-cloud-agent-after-session-ingest:
         value: ${{ jobs.detect-changes.outputs.deploy-cloud-agent-after-session-ingest }}
+      deploy-cloud-agent-after-session-sync:
+        value: ${{ jobs.detect-changes.outputs.deploy-cloud-agent-after-session-sync }}
+      deploy-uts:
+        value: ${{ jobs.detect-changes.outputs.deploy-uts }}
+      deploy-uts-feed:
+        value: ${{ jobs.detect-changes.outputs.deploy-uts-feed }}
+      deploy-sts-first:
+        value: ${{ jobs.detect-changes.outputs.deploy-sts-first }}
+      deploy-o11y:
+        value: ${{ jobs.detect-changes.outputs.deploy-o11y }}
 
 permissions:
   contents: read
@@ -69,23 +112,48 @@ permissions:
 concurrency:
   group: deploy-workers-${{ inputs.target_environment }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
-  deploy-manual:
-    # Guard: this workflow_dispatch is reachable from a fork, and it deploys
-    # Cloudflare Workers using repo secrets. Only the canonical repo may run
-    # it. (Also called as a reusable workflow from deploy-staging.yml, whose
-    # caller job is itself guarded.)
-    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 75 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
-    name: Deploy ${{ inputs.worker }}
-    environment: ${{ inputs.target_environment }}
+  deploy-pinned-version:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main' &&
+      inputs.pinned_worker != 'o11y' &&
+      inputs.pinned_worker != 'sts' &&
+      inputs.pinned_worker != 'uts' &&
+      inputs.pinned_worker != 'uts-feed'
+    name: Deploy pinned ${{ inputs.pinned_worker }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      WORKER: ${{ inputs.pinned_worker }}
+      VERSION_ID: ${{ inputs.pinned_version_id }}
+      REASON: ${{ inputs.pinned_reason }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
     steps:
+      - name: Authorize pinned deployment operator
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            case "${actor,,}" in
+              iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a pinned deployment' >&2; exit 1 ;;
+            esac
+          done
+
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -94,122 +162,90 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
-          cache: 'pnpm'
-
-      - name: Setup Bun
-        if: inputs.worker == 'services/cloud-agent-next'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
+          package-manager-cache: false
 
       - name: Install dependencies
-        working-directory: ${{ inputs.worker }}
-        # Only the Worker's own dependency closure plus the root project: a
-        # recursive workspace install links every unrelated package and runs its
-        # lifecycle scripts in each deploy job. A Worker whose predeploy builds a
-        # nested workspace package (the cloud-agent wrapper) needs that package's
-        # closure as well.
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter kilocode-monorepo --filter cloudflare-sts
+
+      - name: Validate pinned deployment inputs
+        shell: bash
         run: |
-          filters=(--filter '{.}...' --filter kilocode-monorepo)
-          if [ -f wrapper/package.json ]; then
-            filters+=(--filter '@kilocode/cloud-agent-wrapper...')
+          export LC_ALL=C
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo '::error::Pinned deployments must run from main' >&2
+            exit 1
           fi
-          pnpm install --frozen-lockfile "${filters[@]}"
-
-      - name: Prepare downloaded Cloud Agent runtime
-        if: inputs.worker == 'services/cloud-agent-next'
-        id: runtime
-        working-directory: services/cloud-agent-next
-        env:
-          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-          RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
-          RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
-          RUNTIME_R2_ACCESS_KEY_ID: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID }}
-          RUNTIME_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          # Read-only: lets preparation stop waiting once the SHA's publication has failed.
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
-            pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
+          if [[ ! $VERSION_ID =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
+            echo '::error::version_id must be a full UUID' >&2
+            exit 1
           fi
-
-      - name: Drain and deploy benchmark
-        if: inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
-        working-directory: ${{ inputs.worker }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: pnpm run deploy
-
-      - name: Check selected usage queues
-        id: usage_queues
-        if: inputs.worker == 'services/usage-ingest' && (inputs.target_environment == 'staging' || inputs.target_environment == 'production')
-        working-directory: services/usage-ingest
-        env:
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: |
-          node --input-type=commonjs <<'NODE'
-          const { appendFileSync, existsSync } = require('node:fs');
-          const { unstable_readConfig } = require('wrangler');
-          const environment = process.env.TARGET_ENVIRONMENT;
-          const config = unstable_readConfig({ config: 'wrangler.jsonc', env: environment === 'staging' ? 'staging' : undefined });
-          if (config.services.some(service => service.binding === 'USAGE_WRITER_RELAY')) {
-            throw new Error('Selected usage source requires the retired usage writer relay; use a direct-writer revision or its historical deployment workflow');
+          message="$RUN_URL: $REASON"
+          if [[ ! $REASON =~ [^[:space:]] || ${#message} -gt 1000 ]]; then
+            echo '::error::Supply a reason that fits in a 1000-byte deployment message including the run URL' >&2
+            exit 1
+          fi
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { load } from 'js-yaml';
+          const policy = load(readFileSync('services/sts/policy/ci-deploy-cloud.yaml', 'utf8'));
+          const deployPolicy = policy.dynamic.find(entry => entry.grant === 'cloudflare-deploy');
+          if (!deployPolicy.intendedScripts.includes(process.env.WORKER)) {
+            console.error('::error::worker is not in the production Worker list');
+            process.exitCode = 1;
           }
-          const queuesRequired = config.queues.producers.some(p => p.queue?.endsWith('-eu'));
-          appendFileSync(process.env.GITHUB_OUTPUT, `queues_required=${queuesRequired}\n`);
-          const helper = 'scripts/provision-queues.mjs';
-          const supported = existsSync(helper) && (environment === 'staging' || require(`./${helper}`).supportedEnvironments?.includes('production') === true);
-          appendFileSync(process.env.GITHUB_OUTPUT, `prepare_required=${queuesRequired || supported}\n`);
           NODE
 
-      - name: Prepare usage queues
-        if: steps.usage_queues.outputs.prepare_required == 'true'
-        working-directory: services/usage-ingest
+      - name: Get a deploy token from STS
+        id: sts
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: node scripts/provision-queues.mjs "$TARGET_ENVIRONMENT"
+          STS_ENVIRONMENT: production
+          STS_DEPLOY_SCRIPT: ${{ inputs.pinned_worker }}
+        run: bash scripts/ci/sts-deploy-token.sh mint
 
-      - name: Deploy to Cloudflare Workers
-        id: deploy
-        if: inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
-        # One bounded retry for Cloudflare's flaky upload validation; the matrix
-        # job below carries the evidence. A real failure fails both attempts.
-        continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+      - name: Deploy and verify the pinned version
+        id: pin
+        shell: bash
         env:
-          CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          workingDirectory: ${{ inputs.worker }}
-          # Workers that define a `predeploy` script (e.g. D1 migrations) run it
-          # right before deploy; all other workers are unaffected.
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+          CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?STS did not return a deploy token}"
+          version_id=${VERSION_ID,,}
+          wrangler="$GITHUB_WORKSPACE/services/sts/node_modules/.bin/wrangler"
+          if [[ $WORKER == kiloclaw ]]; then
+            node scripts/ci/preserve-kiloclaw-image.mjs "$version_id"
+          fi
+          # Do not load main's Worker config; this deploy selects an uploaded version only.
+          scratch=$(mktemp -d "$RUNNER_TEMP/pinned-worker.XXXXXX")
+          cd "$scratch"
 
-      - name: Deploy to Cloudflare Workers (retry)
-        if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        env:
-          CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          workingDirectory: ${{ inputs.worker }}
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+          # Free-text reasons and remote version messages are log data, not Actions commands.
+          read -r commands_token < /proc/sys/kernel/random/uuid
+          printf '::stop-commands::%s\n' "$commands_token"
+          trap 'printf "::%s::\n" "$commands_token"' EXIT
+          printf 'Deploying %s version %s at 100%%. Reason: %s\n' "$WORKER" "$version_id" "$REASON"
 
-      - name: Upload Cloud Agent Sentry source maps
-        if: inputs.worker == 'services/cloud-agent-next'
-        continue-on-error: true
-        working-directory: ${{ inputs.worker }}
+          if ! "$wrangler" versions view "$version_id" --name "$WORKER" --json | \
+            jq -es --arg id "$version_id" 'length == 1 and .[0].id == $id' >/dev/null; then
+            echo 'Could not verify that the requested version exists for this Worker' >&2
+            exit 1
+          fi
+          WRANGLER_OUTPUT_FILE_PATH="$scratch/deploy.jsonl" \
+            "$wrangler" versions deploy "$version_id@100%" --name "$WORKER" -y --message "$RUN_URL: $REASON"
+          if ! "$wrangler" deployments status --name "$WORKER" --json | \
+            jq -es --arg id "$version_id" 'length == 1 and (.[0].versions | length == 1 and .[0].version_id == $id and .[0].percentage == 100)' >/dev/null; then
+            echo 'Cloudflare did not confirm that the requested version is serving 100% of traffic' >&2
+            exit 1
+          fi
+          printf 'Verified %s version %s at 100%%\n' "$WORKER" "$version_id"
+
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
         env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+          STS_ENVIRONMENT: production
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
   # The detection-only call: a deploy call passes `worker_matrix`, so this job
   # skips there and no caller runs the diff twice.
@@ -222,17 +258,35 @@ jobs:
       inputs.base_sha != '' &&
       inputs.worker_matrix == '' &&
       github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # Allow for a cold partial clone and change detection.
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       deploy-cloud-agent-after-session-ingest: ${{ steps.set-matrix.outputs.deploy-cloud-agent-after-session-ingest }}
+      deploy-cloud-agent-after-session-sync: ${{ steps.set-matrix.outputs.deploy-cloud-agent-after-session-sync }}
+      deploy-uts: ${{ steps.set-matrix.outputs.deploy-uts }}
+      deploy-uts-feed: ${{ steps.set-matrix.outputs.deploy-uts-feed }}
+      deploy-sts-first: ${{ steps.set-matrix.outputs.deploy-sts-first }}
+      deploy-o11y: ${{ steps.set-matrix.outputs.deploy-o11y }}
     steps:
+      # Full history so the diff from the last complete deployment resolves, and
+      # no blobs up front: the diffs are tree-only, while the base commit's
+      # objects `scripts/affected-workspaces.mjs` reads come from the public
+      # repository on demand.
+      # Direct checkout leaves out the Blacksmith mirror's post step.
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
+          filter: blob:none
           ref: ${{ inputs.source_sha || github.sha }}
+          # Nothing here pushes, and the repository is public: the lazy blob
+          # fetches below need no token, and no install script can read a token
+          # out of .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -253,75 +307,17 @@ jobs:
 
       - name: Find changed workers
         id: set-matrix
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
         run: |
           # Auto-discover all deployable workers (folders containing wrangler.jsonc)
           # and exclude workers outside the automatic deployment pipeline.
           #
           # Diff from the last complete deployment so failed runs do not lose
-          # Worker changes. Staging requires an explicitly configured environment.
-          BASE_SHA="${{ inputs.base_sha }}"
-          TARGET_ENVIRONMENT="${{ inputs.target_environment }}"
-
-          has_named_environment() {
-            node - "$1" "$TARGET_ENVIRONMENT" <<'NODE'
-          const fs = require('node:fs');
-
-          const [file, targetEnvironment] = process.argv.slice(2);
-
-          function stripJsonComments(value) {
-            let output = '';
-            let inString = false;
-            let escaped = false;
-
-            for (let index = 0; index < value.length; index += 1) {
-              const current = value[index];
-              const next = value[index + 1];
-
-              if (inString) {
-                output += current;
-                if (escaped) escaped = false;
-                else if (current === '\\') escaped = true;
-                else if (current === '"') inString = false;
-                continue;
-              }
-
-              if (current === '"') {
-                inString = true;
-                output += current;
-                continue;
-              }
-
-              if (current === '/' && next === '/') {
-                while (index < value.length && value[index] !== '\n') index += 1;
-                output += '\n';
-                continue;
-              }
-
-              if (current === '/' && next === '*') {
-                index += 2;
-                while (index < value.length && !(value[index] === '*' && value[index + 1] === '/')) {
-                  if (value[index] === '\n') output += '\n';
-                  index += 1;
-                }
-                index += 1;
-                continue;
-              }
-
-              output += current;
-            }
-
-            return output;
-          }
-
-          const rawConfig = fs.readFileSync(file, 'utf8');
-          const config = JSON.parse(stripJsonComments(rawConfig).replace(/,\s*([}\]])/g, '$1'));
-          process.exit(config.env && Object.hasOwn(config.env, targetEnvironment) ? 0 : 1);
-          NODE
-          }
-
+          # Worker changes.
           # Workers excluded from automatic deployment:
           EXCLUDED=(
-            services/kiloclaw  # Docker-based deploy in deploy-kiloclaw.yml (manual-only)
+            services/kiloclaw # Reviewed production single-Worker deploy; instance images release separately
             services/user-data-export # Automatic deploy suspended
           )
 
@@ -365,9 +361,7 @@ jobs:
 
           CHANGED=()
           for dir in "${DEPLOYABLE[@]}"; do
-            if [ "$TARGET_ENVIRONMENT" != "production" ] && ! has_named_environment "$dir/wrangler.jsonc"; then
-              echo "Skipping $dir: wrangler.jsonc does not define env.$TARGET_ENVIRONMENT"
-            elif ! git diff --quiet "$BASE_SHA" HEAD -- "$dir/"; then
+            if ! git diff --quiet "$BASE_SHA" HEAD -- "$dir/"; then
               CHANGED+=("$dir")
             elif [ "$dir" = services/pages-output ] \
               && ! git diff --quiet "$BASE_SHA" HEAD -- services/pages/source.json; then
@@ -384,20 +378,72 @@ jobs:
           done
 
           DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST=false
-          if [ "$TARGET_ENVIRONMENT" = production ] && [ "$NARROW" = true ] \
+          if [ "$NARROW" = true ] \
             && grep -Fxq services/session-ingest <<< "$AFFECTED_DIRS" \
             && grep -Fxq services/cloud-agent-next <<< "$AFFECTED_DIRS"; then
             DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST=true
           fi
           echo "deploy-cloud-agent-after-session-ingest=$DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST" >> "$GITHUB_OUTPUT"
 
-          # The ordered deployment path owns both workers: session-ingest runs as its
-          # own job and cloud-agent-next needs that job, so neither may also sit in
-          # the parallel matrix.
+          # Cloud Agent requires the runtime proxy origin proof that Session Sync forwards, so when
+          # both deploy, under either detection rule, session-sync deploys first and
+          # cloud-agent-next only after it succeeds.
+          DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC=false
+          if [[ " ${CHANGED[*]} " == *" services/session-sync "* && " ${CHANGED[*]} " == *" services/cloud-agent-next "* ]]; then
+            DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC=true
+          fi
+          echo "deploy-cloud-agent-after-session-sync=$DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC" >> "$GITHUB_OUTPUT"
+
+          # uts and uts-feed deploy through their own workflows (deploy-uts.yml, deploy-uts-feed.yml)
+          # and STS policies. The feed Worker binds the uts mint Worker, so the feed job waits for
+          # uts when both are selected (the job dependency in the deploy call); detection only has
+          # to publish which of the two changed.
+          DEPLOY_UTS=false
+          if [[ " ${CHANGED[*]} " == *" services/uts "* ]]; then
+            DEPLOY_UTS=true
+          fi
+          echo "deploy-uts=$DEPLOY_UTS" >> "$GITHUB_OUTPUT"
+
+          DEPLOY_UTS_FEED=false
+          if [[ " ${CHANGED[*]} " == *" services/uts-feed "* ]]; then
+            DEPLOY_UTS_FEED=true
+          fi
+          echo "deploy-uts-feed=$DEPLOY_UTS_FEED" >> "$GITHUB_OUTPUT"
+
+          # The STS Worker serves every dependent Worker's secret bundle, so when it changes it
+          # deploys first and the dependent jobs only after it succeeds. A dependent Worker that
+          # ran first would cache STS's `denied` answer for the isolate's lifetime.
+          DEPLOY_STS_FIRST=false
+          if [[ " ${CHANGED[*]} " == *" services/sts "* ]]; then
+            DEPLOY_STS_FIRST=true
+          fi
+          echo "deploy-sts-first=$DEPLOY_STS_FIRST" >> "$GITHUB_OUTPUT"
+
+          # o11y deploys through its own reusable workflow and STS policy (ci-deploy-o11y), the one
+          # token with account-wide Workers Scripts Write for its Pipelines bindings; uts and
+          # uts-feed deploy through their own workflows and script-tag-scoped policies. Decide
+          # from the unfiltered set, then keep them out of the parallel matrix below.
+          DEPLOY_O11Y=false
+          if [[ " ${CHANGED[*]} " == *" services/o11y "* ]]; then
+            DEPLOY_O11Y=true
+          fi
+          echo "deploy-o11y=$DEPLOY_O11Y" >> "$GITHUB_OUTPUT"
+
+          # Each ordered or dedicated deployment path owns all of its workers: each prerequisite
+          # runs as its own job and the dependent Worker needs those jobs, so none may also sit in
+          # the parallel matrix. cloud-agent-next waits for every selected prerequisite in one job.
+          # sts, uts, uts-feed and o11y deploy from their own workflows.
           FILTERED=()
           for dir in "${CHANGED[@]}"; do
+            case "$dir" in
+              services/sts | services/uts | services/uts-feed | services/o11y) continue ;;
+            esac
             if [ "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST" = true ] \
               && { [ "$dir" = services/session-ingest ] || [ "$dir" = services/cloud-agent-next ]; }; then
+              continue
+            fi
+            if [ "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC" = true ] \
+              && { [ "$dir" = services/session-sync ] || [ "$dir" = services/cloud-agent-next ]; }; then
               continue
             fi
             FILTERED+=("$dir")
@@ -411,13 +457,12 @@ jobs:
             echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           fi
 
-  # A call must select its work: one Worker, a baseline to detect changes from,
-  # or a detected matrix to deploy. A call that names none of them would deploy
-  # nothing and still report success, so it fails here. The job reserves no
-  # runner on a healthy call.
+  # A call must select a single Worker, a baseline, a detected matrix, or the
+  # dedicated pin path. Fail otherwise rather than reporting an empty deploy as a success.
   missing-selection:
-    if: inputs.worker == '' && inputs.worker_matrix == '' && inputs.base_sha == ''
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    needs: deploy-pinned-version
+    if: always() && needs.deploy-pinned-version.result == 'skipped' && inputs.worker == '' && inputs.worker_matrix == '' && inputs.base_sha == ''
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Reject a call without a Worker selection
@@ -425,11 +470,362 @@ jobs:
           echo "::error::Pass \`worker\` for a single deploy, or \`base_sha\` to detect changes, or \`worker_matrix\` to deploy a detected matrix; a call with none of them is a wiring error." >&2
           exit 1
 
-  deploy-changed:
-    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 75 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
+  # Only the upload job can read the Sentry bundle; it does not install or run build packages.
+  # A failed sibling Worker does not invalidate the Cloud Agent leg's own handoff.
+  upload-cloud-agent-sentry:
+    needs: [deploy-manual-sts, deploy-changed-sts, deploy-cloud-agent-after-dependencies-sts]
+    if: >-
+      !cancelled() &&
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      (
+        inputs.worker == 'services/cloud-agent-next' ||
+        contains(inputs.worker_matrix, '"services/cloud-agent-next"') ||
+        inputs.deploy_cloud_agent_after_session_ingest == 'true' ||
+        inputs.deploy_cloud_agent_after_session_sync == 'true'
+      )
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cloud-agent-sentry-sourcemaps.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+
+  # Every deploy job below mints its own deploy token from STS over GitHub OIDC (policy
+  # ci-deploy-cloud, which counts limits per run; the dedicated sts, uts, uts-feed and o11y jobs
+  # hand off to their own workflows and script-tag-scoped policies), deploys Secrets Store
+  # bindings as inherited ones, takes temporary R2 credentials from the token for the Cloud
+  # Agent runtime, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
+  deploy-manual-sts:
+    # Guard: this workflow_dispatch is reachable from a fork, and it deploys
+    # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
+    # it. (Also called as a reusable workflow from deploy-production.yml, whose
+    # caller job is itself guarded.)
+    if: >-
+      inputs.worker != '' &&
+      inputs.worker != 'services/o11y' &&
+      inputs.worker != 'services/sts' &&
+      inputs.worker != 'services/uts' &&
+      inputs.worker != 'services/uts-feed' &&
+      github.repository == 'Kilo-Org/cloud'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
+    name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
+
+      - name: Require UTS migrations for the checked-out SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER: ${{ inputs.worker }}
+        run: bash scripts/ci/require-uts-migrations.sh "$WORKER"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Setup Bun
+        if: inputs.worker == 'services/cloud-agent-next'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.worker }}
+        # Only the Worker's own dependency closure plus the root project: a
+        # recursive workspace install links every unrelated package and runs its
+        # lifecycle scripts in each deploy job. A Worker whose predeploy builds a
+        # nested workspace package (the cloud-agent wrapper) needs that package's
+        # closure as well.
+        run: |
+          filters=(--filter '{.}...' --filter kilocode-monorepo)
+          if [ -f wrapper/package.json ]; then
+            filters+=(--filter '@kilocode/cloud-agent-wrapper...')
+          fi
+          # A registry download that fails on the runner leaves a lifecycle script
+          # (such as the workerd postinstall) failed; a plain rerun repeats it.
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Checkout runtime preparation tooling from the workflow revision
+        if: inputs.worker == 'services/cloud-agent-next'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-deploy-workflow
+          persist-credentials: false
+
+      - name: Wait for the pinned runtime publisher before minting credentials
+        if: inputs.worker == 'services/cloud-agent-next'
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
+            tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
+            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          fi
+
+      - name: Get a runtime token from STS
+        id: sts_runtime
+        if: inputs.worker == 'services/cloud-agent-next'
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      # Temporary read-only R2 credentials for the runtime bucket, from the runtime token: this job
+      # never reads the stored CLOUD_AGENT_RUNTIME_R2_* keys.
+      - name: Get temporary R2 credentials
+        id: r2
+        if: inputs.worker == 'services/cloud-agent-next'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts_runtime.outputs.token }}
+          RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
+          RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
+          RUNTIME_R2_PARENT_ACCESS_KEY_ID: ${{ vars.CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID }}
+          RUNTIME_R2_PERMISSION: object-read-only
+        run: bash scripts/ci/r2-temp-credentials.sh
+
+      - name: Prepare downloaded Cloud Agent runtime
+        if: inputs.worker == 'services/cloud-agent-next'
+        id: runtime
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
+          RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
+          RUNTIME_R2_ACCESS_KEY_ID: ${{ steps.r2.outputs.access_key_id }}
+          RUNTIME_R2_SECRET_ACCESS_KEY: ${{ steps.r2.outputs.secret_access_key }}
+          RUNTIME_R2_SESSION_TOKEN: ${{ steps.r2.outputs.session_token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts_runtime.outputs.token }}
+          # Read-only: lets preparation stop waiting once the SHA's publication has failed.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
+            timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"
+          fi
+
+      - name: Revoke the runtime token
+        if: always() && steps.sts_runtime.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Resolve the Worker script name
+        env:
+          WORKER_DIR: ${{ inputs.worker }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { join } from "node:path";
+            import { jsoncToJson } from "./scripts/jsonc.mjs";
+            const name = JSON.parse(
+              jsoncToJson(readFileSync(join(process.env.WORKER_DIR, "wrangler.jsonc"), "utf8"))
+            ).name;
+            if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name)) {
+              console.error("::error::wrangler.jsonc has no valid top-level name");
+              process.exit(1);
+            }
+            console.log(`STS_DEPLOY_SCRIPT=${name}`);
+          ' >> "$GITHUB_ENV"
+
+      - name: Get a deploy token from STS
+        id: sts
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Preserve the serving KiloClaw instance image
+        if: inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+        run: node scripts/ci/preserve-kiloclaw-image.mjs
+
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: ${{ inputs.worker }}
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args" \
+            --manual true
+
+      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
+      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
+      - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
+        working-directory: ${{ inputs.worker }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: |
+          config=wrangler.jsonc
+          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
+          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
+
+      - name: Drain and deploy benchmark
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker == 'services/auto-routing-benchmark')
+        working-directory: ${{ inputs.worker }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          WRANGLER_DEPLOY_TAG: ${{ steps.bundle.outputs.hash }}
+        run: pnpm run deploy
+
+      - name: Check selected usage queues
+        id: usage_queues
+        if: inputs.worker == 'services/usage-ingest'
+        working-directory: services/usage-ingest
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const { appendFileSync, existsSync } = require('node:fs');
+          const { unstable_readConfig } = require('wrangler');
+          const config = unstable_readConfig({ config: 'wrangler.jsonc' });
+          if (config.services.some(service => service.binding === 'USAGE_WRITER_RELAY')) {
+            throw new Error('Selected usage source requires the retired usage writer relay; use a direct-writer revision or its historical deployment workflow');
+          }
+          const queuesRequired = config.queues.producers.some(p => p.queue?.endsWith('-eu'));
+          appendFileSync(process.env.GITHUB_OUTPUT, `queues_required=${queuesRequired}\n`);
+          const helper = 'scripts/provision-queues.mjs';
+          const supported = existsSync(helper) && require(`./${helper}`).supportedEnvironments?.includes('production') === true;
+          appendFileSync(process.env.GITHUB_OUTPUT, `prepare_required=${queuesRequired || supported}\n`);
+          NODE
+
+      - name: Prepare usage queues
+        if: steps.usage_queues.outputs.prepare_required == 'true'
+        working-directory: services/usage-ingest
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: node scripts/provision-queues.mjs "$TARGET_ENVIRONMENT"
+
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        if: steps.bundle.outputs.deploy != 'false' && inputs.worker != 'services/auto-routing-benchmark'
+        # One bounded retry for Cloudflare's flaky upload validation; the matrix
+        # job below carries the evidence. A real failure fails both attempts.
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        env:
+          CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+        with:
+          apiToken: ${{ steps.sts.outputs.token }}
+          workingDirectory: ${{ inputs.worker }}
+          # Workers that define a `predeploy` script (e.g. D1 migrations) run it
+          # right before deploy; all other workers are unaffected.
+          preCommands: |
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') || (steps.runtime.outputs.command || 'deploy') }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+
+      - name: Deploy to Cloudflare Workers (retry)
+        if: steps.deploy.outcome == 'failure'
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        env:
+          CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+        with:
+          apiToken: ${{ steps.sts.outputs.token }}
+          workingDirectory: ${{ inputs.worker }}
+          preCommands: |
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') || (steps.runtime.outputs.command || 'deploy') }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+
+      - name: Stage Cloud Agent Sentry source maps
+        id: sentry-stage
+        if: github.ref == 'refs/heads/main' && inputs.worker == 'services/cloud-agent-next'
+        continue-on-error: true
+        working-directory: ${{ inputs.worker }}
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "$RUNNER_TEMP/cloud-agent-sentry.XXXXXX")
+          pnpm run sentry:sourcemaps "$stage"
+          jq -n --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg source_sha "$SOURCE_SHA" \
+            '{run_id: $run_id, run_attempt: $run_attempt, source_sha: $source_sha, worker: "services/cloud-agent-next"}' > "$stage/handoff.json"
+          tar -czf "$RUNNER_TEMP/cloud-agent-sentry.tgz" -C "$stage" .
+
+      - name: Hand over Cloud Agent Sentry source maps
+        if: steps.sentry-stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cloud-agent-sentry-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cloud-agent-sentry.tgz
+          retention-days: 1
+          compression-level: 0
+
+      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
+      # revoked stays valid until STS deletes it at its expiry.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+  deploy-changed-sts:
+    needs: deploy-sts-first-sts
+    # A skipped, unselected prerequisite does not block the matrix. A selected one must succeed:
+    # a dependent Worker that started before STS finished would cache its `denied` bundle.
+    if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      inputs.worker_matrix != '[]' &&
+      inputs.worker_matrix != '' &&
+      github.repository == 'Kilo-Org/cloud'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
+    environment: ${{ inputs.target_environment }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -437,9 +833,13 @@ jobs:
     name: Deploy ${{ matrix.worker }}
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -468,7 +868,58 @@ jobs:
           if [ -f wrapper/package.json ]; then
             filters+=(--filter '@kilocode/cloud-agent-wrapper...')
           fi
-          pnpm install --frozen-lockfile "${filters[@]}"
+          # A registry download that fails on the runner leaves a lifecycle script
+          # (such as the workerd postinstall) failed; a plain rerun repeats it.
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Checkout runtime preparation tooling from the workflow revision
+        if: matrix.worker == 'services/cloud-agent-next'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-deploy-workflow
+          persist-credentials: false
+
+      - name: Wait for the pinned runtime publisher before minting credentials
+        if: matrix.worker == 'services/cloud-agent-next'
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
+            tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
+            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          fi
+
+      - name: Get a runtime token from STS
+        id: sts_runtime
+        if: matrix.worker == 'services/cloud-agent-next'
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      # Temporary read-only R2 credentials for the runtime bucket, from the runtime token: this job
+      # never reads the stored CLOUD_AGENT_RUNTIME_R2_* keys.
+      - name: Get temporary R2 credentials
+        id: r2
+        if: matrix.worker == 'services/cloud-agent-next'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts_runtime.outputs.token }}
+          RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
+          RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
+          RUNTIME_R2_PARENT_ACCESS_KEY_ID: ${{ vars.CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID }}
+          RUNTIME_R2_PERMISSION: object-read-only
+        run: bash scripts/ci/r2-temp-credentials.sh
 
       - name: Prepare downloaded Cloud Agent runtime
         if: matrix.worker == 'services/cloud-agent-next'
@@ -479,43 +930,110 @@ jobs:
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
           RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
-          RUNTIME_R2_ACCESS_KEY_ID: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID }}
-          RUNTIME_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY }}
+          RUNTIME_R2_ACCESS_KEY_ID: ${{ steps.r2.outputs.access_key_id }}
+          RUNTIME_R2_SECRET_ACCESS_KEY: ${{ steps.r2.outputs.secret_access_key }}
+          RUNTIME_R2_SESSION_TOKEN: ${{ steps.r2.outputs.session_token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts_runtime.outputs.token }}
           # Read-only: lets preparation stop waiting once the SHA's publication has failed.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
-            pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
+            timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"
           fi
 
-      - name: Drain and deploy benchmark
-        if: matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+      - name: Revoke the runtime token
+        if: always() && steps.sts_runtime.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Resolve the Worker script name
+        env:
+          WORKER_DIR: ${{ matrix.worker }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { join } from "node:path";
+            import { jsoncToJson } from "./scripts/jsonc.mjs";
+            const name = JSON.parse(
+              jsoncToJson(readFileSync(join(process.env.WORKER_DIR, "wrangler.jsonc"), "utf8"))
+            ).name;
+            if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name)) {
+              console.error("::error::wrangler.jsonc has no valid top-level name");
+              process.exit(1);
+            }
+            console.log(`STS_DEPLOY_SCRIPT=${name}`);
+          ' >> "$GITHUB_ENV"
+
+      - name: Get a deploy token from STS
+        id: sts
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: ${{ matrix.worker }}
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
+      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
+      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
+      - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: ${{ matrix.worker }}
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: |
+          config=wrangler.jsonc
+          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
+          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
+
+      - name: Drain and deploy benchmark
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker == 'services/auto-routing-benchmark')
+        working-directory: ${{ matrix.worker }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          WRANGLER_DEPLOY_TAG: ${{ steps.bundle.outputs.hash }}
         run: pnpm run deploy
 
       - name: Check selected usage queues
         id: usage_queues
-        if: matrix.worker == 'services/usage-ingest' && (inputs.target_environment == 'staging' || inputs.target_environment == 'production')
+        if: matrix.worker == 'services/usage-ingest'
         working-directory: services/usage-ingest
-        env:
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
         run: |
           node --input-type=commonjs <<'NODE'
           const { appendFileSync, existsSync } = require('node:fs');
           const { unstable_readConfig } = require('wrangler');
-          const environment = process.env.TARGET_ENVIRONMENT;
-          const config = unstable_readConfig({ config: 'wrangler.jsonc', env: environment === 'staging' ? 'staging' : undefined });
+          const config = unstable_readConfig({ config: 'wrangler.jsonc' });
           if (config.services.some(service => service.binding === 'USAGE_WRITER_RELAY')) {
             throw new Error('Selected usage source requires the retired usage writer relay; use a direct-writer revision or its historical deployment workflow');
           }
           const queuesRequired = config.queues.producers.some(p => p.queue?.endsWith('-eu'));
           appendFileSync(process.env.GITHUB_OUTPUT, `queues_required=${queuesRequired}\n`);
           const helper = 'scripts/provision-queues.mjs';
-          const supported = existsSync(helper) && (environment === 'staging' || require(`./${helper}`).supportedEnvironments?.includes('production') === true);
+          const supported = existsSync(helper) && require(`./${helper}`).supportedEnvironments?.includes('production') === true;
           appendFileSync(process.env.GITHUB_OUTPUT, `prepare_required=${queuesRequired || supported}\n`);
           NODE
 
@@ -523,13 +1041,13 @@ jobs:
         if: steps.usage_queues.outputs.prepare_required == 'true'
         working-directory: services/usage-ingest
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
         run: node scripts/provision-queues.mjs "$TARGET_ENVIRONMENT"
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && matrix.worker != 'services/auto-routing-benchmark'
         # Cloudflare's upload validation is flaky for a script that sits close to
         # its startup budget: a byte-identical cloud-agent-next bundle reported
         # widely different startup times, and a rejection with "Script startup
@@ -541,13 +1059,13 @@ jobs:
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: ${{ matrix.worker }}
           # Workers that define a `predeploy` script (e.g. D1 migrations) run it
           # right before deploy; all other workers are unaffected.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') || (steps.runtime.outputs.command || 'deploy') }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -555,35 +1073,74 @@ jobs:
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: ${{ matrix.worker }}
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') || (steps.runtime.outputs.command || 'deploy') }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
-      - name: Upload Cloud Agent Sentry source maps
-        if: matrix.worker == 'services/cloud-agent-next'
+      - name: Stage Cloud Agent Sentry source maps
+        id: sentry-stage
+        if: github.ref == 'refs/heads/main' && matrix.worker == 'services/cloud-agent-next'
         continue-on-error: true
         working-directory: ${{ matrix.worker }}
         env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "$RUNNER_TEMP/cloud-agent-sentry.XXXXXX")
+          pnpm run sentry:sourcemaps "$stage"
+          jq -n --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg source_sha "$SOURCE_SHA" \
+            '{run_id: $run_id, run_attempt: $run_attempt, source_sha: $source_sha, worker: "services/cloud-agent-next"}' > "$stage/handoff.json"
+          tar -czf "$RUNNER_TEMP/cloud-agent-sentry.tgz" -C "$stage" .
 
-  deploy-session-ingest:
+      - name: Hand over Cloud Agent Sentry source maps
+        if: steps.sentry-stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cloud-agent-sentry-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cloud-agent-sentry.tgz
+          retention-days: 1
+          compression-level: 0
+
+      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
+      # revoked stays valid until STS deletes it at its expiry.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+  deploy-session-ingest-sts:
+    needs: deploy-sts-first-sts
     # Guard: this reusable workflow can be invoked from a fork, and the job
-    # deploys to the target environment with inherited repo secrets. Only the
+    # deploys to the target environment with an STS deploy token. Only the
     # canonical repo may run it. The ordered path comes from the detection call,
     # because a deploy call does not run detection.
-    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      github.repository == 'Kilo-Org/cloud' &&
+      inputs.deploy_cloud_agent_after_session_ingest == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     name: Deploy session-ingest before cloud-agent-next
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -603,46 +1160,250 @@ jobs:
           if [ -f wrapper/package.json ]; then
             filters+=(--filter '@kilocode/cloud-agent-wrapper...')
           fi
-          pnpm install --frozen-lockfile "${filters[@]}"
+          # A registry download that fails on the runner leaves a lifecycle script
+          # (such as the workerd postinstall) failed; a plain rerun repeats it.
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      # The masked token is a step output. An STS refusal fails the ordered deploy.
+      - name: Get a deploy token from STS
+        id: sts
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: session-ingest
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: services/session-ingest
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
+      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
+      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
+      - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
+        working-directory: services/session-ingest
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: |
+          config=wrangler.jsonc
+          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
+          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
 
       - name: Deploy to Cloudflare Workers
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-ingest
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-ingest
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
-  deploy-cloud-agent-after-session-ingest:
-    needs: deploy-session-ingest
-    # GitHub skips a dependent job when a needed job fails: cloud-agent-next never
-    # deploys after an unsuccessful session-ingest deployment.
+      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
+      # revoked stays valid until STS deletes it at its expiry.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+  deploy-session-sync-sts:
+    needs: deploy-sts-first-sts
+    # Guard: this reusable workflow can be invoked from a fork, and the job
+    # deploys to the target environment with an STS deploy token. Only the
+    # canonical repo may run it. The ordered path comes from the detection call,
+    # because a deploy call does not run detection.
     if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       github.repository == 'Kilo-Org/cloud' &&
-      inputs.deploy_cloud_agent_after_session_ingest == 'true' &&
-      needs.deploy-session-ingest.result == 'success'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
-    timeout-minutes: 75
+      inputs.deploy_cloud_agent_after_session_sync == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
-    name: Deploy cloud-agent-next after session-ingest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    name: Deploy session-sync before cloud-agent-next
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        working-directory: services/session-sync
+        # Only the Worker's dependency closure plus the root project; a recursive
+        # workspace install links every unrelated package as well.
+        run: |
+          filters=(--filter '{.}...' --filter kilocode-monorepo)
+          if [ -f wrapper/package.json ]; then
+            filters+=(--filter '@kilocode/cloud-agent-wrapper...')
+          fi
+          # A registry download that fails on the runner leaves a lifecycle script
+          # (such as the workerd postinstall) failed; a plain rerun repeats it.
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      # The masked token is a step output. An STS refusal fails the ordered deploy.
+      - name: Get a deploy token from STS
+        id: sts
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: session-sync
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: services/session-sync
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
+      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
+      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
+      - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
+        working-directory: services/session-sync
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: |
+          config=wrangler.jsonc
+          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
+          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
+
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        with:
+          apiToken: ${{ steps.sts.outputs.token }}
+          workingDirectory: services/session-sync
+          preCommands: |
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+
+      - name: Deploy to Cloudflare Workers (retry)
+        if: steps.deploy.outcome == 'failure'
+        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        with:
+          apiToken: ${{ steps.sts.outputs.token }}
+          workingDirectory: services/session-sync
+          preCommands: |
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+
+      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
+      # revoked stays valid until STS deletes it at its expiry.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+  deploy-cloud-agent-after-dependencies-sts:
+    needs: [deploy-session-ingest-sts, deploy-session-sync-sts]
+    # A skipped, unselected prerequisite does not block deployment. A selected
+    # prerequisite must succeed before Cloud Agent can require its new contract.
+    if: >-
+      !cancelled() &&
+      github.repository == 'Kilo-Org/cloud' &&
+      (inputs.deploy_cloud_agent_after_session_ingest == 'true' || inputs.deploy_cloud_agent_after_session_sync == 'true') &&
+      (inputs.deploy_cloud_agent_after_session_ingest != 'true' || needs.deploy-session-ingest-sts.result == 'success') &&
+      (inputs.deploy_cloud_agent_after_session_sync != 'true' || needs.deploy-session-sync-sts.result == 'success')
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 90
+    environment: ${{ inputs.target_environment }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    name: Deploy cloud-agent-next after selected dependencies
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -668,7 +1429,54 @@ jobs:
           if [ -f wrapper/package.json ]; then
             filters+=(--filter '@kilocode/cloud-agent-wrapper...')
           fi
-          pnpm install --frozen-lockfile "${filters[@]}"
+          # A registry download that fails on the runner leaves a lifecycle script
+          # (such as the workerd postinstall) failed; a plain rerun repeats it.
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Checkout runtime preparation tooling from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-deploy-workflow
+          persist-credentials: false
+
+      - name: Wait for the pinned runtime publisher before minting credentials
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
+            tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
+            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          fi
+
+      - name: Get a runtime token from STS
+        id: sts_runtime
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      # Temporary read-only R2 credentials for the runtime bucket, from the runtime token: this job
+      # never reads the stored CLOUD_AGENT_RUNTIME_R2_* keys.
+      - name: Get temporary R2 credentials
+        id: r2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts_runtime.outputs.token }}
+          RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
+          RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
+          RUNTIME_R2_PARENT_ACCESS_KEY_ID: ${{ vars.CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID }}
+          RUNTIME_R2_PERMISSION: object-read-only
+        run: bash scripts/ci/r2-temp-credentials.sh
 
       - name: Prepare downloaded Cloud Agent runtime
         id: runtime
@@ -678,30 +1486,83 @@ jobs:
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           RUNTIME_R2_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
           RUNTIME_R2_BUCKET: ${{ vars.CLOUD_AGENT_RUNTIME_BUCKET }}
-          RUNTIME_R2_ACCESS_KEY_ID: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID }}
-          RUNTIME_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY }}
+          RUNTIME_R2_ACCESS_KEY_ID: ${{ steps.r2.outputs.access_key_id }}
+          RUNTIME_R2_SECRET_ACCESS_KEY: ${{ steps.r2.outputs.secret_access_key }}
+          RUNTIME_R2_SESSION_TOKEN: ${{ steps.r2.outputs.session_token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts_runtime.outputs.token }}
           # Read-only: lets preparation stop waiting once the SHA's publication has failed.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
-            pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
+            timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"
           fi
+
+      - name: Revoke the runtime token
+        if: always() && steps.sts_runtime.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Get a deploy token from STS
+        id: sts
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: services/cloud-agent-next
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
+      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
+      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
+      - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
+        working-directory: services/cloud-agent-next
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: |
+          config=wrangler.jsonc
+          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
+          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
 
       - name: Deploy cloud-agent-next
         id: deploy-cloud-agent
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/cloud-agent-next
           # A source SHA may or may not define `predeploy`; run it only when present.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy cloud-agent-next (retry)
         if: steps.deploy-cloud-agent.outcome == 'failure'
@@ -709,15 +1570,125 @@ jobs:
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/cloud-agent-next
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || 'deploy') }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
-      - name: Upload Cloud Agent Sentry source maps
+      - name: Stage Cloud Agent Sentry source maps
+        id: sentry-stage
+        if: github.ref == 'refs/heads/main'
         continue-on-error: true
         working-directory: services/cloud-agent-next
         env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: pnpm run sentry:sourcemaps
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d "$RUNNER_TEMP/cloud-agent-sentry.XXXXXX")
+          pnpm run sentry:sourcemaps "$stage"
+          jq -n --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg source_sha "$SOURCE_SHA" \
+            '{run_id: $run_id, run_attempt: $run_attempt, source_sha: $source_sha, worker: "services/cloud-agent-next"}' > "$stage/handoff.json"
+          tar -czf "$RUNNER_TEMP/cloud-agent-sentry.tgz" -C "$stage" .
+
+      - name: Hand over Cloud Agent Sentry source maps
+        if: steps.sentry-stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cloud-agent-sentry-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cloud-agent-sentry.tgz
+          retention-days: 1
+          compression-level: 0
+
+      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
+      # revoked stays valid until STS deletes it at its expiry.
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+  deploy-sts-first-sts:
+    # sts deploys from its own workflow under policy `ci-deploy-sts`, so no other Worker's deploy
+    # job can mint its token. Guard: this reusable workflow can be invoked from a fork, and the
+    # job deploys to the target environment with an STS deploy token. Only the canonical repo may
+    # run it. The flag comes from the detection call, because a deploy call does not run
+    # detection; a manual single-Worker dispatch for services/sts takes the same path. The called
+    # job's name stays `Deploy services/sts`: scripts/sts-deployment-watch.mjs only recognizes an
+    # STS deploy job matching /(^|\/ )Deploy services\/sts$/, and any other name pages Slack as an
+    # unexpected deployment.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      (inputs.deploy_sts_first == 'true' || inputs.worker == 'services/sts')
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-sts.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/sts' }}
+
+  # o11y needs the account-wide Workers Scripts Write group for its Basin Pipelines bindings, so
+  # it deploys from its own workflow and STS policy: no other Worker's deploy job can mint it.
+  # The matrix excludes services/o11y, and a manual o11y selection skips deploy-manual-sts.
+  deploy-o11y-sts:
+    needs: deploy-sts-first-sts
+    if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      (inputs.deploy_o11y == 'true' || inputs.worker == 'services/o11y') &&
+      github.repository == 'Kilo-Org/cloud'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-o11y.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/o11y' }}
+
+  deploy-uts-sts:
+    needs: deploy-sts-first-sts
+    # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
+    # environment with an STS deploy token. Only the canonical repo may run it. The selection comes
+    # from the detection call, because a deploy call does not run detection.
+    if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      (inputs.deploy_uts == 'true' || inputs.worker == 'services/uts') &&
+      github.repository == 'Kilo-Org/cloud'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-uts.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/uts' }}
+
+  # uts-feed binds the uts mint Worker, so when both are selected the feed deploy waits for uts.
+  deploy-uts-feed-after-uts-sts:
+    needs: [deploy-sts-first-sts, deploy-uts-sts]
+    # GitHub skips a dependent job when a needed job fails: uts-feed never deploys after an
+    # unsuccessful uts deployment. The selections come from the detection call.
+    if: >-
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      (inputs.deploy_uts != 'true' || needs.deploy-uts-sts.result == 'success') &&
+      (inputs.deploy_uts_feed == 'true' || inputs.worker == 'services/uts-feed') &&
+      github.repository == 'Kilo-Org/cloud'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/deploy-uts-feed.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/uts-feed' }}

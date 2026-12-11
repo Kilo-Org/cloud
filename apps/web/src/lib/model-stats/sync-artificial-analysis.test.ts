@@ -3,19 +3,16 @@ import type { fetchWithBackoff as FetchWithBackoff } from '@kilocode/web-shared/
 
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof FetchWithBackoff>;
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ARTIFICIAL_ANALYSIS_API_KEY: 'test-artificial-analysis-key',
-}));
-
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
   fetchWithBackoff: mockedFetch,
 }));
 
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const openrouterIds = ['aa-sync/matched', 'aa-sync/missing'];
 
@@ -56,12 +53,64 @@ function model(slug: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    ARTIFICIAL_ANALYSIS_API_KEY: 'test-artificial-analysis-key',
+  });
+});
+
 afterEach(async () => {
+  jest.restoreAllMocks();
   mockedFetch.mockReset();
   await db.delete(modelStats).where(inArray(modelStats.openrouterId, openrouterIds));
 });
 
 describe('syncArtificialAnalysisBenchmarks', () => {
+  it('rejects a malformed selected key before entering the fetch retry loop', async () => {
+    const name = 'ARTIFICIAL_ANALYSIS_API_KEY';
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn(
+      async (_name: string, _fallback: string) => 'prefix\nsynthetic-aa-header-marker'
+    );
+    installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+    try {
+      await expect(syncArtificialAnalysisBenchmarks()).rejects.toThrow(
+        /^Invalid provider credential header$/
+      );
+      expect(read).toHaveBeenCalledWith(name, '');
+      expect(mockedFetch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
+  });
+
+  it('reports an upstream status without the response body or status text', async () => {
+    const marker = 'synthetic-aa-upstream-marker';
+    mockedFetch.mockResolvedValue(new Response(marker, { status: 503, statusText: marker }));
+    await expect(syncArtificialAnalysisBenchmarks()).rejects.toThrow(
+      /^Artificial Analysis API error: 503$/
+    );
+    expect(mockedFetch).toHaveBeenCalledWith(
+      'https://artificialanalysis.ai/api/v2/language/models?page=1',
+      { headers: { 'x-api-key': 'test-artificial-analysis-key' } },
+      expect.objectContaining({ requestErrorMessage: 'Artificial Analysis API request failed' })
+    );
+  });
+
+  it.each([
+    'synthetic-aa-payload-marker',
+    '{"pagination":{"has_more":"synthetic-aa-payload-marker"}}',
+  ])('rejects malformed provider data without JSON or schema diagnostics', async body => {
+    mockedFetch.mockResolvedValue(new Response(body));
+    const result = syncArtificialAnalysisBenchmarks();
+    await expect(result).rejects.toHaveProperty(
+      'message',
+      'Artificial Analysis API returned invalid payload'
+    );
+    await expect(result).rejects.not.toHaveProperty('cause');
+  });
+
   it('pages the pro language-models endpoint and stores the replacement fields', async () => {
     const matched = await insertTestModelStats({
       openrouterId: 'aa-sync/matched',

@@ -21,9 +21,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useConfirm } from '@/components/ui/confirm';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { GitHubConnectionAttemptState } from './GitHubConnectionAttemptState';
+import { ReviewRepositoryAssignments } from './ReviewRepositoryAssignments';
+import { INSTALLATION_LISTING_TOO_LARGE_MESSAGE } from './github-app-outcome';
 
 type OrganizationGitHubInstallationsProps = {
   organizationId: string;
@@ -60,7 +63,7 @@ export function OrganizationGitHubInstallations({
     () =>
       openRouterModels?.data.map(model => ({
         id: model.id,
-        name: model.name,
+        name: modelNameWithRetirement(model),
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
@@ -254,7 +257,9 @@ export function OrganizationGitHubInstallations({
                   ? 'This GitHub installation is already connected to another Kilo account or organization.'
                   : connectionError === 'authorization_revoked'
                     ? 'GitHub ownership or Kilo administration could not be verified. Start again to reconnect.'
-                    : 'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
+                    : connectionError === 'installation_listing_too_large'
+                      ? INSTALLATION_LISTING_TOO_LARGE_MESSAGE
+                      : 'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
           </p>
         )}
         {connectionAttemptId && (
@@ -330,7 +335,7 @@ export function OrganizationGitHubInstallations({
                           )}
                           {installation.status === 'connected' &&
                             installation.connectionRole === 'agent_only' && (
-                              <Badge variant="outline">Agent access</Badge>
+                              <Badge variant="outline">Agent &amp; assigned Code Review</Badge>
                             )}
                           {installation.status === 'connected' && !hasConnectionRole && (
                             <Badge variant="outline">Access unavailable</Badge>
@@ -340,18 +345,19 @@ export function OrganizationGitHubInstallations({
                         {installation.connectionRole === 'agent_only' &&
                           (installation.status === 'connected' ? (
                             <p className="mt-1 text-sm text-muted-foreground">
-                              Slack and Cloud Agent only. The original connection keeps its
-                              workflows.
+                              Slack, Cloud Agent, and Code Review for repositories assigned to this
+                              organization. The installation organization keeps its workflows and
+                              unassigned repositories.
                             </p>
                           ) : installation.status === 'disconnected' ? (
                             <p className="mt-1 text-sm text-muted-foreground">
-                              Disconnected from this Kilo organization. Slack and Cloud Agent access
-                              is unavailable until fresh verification.
+                              Disconnected from this Kilo organization. Slack, Cloud Agent, and
+                              assigned Code Review access is unavailable until fresh verification.
                             </p>
                           ) : (
                             <p className="mt-1 text-sm text-muted-foreground">
-                              Slack and Cloud Agent access is unavailable until this connection is
-                              healthy.
+                              Slack, Cloud Agent, and assigned Code Review access is unavailable
+                              until this connection is healthy.
                             </p>
                           ))}
                       </div>
@@ -478,6 +484,15 @@ export function OrganizationGitHubInstallations({
                             triggerAriaLabel={`AI model for ${accountName}`}
                           />
                         </div>
+                      )}
+                    {installation.status === 'connected' &&
+                      installation.connectionRole === 'workflow' &&
+                      installation.githubInstallationId &&
+                      installation.canManageReviewAssignments && (
+                        <ReviewRepositoryAssignments
+                          organizationId={organizationId}
+                          integrationId={installation.id}
+                        />
                       )}
                     {installation.status === 'connected' &&
                       installation.connectionRole === 'agent_only' && (

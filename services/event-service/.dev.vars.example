@@ -1,2 +1,6 @@
-# Local worker auth must match Kilo JWTs minted by the Next.js dev server.
+# Local worker auth must match Kilo JWTs minted by the Next.js dev server. It also keeps
+# local secret reads on the Secrets Store binding `pnpm dev:env` seeds: wrangler.jsonc is
+# production, whose WORKER_ENV reads NEXTAUTH_SECRET only through STS, which local dev does
+# not run. `@override` keeps a WORKER_ENV in .env.local from being copied here.
+# @override
 WORKER_ENV=development

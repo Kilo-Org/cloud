@@ -85,13 +85,13 @@ function validateEasCli(workflow, mobilePackage, easConfig, lockfile) {
   for (const line of lines) {
     assert.match(
       line,
-      /\bpnpm exec eas (?:env:|build|submit)\b/,
+      /\.\/node_modules\/\.bin\/eas (?:env:|build|submit)\b/,
       `the workflow must run the installed CLI: ${line.trim()}`
     );
     // A step may nest one call inside another, as the build does inside
     // env:exec, so every call on the line has to name the installed binary.
     assert.doesNotMatch(
-      line.replace(/\bpnpm exec eas (?=env:|build|submit)/g, ''),
+      line.replace(/\.\/node_modules\/\.bin\/eas (?=env:|build|submit)/g, ''),
       /\b(?:pnpx\s+)?eas(?:-cli)?\b/,
       `every EAS CLI call must run the installed binary: ${line.trim()}`
     );
@@ -99,16 +99,33 @@ function validateEasCli(workflow, mobilePackage, easConfig, lockfile) {
 }
 
 function validate(workflow) {
-  // Trigger: the hourly run resumes a held release; push stays main-only.
-  assert.deepEqual(workflow.on.push?.branches, ['main'], 'push must remain main-only');
-  assert.equal(workflow.on.schedule?.length, 1, 'exactly one scheduled run must resume a hold');
-  assert.match(workflow.on.schedule[0].cron, /^\S+ \S+ \S+ \S+ \S+$/, 'schedule must carry a cron');
+  // Trigger: two scheduled runs a day pick up a merged change and resume a held
+  // release, and a manual dispatch is the override. Nothing else may submit: a
+  // push, a pull request or any other event would spend a capped upload.
+  assert.deepEqual(
+    Object.keys(workflow.on).sort(),
+    ['schedule', 'workflow_dispatch'],
+    'the release must trigger on the schedule and a manual dispatch alone'
+  );
+  assert.equal(workflow.on.push, undefined, 'a push must never release');
+  assert.notEqual(workflow.on.workflow_dispatch, undefined, 'a manual run must stay available');
+  // The exact off-peak twice-daily cron: 06:41 and 18:41 UTC. One assertion pins
+  // the minute, the two hours and their 12-hour spacing, and it rejects a
+  // top-of-the-hour minute, shifted or uneven hours, a third run, another
+  // schedule entry, and a `timezone` override (omitting it keeps the UTC default).
+  assert.deepEqual(
+    workflow.on.schedule,
+    [{ cron: '41 6,18 * * *' }],
+    'the release must run at 06:41 and 18:41 UTC'
+  );
+  assert.deepEqual(workflow.permissions, {}, 'top-level permissions must grant no write default');
 
   const checkChanges = workflow.jobs['check-changes'];
   const check = step(workflow, 'check-changes', 'check');
 
-  // The changelog commit this workflow pushes re-triggers it, and the tag marks
-  // the pre-changelog commit: without the exclusion every release starts the next.
+  // The tag marks the pre-changelog commit, so the exclusion keeps the next
+  // scheduled check from reading the changelog-only diff of the merged
+  // version-bump PR as an app change; without it every release starts the next.
   // The other entries are app-local files that cannot reach the bundle: a range
   // of only those changes no app byte, so it must not spend an upload. The whole
   // pathspec is read from the one diff command, so a relocation into another
@@ -166,25 +183,17 @@ function validate(workflow) {
     'the notes step must receive the minted gateway token'
   );
 
-  // The credential is minted from the shared secret the MCP catalog job
-  // already holds: a failed mint must leave the notes step on the deterministic
-  // block instead of failing the release, and the token must never be printed.
+  // An unavailable credential leaves the notes on the deterministic block without failing the release.
   const mint = step(workflow, 'check-changes', 'mint-notes');
   assert.ok(mint, 'check-changes: the notes token mint step (id mint-notes) is missing');
   assert.equal(mint['continue-on-error'], true, 'a failed mint must not fail the release');
-  assert.equal(
-    mint.env?.MCP_CATALOG_TOKEN_SECRET,
-    '${{ secrets.MCP_CATALOG_TOKEN_SECRET }}',
-    'the mint must authenticate with the shared MCP catalog secret'
-  );
-  assert.match(
-    mint.run,
-    /\/api\/internal\/mcp-catalog\/token/,
-    'the mint must call the internal token endpoint'
-  );
-  assert.match(mint.run, /::add-mask::\$token/, 'the minted token must be masked');
-  assert.doesNotMatch(mint.run, /echo "\$token"/, 'the minted token must never be printed');
-  assert.match(mint.run, /token=\$token" >> "\$GITHUB_OUTPUT"/, 'the mint must publish the token');
+  assert.equal(mint.if, "steps.check.outputs.should_build == 'true'");
+  assert.equal(mint.env, undefined, 'the mint reads no shared secret');
+  assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
+  assert.equal(workflow.jobs['check-changes'].environment.name, 'release-catalog-notes');
+  assert.equal(workflow.jobs['check-changes'].permissions['id-token'], 'write');
+  assert.match(workflow.jobs['check-changes'].if, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(notes.run, /env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL/);
   const checkChangesSteps = workflow.jobs['check-changes'].steps;
   assert.ok(
     checkChangesSteps.indexOf(mint) < checkChangesSteps.indexOf(notes),
@@ -210,14 +219,13 @@ function validate(workflow) {
     'the cap must be published as a job output'
   );
 
-  // A push to main starts the kilo-app CI run and this release run from the
-  // same commit, so the release consumes that run's conclusion instead of
-  // executing the suite again. The hourly schedule and a manual run of main
-  // stand on the tip of main, so they reuse that push run as well, but only
-  // once it has concluded. The lookup is fail-closed: the step publishes
-  // reuse=false before any decision, only a push, a schedule or a manual run of
-  // main may reuse, and only a run that concluded successfully is a validation
-  // for this commit.
+  // Every path this workflow releases is inside the kilo-app CI change
+  // detection, so the push of an app change starts the CI run of the same
+  // commit. A schedule and a manual run of main stand on the tip of main and
+  // reuse that run, but only once it concluded. The lookup is fail-closed: the
+  // step publishes reuse=false before any decision, only a schedule or a manual
+  // run of main may reuse, and only a run that concluded successfully and whose
+  // shard job proves the suite is a validation for this commit.
   const suite = step(workflow, 'check-changes', 'suite');
   assert.ok(suite, 'check-changes: the suite reuse step (id suite) is missing');
   assert.equal(
@@ -241,14 +249,14 @@ function validate(workflow) {
   const gateStart = suite.run.indexOf('case "$GITHUB_EVENT_NAME" in');
   assert.ok(gateStart >= 0, 'the suite step must gate the lookup on the event');
   const eventGate = suite.run.slice(gateStart, suite.run.indexOf('esac', gateStart));
-  assert.match(
+  assert.doesNotMatch(
     eventGate,
-    /push\) REUSE_RUNNING=true/,
-    'a push reuses the suite run it started, which may still be in flight'
+    /push\)/,
+    'a push must never reach the reuse lookup: the release has no push trigger'
   );
   assert.match(
     eventGate,
-    /schedule\) REUSE_RUNNING=false/,
+    /schedule\)\s*;;/,
     'the schedule reuses the push run of the commit it resumes at'
   );
   assert.match(
@@ -261,10 +269,15 @@ function validate(workflow) {
     /\*\)\s*\n\s*echo "[^"]*"[\s\S]*?exit 0/,
     'an event that is not a release run of main keeps the in-workflow suite'
   );
+  assert.doesNotMatch(
+    suite.run,
+    /REUSE_RUNNING/,
+    'no path waits on a suite this run did not start'
+  );
   assert.match(
     suite.run,
-    /\[ "\$STATUS" != "completed" \] && \[ "\$REUSE_RUNNING" = "false" \][\s\S]*?exit 0/,
-    'a schedule or a manual run of main reuses only a suite run that concluded'
+    /\[ "\$STATUS" != "completed" \][\s\S]*?exit 0/,
+    'a run still in flight is not a validation for this commit'
   );
   // A skipped suite still reports success, and the tip of main need not be a
   // commit that touched an app path, so the shard job is the proof that the run
@@ -297,7 +310,7 @@ function validate(workflow) {
   assert.match(
     suite.run,
     /echo "reuse=true" >> "\$GITHUB_OUTPUT"[\s\S]*echo "suite_run=\$ID" >> "\$GITHUB_OUTPUT"/,
-    'the step must publish the run the gate waits for'
+    'the step must publish the run the gate reads'
   );
 
   // The gate publishes whether the run settled the validation, and the
@@ -313,7 +326,7 @@ function validate(workflow) {
   assert.match(
     reuseJob.if,
     /needs\.check-changes\.outputs\.reuse == 'true'/,
-    'the reuse gate must run only for a suite run it can wait for'
+    'the reuse gate must run only for a suite run it can reuse'
   );
   assert.equal(
     reuseJob.permissions?.actions,
@@ -322,40 +335,49 @@ function validate(workflow) {
   );
   assert.equal(
     reuseJob.outputs?.suite,
-    '${{ steps.wait.outputs.suite }}',
+    '${{ steps.read.outputs.suite }}',
     'the gate must publish its decision to the build condition'
   );
-  const wait = reuseJob.steps.find(item => item.id === 'wait');
-  assert.ok(wait, 'the reuse gate must wait for the suite run');
+  // A single read, never a wait: check-changes selects only a concluded run, so
+  // a rerun made after the lookup falls back instead of burning the job's time.
+  assert.equal(reuseJob['timeout-minutes'], 10, 'the gate needs time for one read, not a wait');
+  const read = reuseJob.steps.find(item => item.id === 'read');
+  assert.ok(read, 'the reuse gate must read the suite run');
   assert.equal(
-    wait.env?.SUITE_RUN,
+    read.env?.SUITE_RUN,
     '${{ needs.check-changes.outputs.suite_run }}',
-    'the gate must wait for the run check-changes published'
+    'the gate must read the run check-changes published'
   );
+  assert.doesNotMatch(read.run, /\bseq\b|\bsleep\b/, 'the gate must never poll the run');
   // Fail closed: only an observed pass may turn the decision over, so the
-  // default is published before the first read.
-  const fallbackDefault = wait.run.indexOf('echo "suite=fallback" >> "$GITHUB_OUTPUT"');
+  // default is published before the read.
+  const fallbackDefault = read.run.indexOf('echo "suite=fallback" >> "$GITHUB_OUTPUT"');
   assert.ok(fallbackDefault >= 0, 'the gate must default to the in-workflow suite');
   assert.ok(
-    fallbackDefault < wait.run.indexOf('gh api'),
+    fallbackDefault < read.run.indexOf('gh api'),
     'the fallback default must be published before the gate reads a run'
   );
   // The gate has no checkout, so it names the repository in the path and reads
   // the conclusion instead of the exit code of a watch: a failed or cancelled
   // run leaves the suite to this workflow rather than failing the release.
   assert.match(
-    wait.run,
+    read.run,
     /gh api "repos\/\$GITHUB_REPOSITORY\/actions\/runs\/\$SUITE_RUN"/,
     'the gate must read the run check-changes published'
   );
-  assert.match(wait.run, /\[ "\$CONCLUSION" = "success" \]/, 'only a passed run is reused');
   assert.match(
-    wait.run,
+    read.run,
+    /\[ "\$STATUS" != "completed" \][\s\S]*?exit 0/,
+    'a run that is no longer completed falls back at once'
+  );
+  assert.match(read.run, /\[ "\$CONCLUSION" = "success" \]/, 'only a passed run is reused');
+  assert.match(
+    read.run,
     /echo "suite=passed" >> "\$GITHUB_OUTPUT"/,
     'an observed pass must publish the reuse decision'
   );
   assert.equal(
-    (wait.run.match(/exit 1\b/g) ?? []).length,
+    (read.run.match(/exit 1\b/g) ?? []).length,
     1,
     'the only failing exit is the missing run id; a run without a pass falls back'
   );
@@ -364,6 +386,11 @@ function validate(workflow) {
     workflow.jobs.validate.uses,
     './.github/workflows/kilo-app-ci.yml',
     'the schedule and manual paths must keep the in-workflow suite'
+  );
+  assert.deepEqual(
+    workflow.jobs.validate.permissions,
+    { contents: 'read' },
+    'validate must receive only contents: read'
   );
   assert.deepEqual(
     [...(workflow.jobs.validate.needs ?? [])].sort(),
@@ -402,7 +429,14 @@ function validate(workflow) {
 
   // The cost gate is the last thing before any build: every job that builds or
   // submits needs it, not only the build itself.
-  for (const jobName of ['validate', 'reuse', 'preflight', 'build-and-submit', 'bump-version']) {
+  for (const jobName of [
+    'validate',
+    'reuse',
+    'app-workspace',
+    'preflight',
+    'build-and-submit',
+    'bump-version',
+  ]) {
     assert.match(
       workflow.jobs[jobName].if ?? '',
       /needs\.check-changes\.outputs\.allowed == 'true'/,
@@ -412,6 +446,69 @@ function validate(workflow) {
   assert.ok(
     (workflow.jobs.validate.needs ?? []).includes('check-changes'),
     'validate must depend on check-changes'
+  );
+
+  // The Expo bundle is the only source of EXPO_TOKEN. The install job cannot
+  // request OIDC, and a failed read never falls back to a stored secret.
+  const selectedExpoToken = '${{ steps.sts.outputs.EXPO_TOKEN }}';
+  // The preflight holds EXPO_TOKEN alone, so the build's release bundle can
+  // later carry the release App key without the preflight receiving it.
+  const tokenJobs = {
+    preflight: {
+      environment: 'release-expo-preflight',
+      workload: 'ci-kilo-app-release-preflight',
+    },
+    'build-and-submit': { environment: 'release', workload: 'ci-kilo-app-release' },
+  };
+  assert.equal(workflow.jobs['app-workspace'].permissions?.['id-token'], undefined);
+  assert.equal(workflow.jobs.preflight.environment?.name, 'release-expo-preflight');
+  assert.equal(workflow.jobs.preflight.environment?.deployment, false);
+  assert.equal(workflow.jobs['build-and-submit'].environment, 'release');
+  for (const [jobName, expected] of Object.entries(tokenJobs)) {
+    const job = workflow.jobs[jobName];
+    assert.equal(
+      job.environment?.name ?? job.environment,
+      expected.environment,
+      `${jobName}: the policy names this environment`
+    );
+    assert.equal(job.permissions?.['id-token'], 'write', `${jobName} must read the bundle`);
+    const read = job.steps.find(item => item.id === 'sts');
+    assert.ok(read, `${jobName}: the STS bundle read is missing`);
+    assert.equal(read.uses, './.github/actions/sts-bundle', `${jobName}: the read uses the action`);
+    assert.equal(read.with?.workload, expected.workload, `${jobName}: the workload is scoped`);
+    assert.deepEqual(
+      read.with?.secrets.trim().split('\n'),
+      ['EXPO_TOKEN'],
+      `${jobName}: only required keys are requested`
+    );
+    assert.equal(read.if, undefined, `${jobName}: the read runs in the main-only job`);
+    assert.equal(
+      read['continue-on-error'],
+      undefined,
+      `${jobName}: an STS failure must fail the job, never fall back`
+    );
+    const consumers = job.steps.filter(item => item.env?.EXPO_TOKEN);
+    assert.ok(consumers.length > 0, `${jobName}: no step consumes EXPO_TOKEN`);
+    for (const item of consumers) {
+      assert.equal(
+        item.env.EXPO_TOKEN,
+        selectedExpoToken,
+        `${jobName}: ${item.name} must use the selected token`
+      );
+    }
+  }
+  for (const id of ['marker-token', 'release-token']) {
+    const mint = step(workflow, 'build-and-submit', id);
+    assert.equal(mint.uses, './.github/actions/sts-github-app-token');
+    assert.equal(mint.with.repositories, 'Kilo-Org/cloud');
+    assert.equal(mint.with.permissions.trim(), 'contents: write\nworkflows: write');
+  }
+  // The token cannot leave the job that mints it: the action masks it and the
+  // runner drops a masked job output, so open-pr mints its own.
+  assert.equal(
+    workflow.jobs['build-and-submit'].outputs.pr_token,
+    undefined,
+    'a masked token must never be a job output'
   );
 
   // The store identity is read from the built IPA after the build and before the
@@ -445,8 +542,8 @@ function validate(workflow) {
   // would ignore a failed gate, so the condition carries both.
   assert.deepEqual(
     [...(buildJob.needs ?? [])].sort(),
-    ['check-changes', 'preflight', 'reuse', 'validate'],
-    'the build must need both suite gates, the change check and the preflight'
+    ['app-workspace', 'check-changes', 'preflight', 'reuse', 'validate'],
+    'the build must need both suite gates, the change check, the preflight and the installed closure'
   );
   assert.match(
     buildJob.if,
@@ -457,6 +554,11 @@ function validate(workflow) {
     buildJob.if,
     /needs\.preflight\.result == 'success'/,
     'a failed preflight must block the build'
+  );
+  assert.match(
+    buildJob.if,
+    /needs\.app-workspace\.result == 'success'/,
+    'a failed install must block the build'
   );
   assert.match(
     buildJob.if,
@@ -523,16 +625,21 @@ function validate(workflow) {
     /branch=kilo-app-version-bump-\$NEW/,
     'the bump step must record the branch it created'
   );
+  // cloud main requires signed commits on every PR head: the branch commit is
+  // created through the API, never pushed as a local object.
+  const bumpCommit = bumpJob.steps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
+  assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
+  assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
+  for (const item of bumpJob.steps) {
+    assert.doesNotMatch(item.run ?? '', /\bgit (?:push|commit)\b/, item.name);
+  }
 
   const changelog = workflow.jobs.changelog;
   assert.ok(changelog, 'the changelog job is missing');
   for (const need of ['check-changes', 'bump-version', 'build-and-submit']) {
     assert.ok((changelog.needs ?? []).includes(need), `changelog must need ${need}`);
   }
-  // Opening or refreshing the PR needs pull-requests: write; the assignee is an
-  // Issues API operation.
-  assert.equal(changelog.permissions?.['pull-requests'], 'write');
-  assert.equal(changelog.permissions?.issues, 'write');
 
   const writeIndex = changelog.steps.findIndex(item =>
     /kilo-app-release-notes\.mjs write/.test(item.run ?? '')
@@ -561,12 +668,13 @@ function validate(workflow) {
     /--land "origin:\$BRANCH"/,
     'the section must land on the version-bump branch'
   );
-  assert.match(write.run, /--version "\$\{\{ needs\.check-changes\.outputs\.version \}\}"/);
-  assert.match(write.run, /--ios-build "\$\{\{ needs\.build-and-submit\.outputs\.ios_build \}\}"/);
-  assert.match(
-    write.run,
-    /--android-build "\$\{\{ needs\.build-and-submit\.outputs\.android_build \}\}"/
-  );
+  assert.equal(write.env?.VERSION, '${{ needs.check-changes.outputs.version }}');
+  assert.equal(write.env?.IOS_BUILD, '${{ needs.build-and-submit.outputs.ios_build }}');
+  assert.equal(write.env?.ANDROID_BUILD, '${{ needs.build-and-submit.outputs.android_build }}');
+  assert.match(write.run, /--version "\$VERSION"/);
+  assert.match(write.run, /--ios-build "\$IOS_BUILD"/);
+  assert.match(write.run, /--android-build "\$ANDROID_BUILD"/);
+  assert.ok(!write.run.includes('${{'), 'changelog shell must read values from env, never ${{');
   // A branch that was merged during the build must not lose the section: it is
   // carried to the pending branch, and the land step publishes whether it
   // landed so the PR step is skipped.
@@ -583,18 +691,60 @@ function validate(workflow) {
     'the land step must report a landed section'
   );
 
+  // The token cannot cross jobs: the App action masks it and the runner drops a
+  // masked job output. So the job that opens the PR mints its own, and the job
+  // that lands the section — which runs repository code — holds no PR scope.
+  assert.equal(changelog.permissions?.['pull-requests'], undefined);
+  assert.equal(changelog.permissions?.issues, undefined);
+  assert.equal(
+    changelog.steps.some(item => /\bgh pr create\b/.test(item.run ?? '')),
+    false,
+    'the changelog job must not open the PR'
+  );
+  assert.equal(changelog.outputs.landed, '${{ steps.land.outputs.landed }}');
+  assert.equal(workflow.jobs['build-and-submit'].outputs.pr_token, undefined);
+
+  const open = workflow.jobs['open-pr'];
+  assert.ok(open, 'the open-pr job is missing');
+  for (const need of ['check-changes', 'bump-version', 'build-and-submit', 'changelog']) {
+    assert.ok((open.needs ?? []).includes(need), `open-pr must need ${need}`);
+  }
   // The PR is opened or refreshed only after the section landed, so the version
   // line and the section are on the branch together before a human merges.
-  const prIndex = changelog.steps.findIndex(item => /\bgh pr create\b/.test(item.run ?? ''));
-  const pr = changelog.steps[prIndex];
-  assert.ok(pr, 'the changelog job must open the version-bump PR');
-  assert.ok(prIndex > writeIndex, 'the changelog must land the section before it opens the PR');
-  assert.equal(
-    pr.if,
-    "steps.land.outputs.landed == 'true'",
+  assert.match(
+    open.if,
+    /needs\.changelog\.outputs\.landed == 'true'/,
     'the PR must not be opened when the section did not land'
   );
-  assert.match(pr.run, /\bgh pr edit\b/, 'an already open PR must be refreshed, not duplicated');
+  assert.match(open.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(open.environment, 'release');
+  assert.equal(open.permissions?.['id-token'], 'write');
+  assert.equal(open.permissions?.['pull-requests'], 'write');
+  assert.equal(open.permissions?.issues, 'write');
+  assert.equal(open.outputs, undefined, 'no token leaves the job');
+  assert.equal(
+    open.steps.some(item => item.uses === './.github/actions/sts-bundle'),
+    false,
+    'open-pr mints its token directly from STS'
+  );
+  const openMint = open.steps.find(item => item.id === 'token');
+  assert.equal(openMint.uses, './.github/actions/sts-github-app-token');
+  assert.equal(openMint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(openMint.with.permissions.trim(), 'contents: read\npull_requests: write');
+  for (const item of open.steps) {
+    assert.doesNotMatch(
+      item.run ?? '',
+      /\b(?:pnpm|npm|npx|yarn|node|bun)\b/,
+      `open-pr must run no repository code: ${item.name}`
+    );
+  }
+  const pr = open.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  assert.ok(pr, 'open-pr must open the version-bump PR');
+  assert.match(
+    pr.run,
+    /gh pr edit "\$PR" --body-file "\$RUNNER_TEMP\/kilo-app-bump-pr\.md"/,
+    'an already open PR must be refreshed, not duplicated'
+  );
   // The lookup asks for the head repository relationship and keeps only a PR
   // that comes from this repository before it refreshes anything.
   assert.match(
@@ -611,50 +761,85 @@ function validate(workflow) {
     pr.run.indexOf('gh pr list') < pr.run.indexOf('gh pr edit'),
     'the version-bump PR must be selected before it is refreshed'
   );
-  // This job checks out main, and `gh pr create` reads the head from the
-  // checked-out branch when --head is absent: the API then refuses the PR with
-  // "No commits between main and main" and the version bump is never offered.
+  // This job checks out the workflow commit, and `gh pr create` reads the head
+  // from the checked-out commit when --head is absent: the API then refuses the
+  // PR with "No commits between main and main" and the version bump is never
+  // offered.
   assert.match(
     pr.run,
     /gh pr create[\s\S]*?--head "\$BRANCH"/,
-    'the version-bump PR must name the branch it carries, not the checked-out main'
+    'the version-bump PR must name the branch it carries, not the checked-out commit'
   );
   assert.equal(
     pr.env?.BRANCH,
     '${{ needs.bump-version.outputs.branch }}',
     'the PR step must receive the branch as an environment value'
   );
+  assert.equal(pr.env?.OLD, '${{ needs.check-changes.outputs.version }}');
+  assert.equal(
+    pr.env?.HEAD_SHA,
+    '${{ needs.changelog.outputs.head }}',
+    'the body reports the head the land verified'
+  );
+  assert.equal(pr.env?.FILES, '${{ needs.changelog.outputs.files }}');
   assert.ok(
     !/\$\{\{\s*needs\.bump-version\.outputs\.branch\s*\}\}/.test(pr.run),
     'the branch must never be interpolated into the PR shell'
   );
+  // The create uses the App token: the repository refuses a GITHUB_TOKEN
+  // pull-request create. The assignee is not part of that refusal, so it keeps
+  // GITHUB_TOKEN and this job's Issues scope.
+  assert.equal(
+    pr.env?.PR_TOKEN,
+    '${{ steps.token.outputs.token }}',
+    'the PR create must use the token this job minted'
+  );
+  assert.match(pr.run, /GH_TOKEN="\$PR_TOKEN" gh pr create/, 'the create runs with the App token');
+  assert.match(pr.run, /gh pr edit "\$PR_URL" --add-assignee iscekic/);
 }
 
 test('the release workflow gates the build on the upload cap and lands the changelog section', () => {
   validate(readWorkflow());
 });
 
-// The preflight reads the EAS CLI and the evaluated Expo config only. `eas-cli`
+// The release jobs read the EAS CLI and the evaluated Expo config only. `eas-cli`
 // is the app's development dependency, and `app.config.ts` with
 // scripts/assert-expo-config.mjs resolves app-local modules, so the app closure
-// carries every input of the job. The job runs on the default runner, and a
-// measured run of it puts the install saving above a tenth of its wall time.
-const preflightInstall =
+// carries every input of the jobs. One job installs it without id-token; the
+// two jobs that read EXPO_TOKEN install nothing and run no package manager
+// (.github/actions/sts-bundle/README.md).
+const appInstall =
   "pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo";
 
-test('the release preflight installs the app closure', () => {
-  const job = readWorkflow().jobs.preflight;
-  const installs = job.steps.filter(item => /^pnpm\b.*\binstall\b/.test(item.run ?? ''));
+test('the release installs the app closure once, outside the jobs that hold EXPO_TOKEN', () => {
+  const workflow = readWorkflow();
+  const installs = workflow.jobs['app-workspace'].steps.filter(item =>
+    /^pnpm\b.*\binstall\b/.test(item.run ?? '')
+  );
   assert.deepEqual(
     installs.map(item => item.run),
-    [preflightInstall],
+    [appInstall],
     'one install links the app closure and the root project'
   );
-  const assertion = job.steps.find(item => item.name === 'Assert production config contract');
-  assert.match(
-    assertion.run,
-    /pnpm assert:config/,
-    'the config assertion the closure must carry still runs'
+  assert.equal(workflow.jobs['app-workspace'].permissions?.['id-token'], undefined);
+  for (const name of ['preflight', 'build-and-submit']) {
+    const job = workflow.jobs[name];
+    assert.equal(job.permissions?.['id-token'], 'write', `${name} reads the STS bundle`);
+    assert.ok(job.needs.includes('app-workspace'), `${name} needs the installed closure`);
+    for (const item of job.steps) {
+      assert.doesNotMatch(item.uses ?? '', /pnpm\/action-setup|setup-bun/, `${name}: ${item.name}`);
+      assert.doesNotMatch(item.run ?? '', /\b(?:pnpm|npm|npx|yarn|bun)\b/, `${name}: ${item.name}`);
+      assert.equal(item.with?.cache, undefined, `${name}: ${item.name} restores no package cache`);
+    }
+  }
+  const assertion = workflow.jobs.preflight.steps.find(
+    item => item.name === 'Assert production config contract'
+  );
+  assert.ok(
+    assertion.run.includes(
+      `SENTRY_AUTH_TOKEN=preflight-placeholder ${readJson(mobilePackagePath).scripts['assert:config']}'`
+    ),
+    'the config assertion runs the app assert:config script'
   );
 });
 
@@ -704,6 +889,17 @@ test('release retries preserve shipped sections on a bump branch without a PR', 
         /\$\{\{\s*steps\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
         (_, id, key) => outputs[id][key]
       );
+      // The bump commit is created through the GitHub API so GitHub signs it, so
+      // this fixture makes the same branch locally: the test covers the land
+      // retries, and the validator above pins the API commit.
+      if (/createCommitOnBranch/.test(body)) {
+        const branch = outputs.bump.branch;
+        git('checkout', '-b', branch);
+        git('add', '.');
+        git('commit', '-m', `bump ${branch}`);
+        git('push', 'origin', branch);
+        continue;
+      }
       const result = run(
         body,
         item['working-directory'] ? join(repo, item['working-directory']) : repo
@@ -789,12 +985,18 @@ test('the changelog land step reports the verified head and refuses an unverifie
   const areaSource = new URL('../apps/mobile/src/components/changelog-areas.json', import.meta.url);
   const areaPath = 'apps/mobile/src/components/changelog-areas.json';
   const outputs = {
-    'check-changes': { version: '1.0.13' },
+    'check-changes': { version: '1.0.13', notes: '- a shipped change (#91)' },
+    'bump-version': { branch },
     'build-and-submit': { ios_build: '43', android_build: '43' },
   };
-  const body = land.run.replaceAll(
-    /\$\{\{\s*needs\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
-    (_, job, key) => outputs[job][key]
+  const stepEnv = Object.fromEntries(
+    Object.entries(land.env ?? {}).map(([name, value]) => [
+      name,
+      String(value).replaceAll(
+        /\$\{\{\s*needs\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
+        (_, job, key) => outputs[job][key]
+      ),
+    ])
   );
   const git = (cwd, args) =>
     execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -840,15 +1042,13 @@ test('the changelog land step reports the verified head and refuses an unverifie
   const runLand = repo => {
     writeFileSync(output, '');
     try {
-      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', body], {
+      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', land.run], {
         cwd: repo,
         env: {
           ...process.env,
+          ...stepEnv,
           GITHUB_OUTPUT: output,
           RUNNER_TEMP: runnerTemp,
-          BRANCH: branch,
-          NOTES: '- a shipped change (#91)',
-          PENDING: 'kilo-app-changelog-pending',
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
@@ -916,7 +1116,7 @@ test('an app-local tooling or docs range does not release', () => {
     ...process.env,
     GITHUB_ENV: envFile,
     GITHUB_OUTPUT: output,
-    GITHUB_EVENT_NAME: 'push',
+    GITHUB_EVENT_NAME: 'schedule',
   };
   const git = (...args) =>
     execFileSync('git', args, {
@@ -1122,57 +1322,13 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
   };
 
   try {
-    const passed = lookup({
-      event: 'push',
-      runs: [[{ id: 42, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(passed.outputs, { reuse: 'true', suite_run: '42' });
-    assert.match(
-      passed.calls[0],
-      new RegExp(
-        `^api repos/Kilo-Org/cloud/actions/workflows/kilo-app-ci\\.yml/runs\\?head_sha=${sha}&event=push`
-      )
-    );
-
-    // Still running: the gate is what waits for it, so the run is reused.
-    const running = lookup({
-      event: 'push',
-      runs: [[{ id: 44, status: 'in_progress', conclusion: null }]],
-    });
-    assert.deepEqual(running.outputs, { reuse: 'true', suite_run: '44' });
-
-    // The runs list can lag the run the same push started: the step waits for
-    // it and reuses it once it appears.
-    const lagging = lookup({
-      event: 'push',
-      runs: [[], [{ id: 45, status: 'completed', conclusion: 'success' }]],
-    });
-    assert.deepEqual(lagging.outputs, { reuse: 'true', suite_run: '45' });
-    assert.equal(lagging.calls.length, 2, 'the lookup must wait for the runs list to catch up');
-
-    // Fail closed: a suite that did not pass, a lookup error, and an empty
-    // lookup each leave the suite to run in this workflow.
-    const failed = lookup({
-      event: 'push',
-      runs: [[{ id: 43, status: 'completed', conclusion: 'failure' }]],
-    });
-    assert.deepEqual(failed.outputs, { reuse: 'false' });
-    assert.equal(failed.calls.length, 1);
-
-    const errored = lookup({ event: 'push', runs: [[]], error: true });
-    assert.deepEqual(errored.outputs, { reuse: 'false' });
-    assert.equal(errored.calls.length, 1, 'a failed lookup must not keep retrying');
-
-    const empty = lookup({ event: 'push', runs: [[]] });
-    assert.deepEqual(empty.outputs, { reuse: 'false' });
-
     // A schedule stands on the tip of main, which the push that put it there
     // validated: it reuses that concluded pass instead of running the suite.
     const scheduled = lookup({
       event: 'schedule',
-      runs: [[{ id: 46, status: 'completed', conclusion: 'success' }]],
+      runs: [[{ id: 42, status: 'completed', conclusion: 'success' }]],
     });
-    assert.deepEqual(scheduled.outputs, { reuse: 'true', suite_run: '46' });
+    assert.deepEqual(scheduled.outputs, { reuse: 'true', suite_run: '42' });
     assert.match(
       scheduled.calls[0],
       new RegExp(
@@ -1182,10 +1338,39 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
     );
     assert.match(
       scheduled.calls[1],
-      /^api repos\/Kilo-Org\/cloud\/actions\/runs\/46\/jobs\?/,
+      /^api repos\/Kilo-Org\/cloud\/actions\/runs\/42\/jobs\?/,
       'the schedule must prove the suite ran in the run it reuses'
     );
     assert.equal(scheduled.calls.length, 2, 'one run read and one jobs read');
+
+    // The runs list can lag the run it should describe: the step waits for it
+    // and reuses it once it appears.
+    const lagging = lookup({
+      event: 'schedule',
+      runs: [[], [{ id: 45, status: 'completed', conclusion: 'success' }]],
+    });
+    assert.deepEqual(lagging.outputs, { reuse: 'true', suite_run: '45' });
+    assert.equal(
+      lagging.calls.length,
+      3,
+      'the lookup must wait for the runs list to catch up, then prove the suite'
+    );
+
+    // Fail closed: a suite that did not pass, a lookup error, and an empty
+    // lookup each leave the suite to run in this workflow.
+    const failed = lookup({
+      event: 'schedule',
+      runs: [[{ id: 43, status: 'completed', conclusion: 'failure' }]],
+    });
+    assert.deepEqual(failed.outputs, { reuse: 'false' });
+    assert.equal(failed.calls.length, 1);
+
+    const errored = lookup({ event: 'schedule', runs: [[]], error: true });
+    assert.deepEqual(errored.outputs, { reuse: 'false' });
+    assert.equal(errored.calls.length, 1, 'a failed lookup must not keep retrying');
+
+    const empty = lookup({ event: 'schedule', runs: [[]] });
+    assert.deepEqual(empty.outputs, { reuse: 'false' });
 
     // It never waits on a suite it did not start, and it reuses nothing that
     // is not already a pass.
@@ -1261,22 +1446,29 @@ process.stdout.write(run ? [run.id, run.status, run.conclusion ?? ''].join('\\t'
     });
     assert.deepEqual(other.outputs, { reuse: 'false' });
     assert.equal(other.calls.length, 0, 'only a release run of main may reuse a run');
+
+    // The release has no push trigger, so a push must never reach the lookup:
+    // a re-added trigger would otherwise start reusing suite runs.
+    const pushed = lookup({
+      event: 'push',
+      runs: [[{ id: 56, status: 'completed', conclusion: 'success' }]],
+    });
+    assert.deepEqual(pushed.outputs, { reuse: 'false' });
+    assert.equal(pushed.calls.length, 0, 'a push must not look up a suite run');
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }
 });
 
-test('the reuse gate waits for the run and falls back when it never passed', () => {
+test('the reuse gate reads the run once and falls back when it never passed', () => {
   const workspace = mkdtempSync(join(tmpdir(), 'kilo-app-gate-'));
   const stubDir = join(workspace, 'bin');
-  const runsPath = join(workspace, 'run');
+  const runPath = join(workspace, 'run');
   const callsPath = join(workspace, 'calls');
   const output = join(workspace, 'output');
   mkdirSync(stubDir, { recursive: true });
   // `gh` answers the single-run read in the shape the step asks for: status and
-  // conclusion as two tab-separated fields, one line per read, and the last
-  // line again for every later read. `sleep` is stubbed out so the gate's
-  // interval does not slow the test.
+  // conclusion as two tab-separated fields.
   writeFileSync(
     join(stubDir, 'gh'),
     `#!/bin/sh
@@ -1285,27 +1477,23 @@ if [ "$GH_STUB_ERROR" = "1" ]; then
   echo "HTTP 503: service unavailable" >&2
   exit 1
 fi
-COUNT=$(wc -l < "$GH_STUB_CALLS")
-TOTAL=$(wc -l < "$GH_STUB_RUN")
-INDEX=$((COUNT - 1))
-if [ "$INDEX" -ge "$TOTAL" ]; then INDEX=$((TOTAL - 1)); fi
-sed -n "$((INDEX + 1))p" "$GH_STUB_RUN"
+cat "$GH_STUB_RUN"
 `,
     { mode: 0o755 }
   );
-  writeFileSync(join(stubDir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
-  const wait = step(readWorkflow(), 'reuse', 'wait');
-  const gate = ({ runs = [], error = false, suiteRun = '77' } = {}) => {
-    writeFileSync(
-      runsPath,
-      runs.map(run => `${[run.status, run.conclusion ?? ''].join('\t')}\n`).join('')
-    );
+  const read = step(readWorkflow(), 'reuse', 'read');
+  const gate = ({
+    run = { status: 'completed', conclusion: 'success' },
+    error = false,
+    suiteRun = '77',
+  } = {}) => {
+    writeFileSync(runPath, `${[run.status, run.conclusion ?? ''].join('\t')}\n`);
     writeFileSync(callsPath, '');
     writeFileSync(output, '');
     let status = 0;
     try {
-      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', wait.run], {
+      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', read.run], {
         encoding: 'utf8',
         env: {
           ...process.env,
@@ -1313,7 +1501,7 @@ sed -n "$((INDEX + 1))p" "$GH_STUB_RUN"
           GITHUB_OUTPUT: output,
           GITHUB_REPOSITORY: 'Kilo-Org/cloud',
           SUITE_RUN: suiteRun,
-          GH_STUB_RUN: runsPath,
+          GH_STUB_RUN: runPath,
           GH_STUB_CALLS: callsPath,
           GH_STUB_ERROR: error ? '1' : '0',
         },
@@ -1334,51 +1522,42 @@ sed -n "$((INDEX + 1))p" "$GH_STUB_RUN"
   };
 
   try {
-    // A run that is still going is waited for, and its pass is the decision.
-    const passed = gate({
-      runs: [
-        { status: 'queued' },
-        { status: 'in_progress' },
-        { status: 'completed', conclusion: 'success' },
-      ],
-    });
+    // The run check-changes selected was already a completed pass.
+    const passed = gate();
     assert.equal(passed.status, 0);
     assert.deepEqual(passed.outputs, { suite: 'passed' });
-    assert.equal(passed.calls.length, 3, 'the gate must wait for the run to finish');
+    assert.equal(passed.calls.length, 1, 'a passed run needs one read');
     assert.match(
       passed.calls[0],
       /^api repos\/Kilo-Org\/cloud\/actions\/runs\/77 /,
       'the gate must read the run check-changes published'
     );
 
-    const settled = gate({ runs: [{ status: 'completed', conclusion: 'success' }] });
-    assert.deepEqual(settled.outputs, { suite: 'passed' });
-    assert.equal(settled.calls.length, 1, 'a settled pass needs one read');
+    // A run a human reran after the lookup is not waited for: the gate falls
+    // back in that same single read instead of polling.
+    for (const status of ['in_progress', 'queued', 'waiting', 'requested']) {
+      const rerun = gate({ run: { status } });
+      assert.equal(rerun.status, 0, `a ${status} rerun must not fail the release`);
+      assert.deepEqual(rerun.outputs, { suite: 'fallback' });
+      assert.equal(rerun.calls.length, 1, `a ${status} rerun must fall back in one read`);
+    }
 
     // A cancelled run carries no verdict about this commit: the suite runs in
-    // this workflow and the release does not fail at the gate. A burst of main
-    // pushes produces exactly this, because GitHub drops a run that is still
-    // pending when a third run enters its group.
-    const cancelled = gate({ runs: [{ status: 'completed', conclusion: 'cancelled' }] });
+    // this workflow and the release does not fail at the gate.
+    const cancelled = gate({ run: { status: 'completed', conclusion: 'cancelled' } });
     assert.equal(cancelled.status, 0, 'a cancelled reuse must not fail the release');
     assert.deepEqual(cancelled.outputs, { suite: 'fallback' });
 
     // A failure is no validation of this commit either.
-    const failed = gate({ runs: [{ status: 'completed', conclusion: 'failure' }] });
+    const failed = gate({ run: { status: 'completed', conclusion: 'failure' } });
     assert.equal(failed.status, 0);
     assert.deepEqual(failed.outputs, { suite: 'fallback' });
 
-    // An unreadable run and a run that never settles both fall back, and the
-    // wait is bounded.
+    // An unreadable run falls back once, and never retries.
     const errored = gate({ error: true });
     assert.equal(errored.status, 0, 'a failed read must not fail the release');
     assert.deepEqual(errored.outputs, { suite: 'fallback' });
     assert.equal(errored.calls.length, 1, 'a failed read must not keep retrying');
-
-    const stalled = gate({ runs: [{ status: 'in_progress' }] });
-    assert.equal(stalled.status, 0);
-    assert.deepEqual(stalled.outputs, { suite: 'fallback' });
-    assert.equal(stalled.calls.length, 110, 'the wait must stay bounded');
 
     // Only the run id check-changes never published fails the gate.
     const missing = gate({ suiteRun: '' });
@@ -1389,20 +1568,91 @@ sed -n "$((INDEX + 1))p" "$GH_STUB_RUN"
   }
 });
 
-test('every path that triggers a release is inside kilo-app CI change detection', () => {
-  const ci = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
-  const detect = ci.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
+// The change-detection diff is the only list of paths a release can submit: the
+// schedule carries no paths filter. Every positive pathspec is read strictly, so
+// an entry this parser cannot understand fails the check instead of being
+// skipped, and each one must be inside kilo-app CI's change detection.
+function releasePathPrefixes(workflow) {
+  const check = step(workflow, 'check-changes', 'check');
+  const block = /git diff --name-only[\s\S]*?\)\n/.exec(check.run);
+  assert.ok(block, 'check-changes: the change detection diff is missing');
+  const tokens = block[0]
+    .replace(/\\\n/g, ' ') // join the shell line continuations
+    .trimEnd()
+    .replace(/\)$/, '') // the command substitution's closing paren
+    .split(/\s+/);
+  const at = tokens.indexOf('--');
+  assert.ok(at >= 0, 'the change detection diff must list its pathspec after --');
+  const prefixes = [];
+  for (const token of tokens.slice(at + 1)) {
+    const unquoted = token.replace(/^'(.*)'$/, '$1').replace(/^"(.*)"$/, '$1');
+    if (unquoted.startsWith(':(exclude')) continue;
+    assert.match(
+      unquoted,
+      /^[A-Za-z0-9.*_-][A-Za-z0-9.*_/-]*\/$/,
+      `the release pathspec must be a tracked directory: ${token}`
+    );
+    prefixes.push(unquoted);
+  }
+  assert.ok(prefixes.length > 0, 'the release must track the app paths');
+  return prefixes;
+}
+
+function validateReleasePathCoverage(workflow, ciWorkflow) {
+  const detect = ciWorkflow.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
   assert.ok(detect, 'kilo-app CI must detect the mobile changes');
-  const patterns = readWorkflow().on.push.paths;
-  assert.ok(patterns?.length > 0, 'the release must trigger on the app paths');
-  for (const pattern of patterns) {
-    const prefix = pattern.replace(/\/\*\*$/, '');
+  for (const pattern of releasePathPrefixes(workflow)) {
+    const prefix = pattern.replace(/\/$/, '');
     assert.match(
       detect.run,
       new RegExp(`\\^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`),
       `kilo-app CI must run the suite for ${pattern}: the release reuses that run instead of executing the suite`
     );
   }
+}
+
+test('every path that triggers a release is inside kilo-app CI change detection', () => {
+  const ci = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
+  validateReleasePathCoverage(readWorkflow(), ci);
+});
+
+test('the release path coverage check rejects an uncovered or unparseable pathspec', () => {
+  const ci = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
+  const inject = entry => {
+    const workflow = readWorkflow();
+    const check = step(workflow, 'check-changes', 'check');
+    check.run = check.run.replace(/-- \\\n/, `-- \\\n  ${entry} \\\n`);
+    return workflow;
+  };
+  // A tracked directory the CI detection does not name.
+  assert.throws(
+    () => validateReleasePathCoverage(inject('packages/other/'), ci),
+    /kilo-app CI must run the suite for packages\/other\//
+  );
+  // The same path quoted is parsed, not skipped.
+  assert.throws(
+    () => validateReleasePathCoverage(inject("'packages/other/'"), ci),
+    /kilo-app CI must run the suite for packages\/other\//
+  );
+  // A pathspec that is not a tracked directory cannot pass unread.
+  assert.throws(
+    () => validateReleasePathCoverage(inject("'packages/other/**'"), ci),
+    /must be a tracked directory/
+  );
+  // The final pathspec carries no trailing backslash; it is parsed too.
+  const last = readWorkflow();
+  const check = step(last, 'check-changes', 'check');
+  check.run = check.run.replace(
+    "':(exclude)apps/mobile/vitest*.ts')",
+    "':(exclude)apps/mobile/vitest*.ts' \\\n  packages/other/)"
+  );
+  assert.ok(check.run.includes('packages/other/)'), 'the fixture must place the final pathspec');
+  assert.throws(
+    () => validateReleasePathCoverage(last, ci),
+    /kilo-app CI must run the suite for packages\/other\//
+  );
+  // A covered path injected the same way passes: the check can both fail and pass.
+  assert.doesNotThrow(() => validateReleasePathCoverage(inject('packages/trpc/'), ci));
 });
 
 test('the mobile build tooling runs the EAS CLI the workspace installs', () => {
@@ -1413,6 +1663,16 @@ test('the mobile build tooling runs the EAS CLI the workspace installs', () => {
     readLockfile()
   );
 });
+// The one step that opens the version-bump PR. It lives in open-pr, never in
+// the job that runs repository code.
+function openPrStep(workflow) {
+  const job = workflow.jobs['open-pr'];
+  assert.ok(job, 'the open-pr job is missing');
+  const create = job.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  assert.ok(create, 'open-pr must hold the gh pr create step');
+  return create;
+}
+
 const mutations = {
   'change detection keeps CHANGELOG.md': workflow => {
     const check = step(workflow, 'check-changes', 'check');
@@ -1494,7 +1754,7 @@ const mutations = {
   },
   'the schedule reuses a suite run still in flight': workflow => {
     const suite = step(workflow, 'check-changes', 'suite');
-    suite.run = suite.run.replace('schedule) REUSE_RUNNING=false', 'schedule) REUSE_RUNNING=true');
+    suite.run = suite.run.replace('[ "$STATUS" != "completed" ]', '[ "$STATUS" = "never" ]');
   },
   'the suite proof reads a job that runs for every commit': workflow => {
     const suite = step(workflow, 'check-changes', 'suite');
@@ -1537,24 +1797,32 @@ const mutations = {
     );
   },
   'the reuse gate reuses a run that did not pass': workflow => {
-    const wait = workflow.jobs.reuse.steps.find(item => item.id === 'wait');
-    wait.run = wait.run.replace('[ "$CONCLUSION" = "success" ]', '[ "$CONCLUSION" != "success" ]');
+    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
+    read.run = read.run.replace('[ "$CONCLUSION" = "success" ]', '[ "$CONCLUSION" != "success" ]');
   },
   'the reuse gate defaults to a passed suite': workflow => {
-    const wait = workflow.jobs.reuse.steps.find(item => item.id === 'wait');
-    wait.run = wait.run.replace('echo "suite=fallback"', 'echo "suite=passed"');
+    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
+    read.run = read.run.replace('echo "suite=fallback"', 'echo "suite=passed"');
   },
   'the reuse gate fails a release whose run never passed': workflow => {
-    const wait = workflow.jobs.reuse.steps.find(item => item.id === 'wait');
-    wait.run = wait.run.replace('echo "The suite runs in this workflow instead."', 'exit 1');
+    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
+    read.run = read.run.replace('echo "The suite runs in this workflow instead."', 'exit 1');
   },
   'the reuse gate reads another run': workflow => {
-    const wait = workflow.jobs.reuse.steps.find(item => item.id === 'wait');
-    wait.run = wait.run.replace('/actions/runs/$SUITE_RUN"', '/actions/runs/1"');
+    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
+    read.run = read.run.replace('/actions/runs/$SUITE_RUN"', '/actions/runs/1"');
   },
-  'the reuse gate waits for an unpublished run': workflow => {
-    const wait = workflow.jobs.reuse.steps.find(item => item.id === 'wait');
-    delete wait.env.SUITE_RUN;
+  'the reuse gate reads without a run id': workflow => {
+    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
+    delete read.env.SUITE_RUN;
+  },
+  'the reuse gate reuses a run that is no longer completed': workflow => {
+    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
+    read.run = read.run.replace('[ "$STATUS" != "completed" ]', '[ "$STATUS" = "never" ]');
+  },
+  'the reuse gate polls the run': workflow => {
+    const read = workflow.jobs.reuse.steps.find(item => item.id === 'read');
+    read.run = read.run.replace('if ! ROW=', 'sleep 30\n          if ! ROW=');
   },
   'the reuse gate publishes no decision': workflow => {
     delete workflow.jobs.reuse.outputs.suite;
@@ -1584,6 +1852,17 @@ const mutations = {
   'the build drops the reuse gate': workflow => {
     const job = workflow.jobs['build-and-submit'];
     job.needs = job.needs.filter(need => need !== 'reuse');
+  },
+  'the release keeps a stored-secret fallback': workflow => {
+    const consumer = workflow.jobs.preflight.steps.find(item => item.env?.EXPO_TOKEN);
+    consumer.env.EXPO_TOKEN = '${{ steps.sts.outputs.EXPO_TOKEN || secrets.EXPO_TOKEN }}';
+  },
+  'the release falls back when the STS read fails': workflow => {
+    const read = workflow.jobs['build-and-submit'].steps.find(item => item.id === 'sts');
+    read['continue-on-error'] = true;
+  },
+  'the install job may read the bundle': workflow => {
+    workflow.jobs['app-workspace'].permissions['id-token'] = 'write';
   },
   'validate drops its dependency': workflow => {
     delete workflow.jobs.validate.needs;
@@ -1666,32 +1945,28 @@ const mutations = {
       run: 'gh pr create --base main --title x --body y',
     });
   },
-  'the changelog opens the PR before the section lands': workflow => {
-    const steps = workflow.jobs.changelog.steps;
-    const index = steps.findIndex(item => /\bgh pr create\b/.test(item.run ?? ''));
-    steps.unshift(...steps.splice(index, 1));
+  'the PR is opened before the section lands': workflow => {
+    const open = workflow.jobs['open-pr'];
+    open.needs = (open.needs ?? []).filter(need => need !== 'changelog');
   },
-  'the changelog opens the PR even when the section did not land': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
-    delete pr.if;
+  'the PR is opened even when the section did not land': workflow => {
+    const open = workflow.jobs['open-pr'];
+    open.if = open.if.replace("needs.changelog.outputs.landed == 'true' && ", '');
   },
-  'the changelog never refreshes an open PR': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
-    pr.run = pr.run.replace(/\bgh pr edit\b/, 'true');
+  'the PR is never refreshed when one is open': workflow => {
+    const pr = openPrStep(workflow);
+    pr.run = pr.run.replace('gh pr edit "$PR" --body-file', 'true "$PR" --body-file');
   },
-  'the changelog opens the PR on the checked-out branch': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  'the PR is opened on the checked-out commit': workflow => {
+    const pr = openPrStep(workflow);
     pr.run = pr.run.replace(/(gh pr create[\s\S]*?)--head "\$BRANCH" \\\n/, '$1');
   },
-  'the changelog refreshes any PR on the branch': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
-    pr.run = pr.run.replace(
-      `--json number,isCrossRepository \\\n  --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'`,
-      "--json number --jq '.[0].number // empty'"
-    );
+  'the PR lookup keeps any branch head': workflow => {
+    const pr = openPrStep(workflow);
+    pr.run = pr.run.replace('--json number,isCrossRepository', '--json number');
   },
-  'the changelog refreshes a cross-repository PR': workflow => {
-    const pr = workflow.jobs.changelog.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  'the PR lookup keeps a cross-repository PR': workflow => {
+    const pr = openPrStep(workflow);
     pr.run = pr.run.replace('select(.isCrossRepository | not)', 'select(true)');
   },
   'the changelog drops the pending carry': workflow => {
@@ -1739,8 +2014,38 @@ const mutations = {
   'the schedule is removed': workflow => {
     delete workflow.on.schedule;
   },
-  'push widens beyond main': workflow => {
-    workflow.on.push.branches = ['main', 'release'];
+  'push trigger is re-added': workflow => {
+    workflow.on.push = { branches: ['main'] };
+  },
+  'schedule reverts to hourly': workflow => {
+    workflow.on.schedule = [{ cron: '41 * * * *' }];
+  },
+  'schedule runs once a day': workflow => {
+    workflow.on.schedule = [{ cron: '41 6 * * *' }];
+  },
+  'schedule runs at the top of the hour': workflow => {
+    workflow.on.schedule = [{ cron: '0 6,18 * * *' }];
+  },
+  'schedule hours are shifted': workflow => {
+    workflow.on.schedule = [{ cron: '41 7,19 * * *' }];
+  },
+  'a second schedule entry is added': workflow => {
+    workflow.on.schedule = [{ cron: '41 6,18 * * *' }, { cron: '41 6,18 * * *' }];
+  },
+  'an unexpected trigger is added': workflow => {
+    workflow.on.pull_request = {};
+  },
+  'the schedule gains a timezone override': workflow => {
+    workflow.on.schedule = [{ cron: '41 6,18 * * *', timezone: 'Europe/Belgrade' }];
+  },
+  'the schedule hours are uneven': workflow => {
+    workflow.on.schedule = [{ cron: '41 6,7 * * *' }];
+  },
+  'top-level workflow grants contents write': workflow => {
+    workflow.permissions = { contents: 'write' };
+  },
+  'validate receives write permission': workflow => {
+    workflow.jobs.validate.permissions = { contents: 'write' };
   },
 };
 
@@ -1773,14 +2078,14 @@ const toolchainMutations = {
     const build = workflow.jobs['build-and-submit'].steps.find(item =>
       /\beas build\b/.test(item.run ?? '')
     );
-    build.run = build.run.replace('pnpm exec eas build', 'eas build');
+    build.run = build.run.replace('./node_modules/.bin/eas build', 'eas build');
   },
   'a workflow step bypasses the installed CLI': ({ workflow, mobilePackage }) => {
     const build = workflow.jobs['build-and-submit'].steps.find(item =>
       /\beas build\b/.test(item.run ?? '')
     );
     build.run = build.run.replace(
-      'pnpm exec eas build',
+      './node_modules/.bin/eas build',
       `pnpx eas-cli@${mobilePackage.devDependencies['eas-cli']} build`
     );
   },
@@ -1822,23 +2127,30 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   );
   assert.ok(history.on.workflow_dispatch !== undefined, 'the rewrite must be manual only');
   assert.equal(history.on.push, undefined, 'a push must never rewrite the shipped notes');
-  assert.equal(history.permissions.contents, 'write');
-  assert.equal(history.permissions['pull-requests'], 'write');
-  // `gh pr create --assignee` is an Issues API operation.
-  assert.equal(history.permissions.issues, 'write', 'the PR assignee needs issues: write');
-
-  const jobSteps = history.jobs.rewrite.steps;
+  const job = history.jobs.rewrite;
+  assert.equal(job.permissions.contents, 'write');
+  assert.equal(job.permissions['pull-requests'], undefined, 'the rewrite holds no PR scope');
+  assert.equal(job.permissions.issues, undefined);
+  assert.equal(job.permissions['id-token'], 'write');
+  assert.equal(job.environment.name, 'release-catalog-notes');
+  assert.match(job.if, /github\.ref == 'refs\/heads\/main'/);
+  const jobSteps = job.steps;
   const mint = jobSteps.find(item => item.id === 'mint');
   assert.ok(mint, 'the history workflow must mint its own token');
   assert.equal(mint['continue-on-error'], true);
-  assert.equal(mint.env.MCP_CATALOG_TOKEN_SECRET, '${{ secrets.MCP_CATALOG_TOKEN_SECRET }}');
-  assert.match(mint.run, /::add-mask::\$token/);
+  assert.equal(mint.if, undefined);
+  assert.equal(mint.env, undefined, 'the mint reads no shared secret');
+  assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
 
   const rewrite = jobSteps.find(item =>
     item.run?.includes('kilo-app-changelog-rewrite-history.mjs')
   );
   assert.ok(rewrite, 'the history workflow must run the rewrite script');
   assert.equal(rewrite.env.KILO_CHANGELOG_API_KEY, '${{ steps.mint.outputs.token }}');
+  assert.match(
+    rewrite.run,
+    /env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL/
+  );
   // A partial rewrite (exit 3) is recorded and the PR step still lands what it
   // has; any other failure code fails the job before the PR is opened.
   assert.match(rewrite.run, /set \+e/, 'the rewrite step must read the exit code itself');
@@ -1846,13 +2158,66 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   assert.match(rewrite.run, /\[ "\$status" -ne 3 \][\s\S]*exit "\$status"/);
   assert.match(rewrite.run, />> "\$GITHUB_STEP_SUMMARY"/);
 
-  const open = jobSteps.find(item => item.run?.includes('gh pr create'));
-  assert.ok(open, 'the history workflow must open the changelog PR');
-  assert.equal(open.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
-  assert.match(open.run, /apps\/mobile\/CHANGELOG\.md/);
+  // The PR is opened by a job that runs no repository code and mints its own
+  // token: a job output drops a masked value, so the token cannot cross jobs.
+  assert.equal(
+    jobSteps.some(item => /\bgh pr create\b/.test(item.run ?? '')),
+    false,
+    'the rewrite job must not open the PR'
+  );
   assert.ok(
-    jobSteps.indexOf(mint) < jobSteps.indexOf(rewrite) &&
-      jobSteps.indexOf(rewrite) < jobSteps.indexOf(open),
-    'the history workflow must mint, rewrite, then open the PR'
+    jobSteps.indexOf(mint) < jobSteps.indexOf(rewrite),
+    'the history workflow must mint, then rewrite'
+  );
+  // cloud main requires signed commits: the rewrite branch is a commit GitHub
+  // creates through the API, never a forced push of a local object.
+  const rewriteCommit = jobSteps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
+  assert.ok(rewriteCommit, 'the rewrite must create its commit through the GitHub API');
+  assert.equal(rewriteCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(rewriteCommit.run, /expectedHeadOid: \$parent/);
+  assert.match(rewriteCommit.run, /git\/refs\/heads\/\$BRANCH/, 'the branch is replaced at main');
+  assert.doesNotMatch(rewriteCommit.run, /\bgit (?:push|commit)\b/);
+  const openJob = history.jobs['open-pr'];
+  assert.ok(openJob, 'the history workflow needs an open-pr job');
+  assert.deepEqual(openJob.needs, ['rewrite']);
+  assert.equal(openJob.environment.name, 'kilo-app-changelog-pr');
+  assert.equal(openJob.permissions['id-token'], 'write');
+  assert.equal(openJob.permissions['pull-requests'], 'write');
+  assert.equal(openJob.permissions.issues, 'write');
+  assert.equal(
+    openJob.steps.some(item => item.uses === './.github/actions/sts-bundle'),
+    false,
+    'open-pr mints its token directly from STS'
+  );
+  const appMint = openJob.steps.find(
+    item => item.uses === './.github/actions/sts-github-app-token'
+  );
+  assert.ok(appMint, 'open-pr must mint its PR token from STS');
+  assert.equal(appMint.if, undefined, 'the STS mint has no legacy arm in this workflow');
+  assert.equal(appMint.with.repositories, 'Kilo-Org/cloud');
+  assert.equal(appMint.with.permissions.trim(), 'contents: read\npull_requests: write');
+  for (const item of openJob.steps) {
+    assert.doesNotMatch(
+      item.run ?? '',
+      /\b(?:pnpm|npm|npx|yarn|node|bun)\b/,
+      `open-pr must run no repository code: ${item.name}`
+    );
+  }
+  const open = openJob.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
+  assert.ok(open, 'the history workflow must open the changelog PR');
+  assert.equal(open.env.PR_TOKEN, '${{ steps.token.outputs.token }}');
+  assert.match(open.run, /apps\/mobile\/CHANGELOG\.md/);
+  assert.match(open.run, /GH_TOKEN="\$PR_TOKEN" gh pr create[\s\S]*?--head "\$BRANCH"/);
+  assert.match(open.run, /gh pr edit "\$PR_URL" --add-assignee iscekic/);
+  assert.match(
+    open.run,
+    /git ls-remote --exit-code --heads origin "refs\/heads\/\$BRANCH" > \/dev\/null \|\| status=\$\?/,
+    'the branch lookup captures the exit status'
+  );
+  assert.match(open.run, /if \[ "\$status" -eq 2 \]/, 'only a missing ref means nothing to land');
+  assert.match(
+    open.run,
+    /\[ "\$status" -eq 0 \] \|\| exit "\$status"/,
+    'a lookup failure fails the job instead of reporting success'
   );
 });

@@ -12,6 +12,11 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import {
+  CloudAgentFailureCodeSchema,
+  CloudAgentFailureStageSchema,
+  CloudAgentSafeFailureSchema,
+} from '@kilocode/worker-utils/cloud-agent-failure';
+import {
   getSandboxAllocationRequest,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -24,6 +29,9 @@ import { mintApiToken, mintStreamTicket } from './auth.js';
 import { resolveFakeAdminToken } from './fake-llm-admin.js';
 import { FAKE_SCOPE_MARKER_PREFIX, isFakeScopeToken } from './fake-llm-core.js';
 import type { FakeScenarioStatus } from './fake-llm-server.js';
+import { workerAccessHeaders } from './worker-access.js';
+import { localDriverToken, localFakeControlToken, usesLocalFixture } from './local-workload';
+import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 /**
  * Which tRPC surface the driver exercises.
@@ -59,12 +67,9 @@ export type DriverConfig = {
   workerUrl: string;
   expectControlPlane?: boolean;
   user: DriverUser;
-  /** Local profile only: mints JWTs. Deployed profile uses `bearerToken`. */
+  /** Local minting only; the deployed driver uses a control-token provider. */
   nextAuthSecret?: string;
-  /**
-   * Deployed profile: the source personal API token. Used verbatim only when
-   * `getBearerToken` is absent. Takes precedence over `nextAuthSecret` minting.
-   */
+  /** A pre-minted bearer for standalone drivers without a control-token provider. */
   bearerToken?: string;
   /**
    * Deployed profile: resolves the bearer for each tRPC call. The control token
@@ -189,11 +194,22 @@ export async function trpcCall<T>(
 ): Promise<T> {
   const method = opts?.method ?? 'POST';
   const url = new URL(`/trpc/${procedure}`, config.workerUrl);
-  const bearer = config.getBearerToken
-    ? await config.getBearerToken()
-    : (config.bearerToken ??
-      mintApiToken(config.user, config.nextAuthSecret, 60 * 60, config.kilocodeOrganizationId));
+  const scoped = usesLocalFixture(url.href, ['cloud-agent-next-http']);
+  const internal =
+    procedure === 'prepareSession'
+      ? 'cloud-agent-next:session.prepare'
+      : procedure === 'updateSession'
+        ? 'cloud-agent-next:session.update'
+        : null;
+  const bearer =
+    scoped && internal !== null
+      ? await localDriverToken('cloud-agent-next', internal)
+      : config.getBearerToken
+        ? await config.getBearerToken()
+        : (config.bearerToken ??
+          mintApiToken(config.user, config.nextAuthSecret, 60 * 60, config.kilocodeOrganizationId));
   const headers: Record<string, string> = {
+    ...workerAccessHeaders(url.href),
     'Content-Type': 'application/json',
     Authorization: `Bearer ${bearer}`,
   };
@@ -202,14 +218,18 @@ export async function trpcCall<T>(
     // skips dev billing checks. Both e2e profiles send it, because the fake
     // LLM performs no billable inference.
     headers['x-skip-balance-check'] = 'true';
-    if (config.internalApiSecret) {
+    if (scoped) {
+      headers[BALANCE_BYPASS_AUTHORIZATION_HEADER] =
+        `Bearer ${await localDriverToken('cloud-agent-next', 'cloud-agent-next:balance.bypass')}`;
+    } else if (config.internalApiSecret) {
       headers['x-internal-api-key'] = config.internalApiSecret;
     }
   }
-  if (opts?.internalApiSecret) {
+  if (opts?.internalApiSecret && !scoped) {
     headers['x-internal-api-key'] = opts.internalApiSecret;
   }
-  const fetchOpts: RequestInit = { method, headers, signal: opts?.signal };
+  // An Access login redirect is a refusal, never a page to follow.
+  const fetchOpts: RequestInit = { method, headers, signal: opts?.signal, redirect: 'manual' };
   if (method === 'POST') {
     fetchOpts.body = JSON.stringify(input);
   } else {
@@ -318,8 +338,8 @@ export function deleteWorktree(
   config: DriverConfig,
   input: { worktreeId: string; kilocodeOrganizationId?: string; onlyIfSoleSessionId?: string },
   signal?: AbortSignal
-): Promise<{ success: true; deletedSessionIds: string[] }> {
-  return trpcCall<{ success: true; deletedSessionIds: string[] }>(config, 'deleteWorktree', input, {
+): Promise<{ success: true; deletedSessionIds: string[]; cleanup?: 'complete' | 'pending' }> {
+  return trpcCall(config, 'deleteWorktree', input, {
     internalApiSecret: config.internalApiSecret,
     ...(signal ? { signal } : {}),
   });
@@ -443,7 +463,7 @@ export async function registerSessionCallback(
   callbackTarget: CallbackTarget,
   signal?: AbortSignal
 ): Promise<void> {
-  if (!config.internalApiSecret) {
+  if (!config.internalApiSecret && !usesLocalFixture(config.workerUrl, ['cloud-agent-next-http'])) {
     throw new Error(
       'registerSessionCallback requires the e2e INTERNAL_API_SECRET (from .dev.vars for the Docker profile, or the resolved e2e secret for the deployed/local-HTTP profile)'
     );
@@ -468,7 +488,7 @@ async function prepareSessionCall<T>(
   input: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<T> {
-  if (!config.internalApiSecret) {
+  if (!config.internalApiSecret && !usesLocalFixture(config.workerUrl, ['cloud-agent-next-http'])) {
     throw new Error(
       'prepareSession requires the e2e INTERNAL_API_SECRET (from .dev.vars for the Docker profile, or the resolved e2e secret for the deployed/local-HTTP profile)'
     );
@@ -633,7 +653,7 @@ export type HostedWorkspaceCreateResult = HostedWorkspaceCreateResponse & {
 export type EmptyHostedWorkspaceCreateResult = HostedWorkspaceCreateResponse;
 
 export type HostedWorkspaceRepository =
-  | { type: 'github'; repo: string }
+  | { type: 'github'; repo: string; githubIntegrationId?: string }
   | { type: 'git'; url: string };
 
 export type HostedWorkspaceCreateInput = {
@@ -641,6 +661,7 @@ export type HostedWorkspaceCreateInput = {
   profileId: string;
   prompt?: string;
   repository?: HostedWorkspaceRepository;
+  additionalRepositoryIds?: number[];
 };
 
 /**
@@ -677,6 +698,9 @@ export async function createHostedWorkspace(
         (config.githubRepo
           ? { type: 'github', repo: config.githubRepo }
           : { type: 'git', url: config.gitUrl }),
+      ...(input.additionalRepositoryIds === undefined
+        ? {}
+        : { additionalRepositoryIds: input.additionalRepositoryIds }),
       profile: { id: input.profileId },
       ...(input.prompt === undefined ? {} : { message: { prompt: input.prompt } }),
       agent: { mode: 'code', model: config.model },
@@ -887,6 +911,21 @@ const messageResultSchema = z.object({
   cloudAgentSessionId: z.string(),
   messageId: z.string(),
   status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  failure: CloudAgentSafeFailureSchema.safeExtend({
+    stage: CloudAgentFailureStageSchema,
+    code: CloudAgentFailureCodeSchema,
+    retryable: z.boolean(),
+  }).optional(),
+  assistant: z.object({ messageId: z.string().min(1), text: z.string().optional() }).optional(),
+  gateResult: z.enum(['pass', 'fail']).optional(),
+  branch: z.string().optional(),
+  preparation: z
+    .object({
+      status: z.enum(['running', 'completed', 'failed']),
+      failedStepLabel: z.string().optional(),
+      reason: z.string().optional(),
+    })
+    .optional(),
 });
 
 export async function getMessageResult(
@@ -959,15 +998,14 @@ export async function deleteSession(
   return trpcCall<{ success: boolean }>(config, 'deleteSession', { sessionId }, { signal });
 }
 
-/**
- * Headers for the fake LLM `/test/*` side channel.
- *
- * The token comes from `resolveFakeAdminToken()` — the same resolver the local
- * Node fake server uses — so one `FAKE_LLM_ADMIN_TOKEN` value reaches both ends.
- * A deployed fake Worker needs the driver's value configured as its secret.
- */
-function fakeControlHeaders(): Record<string, string> {
-  return { Authorization: `Bearer ${resolveFakeAdminToken()}` };
+async function fakeControlInit(
+  url: string
+): Promise<{ headers: Record<string, string>; redirect: 'manual' }> {
+  const token = (await localFakeControlToken(url)) ?? resolveFakeAdminToken();
+  return {
+    headers: { ...workerAccessHeaders(url), Authorization: `Bearer ${token}` },
+    redirect: 'manual',
+  };
 }
 
 /**
@@ -981,7 +1019,7 @@ export async function releaseGate(
   signal?: AbortSignal
 ): Promise<void> {
   const url = `${fakeLlmUrl.replace(/\/$/, '')}/test/release?tag=${encodeURIComponent(tag)}`;
-  const res = await fetch(url, { method: 'POST', signal, headers: fakeControlHeaders() });
+  const res = await fetch(url, { method: 'POST', signal, ...(await fakeControlInit(url)) });
   if (!res.ok) {
     throw new Error(`releaseGate(${tag}) failed: ${res.status} ${res.statusText}`);
   }
@@ -998,7 +1036,7 @@ export type FakeWaitersSnapshot = {
 
 export async function fetchFakeWaiters(fakeLlmUrl: string): Promise<FakeWaitersSnapshot> {
   const url = `${fakeLlmUrl.replace(/\/$/, '')}/test/waiters`;
-  const res = await fetch(url, { headers: fakeControlHeaders() });
+  const res = await fetch(url, await fakeControlInit(url));
   if (!res.ok) {
     throw new Error(`fetchFakeWaiters failed: ${res.status} ${res.statusText}`);
   }
@@ -1018,7 +1056,7 @@ export async function fetchFakeRequests(
   const scope = resolveFakeScope();
   const query = scope === undefined ? '' : `?scope=${encodeURIComponent(scope)}`;
   const url = `${fakeLlmUrl.replace(/\/$/, '')}/test/requests${query}`;
-  const res = await fetch(url, { headers: fakeControlHeaders(), signal });
+  const res = await fetch(url, { ...(await fakeControlInit(url)), signal });
   if (!res.ok) {
     throw new Error(`fetchFakeRequests failed: ${res.status} ${res.statusText}`);
   }
@@ -1035,7 +1073,7 @@ export async function fetchFakeLastPrompt(
   signal?: AbortSignal
 ): Promise<string> {
   const url = `${fakeLlmUrl.replace(/\/$/, '')}/test/last-prompt`;
-  const res = await fetch(url, { headers: fakeControlHeaders(), signal });
+  const res = await fetch(url, { ...(await fakeControlInit(url)), signal });
   if (!res.ok) {
     throw new Error(`fetchFakeLastPrompt failed: ${res.status} ${res.statusText}`);
   }
@@ -1049,7 +1087,7 @@ export async function fetchFakeScenarioStatus(
   signal?: AbortSignal
 ): Promise<FakeScenarioStatus> {
   const url = `${fakeLlmUrl.replace(/\/$/, '')}/test/scenario-status?tag=${encodeURIComponent(tag)}`;
-  const response = await fetch(url, { headers: fakeControlHeaders(), signal });
+  const response = await fetch(url, { ...(await fakeControlInit(url)), signal });
   if (!response.ok) {
     throw new Error(`fetchFakeScenarioStatus(${tag}) failed: ${response.status}`);
   }
@@ -1112,7 +1150,7 @@ export async function waitForGateEngaged(
   while (Date.now() < deadline) {
     if (signal?.aborted) return false;
     try {
-      const res = await fetch(url, { headers: fakeControlHeaders(), signal });
+      const res = await fetch(url, { ...(await fakeControlInit(url)), signal });
       if (res.ok) {
         const body = (await res.json()) as { engaged?: boolean };
         if (body.engaged === true) return true;
@@ -1338,7 +1376,11 @@ export function openStream(
 
   function openSocket(ticket: string): void {
     const generation = ++currentGeneration;
-    const ws = new WebSocket(buildUrl(ticket));
+    const target = buildUrl(ticket);
+    const ws = new WebSocket(target, {
+      headers: workerAccessHeaders(target),
+      followRedirects: false,
+    });
     currentWs = ws;
     let opened = false;
 

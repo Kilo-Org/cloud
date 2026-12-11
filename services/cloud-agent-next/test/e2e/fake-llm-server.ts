@@ -32,6 +32,7 @@ import {
   type FakeLlmRequest,
 } from './fake-llm-core.js';
 
+import { verifyLocalFakeControl } from './fake-llm-local-auth';
 // Pure helpers stay importable from here so existing importers are untouched.
 export {
   buildRealisticReasoning,
@@ -41,6 +42,7 @@ export {
   isToolError,
   MAX_FILE_SEED_BYTES,
   MAX_FILE_SEED_NONCE_LENGTH,
+  MAX_QUESTION_DIRECTIVE_OPTIONS,
   MAX_REALISTIC_CHARS,
   MAX_REALISTIC_PIECES,
   MAX_TOOL_STREAM_BYTES,
@@ -204,7 +206,8 @@ export async function startFakeLlmServer(opts?: {
 }): Promise<FakeLlmServerHandle> {
   const host = opts?.host ?? '0.0.0.0';
   const requestedPort = opts?.port ?? 0;
-  const adminToken = resolveFakeAdminToken();
+  const scoped = process.env.LOCAL_DEV_STS === 'true';
+  const adminToken = scoped ? '' : resolveFakeAdminToken();
   const state = createFakeLlmState();
 
   const sockets = new Set<Socket>();
@@ -213,7 +216,13 @@ export async function startFakeLlmServer(opts?: {
     const emit = createNodeEmit(res);
     // Node streams chunks as they are written, so the callback must not await
     // the handler; the core owns all failure paths (it never rejects).
-    void handleFakeLlmRequest(toFakeRequest(req), emit, state, { adminToken }).catch(error => {
+    const auth = scoped
+      ? {
+          verifyAdmin: (authorization: string | undefined) =>
+            verifyLocalFakeControl(authorization, () => {}),
+        }
+      : { adminToken };
+    void handleFakeLlmRequest(toFakeRequest(req), emit, state, auth).catch(error => {
       emit.fail(error);
     });
   });
@@ -275,7 +284,7 @@ const isMain = (() => {
 
 if (isMain) {
   const port = Number.parseInt(process.env.PORT ?? '8811', 10);
-  startFakeLlmServer({ port, host: '0.0.0.0' })
+  startFakeLlmServer({ port, host: process.env.LOCAL_DEV_STS === 'true' ? '127.0.0.1' : '0.0.0.0' })
     .then(handle => {
       // Never log the admin token itself.
       console.log(`[fake-llm] listening on ${handle.url}`);

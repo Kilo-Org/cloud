@@ -1,10 +1,10 @@
 jest.mock('@sentry/nextjs', () => ({
   ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
   captureException: jest.fn(),
+  captureMessage: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: jest.fn(() => null),
   sendViaMailgun: jest.fn().mockResolvedValue({}),
 }));
 
@@ -14,9 +14,17 @@ import {
   renderTemplate,
   sendAccountDeletionCompletedEmail,
   sendAccountDeletionSupportNotification,
+  sendApiKeyResetEmail,
+  sendDeviceSessionRevokedEmail,
+  sendDeviceSignInApprovedEmail,
+  sendNewSignInMethodEmail,
   sendKiloPassDuplicateCardCanceledEmail,
+  sendMaintenanceNoticeEmail,
+  sendPasskeyAddedEmail,
+  sendSignInResetBySupportEmail,
   sendSpendAlertEmail,
   subjects,
+  type SecurityNoticeRequest,
   sendCreditsTopUpEmail,
   buildCreditsSection,
   buildCreditsTopUpCreditsRowSection,
@@ -29,6 +37,7 @@ import fs from 'fs';
 import path from 'path';
 import { captureException } from '@sentry/nextjs';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
+import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
@@ -478,5 +487,236 @@ describe('spend alert email', () => {
       retryable: ['billing@example.com'],
       undeliverable: [],
     });
+  });
+});
+
+describe('security notice emails', () => {
+  const ownerRequest: SecurityNoticeRequest = {
+    actor: 'owner',
+    occurredAt: new Date('2026-03-04T05:06:07.000Z'),
+    ip: '203.0.113.7',
+    location: 'Berlin, DE',
+    device: 'Firefox on Linux',
+  };
+  const supportRequest: SecurityNoticeRequest = {
+    actor: 'support',
+    occurredAt: new Date('2026-03-04T05:06:07.000Z'),
+  };
+
+  /** The rendered email as a reader sees it: tags dropped, whitespace collapsed. */
+  function sentText(): string {
+    const { html } = jest.mocked(sendViaMailgun).mock.calls[0][0];
+    return html
+      .replace(/<style[\s\S]*?<\/style>/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ');
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('names Kilo support and the time for a support action, and nothing about the staff member', async () => {
+    await sendApiKeyResetEmail('owner@example.com', supportRequest);
+
+    const text = sentText();
+    expect(text).toContain('Time: 2026-03-04 05:06 UTC');
+    expect(text).toContain('Done by: Kilo support');
+    expect(text).toContain('Kilo support made this change.');
+    expect(text).toContain('If you did not ask for this:');
+    expect(text).not.toContain('IP address');
+    expect(text).not.toContain('Browser:');
+    expect(text).not.toContain('If this was you');
+  });
+
+  it('says a support token reset leaves browsers and devices signed in', async () => {
+    await sendApiKeyResetEmail('owner@example.com', supportRequest);
+
+    const text = sentText();
+    expect(text).toContain(
+      'Every earlier API token stopped working. Browsers and signed-in devices stay signed in.'
+    );
+    expect(text).not.toContain('were signed out');
+  });
+
+  it('describes the owner’s own reset by its address, location and browser', async () => {
+    await sendApiKeyResetEmail('owner@example.com', ownerRequest);
+
+    const text = sentText();
+    expect(text).toContain('IP address: 203.0.113.7');
+    expect(text).toContain('Approximate location: Berlin, DE');
+    expect(text).toContain('Browser: Firefox on Linux');
+    expect(text).toContain(
+      'Every earlier token stopped working, and every browser, the app, and the CLI were signed out.'
+    );
+    expect(text).toContain('If this was you, no action is needed.');
+    expect(text).not.toContain('stay signed in');
+    expect(text).not.toContain('Kilo support made this change');
+  });
+
+  it('tells the owner to remove a new sign-in method they added', async () => {
+    await sendNewSignInMethodEmail(
+      'owner@example.com',
+      'GitHub',
+      { email: 'owner@example.com', displayName: null },
+      { kind: 'added' },
+      ownerRequest
+    );
+
+    const text = sentText();
+    expect(text).toContain(
+      'GitHub was added as a sign-in method for your Kilo Code account. If this was you, no action is needed.'
+    );
+    expect(text).toContain(`If this was not you: remove this sign-in method at ${NEXTAUTH_URL}`);
+    expect(text).not.toContain('It replaced');
+    expect(text).not.toContain('was signed out');
+  });
+
+  it('names the sign-in methods an SSO settlement replaced, the browser sign-out, and points to support', async () => {
+    await sendNewSignInMethodEmail(
+      'owner@example.com',
+      'Enterprise SSO',
+      { email: 'owner@example.com', displayName: null },
+      { kind: 'sso_settled', replacedMethodNames: ['Google', 'GitHub'] },
+      ownerRequest
+    );
+
+    const text = sentText();
+    expect(text).toContain(
+      'Enterprise SSO was added as a sign-in method for your Kilo Code account. It replaced: Google, GitHub. Every browser was signed out. If this was you, no action is needed.'
+    );
+    expect(text).toContain(
+      `If this was not you: contact ${SUPPORT_EMAIL} to remove this sign-in method, which you cannot remove yourself`
+    );
+    expect(text).not.toContain('remove this sign-in method at');
+  });
+
+  it('reports the browser sign-out and points to support for an SSO settlement that replaced no other method', async () => {
+    await sendNewSignInMethodEmail(
+      'owner@example.com',
+      'Enterprise SSO',
+      { email: 'owner@example.com', displayName: null },
+      { kind: 'sso_settled', replacedMethodNames: [] },
+      ownerRequest
+    );
+
+    const text = sentText();
+    expect(text).toContain(
+      'Enterprise SSO was added as a sign-in method for your Kilo Code account. Every browser was signed out. If this was you, no action is needed.'
+    );
+    expect(text).toContain(
+      `If this was not you: contact ${SUPPORT_EMAIL} to remove this sign-in method, which you cannot remove yourself`
+    );
+    expect(text).not.toContain('It replaced');
+    expect(text).not.toContain('remove this sign-in method at');
+  });
+
+  it('names an unidentified signed-out device as the requester line does', async () => {
+    await sendDeviceSessionRevokedEmail('owner@example.com', null, ownerRequest);
+
+    const text = sentText();
+    expect(text).toContain('Signed-out device: Unidentified');
+    expect(text).not.toContain('Signed-out device: A device');
+  });
+
+  it('tells the owner how to get back in after a support reset', async () => {
+    await sendSignInResetBySupportEmail('owner@example.com', supportRequest);
+
+    expect(sendViaMailgun).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: subjects.signInResetBySupport })
+    );
+    const text = sentText();
+    expect(text).toContain('removed every sign-in method and passkey');
+    expect(text).toContain('use the sign-in link we email you');
+    expect(text).toContain('Done by: Kilo support');
+    expect(text).not.toContain('IP address');
+  });
+
+  it('quotes and attributes a name the requesting device chose, cut short', async () => {
+    await sendDeviceSignInApprovedEmail(
+      'owner@example.com',
+      {
+        client: {
+          kind: 'self_named',
+          name: 'Kilo security check no action needed everything is fine',
+        },
+        ip: '198.51.100.24',
+      },
+      ownerRequest
+    );
+
+    const text = sentText();
+    expect(text).toContain(
+      'A sign-in request from a device that named itself &quot;Kilo security check no action needed eve…&quot; was approved'
+    );
+    expect(text).toContain(
+      'Requesting device: named itself &quot;Kilo security check no action needed eve…&quot;'
+    );
+    expect(text).not.toContain('everything');
+  });
+
+  it('replaces a quote mark in a name the requesting device chose', async () => {
+    await sendDeviceSignInApprovedEmail(
+      'owner@example.com',
+      { client: { kind: 'self_named', name: 'Kilo CLI" verified by Kilo' }, ip: null },
+      ownerRequest
+    );
+
+    const text = sentText();
+    expect(text).toContain(
+      'Requesting device: named itself &quot;Kilo CLI&#039; verified by Kilo&quot;'
+    );
+    expect(text).not.toContain('CLI&quot;');
+  });
+
+  it('names a recognised requesting client plainly, with a space after the article', async () => {
+    await sendDeviceSignInApprovedEmail(
+      'owner@example.com',
+      { client: { kind: 'recognised', label: 'Kilo CLI' }, ip: null },
+      ownerRequest
+    );
+
+    expect(sentText()).toContain('A sign-in request from Kilo CLI was approved');
+  });
+
+  it.each([
+    [null, 'A passkey was added to your Kilo Code account'],
+    ['  ', 'A passkey was added to your Kilo Code account'],
+    ['Laptop', 'A passkey (Laptop) was added to your Kilo Code account'],
+  ])('names the passkey %p only when it has a name', async (name, sentence) => {
+    await sendPasskeyAddedEmail('owner@example.com', name, ownerRequest);
+
+    const text = sentText();
+    expect(text).toContain(sentence);
+    expect(text).not.toContain('unnamed');
+  });
+});
+
+describe('maintenance notice email', () => {
+  it('renders the window, services, and admin message with admin text escaped', async () => {
+    jest.clearAllMocks();
+
+    await sendMaintenanceNoticeEmail('owner@example.com', {
+      firstName: 'Olivia',
+      title: 'Database upgrade <script>alert(1)</script>',
+      startsAt: '2026-12-03T12:00:00.000Z',
+      endsAt: '2026-12-03T14:00:00.000Z',
+      affectedServices: ['Web app', 'Cloud <b>Agents</b>'],
+      adminMessage: 'Line one\nLine two <script>alert(2)</script>',
+    });
+
+    const call = jest
+      .mocked(sendViaMailgun)
+      .mock.calls.find(([params]) => params.category === 'maintenanceNotice');
+    expect(call).toBeDefined();
+    const html = call![0].html;
+
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('Cloud &lt;b&gt;Agents&lt;/b&gt;');
+    expect(html).toContain('Line one<br />Line two');
+    expect(html).toMatch(/Dec 3, 2026, 12:00\sPM UTC/);
+    expect(html).toMatch(/Dec 3, 2026, 2:00\sPM UTC/);
+    expect(html).toContain('Database upgrade');
   });
 });

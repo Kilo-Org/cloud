@@ -1,9 +1,20 @@
 import { decodeJwt } from 'jose';
 import { v2SnapshotToLogEntries } from './code-reviews/session-log';
-import { fetchSessionSnapshot } from './session-ingest-client';
-import { fetchSessionTranscript } from './session-transcript';
+import { fetchCloudAgentSessionHistory } from './cloud-agent-session-history';
+import { fetchSessionMessagesPage, fetchSessionSnapshot } from './session-ingest-client';
+import {
+  fetchSessionIngestHistory,
+  fetchSessionTranscript,
+  readSessionTranscriptForDisplay,
+} from './session-transcript';
 
-jest.mock('./session-ingest-client', () => ({ fetchSessionSnapshot: jest.fn() }));
+jest.mock('./session-ingest-client', () => ({
+  fetchSessionSnapshot: jest.fn(),
+  fetchSessionMessagesPage: jest.fn(),
+}));
+jest.mock('./cloud-agent-session-history', () => ({
+  fetchCloudAgentSessionHistory: jest.fn(),
+}));
 jest.mock('./web-config.server', () => ({ SESSION_SYNC_WORKER_URL: 'https://sync.test' }));
 
 const session = {
@@ -87,9 +98,10 @@ it('reconstructs ordered sync-only messages and reports incomplete messages', as
       },
     ],
   });
-  expect(v2SnapshotToLogEntries(transcript ?? { messages: [] }).at(-1)).toMatchObject({
+  if (!transcript || transcript.source !== 'sync') throw new Error('Expected a sync transcript');
+  expect(v2SnapshotToLogEntries(transcript).at(-1)).toMatchObject({
     eventType: 'status',
-    message: 'Transcript incomplete: 1 message could not be loaded.',
+    message: 'Transcript incomplete: 1 message has missing content.',
   });
   expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
     `https://sync.test${path}`,
@@ -105,7 +117,7 @@ it('reconstructs ordered sync-only messages and reports incomplete messages', as
 });
 
 it.each([
-  ['staging', 'production', 'staging'],
+  ['staging', 'production', 'production'],
   ['production', 'production', 'production'],
   [undefined, 'development', 'development'],
 ] as const)(
@@ -171,6 +183,34 @@ it('reads an attachment and gives later requests a fresh one-minute credential',
   expect(readCredential(2)).toMatchObject({ iat, exp: iat + 60 });
 });
 
+it('reports an unbound attachment as an incomplete message instead of rejecting', async () => {
+  const unboundURI = `media:${'b'.repeat(64)}`;
+  // The message is stored without its asset mapping, so this reference can never resolve.
+  mockSnapshot([
+    entity('message', 'msg_unbound', {
+      seq: 1,
+      message: {
+        id: 'msg_unbound',
+        type: 'user',
+        time: { created: 2 },
+        text: 'Summarize this screenshot',
+        files: [{ mime: 'image/png', uri: unboundURI, source: { type: 'inline' } }],
+      },
+    }),
+  ]);
+
+  await expect(fetchSessionTranscript(session)).resolves.toMatchObject({
+    source: 'sync',
+    incompleteMessageCount: 1,
+    messages: [{ parts: [{ type: 'text', text: 'Summarize this screenshot' }] }],
+  });
+  // No bytes were requested, because no authorization could bind this reference.
+  expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+    `https://sync.test${path}`,
+    `https://sync.test${path}/entities?revision=1&limit=100`,
+  ]);
+});
+
 it.each([
   ['under', () => new Response('pn'), { code: 'blob_hash_mismatch' }],
   [
@@ -227,4 +267,363 @@ it.each([
   fetchMock.mockResolvedValueOnce(Response.json({ error: { code } }, { status }));
   await expect(fetchSessionTranscript(session)).rejects.toMatchObject({ code });
   expect(fetchSessionSnapshot).not.toHaveBeenCalled();
+});
+
+it('reads paged ingest history newest page last, keeping row order', async () => {
+  const pageMessage = (id: string) => ({ info: { id }, parts: [] });
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [pageMessage('msg_newer_a'), pageMessage('msg_newer_b')],
+        nextCursor: 'older',
+        omittedItemCount: 1,
+      },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [pageMessage('msg_older')],
+        nextCursor: null,
+        omittedItemCount: 2,
+      },
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).resolves.toEqual({
+    messages: [pageMessage('msg_older'), pageMessage('msg_newer_a'), pageMessage('msg_newer_b')],
+    omittedItemCount: 3,
+  });
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(
+    1,
+    session.sessionId,
+    session.userId,
+    expect.objectContaining({ limit: 100, budgetMs: expect.any(Number) })
+  );
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(
+    2,
+    session.sessionId,
+    session.userId,
+    expect.objectContaining({ limit: 100, budgetMs: expect.any(Number), before: 'older' })
+  );
+});
+
+it('returns null when paged ingest history has no session', async () => {
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+    kiloSessionId: session.sessionId,
+    history: null,
+  } as never);
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).resolves.toBeNull();
+});
+
+it('rejects a typed paged ingest history failure', async () => {
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+    kiloSessionId: session.sessionId,
+    history: { kind: 'invalid_data' },
+  } as never);
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).rejects.toThrow(
+    'Session Ingest history read failed: invalid_data'
+  );
+});
+
+it('replays a typed retryable page failure once', async () => {
+  const pageMessage = { info: { id: 'msg_recovered' }, parts: [] };
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: { kind: 'retryable_failure', phase: 'message_scan' },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: { messages: [pageMessage], nextCursor: null, omittedItemCount: 0 },
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).resolves.toEqual({
+    messages: [pageMessage],
+    omittedItemCount: 0,
+  });
+  expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(
+    2,
+    session.sessionId,
+    session.userId,
+    expect.objectContaining({ limit: 50 })
+  );
+});
+
+it('keeps a page at two reads when a thrown read was already replayed', async () => {
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockRejectedValueOnce(
+      new Error('Session ingest messages page failed: 503 Service Unavailable')
+    )
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: { kind: 'retryable_failure', phase: 'message_scan' },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [{ info: { id: 'msg_third_read' }, parts: [] }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      },
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).rejects.toThrow(
+    'Session Ingest history read failed: retryable_failure'
+  );
+  expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+});
+
+it('reports a missing mirror separately from a deleted session', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json({
+        version: 1,
+        sessionID: session.sessionId,
+        revision,
+        position,
+        deleted: false,
+      })
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        version: 1,
+        sessionID: session.sessionId,
+        revision,
+        position,
+        next: null,
+        entities: [],
+      })
+    );
+
+  await expect(fetchSessionTranscript(session)).resolves.toEqual({ source: 'missing' });
+  expect(fetchSessionSnapshot).not.toHaveBeenCalled();
+});
+
+it('reports an unknown ingest session as missing, not deleted', async () => {
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue(null);
+
+  await expect(fetchSessionTranscript({ ...session, version: 0 })).resolves.toEqual({
+    source: 'missing',
+  });
+});
+
+it('rejects when a paged ingest read loses the session mid-pagination', async () => {
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [{ info: { id: 'msg_newer' }, parts: [] }],
+        nextCursor: 'older',
+        omittedItemCount: 0,
+      },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: null,
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).rejects.toThrow(
+    'Session Ingest history disappeared mid-read'
+  );
+});
+
+describe('readSessionTranscriptForDisplay', () => {
+  const readSession = { ...session, cloudAgentSessionId: `workspace_${'a'.repeat(36)}` };
+  const message = {
+    info: { id: 'msg_from_fallback', role: 'assistant', time: { created: 2 } },
+    parts: [{ id: 'part_from_fallback', type: 'text', text: 'From a fallback mirror' }],
+  };
+
+  it('reads synced messages without contacting another mirror', async () => {
+    mockSnapshot([
+      entity('message', 'msg_sync', {
+        seq: 1,
+        message: { id: 'msg_sync', type: 'assistant', time: { created: 2 } },
+        parts: { count: 1, through: position },
+      }),
+      entity('message-part', 'msg_sync/0', {
+        messageID: 'msg_sync',
+        ordinal: 0,
+        position,
+        part: { type: 'text', text: 'From sync' },
+      }),
+    ]);
+
+    await expect(readSessionTranscriptForDisplay(readSession)).resolves.toMatchObject({
+      source: 'sync',
+      messages: [{ parts: [{ type: 'text', text: 'From sync' }] }],
+      failures: [],
+    });
+    expect(fetchCloudAgentSessionHistory).not.toHaveBeenCalled();
+    expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('reads the Cloud Agent DO when the synced entity has no messages', async () => {
+    mockSnapshot([]);
+    jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+      messages: [message],
+      omittedItemCount: 0,
+    } as never);
+
+    const read = await readSessionTranscriptForDisplay(readSession);
+
+    expect(read).toMatchObject({
+      source: 'cloud-agent',
+      messages: [message],
+      incompleteMessageCount: 0,
+    });
+    expect(read.failures.map(failure => failure.source)).toEqual([]);
+    expect(fetchCloudAgentSessionHistory).toHaveBeenCalledWith({
+      ownerUserId: readSession.userId,
+      organizationId: readSession.organizationId,
+      cloudAgentSessionId: readSession.cloudAgentSessionId,
+      kiloSessionId: readSession.sessionId,
+    });
+    expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('reads the paged ingest history when the export snapshot is empty', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: 'session_not_found' } }, { status: 404 })
+    );
+    jest.mocked(fetchSessionSnapshot).mockResolvedValue({ info: {}, messages: [] });
+    jest
+      .mocked(fetchCloudAgentSessionHistory)
+      .mockResolvedValue({ messages: [], omittedItemCount: 0 } as never);
+    jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+      kiloSessionId: session.sessionId,
+      history: { messages: [message], nextCursor: null, omittedItemCount: 1 },
+    } as never);
+
+    const read = await readSessionTranscriptForDisplay(readSession);
+
+    expect(read).toMatchObject({
+      source: 'ingest-history',
+      messages: [message],
+      incompleteMessageCount: 1,
+    });
+    expect(read.failures.map(failure => failure.source)).toEqual([]);
+    expect(fetchCloudAgentSessionHistory).toHaveBeenCalled();
+    expect(fetchSessionMessagesPage).toHaveBeenCalledWith(
+      session.sessionId,
+      session.userId,
+      expect.objectContaining({ limit: 100 })
+    );
+  });
+
+  it('continues past a Cloud Agent answer with omissions and no messages', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: 'session_not_found' } }, { status: 404 })
+    );
+    jest.mocked(fetchSessionSnapshot).mockResolvedValue({ info: {}, messages: [] });
+    jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+      messages: [],
+      omittedItemCount: 2,
+    } as never);
+    jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+      kiloSessionId: session.sessionId,
+      history: { messages: [message], nextCursor: null, omittedItemCount: 3 },
+    } as never);
+
+    const read = await readSessionTranscriptForDisplay(readSession);
+
+    expect(read).toMatchObject({
+      source: 'ingest-history',
+      messages: [message],
+      incompleteMessageCount: 3,
+    });
+    expect(read.failures.map(failure => failure.source)).toEqual([]);
+    expect(fetchCloudAgentSessionHistory).toHaveBeenCalled();
+    expect(fetchSessionMessagesPage).toHaveBeenCalled();
+  });
+
+  it('keeps the largest omitted count when no mirror has messages', async () => {
+    mockSnapshot([
+      entity('message', 'msg_incomplete', {
+        seq: 1,
+        message: { id: 'msg_incomplete', type: 'assistant', time: { created: 3 } },
+      }),
+    ]);
+    jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+      messages: [],
+      omittedItemCount: 3,
+    } as never);
+    jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+      kiloSessionId: session.sessionId,
+      history: { messages: [], nextCursor: null, omittedItemCount: 2 },
+    } as never);
+
+    const read = await readSessionTranscriptForDisplay(readSession);
+
+    expect(read).toMatchObject({
+      messages: [],
+      incompleteMessageCount: 3,
+      source: 'empty',
+    });
+    expect(read.failures.map(failure => failure.source)).toEqual([]);
+  });
+
+  it('keeps a deleted session empty without reading another mirror', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: 'session_deleted' } }, { status: 410 })
+    );
+
+    await expect(readSessionTranscriptForDisplay(readSession)).resolves.toMatchObject({
+      messages: [],
+      source: 'empty',
+      failures: [],
+    });
+    expect(fetchSessionSnapshot).not.toHaveBeenCalled();
+    expect(fetchCloudAgentSessionHistory).not.toHaveBeenCalled();
+    expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('reports mirror failures when every mirror is empty', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: 'session_not_found' } }, { status: 404 })
+    );
+    jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('export unavailable'));
+    jest.mocked(fetchCloudAgentSessionHistory).mockRejectedValue(new Error('DO unavailable'));
+    jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+      kiloSessionId: session.sessionId,
+      history: null,
+    } as never);
+
+    const read = await readSessionTranscriptForDisplay(readSession);
+
+    expect(read).toMatchObject({
+      messages: [],
+      incompleteMessageCount: 0,
+      source: 'empty',
+    });
+    expect(read.failures.map(failure => failure.source)).toEqual(['transcript', 'cloud-agent']);
+  });
+
+  it('keeps the omitted count when every mirror fails or reports omissions only', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: 'session_not_found' } }, { status: 404 })
+    );
+    jest.mocked(fetchSessionSnapshot).mockRejectedValue(new Error('export unavailable'));
+    jest.mocked(fetchCloudAgentSessionHistory).mockResolvedValue({
+      messages: [],
+      omittedItemCount: 4,
+    } as never);
+    jest
+      .mocked(fetchSessionMessagesPage)
+      .mockResolvedValue({ kiloSessionId: session.sessionId, history: null } as never);
+
+    const read = await readSessionTranscriptForDisplay(readSession);
+
+    expect(read).toMatchObject({
+      messages: [],
+      incompleteMessageCount: 4,
+      source: 'empty',
+    });
+    expect(read.failures.map(failure => failure.source)).toEqual(['transcript']);
+  });
 });

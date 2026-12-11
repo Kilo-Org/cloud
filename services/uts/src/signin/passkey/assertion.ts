@@ -1,0 +1,290 @@
+import type * as WebAuthnHelpers from '@simplewebauthn/server/helpers';
+import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+} from '@simplewebauthn/server';
+import { Buffer } from 'node:buffer';
+import { z } from 'zod';
+import { base64url, sha256 } from '../../token/credentials';
+import type { SignInDeps } from '../deps';
+import type { BrowserSession, SignInStore, StoredPasskey } from '../store';
+
+/**
+ * The passkey sign-in ceremony's verification, shared by the sign-in page's JSON call and the
+ * mobile app's native endpoint: the assertion is checked against the stored passkey (or the Web's
+ * copy through the lazy import), the counter moves once, and a browser session starts. Neither
+ * caller re-implements WebAuthn verification; only where the session token comes from differs.
+ */
+
+// `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
+// start, so the token, refresh and ticket paths of the same Worker never pay for them. A static
+// import cannot express that: the package is heavy and every route imports this module.
+let helpers: Promise<typeof WebAuthnHelpers> | null = null;
+const webauthnHelpers = () => (helpers ??= import('@simplewebauthn/server/helpers'));
+
+/** The browser's and the app's timeout for a passkey ceremony; its challenge lives 5 minutes. */
+export const PASSKEY_CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
+
+const Base64Url = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+$/)
+  .max(8192);
+
+/** The authenticator's assertion, as the platform's WebAuthn API returns it. */
+export const AuthenticationResponseSchema = z.strictObject({
+  id: Base64Url,
+  rawId: Base64Url,
+  type: z.literal('public-key'),
+  authenticatorAttachment: z.enum(['cross-platform', 'platform']).optional(),
+  clientExtensionResults: z.looseObject({}),
+  response: z.strictObject({
+    clientDataJSON: Base64Url,
+    authenticatorData: Base64Url,
+    signature: Base64Url,
+    userHandle: Base64Url.optional(),
+  }),
+});
+export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchema>;
+
+/** A response's challenge and the SHA-256 the identity store keeps of it. */
+export type ResponseChallenge = { challenge: string; hash: Uint8Array };
+
+/** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
+export async function challengeHashOf(clientDataJSON: string): Promise<ResponseChallenge | null> {
+  let challenge: string;
+  try {
+    challenge = (await webauthnHelpers()).decodeClientDataJSON(clientDataJSON).challenge;
+  } catch {
+    return null;
+  }
+  if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return null;
+  return { challenge, hash: await sha256(challenge) };
+}
+
+/**
+ * Verifies an assertion against the stored passkey. A discoverable sign-in must name the user
+ * handle the passkey was created under (WebAuthn section 7.2, step 6).
+ */
+export async function verifyAssertion(
+  response: AuthenticationResponse,
+  challenge: string,
+  passkey: Pick<StoredPasskey, 'publicKey' | 'signCount' | 'userHandle' | 'transports'>,
+  deps: SignInDeps,
+  ceremony: 'sign_in' | 'step_up',
+  expectedOrigins: readonly string[] = deps.config.relyingParty.origins
+): Promise<{ newCount: bigint; backedUp: boolean } | null> {
+  if (ceremony === 'sign_in') {
+    const handle = response.response.userHandle;
+    if (handle === undefined || handle !== base64url(passkey.userHandle)) return null;
+  }
+  const json: AuthenticationResponseJSON = { ...response, clientExtensionResults: {} };
+  try {
+    // Lazy for the same reason as the client-data helper above.
+    const { verifyAuthenticationResponse } = await import('@simplewebauthn/server');
+    const verified = await verifyAuthenticationResponse({
+      response: json,
+      expectedChallenge: challenge,
+      expectedOrigin: [...expectedOrigins],
+      expectedRPID: deps.config.relyingParty.rpId,
+      credential: {
+        // The passkey was found by this id.
+        id: response.rawId,
+        publicKey: new Uint8Array(passkey.publicKey),
+        counter: Number(passkey.signCount),
+        transports: passkey.transports,
+      },
+      requireUserVerification: true,
+    });
+    if (!verified.verified) return null;
+    return {
+      newCount: BigInt(verified.authenticationInfo.newCounter),
+      backedUp: verified.authenticationInfo.credentialBackedUp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Why a passkey sign-in stopped; each is a refusal the caller answers, never a stored state. */
+export type PasskeySignInFailure =
+  | 'temporarily_unavailable'
+  | 'unknown_challenge'
+  | 'unknown_passkey'
+  | 'passkey_refused'
+  | 'challenge_used'
+  | 'account_inactive'
+  | 'sso_required';
+
+export type PasskeySignInResult =
+  | { outcome: 'signed_in'; session: BrowserSession }
+  // The verified account's address, so the page can name it and pre-fill it.
+  | { outcome: 'sso_required'; email: string }
+  | { outcome: Exclude<PasskeySignInFailure, 'sso_required'> };
+
+/**
+ * Signs in with a discoverable passkey assertion: the stored passkey (or the Web's copy, through
+ * the lazy import), the assertion check, then the one completing statement. `sessionTokenHash` is
+ * the new session's credential; the caller returns it to its own client (a cookie, or a native
+ * sign-in that keeps it server-side to read the session).
+ */
+export async function signInWithPasskeyAssertion(
+  response: AuthenticationResponse,
+  deps: SignInDeps,
+  store: SignInStore,
+  network: Parameters<SignInStore['completeSignIn']>[0]['network'],
+  sessionTokenHash: Uint8Array,
+  options: { native?: boolean } = {}
+): Promise<PasskeySignInResult> {
+  // iOS reports the platform origin of its passkey assertion as `https://<rpId>`, the app's
+  // associated domain; a browser page never does, so only the native flow admits it.
+  const expectedOrigins =
+    options.native === true
+      ? [
+          ...new Set([
+            ...deps.config.relyingParty.origins,
+            ...(deps.config.relyingParty.androidOrigins ?? []),
+            `https://${deps.config.relyingParty.rpId}`,
+          ]),
+        ]
+      : deps.config.relyingParty.origins;
+  const challenge = await challengeHashOf(response.response.clientDataJSON);
+  if (challenge === null) return { outcome: 'unknown_challenge' };
+  const assertion = {
+    ceremony: 'sign_in' as const,
+    challengeHash: challenge.hash,
+    credentialId: Buffer.from(response.rawId, 'base64url'),
+    sessionTokenHash: null,
+  };
+  let local = await store.readAssertion(assertion);
+  const resolve = local.outcome === 'unknown_passkey' ? deps.methods.resolve : undefined;
+  const exact = {
+    provider: 'passkey' as const,
+    subject: response.rawId,
+    rpId: deps.config.relyingParty.rpId,
+  };
+  let proof: Pick<
+    StoredPasskey,
+    'accountId' | 'publicKey' | 'signCount' | 'userHandle' | 'transports'
+  >;
+  if (local.outcome === 'ok') {
+    proof = local;
+  } else {
+    if (resolve === undefined || local.outcome !== 'unknown_passkey') {
+      return {
+        outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
+      };
+    }
+    const source = await resolve({ ...exact, phase: 'verify' });
+    if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
+    if (source.outcome !== 'credential') return { outcome: 'unknown_passkey' };
+    proof = {
+      accountId: source.accountId,
+      publicKey: Buffer.from(source.publicKey, 'base64url'),
+      signCount: BigInt(source.signCount),
+      userHandle: Buffer.from(source.userHandle, 'base64url'),
+      transports: [],
+    };
+  }
+  const result = await verifyAssertion(
+    response,
+    challenge.challenge,
+    proof,
+    deps,
+    'sign_in',
+    expectedOrigins
+  );
+  if (result === null) {
+    if (local.outcome === 'ok') {
+      await store.recordPasskeyFailure(
+        deps.config.environment,
+        local.passkeyId,
+        'sign_in',
+        'assertion invalid'
+      );
+    }
+    return { outcome: 'passkey_refused' };
+  }
+  if (resolve !== undefined) {
+    const settled = await resolve({ ...exact, phase: 'settle' });
+    if (settled.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
+    if (settled.outcome !== 'ready' || settled.accountId !== proof.accountId)
+      return { outcome: 'passkey_refused' };
+    local = await store.readAssertion(assertion);
+    if (
+      local.outcome !== 'ok' ||
+      local.accountId !== proof.accountId ||
+      !Buffer.from(local.publicKey).equals(proof.publicKey) ||
+      !Buffer.from(local.userHandle).equals(proof.userHandle) ||
+      (result.newCount <= local.signCount && (result.newCount !== 0n || local.signCount !== 0n))
+    ) {
+      return { outcome: 'passkey_refused' };
+    }
+  }
+  if (local.outcome !== 'ok') {
+    return {
+      outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
+    };
+  }
+  const signedIn = await store.completeSignIn({
+    challengeHash: challenge.hash,
+    passkeyId: local.passkeyId,
+    previousCount: local.signCount,
+    newCount: result.newCount,
+    backedUp: result.backedUp,
+    environment: deps.config.environment,
+    sessionTokenHash,
+    network,
+  });
+  if (signedIn.outcome === 'sso_required') {
+    return { outcome: 'sso_required', email: signedIn.email };
+  }
+  if (signedIn.outcome !== 'signed_in') {
+    return {
+      outcome: signedIn.outcome === 'counter_conflict' ? 'challenge_used' : signedIn.outcome,
+    };
+  }
+  return { outcome: 'signed_in', session: signedIn.session };
+}
+
+export type PasskeySignInOptions =
+  | { outcome: 'options'; options: PublicKeyCredentialRequestOptionsJSON }
+  | {
+      outcome:
+        | 'no_passkey'
+        | 'limit_reached'
+        | 'account_managed_by_web'
+        | 'no_session'
+        | 'gate_required'
+        | 'session_mismatch';
+    };
+
+/**
+ * The sign-in page's passkey options, for a caller that has no browser page: the server-side
+ * challenge is stored by the same statement the page uses, so the assertion verifies identically.
+ */
+export async function passkeySignInOptions(
+  deps: SignInDeps,
+  store: SignInStore
+): Promise<PasskeySignInOptions> {
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const created = await store.createChallenge({
+    ceremony: 'sign_in',
+    challengeHash: await sha256(base64url(challenge)),
+    rpId: deps.config.relyingParty.rpId,
+    sessionTokenHash: null,
+    newUserHandle: null,
+  });
+  if (created.outcome !== 'created') return { outcome: created.outcome };
+  // Lazy for the same reason as the client-data helper above.
+  const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
+  return {
+    outcome: 'options',
+    options: await generateAuthenticationOptions({
+      rpID: deps.config.relyingParty.rpId,
+      challenge,
+      timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
+      userVerification: 'required',
+      allowCredentials: [],
+    }),
+  };
+}

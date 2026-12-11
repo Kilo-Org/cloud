@@ -3,8 +3,16 @@ import {
   type CloudAgentRootSessionSummary,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
 } from '@kilocode/session-ingest-contracts';
+import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decideBalanceBypass } from '../internal-service-auth.js';
+import {
+  serviceToken,
+  stubKeySet,
+  testSigner,
+  type TestSigner,
+} from '../internal-service-auth.test-fixture.js';
 
 const { getPgDbMock, preflightExistingPromptModelMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -34,13 +42,16 @@ vi.mock('cloudflare:workers', () => ({
 
 import type { KiloSdkStoredMessage } from '../session-ingest-binding';
 import type { Env } from '../types';
+import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import {
+  GLOBAL_NATIVE_REFRESH_INTERVAL_MS,
   handleKiloFacadeRequest,
   publicCloudAgentDirectory,
   UserKiloFacade,
   type KiloFacadeNativeTailOpener,
 } from './user-kilo-facade';
 import type { NativeEventTail, NativeTailOpenResult, NativeTailSink } from './native-event-tail.js';
+import { pendingQueueFullAdmissionFailure } from '../session/queue-message.js';
 
 function nativeTailDouble(
   options: { run?: (sink: NativeTailSink) => Promise<void> } = {}
@@ -105,7 +116,42 @@ function mockPendingOwnershipRows(results: PendingOwnershipFixture[][]) {
   return { select, from, leftJoin, where, limit };
 }
 
-function envStub(): Env {
+/**
+ * The facade reads root sessions from Session Sync. The fixture records the tenant and page
+ * arguments and keeps its single fake root source by translating the call to the ingest stub it
+ * already configures. `unavailable` models a failed Session Sync read.
+ */
+const rootSessionList = vi.hoisted(() => ({
+  params: [] as unknown[],
+  unavailable: false,
+}));
+
+vi.mock('../session-sync-root-sessions.js', () => ({
+  listHostedRootSessions: async (
+    env: Env,
+    _ctx: unknown,
+    params: {
+      userId: string;
+      organizationId: string | null | undefined;
+      limit?: number;
+      cursor?: string;
+      workspaceId?: `worktree_${string}`;
+      start?: number;
+    }
+  ) => {
+    rootSessionList.params.push(params);
+    if (rootSessionList.unavailable) return null;
+    return env.SESSION_INGEST.listCloudAgentRootSessions({
+      kiloUserId: params.userId,
+      ...(params.limit === undefined ? {} : { limit: params.limit }),
+      ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
+      ...(params.workspaceId === undefined ? {} : { workspaceId: params.workspaceId }),
+      ...(params.start === undefined ? {} : { start: params.start }),
+    });
+  },
+}));
+
+function envStub(stop?: SandboxSessionV2['stop']): Env {
   return {
     SESSION_INGEST: {
       resolveCloudAgentRootSessionForKiloSession: vi.fn(),
@@ -115,9 +161,52 @@ function envStub(): Env {
     },
     SANDBOX_SESSION: {
       idFromName: vi.fn(() => 'sandbox-session-do-id'),
-      get: vi.fn(),
+      get: vi.fn(() => ({ getSessionHistorySource: vi.fn().mockResolvedValue('v1'), stop })),
     },
   } as unknown as Env;
+}
+
+/** One signer per file: the receiver's module-scope verifier caches the first key set it fetches. */
+let bypassSigner: TestSigner | undefined;
+
+/**
+ * Headers carrying a fixture-signed `balance.bypass` token for `web`. As a control, the receiver's
+ * own bypass decision admits exactly these headers for this authenticated user under `sts-only`,
+ * so a facade refusal below comes from the facade's rule, not from a token the verifier rejects.
+ */
+async function verifierAdmittedBypassHeaders(
+  env: Env,
+  user: { userId: string; authToken: string }
+) {
+  bypassSigner ??= await testSigner();
+  const headers = {
+    'x-skip-balance-check': 'true',
+    [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await serviceToken(bypassSigner, {
+      scope: 'cloud-agent-next:balance.bypass',
+    }),
+  };
+  stubKeySet(bypassSigner);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    await expect(
+      decideBalanceBypass({
+        site: 'balance',
+        request: new Request('http://worker.test/trpc/start', { method: 'POST', headers }),
+        env,
+        executionCtx: undefined,
+        delegatedAuthority: false,
+        ...user,
+      })
+    ).resolves.toEqual({ kind: 'sts', workload: 'web' });
+  } finally {
+    vi.unstubAllGlobals();
+    log.mockRestore();
+  }
+  return headers;
+}
+
+function stsEnv(): Env {
+  return { ...envStub(), INTERNAL_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
 }
 
 function sdkSessionInfo(id: string, directory = '/workspace/root') {
@@ -454,6 +543,8 @@ describe('handleKiloFacadeRequest', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     preflightExistingPromptModelMock.mockResolvedValue(undefined);
+    rootSessionList.params = [];
+    rootSessionList.unavailable = false;
   });
 
   it('returns 501 for intentionally unsupported Kilo route families', async () => {
@@ -518,11 +609,46 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual([listedSdkSessionInfo(kiloSessionId)]);
-    expect(listCloudAgentRootSessions).toHaveBeenCalledWith({
-      kiloUserId: 'usr_1',
-      limit: 15,
-      start: 1234,
+    expect(rootSessionList.params).toEqual([
+      { userId: 'usr_1', organizationId: null, limit: 15, start: 1234 },
+    ]);
+  });
+
+  it('reads the root list in the bound tenant, never the personal index', async () => {
+    const env = envStub();
+    vi.mocked(env.SESSION_INGEST.listCloudAgentRootSessions).mockResolvedValue({
+      items: [],
+      nextCursor: null,
     });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request('http://worker.test/kilo/session'),
+      env,
+      userId: 'usr_1',
+      tenant: { organizationId: groupedOrganizationId },
+    });
+
+    expect(response.status).toBe(200);
+    expect(rootSessionList.params).toEqual([
+      { userId: 'usr_1', organizationId: groupedOrganizationId },
+    ]);
+  });
+
+  it('answers unavailable and never reads the retired root list when Session Sync fails', async () => {
+    const env = envStub();
+    rootSessionList.unavailable = true;
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request('http://worker.test/kilo/session'),
+      env,
+      userId: 'usr_1',
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Session Sync summaries are unavailable',
+    });
+    expect(env.SESSION_INGEST.listCloudAgentRootSessions).not.toHaveBeenCalled();
   });
 
   it('rejects repeated session list selectors before listing roots', async () => {
@@ -765,8 +891,9 @@ describe('handleKiloFacadeRequest', () => {
 
   it('opens the system event feed for an owned root without waking the runtime', async () => {
     const env = envStub();
+    const ctx = { waitUntil: vi.fn() };
     const systemFeed = vi.fn(
-      () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
+      async () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
     );
 
     const response = await handleKiloFacadeRequest({
@@ -774,6 +901,7 @@ describe('handleKiloFacadeRequest', () => {
         `http://worker.test/kilo/cloud-agent/event?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
       ),
       env,
+      ctx,
       userId: 'usr_1',
       deps: {
         resolveRootSessionForKiloSession: vi.fn(async () => ({
@@ -787,6 +915,7 @@ describe('handleKiloFacadeRequest', () => {
     expect(response.headers.get('content-type')).toContain('text/event-stream');
     expect(systemFeed).toHaveBeenCalledWith({
       env,
+      ctx,
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
       kiloSessionId,
@@ -2168,6 +2297,37 @@ describe('handleKiloFacadeRequest', () => {
     expect(admitPrompt).not.toHaveBeenCalled();
   });
 
+  it('refuses prompt_async balance bypass even with a verifier-admitted bypass token and user', async () => {
+    const validatePromptBalance = vi.fn();
+    const admitPrompt = vi.fn();
+    const env = stsEnv();
+    const user = { userId: 'usr_1', authToken: 'validated-token' };
+    const bypassHeaders = await verifierAdmittedBypassHeaders(env, user);
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/prompt_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...bypassHeaders },
+        body: JSON.stringify({ parts: [{ type: 'text', text: 'local acceptance' }] }),
+      }),
+      env,
+      ...user,
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+        validatePromptBalance,
+        admitPrompt,
+      },
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_BYPASS_UNSUPPORTED',
+    });
+    expect(validatePromptBalance).not.toHaveBeenCalled();
+    expect(admitPrompt).not.toHaveBeenCalled();
+  });
+
   it('does not support synchronous prompt mutation or admit its body', async () => {
     const validatePromptBalance = vi.fn();
     const admitPrompt = vi.fn();
@@ -2287,6 +2447,29 @@ describe('handleKiloFacadeRequest', () => {
       env: expect.anything(),
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
+    });
+  });
+
+  it('returns a conflict when workspace preparation cannot be stopped yet', async () => {
+    const env = envStub(async () => ({ state: 'workspace-stop-retry' }));
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/abort`, {
+        method: 'POST',
+      }),
+      env,
+      userId: 'user-1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_WORKSPACE_STOP_RETRY_REQUIRED',
+      message: 'Could not stop workspace preparation. Try Stop again.',
     });
   });
 
@@ -2656,7 +2839,7 @@ describe('hosted global native events', () => {
     }
   });
 
-  it('discovers a root added after global connection on the next heartbeat', async () => {
+  it('discovers a root added after global connection on the next root refresh', async () => {
     vi.useFakeTimers();
     const fixture = globalFixture([]);
     fixture.listCloudAgentRootSessions.mockResolvedValue(rootPage([]));
@@ -2666,7 +2849,11 @@ describe('hosted global native events', () => {
       await expectGlobalConnected(reader);
       expect(fixture.openNativeTail).not.toHaveBeenCalled();
       fixture.listCloudAgentRootSessions.mockResolvedValue(rootPage([rootSummary()]));
+      // The 10 s heartbeat keeps the connection alive but does not re-list.
       await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
+      expect(fixture.openNativeTail).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(GLOBAL_NATIVE_REFRESH_INTERVAL_MS - 10_000);
       await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
       expect(fixture.openNativeTail.mock.calls.map(([params]) => params.kiloSessionId)).toEqual([
         kiloSessionId,
@@ -2677,7 +2864,7 @@ describe('hosted global native events', () => {
     }
   });
 
-  it('closes a root tail removed from the owned list and stops its delivery', async () => {
+  it('closes a root tail removed from the owned list on the next root refresh', async () => {
     vi.useFakeTimers();
     const fixture = globalFixture([rootSummary()]);
     const reader = globalReader(fixture.facade, fixture.openNativeTail);
@@ -2688,6 +2875,9 @@ describe('hosted global native events', () => {
       expect(entries).toHaveLength(1);
       fixture.listCloudAgentRootSessions.mockResolvedValue(rootPage([]));
       await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
+      expect(entries.every(entry => entry.closed)).toBe(false);
+      await vi.advanceTimersByTimeAsync(GLOBAL_NATIVE_REFRESH_INTERVAL_MS - 10_000);
       await Promise.all(fixture.waitUntil.mock.calls.map(([promise]) => promise));
       expect(entries.every(entry => entry.closed)).toBe(true);
       await reader.cancel();
@@ -2964,7 +3154,7 @@ describe('hosted native routes', () => {
   });
 
   it('answers a hosted question through the Session DO, which owns the route identity', async () => {
-    const answer = vi.fn(async () => 'delivered' as const);
+    const answer = vi.fn(async () => 'sent' as const);
     const env = envStub();
     const sandboxGet = vi.fn(() => ({ answer }));
     vi.mocked(env.SANDBOX_SESSION).get = sandboxGet as never;
@@ -2998,6 +3188,264 @@ describe('hosted native routes', () => {
       deps: hostedDeps(),
     });
     expect(response.status).toBe(409);
+  });
+
+  it('refuses a settled answer with the payer balance failure and keeps it answerable', async () => {
+    const env = envStub();
+    const continuation = {
+      messageId: 'msg_answer_1',
+      turn: { type: 'prompt' as const, prompt: 'Blue' },
+      agent: { mode: 'code', model: 'test/model' },
+    };
+    const answer = vi.fn(async () => ({ result: 'continuation' as const, intent: continuation }));
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({ answer })) as never;
+    const validatePromptBalance = vi.fn(async () => ({
+      success: false as const,
+      status: 402 as const,
+      message: 'Insufficient credits: $1 minimum required',
+    }));
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_1/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    expect(response.status).toBe(402);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_VALIDATION_FAILED',
+    });
+    // The preflight ran on the caller's own identity, before any admission.
+    expect(validatePromptBalance).toHaveBeenCalledWith(
+      expect.objectContaining({ authToken: 'caller-bearer', userId: 'usr_1' })
+    );
+  });
+
+  it.each([
+    { status: 404 as const, expected: 404, error: 'KILO_SESSION_NOT_FOUND' },
+    { status: 503 as const, expected: 503, error: 'KILO_BALANCE_VALIDATION_FAILED' },
+  ])(
+    'projects a payer scope failure as the prompt route does: $status',
+    async ({ status, expected, error }) => {
+      const env = envStub();
+      const continuation = {
+        messageId: 'msg_answer_scope',
+        turn: { type: 'prompt' as const, prompt: 'Blue' },
+        agent: { mode: 'code', model: 'test/model' },
+      };
+      vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+        answer: vi.fn(async () => ({ result: 'continuation' as const, intent: continuation })),
+      })) as never;
+      const validatePromptBalance = vi.fn(async () => ({
+        success: false as const,
+        status,
+        message: 'Session access is temporarily unavailable; retry the request',
+      }));
+      const response = await handleKiloFacadeRequest({
+        request: new Request(
+          `http://worker.test/kilo/question/q_1/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+          { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+        ),
+        env,
+        userId: 'usr_1',
+        authToken: 'caller-bearer',
+        deps: hostedDeps({ validatePromptBalance }),
+      });
+      expect(response.status).toBe(expected);
+      await expect(response.json()).resolves.toMatchObject({ error });
+      if (status === 503) expect(response.headers.get('Retry-After')).toBe('1');
+    }
+  );
+
+  it('refuses a settled answer it cannot preflight when the caller has no bearer', async () => {
+    const env = envStub();
+    const answer = vi.fn(async () => ({
+      result: 'continuation' as const,
+      intent: {
+        messageId: 'msg_answer_2',
+        turn: { type: 'prompt' as const, prompt: 'Blue' },
+        agent: { mode: 'code', model: 'test/model' },
+      },
+    }));
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({ answer })) as never;
+    const validatePromptBalance = vi.fn();
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_1/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_FACADE_UNAVAILABLE' });
+    expect(validatePromptBalance).not.toHaveBeenCalled();
+  });
+
+  it('refuses a settled answer for capacity without reading the payer balance', async () => {
+    const env = envStub();
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+      answer: vi.fn(async () => ({ result: 'queue-full' as const })),
+    })) as never;
+    const validatePromptBalance = vi.fn();
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_1/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_PROMPT_QUEUE_FULL',
+      message: pendingQueueFullAdmissionFailure().error,
+    });
+    expect(validatePromptBalance).not.toHaveBeenCalled();
+  });
+
+  it('refuses the preflighted continuation when the queue filled after the preflight', async () => {
+    const env = envStub();
+    const continuation = {
+      messageId: 'msg_answer_full',
+      turn: { type: 'prompt' as const, prompt: 'Blue' },
+      agent: { mode: 'code', model: 'test/model' },
+    };
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+      answer: vi.fn(async () => ({ result: 'continuation' as const, intent: continuation })),
+      admitAnswerContinuation: vi.fn(async () => 'queue-full' as const),
+    })) as never;
+    const validatePromptBalance = vi.fn(async () => ({ success: true as const }));
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_1/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_PROMPT_QUEUE_FULL' });
+    expect(validatePromptBalance).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a retryable refusal when the session moved on after the preflight', async () => {
+    const env = envStub();
+    const continuation = {
+      messageId: 'msg_answer_moved_on',
+      turn: { type: 'prompt' as const, prompt: 'Blue' },
+      agent: { mode: 'code', model: 'test/model' },
+    };
+    const admitAnswerContinuation = vi.fn(async () => 'retry' as const);
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+      answer: vi.fn(async () => ({ result: 'continuation' as const, intent: continuation })),
+      admitAnswerContinuation,
+    })) as never;
+    const validatePromptBalance = vi.fn(async () => ({ success: true as const }));
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_1/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    // Retryable, so a client keeps the interaction instead of dropping it.
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Retry-After')).toBe('1');
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_ANSWER_RETRY_REQUIRED',
+    });
+    expect(validatePromptBalance).toHaveBeenCalledTimes(1);
+    expect(admitAnswerContinuation).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a retryable refusal when the live route could not take the reply', async () => {
+    const env = envStub();
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+      answer: vi.fn(async () => 'retry' as const),
+    })) as never;
+    const validatePromptBalance = vi.fn();
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_live/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    // Retryable, so a client keeps the interaction instead of dropping it.
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Retry-After')).toBe('1');
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_ANSWER_RETRY_REQUIRED',
+      message: 'The session moved on; send the answer again',
+    });
+    // A live reply is already paid for, so no balance read happens.
+    expect(validatePromptBalance).not.toHaveBeenCalled();
+  });
+
+  it('refuses a settled answer that carries no text without reading the payer balance', async () => {
+    const env = envStub();
+    const answer = vi.fn(async () => 'invalid' as const);
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({ answer })) as never;
+    const validatePromptBalance = vi.fn();
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_1/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [[]] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    // The wire body reaches the DO, which reports the empty reply. The
+    // interaction still waits, so this is a malformed reply rather than a dead
+    // interaction.
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith({
+      sessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      reply: { action: 'answer', questionId: 'q_1', answers: [[]] },
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'KILO_ANSWER_INVALID',
+      message: 'The answer carries no text; reply again',
+    });
+    expect(validatePromptBalance).not.toHaveBeenCalled();
+  });
+
+  it('answers a live turn without reading the balance', async () => {
+    const env = envStub();
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+      answer: vi.fn(async () => 'sent' as const),
+    })) as never;
+    const validatePromptBalance = vi.fn();
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_live/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['Blue']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    expect(response.status).toBe(200);
+    expect(validatePromptBalance).not.toHaveBeenCalled();
   });
 
   it.each([{ mode: 'code', model: 'anthropic/test' }, { model: 'anthropic/test' }])(
@@ -3094,5 +3542,47 @@ describe('hosted native routes', () => {
       error: 'KILO_BALANCE_BYPASS_UNSUPPORTED',
     });
     expect(validatePromptBalance).not.toHaveBeenCalled();
+  });
+
+  it('refuses a verifier-admitted bypass on the native command route; without the skip header the payer pays', async () => {
+    const env = stsEnv();
+    const user = { userId: 'usr_1', authToken: 'token' };
+    const bypassHeaders = await verifierAdmittedBypassHeaders(env, user);
+    const refused = vi.fn();
+    const withSkip = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        headers: bypassHeaders,
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env,
+      ...user,
+      deps: hostedDeps({ validatePromptBalance: refused }),
+    });
+    expect(withSkip.status).toBe(400);
+    await expect(withSkip.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_BYPASS_UNSUPPORTED',
+    });
+    expect(refused).not.toHaveBeenCalled();
+
+    const validatePromptBalance = vi.fn(async () => ({
+      success: false as const,
+      status: 402 as const,
+      message: 'Insufficient credits',
+    }));
+    const withoutSkip = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        headers: {
+          [BALANCE_BYPASS_AUTHORIZATION_HEADER]: bypassHeaders[BALANCE_BYPASS_AUTHORIZATION_HEADER],
+        },
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env,
+      ...user,
+      deps: hostedDeps({ validatePromptBalance }),
+    });
+    expect(withoutSkip.status).toBe(402);
+    expect(validatePromptBalance).toHaveBeenCalledOnce();
   });
 });

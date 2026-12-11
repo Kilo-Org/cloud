@@ -4,6 +4,7 @@ import {
   queryAccessibleCloudAgentSession,
   type AccessibleCloudAgentSession,
 } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { requireInteractiveSessionSso } from './interactive-session-sso.js';
 import type { Env, ValidatedSessionAccess } from './types.js';
 
 type CurrentSessionAccessRequest = {
@@ -36,6 +37,7 @@ export async function requireCurrentSessionAccess(
     validatedSessionAccess.cloudAgentSessionId === request.cloudAgentSessionId &&
     matchesExpectedSession(validatedSessionAccess, request)
   ) {
+    await requireInteractiveSessionSso(request.env, validatedSessionAccess.organizationId);
     return {
       kiloSessionId: validatedSessionAccess.kiloSessionId,
       organizationId: validatedSessionAccess.organizationId,
@@ -49,16 +51,23 @@ export async function requireCurrentSessionAccess(
       kiloUserId: request.kiloUserId,
       cloudAgentSessionId: request.cloudAgentSessionId,
     });
-  } catch {
+  } catch (error) {
+    // Carry the underlying failure so a persistent fault is diagnosable.
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Session access is temporarily unavailable',
+      cause: error,
     });
   }
 
   if (!session || !matchesExpectedSession(session, request)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
+
+  // The session a handler reached names the organization whose live SSO policy decides an
+  // interactive personal credential: ownership alone never stands in for the organization's
+  // sign-in requirement.
+  await requireInteractiveSessionSso(request.env, session.organizationId);
 
   return {
     kiloSessionId: session.kiloSessionId,

@@ -7,7 +7,8 @@ import type {
   TransformRequestContext,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
-  CustomLlmProvider,
+  ByokPrivateProviderId,
+  GatewayAiSdkProvider,
   DirectByokModel,
   OpenRouterProvider,
 } from '@kilocode/db/schema-types';
@@ -31,18 +32,20 @@ export type DirectByokProviderListing = {
   icon: NonNullable<OpenRouterProvider['icon']>;
 };
 
-/** Upstream routing and authentication derived from a stored credential. */
+/**
+ * Upstream routing and authentication derived from a stored credential. Its key is always the
+ * literal stored credential, never a Kilo server secret.
+ */
 export type DirectByokUpstream = Pick<
   Provider,
   | 'apiUrl'
   | 'apiUrlOverrides'
   | 'disableUrlSuffix'
-  | 'apiKey'
   | 'apiKeyHeader'
   | 'awsBedrock'
   | 'supportedChatApis'
   | 'responseTransforms'
->;
+> & { apiKey: string };
 
 export type DirectByokResolveUpstreamInput = {
   /** The decrypted credential stored for the provider. */
@@ -52,7 +55,7 @@ export type DirectByokResolveUpstreamInput = {
 };
 
 /** The AI SDK provider that serves a direct BYOK model; `openrouter` is the default. */
-export type DirectByokAiSdkProvider = Exclude<CustomLlmProvider, 'openrouter'>;
+export type DirectByokAiSdkProvider = Exclude<GatewayAiSdkProvider, 'openrouter'>;
 
 /**
  * A provider's AI SDK choice for one model. `aiSdkProvider: undefined` means Chat Completions,
@@ -62,12 +65,21 @@ export type DirectByokAiSdkProviderChoice = {
   aiSdkProvider: DirectByokAiSdkProvider | undefined;
 };
 
+/**
+ * What a direct BYOK transform receives: the request context, plus the served model with the
+ * endpoint metadata its definition declares. The route that resolves the credential is the one
+ * place that knows the model, so it always passes it.
+ */
+export type DirectByokTransformRequestContext = TransformRequestContext & {
+  provider: Provider & { apiKey: string };
+  directByokModel: Readonly<Pick<DirectByokModel, 'id' | 'endpoint'>>;
+};
+
 type DirectByokProviderBase = {
-  id: DirectByokProviderMetaId;
   /** models.dev provider key; omitted for providers models.dev does not list. */
   models_dev_id?: string;
   models: () => Promise<ReadonlyArray<DirectByokModel>>;
-  transformRequest(context: TransformRequestContext): void;
+  transformRequest(context: DirectByokTransformRequestContext): void;
   /**
    * Builds the upstream for a request from the stored credential. Most providers
    * use `apiKeyUpstream`; cloud providers can derive regions or signed requests.
@@ -81,6 +93,13 @@ type DirectByokProviderBase = {
    * A choice is authoritative, including `Chat Completions` stated as `aiSdkProvider: undefined`.
    */
   getAiSdkProvider?(model: string): DirectByokAiSdkProviderChoice | null;
+  /** The id the upstream knows `model` by, when it differs from `model.id`. */
+  upstreamModelId?(model: DirectByokModel): string;
+  /**
+   * The model's own catalog mode, which overrides the key's (see `servesModelInCatalogMode`), or
+   * undefined when the model follows the key.
+   */
+  catalogModeOverride?(model: Pick<DirectByokModel, 'id'>): boolean | undefined;
 };
 
 /**
@@ -88,7 +107,10 @@ type DirectByokProviderBase = {
  * general provider list already has names it; any other provider gets its own listing under its
  * id, so allow-lists can name every direct BYOK provider.
  */
-type DirectByokProviderPolicyName =
+type StaticDirectByokProviderIdentity = {
+  id: DirectByokProviderMetaId;
+  private_provider?: undefined;
+} & (
   | {
       /** The general provider list entry for the same service. */
       openrouter_inference_provider_id: OpenRouterInferenceProviderId;
@@ -97,26 +119,44 @@ type DirectByokProviderPolicyName =
   | {
       openrouter_inference_provider_id?: undefined;
       provider_listing: DirectByokProviderListing;
-    };
+    }
+);
+
+/**
+ * An organization's own private provider, built from its key (`ByokPrivateProviderDefinition`). Provider
+ * allow-lists cannot name it, so only the organization's model policy applies to it.
+ */
+type PrivateProviderIdentity = {
+  id: ByokPrivateProviderId;
+  private_provider: { name: string };
+  openrouter_inference_provider_id?: undefined;
+  provider_listing?: undefined;
+};
 
 /**
  * The chat APIs are known without the credential, so routing can choose between keys, and the
  * BYOK routing preview can explain the choice, without decrypting any key.
  */
 export type DirectByokProvider = DirectByokProviderBase &
-  DirectByokProviderPolicyName &
+  (StaticDirectByokProviderIdentity | PrivateProviderIdentity) &
   (
     | {
         /** The chat APIs the upstream serves every model over. */
         supportedChatApis: ReadonlyArray<GatewayChatApiKind>;
         getModelChatApi?: undefined;
+        getModelChatApis?: undefined;
       }
     | {
         supportedChatApis?: undefined;
-        /** The chat API a model must be called with, for providers where it varies per model. */
+        /** The chat API clients call a model with, for providers where it varies per model. */
         getModelChatApi(model: DirectByokModel): GatewayChatApiKind;
+        /** Every chat API the upstream serves the model over; only `getModelChatApi` when unset. */
+        getModelChatApis?(model: DirectByokModel): ReadonlyArray<GatewayChatApiKind>;
       }
   );
+
+/** A provider of `DIRECT_BYOK_PROVIDERS`, which every owner's keys can use. */
+export type StaticDirectByokProvider = DirectByokProvider & StaticDirectByokProviderIdentity;
 
 /**
  * The credential as its own header, for an upstream that does not take a bearer token. Providers
@@ -157,9 +197,33 @@ export function apiKeyUpstream(upstream: {
   };
 }
 
-export function faviconIcon(siteUrl: string): DirectByokProviderListing['icon'] {
+/** The favicon a provider's own site serves, which the provider list shows next to its name. */
+function faviconIcon(siteUrl: string): DirectByokProviderListing['icon'] {
   return {
     url: `https://t0.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=${siteUrl}&size=256`,
+  };
+}
+
+/**
+ * The listing a direct BYOK provider publishes: the policy flags and links it states, with the one
+ * data policy every such listing shares supplied here.
+ */
+export function providerListing(listing: {
+  siteUrl: string;
+  training: boolean;
+  retainsPrompts: boolean;
+  termsOfServiceURL: string;
+  privacyPolicyURL: string;
+}): DirectByokProviderListing {
+  return {
+    dataPolicy: {
+      training: listing.training,
+      retainsPrompts: listing.retainsPrompts,
+      canPublish: false,
+      termsOfServiceURL: listing.termsOfServiceURL,
+      privacyPolicyURL: listing.privacyPolicyURL,
+    },
+    icon: faviconIcon(listing.siteUrl),
   };
 }
 

@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { classifyAssistantFailure } from '../../../src/shared/assistant-failure.js';
+import {
+  classifyAssistantFailure,
+  NATIVE_CHATGPT_USAGE_LIMIT_TYPE,
+} from '../../../src/shared/assistant-failure.js';
+import { assistantUnknownSubtype } from '../../../src/shared/assistant-unknown-subtype.js';
 
 export const nativeErrorSchema = z.object({
   type: z.string(),
@@ -26,7 +30,7 @@ const NATIVE_ERROR_STATUSES = new Map([
   ['provider.budget-limit', 429],
   ['provider.model-budget-limit', 429],
   ['provider.go-limit', 429],
-  ['provider.chatgpt-limit', 429],
+  [NATIVE_CHATGPT_USAGE_LIMIT_TYPE, 429],
   ['provider.quota', 402],
   ['provider.internal', 500],
   ['provider.transport', 503],
@@ -43,7 +47,18 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
       ? (NATIVE_ERROR_NAMES.get(error.type) ?? error.name ?? 'UnknownError')
       : 'APIError';
   const data = status === undefined ? {} : { statusCode: status };
-  const message = classifyAssistantFailure(error.message);
+  const message = classifyAssistantFailure({ type: error.type, message: error.message });
+  const byokPrefix = message.providerOwnership === 'byok' ? '[BYOK] ' : '';
+  // The ChatGPT limit belongs to the user's ChatGPT account. Kilo v2 types only
+  // the plan limit as `provider.chatgpt-limit`; the other limit texts arrive with
+  // other types or a 200 stream status. The status must not turn it into a
+  // provider rate limit that code review retries.
+  if (message.reason === 'chatgpt_usage_limit') {
+    return {
+      name,
+      data: { ...data, message: `${byokPrefix}${message.safeMessage}` },
+    };
+  }
   // Generic request rejections omit the native context-overflow classification.
   const structured = classifyAssistantFailure({
     name,
@@ -58,14 +73,17 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   });
   // V1 lets specific message text override structured errors. Canonicalize only
   // the v2 adapter's stronger signal, keeping BYOK ownership and honest fallback.
+  // An unclassified native type keeps its bounded subtype beside the raw message,
+  // so the settlement path can name the runtime event that produced it.
+  const nativeType =
+    structured.reason === 'unknown' ? assistantUnknownSubtype(error.type) : undefined;
   return {
     name,
     data: {
       ...data,
       message:
-        structured.reason === 'unknown'
-          ? error.message
-          : `${message.providerOwnership === 'byok' ? '[BYOK] ' : ''}${structured.safeMessage}`,
+        structured.reason === 'unknown' ? error.message : `${byokPrefix}${structured.safeMessage}`,
+      ...(nativeType === undefined ? {} : { nativeType }),
     },
   };
 }

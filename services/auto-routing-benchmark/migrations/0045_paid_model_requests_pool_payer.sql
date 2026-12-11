@@ -1,0 +1,1 @@
+CREATE INDEX `IX_paid_model_requests_pool_payer` ON `paid_model_requests` (`pool_request_id`,`owner_type`,`owner_id`,`id`,`platform_covered`) WHERE "paid_model_requests"."pool_request_id" IS NOT NULL AND "paid_model_requests"."platform_covered" = 0 AND "paid_model_requests"."owner_id" IS NOT NULL;

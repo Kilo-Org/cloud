@@ -36,7 +36,13 @@ jest.mock('@octokit/auth-app', () => ({
   createAppAuth: jest.fn(() => async () => ({ token: 'mock-token', expiresAt: '2099-01-01' })),
 }));
 
-import { fetchBatchedReviewDecisions, fetchPullRequestReviewDecision } from './adapter';
+import {
+  fetchBatchedReviewDecisions,
+  fetchPullRequestReviewDecision,
+  GitHubGraphQlError,
+  GitHubRateLimitError,
+} from './adapter';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 
 beforeEach(() => {
   mockRequest.mockReset();
@@ -142,6 +148,113 @@ describe('fetchPullRequestReviewDecision', () => {
 
     expect(mockRequest).not.toHaveBeenCalled();
   });
+
+  it('rejects with GitHubGraphQlError when the body reports errors and no data', async () => {
+    mockRequest.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        data: null,
+        errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a Repository' }],
+      },
+    });
+
+    await expect(fetchPullRequestReviewDecision(params)).rejects.toBeInstanceOf(GitHubGraphQlError);
+  });
+
+  it('rejects instead of returning partial data when the body reports errors', async () => {
+    mockRequest.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        data: { pr0: { pullRequest: { reviewDecision: 'APPROVED' } } },
+        errors: [{ type: 'INTERNAL', message: 'Something went wrong' }],
+      },
+    });
+
+    await expect(fetchPullRequestReviewDecision(params)).rejects.toBeInstanceOf(GitHubGraphQlError);
+  });
+
+  it('reports only the status from a rejected GraphQL SDK request', async () => {
+    const marker = 'synthetic-github-graphql-detail';
+    mockRequest.mockRejectedValueOnce(
+      Object.assign(new Error(marker, { cause: new Error(marker) }), {
+        status: 503,
+        response: { data: marker },
+      })
+    );
+    const request = fetchPullRequestReviewDecision(params);
+    await expect(request).rejects.toBeInstanceOf(GitHubGraphQlError);
+    await expect(request).rejects.toMatchObject({
+      message: 'GitHub GraphQL request failed while reading review decisions (503)',
+      status: 503,
+    });
+    await expect(request).rejects.not.toHaveProperty('cause');
+    await expect(request).rejects.not.toHaveProperty('response');
+  });
+
+  it.each([
+    ['The organization has an IP allow list enabled.', true],
+    ['Resource not accessible by integration.', false],
+  ])(
+    'sanitizes a GraphQL 403 while preserving only the allow-list classification (%s)',
+    async (message, denied) => {
+      const marker = 'synthetic-upstream-detail';
+      mockRequest.mockRejectedValueOnce(
+        Object.assign(new Error(`${message} ${marker}`, { cause: new Error(marker) }), {
+          status: 403,
+          headers: { 'x-fixture': marker },
+          response: { data: marker, headers: { 'x-fixture': marker } },
+        })
+      );
+
+      const error = await fetchPullRequestReviewDecision(params).catch((caught: unknown) => caught);
+
+      postedGraphQlBody();
+      expect(error).toBeInstanceOf(GitHubGraphQlError);
+      expect(error).toMatchObject({
+        message: 'GitHub GraphQL request failed while reading review decisions (403)',
+        status: 403,
+      });
+      if (denied) {
+        expect(error).toHaveProperty('ipAllowListDenied', true);
+      } else {
+        expect(error).not.toHaveProperty('ipAllowListDenied');
+      }
+      expect(isGitHubIpAllowListDenial(error)).toBe(denied);
+      for (const property of ['cause', 'response', 'headers']) {
+        expect(error).not.toHaveProperty(property);
+      }
+    }
+  );
+
+  it('keeps the HTTP 403 rate-limit classification ahead of the allow-list check', async () => {
+    mockRequest.mockRejectedValueOnce(
+      Object.assign(new Error('The organization has an IP allow list enabled.'), {
+        status: 403,
+        response: { headers: { 'retry-after': '60' } },
+      })
+    );
+
+    await expect(fetchPullRequestReviewDecision(params)).rejects.toBeInstanceOf(
+      GitHubRateLimitError
+    );
+  });
+
+  it('rejects with GitHubRateLimitError on a GraphQL rate limit with exhausted headers', async () => {
+    const resetSeconds = Math.floor(Date.parse('2026-01-01T00:05:00.000Z') / 1000);
+    mockRequest.mockResolvedValueOnce({
+      status: 200,
+      headers: {
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset': String(resetSeconds),
+      },
+      data: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] },
+    });
+
+    const error = await fetchPullRequestReviewDecision(params).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(GitHubRateLimitError);
+    expect((error as GitHubRateLimitError).resetAt).toEqual(new Date(resetSeconds * 1000));
+  });
 });
 
 describe('fetchBatchedReviewDecisions', () => {
@@ -228,6 +341,33 @@ describe('fetchBatchedReviewDecisions', () => {
       name0: 'widgets',
       number0: 12,
     });
+  });
+
+  it('rejects when data omits a requested alias', async () => {
+    mockRequest.mockResolvedValueOnce(
+      batchWireResponse({ pr0: { pullRequest: { reviewDecision: 'APPROVED' } } })
+    );
+
+    await expect(
+      fetchBatchedReviewDecisions({
+        installationId: '42',
+        prs: [
+          { alias: 'present', owner: 'acme', repo: 'widgets', number: 5 },
+          { alias: 'missing', owner: 'acme', repo: 'widgets', number: 6 },
+        ],
+      })
+    ).rejects.toBeInstanceOf(GitHubGraphQlError);
+  });
+
+  it('rejects when the body carries no data key', async () => {
+    mockRequest.mockResolvedValueOnce({ status: 200, data: {} });
+
+    await expect(
+      fetchBatchedReviewDecisions({
+        installationId: '42',
+        prs: [{ alias: 'only', owner: 'acme', repo: 'widgets', number: 8 }],
+      })
+    ).rejects.toBeInstanceOf(GitHubGraphQlError);
   });
 
   it('makes no request when no entry is actionable', async () => {

@@ -1,40 +1,44 @@
-import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
+import type {
+  RuntimeAuthorization,
+  RuntimeTokenDestination,
+  RuntimeTokens,
+} from '@kilocode/worker-utils/runtime-authorization-contract';
 const mockFetchSessionMetadata = jest.fn();
 const mockGetRuntimeToken = jest.fn();
 jest.mock('../../../../../../services/cloud-agent-next/src/session/metadata', () => ({
   fetchSessionMetadata: (...args: unknown[]) => mockFetchSessionMetadata(...args),
 }));
 jest.mock('../../../../../../services/cloud-agent-next/src/sandbox-session/session-stub', () => ({
-  getSandboxSessionStub: () => ({ getRuntimeToken: () => mockGetRuntimeToken() }),
+  getSandboxSessionStub: () => ({
+    getRuntimeToken: (destination?: RuntimeTokenDestination) => mockGetRuntimeToken(destination),
+  }),
 }));
 let currentHeaders = new Headers();
 const mockHeaders = jest.fn(() => currentHeaders);
-const mockGetServerSession = jest.fn();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
 }));
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
-
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
-  getDirectByokCatalogModelIds: jest.fn(async () => new Set()),
+  getDirectByokCatalogServing: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   addDirectByokCatalogAvailability: jest.requireActual('@kilocode/web-shared/lib/ai-gateway/byok')
@@ -57,11 +61,17 @@ import { RUNTIME_PROXY_ATTESTATION_HEADER } from '@kilocode/worker-utils/runtime
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { auto_routing_custom_routers } from '@kilocode/db/schema';
 
+// cloud-agent-next modules log through their own logger; stub it to keep test output quiet.
 jest.mock('../../../../../../services/cloud-agent-next/src/logger', () => ({
-  logger: { withFields: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }) },
+  logger: {
+    withFields: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  },
 }));
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   KILO_API_AUDIENCE,
@@ -82,6 +92,7 @@ const { getAvailableModelsForOrganization } = jest.requireMock(
 );
 
 const publicCatalog = { data: [{ id: 'public/model' }] };
+const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 
 // Load the real Worker implementations at runtime without adding Worker ambient
 // types and their transitive service graph to the web TypeScript project.
@@ -119,7 +130,12 @@ const { renewStoredRuntimeAuthorization } = jest.requireActual<{
     putAuthorization(authorization: RuntimeAuthorization): Promise<void>;
     getMetadata(): Promise<TestSessionMetadata>;
     putMetadata(metadata: TestSessionMetadata): Promise<void>;
-    renew(authorization: RuntimeAuthorization): Promise<{ token: string }>;
+    renew(
+      authorization: RuntimeAuthorization,
+      audienceMode: 'combined' | 'per-destination'
+    ): Promise<{ tokens: RuntimeTokens; expiresAt: string }>;
+    audienceMode(): 'combined' | 'per-destination';
+    destination: RuntimeTokenDestination | undefined;
   }): Promise<string | null>;
 }>('../../../../../../services/cloud-agent-next/src/session/runtime-authorization-persistence');
 
@@ -159,7 +175,6 @@ describe('cloud-agent model validation through real web authentication', () => {
     jest.clearAllMocks();
     proofMode = 'valid';
     currentHeaders = new Headers();
-    mockGetServerSession.mockResolvedValue(null);
     getEnhancedOpenRouterModels.mockResolvedValue(publicCatalog);
     getDirectByokModelsForUser.mockResolvedValue([]);
     getUserByokProviderIds.mockResolvedValue([]);
@@ -351,10 +366,17 @@ describe('cloud-agent model validation through real web authentication', () => {
         bindings: { userPepperDigest: 'a'.repeat(64), authorizationPepperDigest: 'a'.repeat(64) },
         source: { admissionSource: 'user' },
       };
-      const renew = jest.fn(async () => sign(new Date()));
+      // The production default `combined` issuance: one token for every destination.
+      const renew = jest.fn(async () => {
+        const { token, expiresAt } = await sign(new Date());
+        return {
+          tokens: { 'kilo-api': token, 'kilo-gateway': token, 'session-ingest': token },
+          expiresAt,
+        };
+      });
       mockFetchSessionMetadata.mockImplementation(async () => metadata);
       // Exercise the same persistence/renewal function used by the owning DO's RPC.
-      mockGetRuntimeToken.mockImplementation(() =>
+      mockGetRuntimeToken.mockImplementation((destination: RuntimeTokenDestination | undefined) =>
         renewStoredRuntimeAuthorization({
           metadata,
           getAuthorization: async () => record,
@@ -364,6 +386,8 @@ describe('cloud-agent model validation through real web authentication', () => {
             metadata = value;
           },
           renew,
+          audienceMode: () => 'combined',
+          destination,
         })
       );
       getDirectByokModelsForUser.mockResolvedValue([{ id: privateModel }]);
@@ -378,11 +402,17 @@ describe('cloud-agent model validation through real web authentication', () => {
         expect(renew).toHaveBeenCalledTimes(1);
         expect(getDirectByokModelsForUser).toHaveBeenCalledWith(user.id);
       } else {
-        await expect(validation).rejects.toThrow();
+        await expect(validation).rejects.toThrow(
+          state === 'revoked'
+            ? 'Runtime authorization has been revoked'
+            : 'Runtime authorization delegation has expired'
+        );
         expect(renew).not.toHaveBeenCalled();
         expect(global.fetch).not.toHaveBeenCalled();
       }
+      // A personal session's catalogue lives behind the gateway.
       expect(mockGetRuntimeToken).toHaveBeenCalledTimes(1);
+      expect(mockGetRuntimeToken).toHaveBeenCalledWith('kilo-gateway');
     }
   );
 

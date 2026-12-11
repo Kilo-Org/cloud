@@ -1,9 +1,14 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
 import { captureException } from '@sentry/nextjs';
+import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import {
   disconnectGitHubUserAuthorization,
@@ -12,7 +17,8 @@ import {
   revokeStoredGitHubUserAuthorization,
 } from './user-authorization';
 import { disconnectStoredGitHubUserAuthorization } from './user-authorization-client';
-import { evictGitHubUserAccessTokenCache } from './user-token-client';
+import { resolveGitHubForgeGrant } from './forge-grant';
+import { mintGitForgeToken } from '../git-forge-grants';
 
 const mockGetAuthenticated = jest.fn();
 const mockEncryptKeyedEnvelope = jest.fn(
@@ -21,7 +27,6 @@ const mockEncryptKeyedEnvelope = jest.fn(
 const mockDisconnectStoredGitHubUserAuthorization = jest.mocked(
   disconnectStoredGitHubUserAuthorization
 );
-const mockEvictGitHubUserAccessTokenCache = jest.mocked(evictGitHubUserAccessTokenCache);
 const mockTokenEncryptionConfig = {
   keyId: 'github-token-key-v1',
   publicKey: Buffer.from('test-public-key').toString('base64'),
@@ -44,6 +49,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY() {
     return mockTokenEncryptionConfig.publicKey;
   },
+  GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test',
 }));
 
 jest.mock('@kilocode/web-shared/lib/encryption', () => ({
@@ -62,8 +68,14 @@ jest.mock('./user-authorization-client', () => ({
   disconnectStoredGitHubUserAuthorization: jest.fn(),
 }));
 
-jest.mock('./user-token-client', () => ({
-  evictGitHubUserAccessTokenCache: jest.fn(),
+jest.mock('./forge-grant', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./forge-grant'),
+  resolveGitHubForgeGrant: jest.fn(),
+}));
+
+jest.mock('../git-forge-grants', () => ({
+  ...jest.requireActual<Record<string, unknown>>('../git-forge-grants'),
+  mintGitForgeToken: jest.fn(),
 }));
 
 function exchangeResponse() {
@@ -81,12 +93,36 @@ describe('GitHub user authorization', () => {
     mockTokenEncryptionConfig.keyId = 'github-token-key-v1';
     mockTokenEncryptionConfig.publicKey = Buffer.from('test-public-key').toString('base64');
     mockDisconnectStoredGitHubUserAuthorization.mockResolvedValue(undefined);
+    jest.mocked(resolveGitHubForgeGrant).mockResolvedValue({ kind: 'refused' });
+    jest.mocked(mintGitForgeToken).mockResolvedValue({ kind: 'ok', token: 'synthetic-mint' });
   });
 
   afterEach(async () => {
     jest.restoreAllMocks();
+    await db.delete(user_github_forge_grants);
     await db.delete(user_github_app_tokens);
     await db.delete(kilocode_users);
+  });
+
+  it('rejects malformed token JSON before looking up or storing an identity', async () => {
+    const user = await insertTestUser();
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response('synthetic-github-user-token-detail'));
+
+    const request = exchangeAndStoreGitHubUserAuthorization({
+      kiloUserId: user.id,
+      code: 'authorization-code',
+      codeVerifier: 'code-verifier',
+      expected: await getGitHubUserAuthorizationStatus(user.id),
+    });
+    await expect(request).rejects.toHaveProperty(
+      'message',
+      'GitHub user authorization exchange returned invalid JSON'
+    );
+    await expect(request).rejects.not.toHaveProperty('cause');
+    expect(mockGetAuthenticated).not.toHaveBeenCalled();
+    expect(mockEncryptKeyedEnvelope).not.toHaveBeenCalled();
   });
 
   it('stores access and refresh tokens as owner-scoped keyed envelopes', async () => {
@@ -102,8 +138,6 @@ describe('GitHub user authorization', () => {
         expected: await getGitHubUserAuthorizationStatus(user.id),
       })
     ).resolves.toMatchObject({ status: 'connected', githubLogin: 'octocat' });
-
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
 
     const accessAad = `github-user-authorization:v1:${user.id}:standard:101:access`;
     const refreshAad = `github-user-authorization:v1:${user.id}:standard:101:refresh`;
@@ -158,7 +192,9 @@ describe('GitHub user authorization', () => {
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
     mockGetAuthenticated
       .mockResolvedValueOnce({ data: { id: 101, login: 'octocat' } })
-      .mockRejectedValueOnce(new Error('GitHub grant revoked'));
+      .mockRejectedValueOnce(
+        Object.assign(new Error('synthetic-github-grant-detail'), { status: 401 })
+      );
 
     await expect(
       exchangeAndStoreGitHubUserAuthorization({
@@ -167,7 +203,10 @@ describe('GitHub user authorization', () => {
         codeVerifier: 'code-verifier',
         expected: await getGitHubUserAuthorizationStatus(user.id),
       })
-    ).rejects.toThrow('GitHub grant revoked');
+    ).rejects.toMatchObject({
+      message: 'GitHub user authorization authenticated user lookup failed (401)',
+      status: 401,
+    });
 
     await expect(
       db
@@ -198,9 +237,9 @@ describe('GitHub user authorization', () => {
 
     expect(mockDisconnectStoredGitHubUserAuthorization).toHaveBeenCalledWith(
       user.id,
-      expect.objectContaining({ credentialVersion: 1 })
+      expect.objectContaining({ credentialVersion: 1 }),
+      undefined
     );
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(
       db
@@ -219,7 +258,6 @@ describe('GitHub user authorization', () => {
       disconnectGitHubUserAuthorization(user.id, await getGitHubUserAuthorizationStatus(user.id))
     ).rejects.toThrow(serviceError);
 
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     expect(captureException).toHaveBeenCalledWith(serviceError, {
       tags: { source: 'github_user_authorization_disconnect' },
     });
@@ -235,7 +273,6 @@ describe('GitHub user authorization', () => {
       disconnectGitHubUserAuthorization(user.id, await getGitHubUserAuthorizationStatus(user.id))
     ).rejects.toBeInstanceOf(GitHubIdentityConflictError);
 
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     expect(captureException).not.toHaveBeenCalled();
   });
 
@@ -256,7 +293,6 @@ describe('GitHub user authorization', () => {
       revokeStoredGitHubUserAuthorization('101', 'standard', 'github_app_authorization')
     ).resolves.toEqual({ kiloUserId: user.id });
 
-    expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     const [authorization] = await db
       .select()
       .from(user_github_app_tokens)
@@ -272,8 +308,6 @@ describe('GitHub user authorization', () => {
     await expect(
       revokeStoredGitHubUserAuthorization('101', 'lite', 'github_app_authorization')
     ).resolves.toBeNull();
-
-    expect(mockEvictGitHubUserAccessTokenCache).not.toHaveBeenCalled();
   });
 
   it('revokes the transient callback grant when replacing an existing identity', async () => {
@@ -376,5 +410,241 @@ describe('GitHub user authorization', () => {
         .from(user_github_app_tokens)
         .where(eq(user_github_app_tokens.kilo_user_id, user.id))
     ).toHaveLength(0);
+  });
+
+  it('reports a live connection with no grant binding as unbound without asking for a reconnect', async () => {
+    const user = await insertTestUser();
+    const [authorization] = await db
+      .insert(user_github_app_tokens)
+      .values({
+        kilo_user_id: user.id,
+        github_app_type: 'standard',
+        github_user_id: '101',
+        github_login: 'octocat',
+        access_token_encrypted: 'access-envelope',
+        access_token_expires_at: '2030-01-01T00:00:00.000Z',
+        refresh_token_encrypted: 'refresh-envelope',
+        refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+      })
+      .returning({ id: user_github_app_tokens.id });
+    jest
+      .mocked(resolveGitHubForgeGrant)
+      .mockResolvedValue({ kind: 'unenrolled', authorizationId: authorization.id });
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: true,
+      grantBound: false,
+      // The legacy fallback still serves this connection, so it needs no user action.
+      grantReconnectRequired: false,
+    });
+  });
+
+  it('asks for a reconnect when the fallback is switched off for an unenrolled connection', async () => {
+    const user = await insertTestUser();
+    const [authorization] = await db
+      .insert(user_github_app_tokens)
+      .values({
+        kilo_user_id: user.id,
+        github_app_type: 'standard',
+        github_user_id: '101',
+        github_login: 'octocat',
+        access_token_encrypted: 'access-envelope',
+        access_token_expires_at: '2030-01-01T00:00:00.000Z',
+        refresh_token_encrypted: 'refresh-envelope',
+        refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+      })
+      .returning({ id: user_github_app_tokens.id });
+    jest
+      .mocked(resolveGitHubForgeGrant)
+      .mockResolvedValue({ kind: 'unenrolled', authorizationId: authorization.id });
+    const previous = process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+    process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = 'off';
+    try {
+      await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+        connected: true,
+        grantBound: false,
+        grantReconnectRequired: true,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK;
+      else process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK = previous;
+    }
+  });
+
+  it('asks for a reconnect when the connection carries a refused grant', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_github_app_tokens).values({
+      kilo_user_id: user.id,
+      github_app_type: 'standard',
+      github_user_id: '101',
+      github_login: 'octocat',
+      access_token_encrypted: 'access-envelope',
+      access_token_expires_at: '2030-01-01T00:00:00.000Z',
+      refresh_token_encrypted: 'refresh-envelope',
+      refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    jest.mocked(resolveGitHubForgeGrant).mockResolvedValue({ kind: 'refused' });
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: true,
+      grantBound: false,
+      grantReconnectRequired: true,
+    });
+  });
+
+  it('reports a live connection whose grant is bound', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_github_app_tokens).values({
+      kilo_user_id: user.id,
+      github_app_type: 'standard',
+      github_user_id: '101',
+      github_login: 'octocat',
+      access_token_encrypted: 'access-envelope',
+      access_token_expires_at: '2030-01-01T00:00:00.000Z',
+      refresh_token_encrypted: 'refresh-envelope',
+      refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    jest
+      .mocked(resolveGitHubForgeGrant)
+      .mockResolvedValue({ kind: 'bound', grantId: randomUUID() });
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: true,
+      grantBound: true,
+      grantReconnectRequired: false,
+    });
+  });
+
+  it('asks for a reconnect when the bound grant refuses the mint', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_github_app_tokens).values({
+      kilo_user_id: user.id,
+      github_app_type: 'standard',
+      github_user_id: '101',
+      github_login: 'octocat',
+      access_token_encrypted: 'access-envelope',
+      access_token_expires_at: '2030-01-01T00:00:00.000Z',
+      refresh_token_encrypted: 'refresh-envelope',
+      refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    const grantId = randomUUID();
+    jest.mocked(resolveGitHubForgeGrant).mockResolvedValue({ kind: 'bound', grantId });
+    jest.mocked(mintGitForgeToken).mockResolvedValue({ kind: 'refused' });
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: true,
+      grantBound: false,
+      grantReconnectRequired: true,
+    });
+    expect(mintGitForgeToken).toHaveBeenCalledWith({
+      grantId,
+      scope: 'git-token-service:github-user-authorizations.read',
+      userId: user.id,
+      org: null,
+      destination: 'https://git-token-service.example.test',
+    });
+  });
+
+  it('keeps a bound connection usable through a transient mint outage', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_github_app_tokens).values({
+      kilo_user_id: user.id,
+      github_app_type: 'standard',
+      github_user_id: '101',
+      github_login: 'octocat',
+      access_token_encrypted: 'access-envelope',
+      access_token_expires_at: '2030-01-01T00:00:00.000Z',
+      refresh_token_encrypted: 'refresh-envelope',
+      refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    jest
+      .mocked(resolveGitHubForgeGrant)
+      .mockResolvedValue({ kind: 'bound', grantId: randomUUID() });
+    jest.mocked(mintGitForgeToken).mockResolvedValue({ kind: 'unavailable' });
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: true,
+      grantBound: true,
+      grantReconnectRequired: false,
+    });
+  });
+
+  it('answers an unbound disconnected account without reading the grant state', async () => {
+    const user = await insertTestUser();
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: false,
+      grantBound: false,
+      grantReconnectRequired: false,
+    });
+    expect(resolveGitHubForgeGrant).not.toHaveBeenCalled();
+  });
+
+  it('answers unbound and no reconnect when the grant state cannot be read', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_github_app_tokens).values({
+      kilo_user_id: user.id,
+      github_app_type: 'standard',
+      github_user_id: '101',
+      github_login: 'octocat',
+      access_token_encrypted: 'access-envelope',
+      access_token_expires_at: '2030-01-01T00:00:00.000Z',
+      refresh_token_encrypted: 'refresh-envelope',
+      refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    jest.mocked(resolveGitHubForgeGrant).mockRejectedValue(new Error('issuer is not configured'));
+
+    await expect(getGitHubUserAuthorizationStatus(user.id)).resolves.toMatchObject({
+      connected: true,
+      grantBound: false,
+      grantReconnectRequired: false,
+    });
+  });
+
+  it('re-binds an unbound live identity when the same account re-consents', async () => {
+    const user = await insertTestUser();
+    await db.insert(user_github_app_tokens).values({
+      kilo_user_id: user.id,
+      github_app_type: 'standard',
+      github_user_id: '101',
+      github_login: 'octocat',
+      access_token_encrypted: 'original-access-envelope',
+      access_token_expires_at: '2030-01-01T00:00:00.000Z',
+      refresh_token_encrypted: 'original-refresh-envelope',
+      refresh_token_expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(exchangeResponse());
+    mockGetAuthenticated.mockResolvedValue({ data: { id: 101, login: 'octocat' } });
+    const grantId = randomUUID();
+    const forgeGrantConsent = jest.fn(async () => ({
+      grantId,
+      environment: 'production' as const,
+    }));
+
+    await expect(
+      exchangeAndStoreGitHubUserAuthorization({
+        kiloUserId: user.id,
+        code: 'authorization-code',
+        codeVerifier: 'code-verifier',
+        expected: await getGitHubUserAuthorizationStatus(user.id),
+        forgeGrantConsent,
+      })
+    ).resolves.toMatchObject({ status: 'connected' });
+
+    expect(forgeGrantConsent).toHaveBeenCalledTimes(1);
+    const [authorization] = await db
+      .select()
+      .from(user_github_app_tokens)
+      .where(eq(user_github_app_tokens.kilo_user_id, user.id));
+    expect(authorization.connection_generation).not.toBeNull();
+    const [grant] = await db
+      .select()
+      .from(user_github_forge_grants)
+      .where(eq(user_github_forge_grants.authorization_id, authorization.id));
+    expect(grant).toMatchObject({
+      grant_id: grantId,
+      connection_generation: authorization.connection_generation,
+      environment: 'production',
+    });
   });
 });

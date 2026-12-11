@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import {
@@ -11,6 +11,7 @@ import {
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { resetCodeReviewConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   type VerifiedGitLabOAuthState,
@@ -76,7 +77,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
     const state = searchParams.get('state');
     const error = searchParams.get('error');
 
-    const verifiedState = verifyGitLabOAuthState(state);
+    const verifiedState = await verifyGitLabOAuthState(state);
 
     // The caller is the web session, or — only for a state the app shell
     // minted — the shell's signed state plus its flow cookie.
@@ -120,7 +121,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       // shared, so the callback asks for the same governing role set the start
       // asked for, and refuses before exchanging a code or writing a row when
       // the caller's role changed in between.
-      await ensureOrganizationAccess({ user }, owner.id, ORGANIZATION_BILLING_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
@@ -197,6 +198,10 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
 
     if (stored.instanceChanged || stored.accountChanged) {
       await resetCodeReviewConfigForOwner(owner, PLATFORM.GITLAB);
+    } else {
+      // A same-account reconnect retires the connection's binding: bind one again from the
+      // caller's browser session, best-effort, so the connection never stays on the fallback.
+      await repairGitLabForgeGrantEnrollment(owner, user.id);
     }
 
     const successPath = verifiedState.returnTo
@@ -224,7 +229,7 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
     }
 
     const redirectPath = buildGitLabRedirectPath(
-      verifyGitLabOAuthState(state),
+      await verifyGitLabOAuthState(state),
       denialCode ? `error=${denialCode}` : 'error=connection_failed'
     );
     return NextResponse.redirect(new URL(redirectPath, APP_URL));

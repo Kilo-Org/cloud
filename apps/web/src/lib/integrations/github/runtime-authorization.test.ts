@@ -1,12 +1,29 @@
 import {
   assertGitHubInstallationRuntimeAuthorized,
+  getGitHubInstallationHolderRejectionReason,
   getGitHubRuntimeAssociationRejectionReason,
   GitHubRuntimeAuthorizationError,
   isGitHubRuntimeAssociationAuthorized,
+  type GitHubInstallationHolderState,
 } from './runtime-authorization';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
+
+const mockHasGitHubReviewRepositoryAssignmentForOrganization = jest.fn();
+
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  hasGitHubReviewRepositoryAssignmentForOrganization: (
+    githubInstallationId: string,
+    organizationId: string,
+    repositoryId?: number
+  ) =>
+    mockHasGitHubReviewRepositoryAssignmentForOrganization(
+      githubInstallationId,
+      organizationId,
+      repositoryId
+    ),
+}));
 
 const association = {
   integration: {
@@ -32,6 +49,114 @@ const association = {
   userBlockedAt: null,
   userBlockedReason: null,
 } as const;
+
+describe('getGitHubInstallationHolderRejectionReason', () => {
+  it('admits a healthy personal row', () => {
+    expect(getGitHubInstallationHolderRejectionReason(association)).toBeNull();
+  });
+
+  it('admits a healthy organization row', () => {
+    expect(
+      getGitHubInstallationHolderRejectionReason({
+        ...association,
+        integration: {
+          ...association.integration,
+          owned_by_user_id: null,
+          owned_by_organization_id: 'organization-1',
+        },
+        userRecordId: null,
+      })
+    ).toBeNull();
+  });
+
+  it('admits a roleless organization row', () => {
+    // The holder contract stores no connection role: the organization workflow
+    // connection definition matches a row without one, so a missing role cannot
+    // disqualify a holder.
+    const rolelessOrganization: GitHubInstallationHolderState = {
+      integration: {
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        integration_status: 'active',
+        suspended_at: null,
+        auth_invalid_at: null,
+        github_disconnected_at: null,
+      },
+      organizationDeletedAt: null,
+      userRecordId: null,
+      userBlockedAt: null,
+      userBlockedReason: null,
+    };
+
+    expect(getGitHubInstallationHolderRejectionReason(rolelessOrganization)).toBeNull();
+  });
+
+  it('admits an absent row because there is no holder to reject', () => {
+    expect(getGitHubInstallationHolderRejectionReason(null)).toBeNull();
+  });
+
+  it.each([
+    [
+      'integration_status',
+      { ...association, integration: { ...association.integration, integration_status: null } },
+    ],
+    [
+      'integration_status',
+      {
+        ...association,
+        integration: { ...association.integration, integration_status: 'suspended' },
+      },
+    ],
+    [
+      'suspended',
+      { ...association, integration: { ...association.integration, suspended_at: '2026-09-04' } },
+    ],
+    [
+      'auth_invalid',
+      {
+        ...association,
+        integration: { ...association.integration, auth_invalid_at: '2026-09-04' },
+      },
+    ],
+    [
+      'disconnected',
+      {
+        ...association,
+        integration: { ...association.integration, github_disconnected_at: '2026-09-04' },
+      },
+    ],
+    ['blocked_personal_owner', { ...association, userBlockedReason: 'blocked' }],
+    ['blocked_personal_owner', { ...association, userBlockedAt: '2026-09-04T00:00:00.000Z' }],
+    [
+      'deleted_organization',
+      {
+        ...association,
+        integration: {
+          ...association.integration,
+          owned_by_user_id: null,
+          owned_by_organization_id: 'organization-1',
+        },
+        userRecordId: null,
+        organizationDeletedAt: '2026-09-04',
+      },
+    ],
+    ['missing_personal_owner', { ...association, userRecordId: null }],
+    ['missing_personal_owner', { ...association, userRecordId: 'different-user' }],
+    [
+      'malformed_owner',
+      { ...association, integration: { ...association.integration, owned_by_user_id: null } },
+    ],
+    [
+      'malformed_owner',
+      {
+        ...association,
+        integration: { ...association.integration, owned_by_organization_id: 'organization-1' },
+      },
+    ],
+  ] as const)('rejects a holder with %s', (reason, candidate) => {
+    expect(getGitHubInstallationHolderRejectionReason(candidate)).toBe(reason);
+  });
+});
 
 describe('isGitHubRuntimeAssociationAuthorized', () => {
   it('allows a healthy association with an active canonical installation', () => {
@@ -67,6 +192,23 @@ describe('isGitHubRuntimeAssociationAuthorized', () => {
     expect(isGitHubRuntimeAssociationAuthorized(shared, { purpose: 'agent' })).toBe(true);
     expect(
       getGitHubRuntimeAssociationRejectionReason(shared, { purpose: 'management' })
+    ).toBeNull();
+  });
+
+  it('admits an agent-only association for delegated Code Review work only', () => {
+    const shared = {
+      ...association,
+      integration: { ...association.integration, github_connection_role: 'agent_only' as const },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+    };
+    expect(getGitHubRuntimeAssociationRejectionReason(shared, { purpose: 'code_review' })).toBe(
+      'sharing_not_allowed'
+    );
+    expect(
+      getGitHubRuntimeAssociationRejectionReason(shared, {
+        purpose: 'code_review',
+        delegatedCodeReview: true,
+      })
     ).toBeNull();
   });
 
@@ -419,6 +561,55 @@ describe('runtime rejection diagnostics', () => {
     // An empty string is falsy, so it must behave exactly like "no expectedIntegrationId"
     // (the generic, exclusive-only path) rather than being treated as an exact id to match.
     expect(limit).toHaveBeenCalledWith(2);
+  });
+
+  it('requires a repository assignment for delegated Code Review runtime access', async () => {
+    const delegatedAssociation = {
+      ...association,
+      integration: {
+        ...association.integration,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      userRecordId: null,
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([delegatedAssociation]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    mockHasGitHubReviewRepositoryAssignmentForOrganization.mockResolvedValueOnce(false);
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'code_review'
+      )
+    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+
+    mockHasGitHubReviewRepositoryAssignmentForOrganization.mockResolvedValueOnce(true);
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'code_review'
+      )
+    ).resolves.toBeUndefined();
+    expect(mockHasGitHubReviewRepositoryAssignmentForOrganization).toHaveBeenCalledWith(
+      association.integration.github_installation_id,
+      'organization-1',
+      undefined
+    );
   });
 
   it('requires both an exact association and trusted purpose for secondary runtime access', async () => {

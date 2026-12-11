@@ -1,11 +1,21 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
+import { withRuntimeProxyOrigin } from '../runtime-credential-proxy-origin.js';
 import { EgressAuditRequestSchema } from '../shared/egress-audit.js';
 import { getSentryConfig } from '../shared/sentry.js';
 import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
 import { egressAuditStore, proxySandboxEgress } from '../egress/sandbox-egress.js';
+import { substituteNetworkSecrets } from '../network-secrets/substitution.js';
+import { resolveOutboundCredential } from '../sandbox-control/resolve-outbound-credential.js';
+import type { CloudAgentNextSecretsEnv } from '../secrets.js';
+import {
+  isWebSocketUpgrade,
+  logContainerEgressWebSocketAttempt,
+} from './containers-outbound-diagnostics.js';
 
 type SentryEnv = Parameters<typeof getSentryConfig>[0];
+
+export type ContainersOutboundEnv = Cloudflare.Env & CloudAgentNextSecretsEnv & SentryEnv;
 
 /** The configured Sentry envelope endpoint, which the runtime may reach in every egress mode. */
 function trustedSentryEnvelopeHostname(request: Request, env: SentryEnv): string | undefined {
@@ -29,10 +39,32 @@ export type ContainersOutboundProps = {
 };
 
 export class ContainersOutbound extends WorkerEntrypoint<
-  Cloudflare.Env & SentryEnv,
+  ContainersOutboundEnv,
   ContainersOutboundProps
 > {
   async fetch(request: Request): Promise<Response> {
+    if (!isWebSocketUpgrade(request)) return this.handleRequest(request);
+    const startedAt = Date.now();
+    let status = 0;
+    let threw = false;
+    try {
+      const response = await this.handleRequest(request);
+      status = response.status;
+      return response;
+    } catch (error) {
+      threw = true;
+      throw error;
+    } finally {
+      logContainerEgressWebSocketAttempt({
+        request,
+        status,
+        durationMs: Date.now() - startedAt,
+        threw,
+      });
+    }
+  }
+
+  private async handleRequest(request: Request): Promise<Response> {
     const { containerId, egressAllowlist, egressAudit, allocationRef } = this.ctx.props;
     if (
       (egressAudit !== undefined && typeof egressAudit !== 'boolean') ||
@@ -56,11 +88,19 @@ export class ContainersOutbound extends WorkerEntrypoint<
         ? policy.data
         : (nativeEgressAllowlistSchema.safeParse([...policy.data, sentryHostname]).data ??
           policy.data);
+    const stamped =
+      typeof request.headers?.has === 'function'
+        ? await withRuntimeProxyOrigin(request, this.env, containerId, this.ctx)
+        : request;
     return proxySandboxEgress(
-      request,
+      stamped,
       this.env,
       {
         ...(allowlist === undefined ? {} : { allowlist }),
+        routeNetworkSecrets: request =>
+          substituteNetworkSecrets(request, { containerId }, input =>
+            resolveOutboundCredential(this.env, input)
+          ),
         ...(egressAudit === true && allocationRef !== undefined
           ? {
               audit: {

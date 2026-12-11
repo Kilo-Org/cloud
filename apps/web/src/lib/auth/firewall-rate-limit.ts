@@ -37,6 +37,24 @@ export function reportFirewallRateLimitIssue(
 }
 
 /**
+ * Extracts only the routing headers `@vercel/firewall` needs (`host`,
+ * `x-real-ip`, `x-forwarded-for`). Passing a full `Request` copies every
+ * header as `x-rr-*`, which would forward credentials such as `authorization`
+ * or `cookie` to the firewall endpoint.
+ */
+export function firewallRateLimitHeaders(request: Request): {
+  host: string;
+  'x-real-ip': string;
+  'x-forwarded-for': string;
+} {
+  return {
+    host: request.headers.get('host') || new URL(request.url).host,
+    'x-real-ip': request.headers.get('x-real-ip') ?? '',
+    'x-forwarded-for': request.headers.get('x-forwarded-for') ?? '',
+  };
+}
+
+/**
  * The result of a firewall rate-limit check. `unavailable` means the limiter
  * itself could not be consulted, so the caller returns a refusal instead of
  * proceeding.
@@ -52,6 +70,12 @@ type CheckOptions = {
   headers?: Headers | Record<string, string> | Record<string, string | string[]>;
   /** The key the firewall rule counts against. */
   rateLimitKey?: string;
+  /** Replaces the report text for a blocked answer when the caller refuses on it. */
+  blockedMessage?: string;
+  /** Catches SDK or network throws, reports to Sentry, and returns `'unavailable'`. */
+  unavailableOnThrow?: boolean;
+  /** Returns `'unavailable'` on `error === 'blocked'` even when `rateLimited` is true. */
+  unavailableOnBlocked?: boolean;
 };
 
 /**
@@ -61,13 +85,35 @@ type CheckOptions = {
  * report below is the signal that a rule needs to be created.
  *
  * Callers map `unavailable` to a refusal so that a branch only runs when the
- * limiter has confirmed it may proceed.
+ * limiter has confirmed it may proceed. `blockedMessage` serves callers whose
+ * refusal policy differs from the default report text.
  */
 export async function checkFirewallRateLimit(
   rateLimitId: string,
-  { source, ...options }: CheckOptions
+  {
+    source,
+    blockedMessage,
+    unavailableOnThrow = false,
+    unavailableOnBlocked = false,
+    ...options
+  }: CheckOptions
 ): Promise<FirewallRateLimitResult> {
-  const { rateLimited, error } = await checkRateLimit(rateLimitId, options);
+  let result: Awaited<ReturnType<typeof checkRateLimit>>;
+  try {
+    result = await checkRateLimit(rateLimitId, options);
+  } catch (error) {
+    if (!unavailableOnThrow) {
+      throw error;
+    }
+    reportFirewallRateLimitIssue(
+      rateLimitId,
+      source,
+      `Firewall rate limit '${rateLimitId}' request failed`
+    );
+    return 'unavailable';
+  }
+
+  const { rateLimited, error } = result;
 
   if (error === 'not-found') {
     reportFirewallRateLimitIssue(
@@ -79,8 +125,11 @@ export async function checkFirewallRateLimit(
     reportFirewallRateLimitIssue(
       rateLimitId,
       source,
-      `Firewall rate limit '${rateLimitId}' could not be evaluated`
+      blockedMessage ?? `Firewall rate limit '${rateLimitId}' could not be evaluated`
     );
+    if (unavailableOnBlocked) {
+      return 'unavailable';
+    }
   }
 
   if (rateLimited) {
@@ -90,14 +139,26 @@ export async function checkFirewallRateLimit(
 }
 
 /**
- * The refusal a route returns for a limiter result: 429 when the caller exceeded
- * the rule, 503 when the limiter could not be consulted, and `null` when the
- * branch may proceed. Routes that guard a branch call this so the status codes
- * and `{ error }` bodies are written once.
+ * Routes that guard a branch call this so the status codes and `{ error }` bodies
+ * are written once.
+ *
+ * `retryAfterSeconds` adds `Retry-After` to a 429. The limiter reports no
+ * reset time, so a caller that sends it passes its rule's window.
  */
-export function firewallRateLimitRefusal(limit: FirewallRateLimitResult): NextResponse | null {
+export function firewallRateLimitRefusal(
+  limit: FirewallRateLimitResult,
+  { retryAfterSeconds }: { retryAfterSeconds?: number } = {}
+): NextResponse | null {
   if (limit === 'limited') {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json(
+      { error: 'RATE_LIMITED' },
+      {
+        status: 429,
+        ...(retryAfterSeconds === undefined
+          ? {}
+          : { headers: { 'Retry-After': String(retryAfterSeconds) } }),
+      }
+    );
   }
   if (limit === 'unavailable') {
     return NextResponse.json({ error: 'RATE_LIMIT_UNAVAILABLE' }, { status: 503 });

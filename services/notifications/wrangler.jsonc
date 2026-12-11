@@ -3,26 +3,56 @@
   "name": "notifications",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-02-01",
+  "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat"],
+  "logpush": true,
   "dev": { "port": 8804 },
   "placement": { "mode": "smart" },
-  "observability": { "enabled": true },
+  // Traces stay off: a trace records outbound URLs and Durable Object SQL
+  // bindings, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
+  "observability": { "enabled": true, "traces": { "enabled": false } },
+  // Item 9 internal-auth counter (design section 9.4): each `kilo_internal_auth` line also
+  // becomes one Analytics Engine data point, which `o11y` reads once a minute and relays to
+  // Axiom. Logpush ships this Worker's own copy too; per-receiver totals use only the relay
+  // (services/o11y/src/internal-auth-counter.ts). At most two writes per bucket per isolate per
+  // minute, and never more writes than accepted requests in total.
+  "analytics_engine_datasets": [
+    { "binding": "INTERNAL_AUTH_COUNTER", "dataset": "kilo_internal_auth" },
+  ],
   // Notification history retention. `NotificationsService.scheduled` prunes rows
   // older than the 90-day history window; see
   // src/lib/notification-history-prune.ts.
   "triggers": { "crons": ["41 3 * * *"] },
   "vars": {
+    // `WORKER_ENV` also fixes where every runtime secret read goes
+    // (src/secrets.ts): `production` reads the STS bundle over the `STS`
+    // binding and never falls back to the Secrets Store; `development`
+    // (local `wrangler dev`, through .dev.vars.example) reads the
+    // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
+    // Stage 2: route all channels to SQLite-backed NotificationChannelSqlDO (v2), draining legacy KV state on first touch behind the Stage 1 freeze fence.
+    "NOTIFICATION_CHANNEL_BACKEND": "sqlite",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
+    "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    // The AI Gateway's low-balance push is its own STS-only contract on
+    // `/internal/v1/dispatch`: the Gateway holds no shared secret for this
+    // route, and its registered scope admits `kind: low_balance` only.
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the
     // client appends `.push-type.liveactivity`. The team and key ids are public
-    // identifiers, so they live here; the .p8 itself is a Secrets Store secret.
+    // identifiers, so they live here; the .p8 itself is a runtime secret, read
+    // from the STS bundle.
     // Until all four values are present the worker logs "credentials missing"
     // and skips Live Activity delivery.
     "APNS_TOPIC": "com.kilocode.kiloapp",
     "APNS_TEAM_ID": "X96D76J65Z",
     "APNS_KEY_ID": "KRYMZL626P",
+    // The bearer families the user routes accept. `legacy-and-uts` keeps every
+    // legacy bearer admitted and adds UTS access tokens for the routes whose
+    // contract names a scope (src/auth.ts). The feed binding below is what
+    // verifies them.
   },
 
   "routes": [
@@ -43,8 +73,23 @@
 
   "durable_objects": {
     "bindings": [
+      // The routed channel. Stage 1 keeps it on the KV class: a gradual deploy
+      // leaves old isolates serving this name, and they do not implement the
+      // SQLite class, so routing here cannot produce a missing-method error.
       {
         "name": "NOTIFICATION_CHANNEL_DO",
+        "class_name": "NotificationChannelDO",
+      },
+      // Bound in both rollout stages so Stage 2 is a variable change, not a new
+      // deployment shape. Migration v2 creates it.
+      {
+        "name": "NOTIFICATION_CHANNEL_SQL_DO",
+        "class_name": "NotificationChannelSqlDO",
+      },
+      // The KV object the SQLite channel copies each user's state out of, then
+      // clears behind a freeze tombstone (src/dos/NotificationChannelDO.ts).
+      {
+        "name": "LEGACY_NOTIFICATION_CHANNEL_DO",
         "class_name": "NotificationChannelDO",
       },
     ],
@@ -72,37 +117,40 @@
       "binding": "EVENT_SERVICE",
       "service": "event-service",
     },
-  ],
-
-  "secrets_store_secrets": [
+    // STS serves the runtime secret bundle over the account-internal binding.
+    // `props.caller` is what STS authorizes on and must equal this Worker's
+    // top-level name. This config deploys only production, so it binds the
+    // production `sts`; services/sts/policy/notifications.yaml grants the three
+    // names. Production reads every runtime secret over this binding.
     {
-      // The APNs .p8 auth key, stored as one line: `pemToDer()` strips every
-      // whitespace character, so the newlines the file had are not needed.
-      "binding": "APNS_PRIVATE_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "APNS_PRIVATE_KEY_PROD",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "notifications" },
     },
+    // The UTS revocation feed and key set. `props.caller` is the Worker's own
+    // deployed name; services/uts-feed/src/reader.ts admits it in production.
     {
-      "binding": "EXPO_ACCESS_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "EXPO_ACCESS_TOKEN",
-    },
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
-    },
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "notifications" },
     },
   ],
 
   "migrations": [
+    // v1 must stay: the KV class keeps the storage every deployed badge lives in.
     {
       "tag": "v1",
       "new_classes": ["NotificationChannelDO"],
     },
+    // The SQLite class a user's state moves to; `NOTIFICATION_CHANNEL_SQL_DO`
+    // and `LEGACY_NOTIFICATION_CHANNEL_DO` are its two bindings.
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["NotificationChannelSqlDO"],
+    },
   ],
+  // Production only. Declared empty so Wrangler refuses any `--env` (staging, preview).
+  "env": {},
 }

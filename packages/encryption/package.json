@@ -4,15 +4,21 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ssh-signing": "./src/ssh-signing.ts"
+  },
+  "dependencies": {
+    "zod": "catalog:"
   },
   "scripts": {
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.workers.config.ts",
     "test:watch": "vitest",
-    "typecheck": "tsgo --noEmit",
-    "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/encryption/src"
+    "typecheck": "tsgo --noEmit && tsgo --noEmit -p tsconfig.workers.json",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json packages/encryption/src packages/encryption/test"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "typescript": "catalog:",

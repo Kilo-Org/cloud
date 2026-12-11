@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -11,25 +11,20 @@ import { openAiServedModelsMetadataSource } from '@kilocode/web-shared/lib/ai-ga
 import { mockOpenRouterModels } from '@kilocode/web-shared/tests/helpers/openrouter-models.helper';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
-import type * as StaleAlert from '@/lib/providers/metadata-cache/metadata-cache-stale-alert';
-
-jest.mock('@/lib/providers/metadata-cache/metadata-cache-stale-alert', () => ({
-  ...jest.requireActual<typeof StaleAlert>(
-    '@/lib/providers/metadata-cache/metadata-cache-stale-alert'
-  ),
-  alertIfMetadataCacheStale: jest.fn(),
-}));
-
-import { alertIfMetadataCacheStale } from '@/lib/providers/metadata-cache/metadata-cache-stale-alert';
 import {
   gatewayModelEndpointsSource,
   openRouterGatewayModelsSource,
   vercelGatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-provider-models-with-aliases';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
-import { refreshMetadataCache } from './refresh-metadata-cache';
+import {
+  findStaleMetadataCacheSources,
+  METADATA_CACHE_STALE_AFTER_MS,
+  refreshMetadataCache,
+} from './refresh-metadata-cache';
 
 const PROVIDER_MODELS_URL_PREFIX = 'https://openrouter.ai/api/frontend/v1/models/find?';
 const MODEL_ENDPOINTS_URL_PATTERN = /\/models\/.+\/endpoints$/;
@@ -39,6 +34,13 @@ const DAY_MS = 24 * HOUR_MS;
 
 let responses: Map<string, () => Response>;
 let fetchSpy: jest.SpiedFunction<typeof fetch>;
+let warnSpy: jest.SpiedFunction<typeof console.warn>;
+
+function staleWarnings() {
+  return warnSpy.mock.calls
+    .map(([message]) => String(message))
+    .filter(message => message.includes('more than a day out of date'));
+}
 
 function respond(url: string, response: () => Response) {
   responses.set(url, response);
@@ -147,7 +149,7 @@ beforeEach(async () => {
     return Response.json({ data: [{ id: 'vendor/model' }] });
   });
   jest.spyOn(console, 'error').mockImplementation(() => {});
-  jest.mocked(alertIfMetadataCacheStale).mockClear();
+  warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -155,6 +157,22 @@ afterEach(() => {
 });
 
 describe('refreshMetadataCache', () => {
+  it('does not log a credential echoed by metadata transport errors', async () => {
+    const url = openRouterGatewayModelsSource.url;
+    respond(url, () => {
+      throw new Error('synthetic-credential-marker', {
+        cause: new Error('synthetic-credential-marker'),
+      });
+    });
+
+    await refreshMetadataCache();
+
+    expect(console.error).toHaveBeenCalledWith(`[refresh-metadata-cache] refreshing ${url} failed`);
+    expect(jest.mocked(console.error).mock.calls.flat().map(String).join()).not.toContain(
+      'synthetic-credential-marker'
+    );
+  });
+
   it('stores every fetched body once and bumps updated_at', async () => {
     const oldUpdatedAt = '2020-01-01T00:00:00.000Z';
     const catalog = { ...modelsDevCatalog(), openrouter: { models: {} } };
@@ -175,7 +193,7 @@ describe('refreshMetadataCache', () => {
       failed_count: 0,
       stale_count: 0,
     });
-    expect(alertIfMetadataCacheStale).toHaveBeenCalledWith([]);
+    expect(staleWarnings()).toEqual([]);
   });
 
   it('stores the refreshed OpenRouter embedding inventory, including additions and removals', async () => {
@@ -247,7 +265,7 @@ describe('refreshMetadataCache', () => {
 
     expect(await readRow(openRouterModelsMetadataSource.url)).toEqual(before);
     expect(summary).toMatchObject({ failed_count: 1, stale_count: 0 });
-    expect(alertIfMetadataCacheStale).toHaveBeenCalledWith([]);
+    expect(staleWarnings()).toEqual([]);
   });
 
   it('keeps an unchanged body and still bumps updated_at', async () => {
@@ -277,7 +295,7 @@ describe('refreshMetadataCache', () => {
       .from(ai_gateway_metadata_cache);
     expect(rows).toHaveLength(new Set(fetchedUrls()).size - 1);
     expect(fetchedUrls().some(url => url.startsWith(PROVIDER_MODELS_URL_PREFIX))).toBe(false);
-    expect(alertIfMetadataCacheStale).not.toHaveBeenCalled();
+    expect(staleWarnings()).toEqual([]);
   });
 
   it('refreshes the model list of each fetched provider', async () => {
@@ -291,6 +309,21 @@ describe('refreshMetadataCache', () => {
       const row = await readRow(openRouterProviderModelsSource(name).url);
       expect(row?.data).toEqual({ data: { models: [] } });
     }
+  });
+
+  it('refreshes a provider model list that contains latest aliases without a updated_at', async () => {
+    const source = openRouterProviderModelsSource('Together');
+    respond(source.url, () => Response.json(providerModelsWithLatestAliases));
+    respond(openRouterProvidersSource.url, () =>
+      Response.json({ data: [provider('Together'), ...providers(9)] })
+    );
+
+    const summary = await refreshMetadataCache();
+
+    const row = await readRow(source.url);
+    expect(row?.data).toEqual(providerModelsWithLatestAliases);
+    expect(source.parse(row?.data).map(model => model.slug)).toEqual(['moonshotai/kimi-k2.6']);
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
   });
 
   it('refreshes provider model lists from the stored providers list when the live list fails', async () => {
@@ -319,7 +352,7 @@ describe('refreshMetadataCache', () => {
     expect(urls.at(-2)).toBe(openRouterModelsMetadataSource.url);
   });
 
-  it('alerts only for failed sources last stored over a day ago or never stored', async () => {
+  it('warns only about failed sources last stored over a day ago or never stored', async () => {
     const staleUpdatedAt = new Date(Date.now() - 2 * DAY_MS).toISOString();
     await storeRow(openRouterModelsMetadataSource.url, { data: [] }, staleUpdatedAt);
     await storeRow(openRouterGatewayModelsSource.url, { data: [] }, hoursAgo(1));
@@ -334,15 +367,14 @@ describe('refreshMetadataCache', () => {
     const summary = await refreshMetadataCache();
 
     expect(summary).toMatchObject({ failed_count: 3, stale_count: 2 });
-    expect(alertIfMetadataCacheStale).toHaveBeenCalledTimes(1);
-    const [staleEntries] = jest.mocked(alertIfMetadataCacheStale).mock.calls[0] ?? [];
-    expect(staleEntries).toHaveLength(2);
-    expect(staleEntries).toEqual(
-      expect.arrayContaining([
-        { url: openRouterModelsMetadataSource.url, updatedAt: new Date(staleUpdatedAt) },
-        { url: modelsDevCatalogSource.url, updatedAt: null },
-      ])
+    const [warning, ...otherWarnings] = staleWarnings();
+    expect(otherWarnings).toEqual([]);
+    expect(warning).toContain('2 sources failed to refresh');
+    expect(warning).toContain(
+      `${openRouterModelsMetadataSource.url} (last updated ${new Date(staleUpdatedAt).toISOString()})`
     );
+    expect(warning).toContain(`${modelsDevCatalogSource.url} (last updated never)`);
+    expect(warning).not.toContain(openRouterGatewayModelsSource.url);
   });
 
   it('refreshes the endpoints of every model in both stored gateway lists, oldest first', async () => {
@@ -388,10 +420,10 @@ describe('refreshMetadataCache', () => {
       status: 404,
     });
     expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
-    expect(alertIfMetadataCacheStale).toHaveBeenCalledWith([]);
+    expect(staleWarnings()).toEqual([]);
   });
 
-  it('alerts only for failed endpoints sources stored over a day ago, grouped per gateway', async () => {
+  it('warns only about failed endpoints sources stored over a day ago', async () => {
     const staleUrl = openRouterEndpointsUrl('vendor/model-1');
     const neverStoredUrl = openRouterEndpointsUrl('vendor/model-2');
     const staleUpdatedAt = new Date(Date.now() - 2 * DAY_MS).toISOString();
@@ -410,13 +442,11 @@ describe('refreshMetadataCache', () => {
     expect(await readRow(staleUrl)).toEqual(before);
     expect(await readRow(neverStoredUrl)).toBeUndefined();
     expect(summary).toMatchObject({ failed_count: 2, stale_count: 1 });
-    expect(alertIfMetadataCacheStale).toHaveBeenCalledWith([
-      {
-        url: staleUrl,
-        updatedAt: new Date(staleUpdatedAt),
-        group: 'https://openrouter.ai/api/v1/models/{id}/endpoints',
-      },
-    ]);
+    const [warning, ...otherWarnings] = staleWarnings();
+    expect(otherWarnings).toEqual([]);
+    expect(warning).toContain('1 source failed to refresh');
+    expect(warning).toContain(staleUrl);
+    expect(warning).not.toContain(neverStoredUrl);
   });
 
   it('refreshes model endpoints from the stored gateway list when the live list fails', async () => {
@@ -449,6 +479,113 @@ describe('refreshMetadataCache', () => {
     const endpointsUrls = fetchedUrls().filter(url => MODEL_ENDPOINTS_URL_PATTERN.test(url));
     expect(endpointsUrls).toHaveLength(1);
     expect(summary).toMatchObject({ failed_count: 199, stale_count: 0 });
-    expect(alertIfMetadataCacheStale).toHaveBeenCalledWith([]);
+    expect(staleWarnings()).toEqual([]);
+  });
+});
+
+describe('findStaleMetadataCacheSources', () => {
+  const providerModelsUrl = (name: string) => openRouterProviderModelsSource(name).url;
+  let now: Date;
+
+  async function setAge(url: string, ageMs: number) {
+    await db
+      .update(ai_gateway_metadata_cache)
+      .set({ updated_at: new Date(now.getTime() - ageMs).toISOString() })
+      .where(eq(ai_gateway_metadata_cache.url, url));
+  }
+
+  beforeEach(async () => {
+    await refreshMetadataCache();
+    now = new Date();
+  });
+
+  it('reports nothing when every source was just refreshed', async () => {
+    await expect(findStaleMetadataCacheSources(now, 50)).resolves.toEqual({
+      count: 0,
+      oldestUpdatedAt: null,
+      sources: [],
+    });
+  });
+
+  it('reports stale sources, oldest first, while the newest row is fresh', async () => {
+    const oldestUrl = providerModelsUrl('Provider 1');
+    const middleUrl = openRouterEndpointsUrl('vendor/model-1');
+    const newestStaleUrl = modelsDevCatalogSource.url;
+    await setAge(newestStaleUrl, 2 * DAY_MS);
+    await setAge(oldestUrl, 5 * DAY_MS);
+    await setAge(middleUrl, 3 * DAY_MS);
+    await setAge(providerModelsUrl('Provider 0'), HOUR_MS);
+
+    const result = await findStaleMetadataCacheSources(now, 50);
+
+    expect(result.count).toBe(3);
+    expect(result.oldestUpdatedAt).toEqual(new Date(now.getTime() - 5 * DAY_MS));
+    expect(result.sources).toEqual([
+      { url: oldestUrl, updatedAt: new Date(now.getTime() - 5 * DAY_MS) },
+      { url: middleUrl, updatedAt: new Date(now.getTime() - 3 * DAY_MS) },
+      { url: newestStaleUrl, updatedAt: new Date(now.getTime() - 2 * DAY_MS) },
+    ]);
+  });
+
+  it('treats a row exactly as old as the refresh job threshold as stale', async () => {
+    await setAge(modelsDevCatalogSource.url, METADATA_CACHE_STALE_AFTER_MS);
+    await setAge(openRouterEmbeddingModelsMetadataSource.url, METADATA_CACHE_STALE_AFTER_MS - 1);
+
+    const result = await findStaleMetadataCacheSources(now, 50);
+
+    expect(result.sources.map(source => source.url)).toEqual([modelsDevCatalogSource.url]);
+  });
+
+  it('ignores stale rows of sources that the refresh no longer fetches', async () => {
+    const staleAt = new Date(now.getTime() - 9 * DAY_MS).toISOString();
+    await storeRow(openRouterEndpointsUrl('vendor/removed-model'), {}, staleAt);
+    await storeRow(providerModelsUrl('Removed Provider'), {}, staleAt);
+
+    await expect(findStaleMetadataCacheSources(now, 50)).resolves.toMatchObject({
+      count: 0,
+      sources: [],
+    });
+  });
+
+  it('lists a catalog or provider-models source that was never stored, but not an endpoints source', async () => {
+    const missingProviderUrl = providerModelsUrl('Provider 2');
+    await db
+      .delete(ai_gateway_metadata_cache)
+      .where(
+        inArray(ai_gateway_metadata_cache.url, [
+          missingProviderUrl,
+          modelsDevCatalogSource.url,
+          openRouterEndpointsUrl('vendor/model-3'),
+        ])
+      );
+    await setAge(providerModelsUrl('Provider 4'), 2 * DAY_MS);
+
+    const result = await findStaleMetadataCacheSources(now, 50);
+
+    expect(result.count).toBe(3);
+    expect(result.oldestUpdatedAt).toEqual(new Date(now.getTime() - 2 * DAY_MS));
+    expect(result.sources.map(source => source.url).toSorted()).toEqual(
+      [modelsDevCatalogSource.url, missingProviderUrl, providerModelsUrl('Provider 4')].toSorted()
+    );
+    expect(result.sources.slice(0, 2).every(source => source.updatedAt === null)).toBe(true);
+    expect(result.sources[2]).toEqual({
+      url: providerModelsUrl('Provider 4'),
+      updatedAt: new Date(now.getTime() - 2 * DAY_MS),
+    });
+  });
+
+  it('counts every stale source but lists at most the limit, oldest first', async () => {
+    const modelIds = gatewayModelIds().slice(0, 5);
+    for (const [index, modelId] of modelIds.entries()) {
+      await setAge(openRouterEndpointsUrl(modelId), (index + 2) * DAY_MS);
+    }
+
+    const result = await findStaleMetadataCacheSources(now, 3);
+
+    expect(result.count).toBe(5);
+    expect(result.oldestUpdatedAt).toEqual(new Date(now.getTime() - 6 * DAY_MS));
+    expect(result.sources.map(source => source.url)).toEqual(
+      [4, 3, 2].map(index => openRouterEndpointsUrl(modelIds[index]))
+    );
   });
 });

@@ -34,6 +34,17 @@ function refuse(actionClass: SupportActionClass): never {
 }
 
 /**
+ * The target id an approval proof names: the organization, the grant it approves, and the
+ * window it issues.
+ */
+export function supportApprovalTargetId(
+  organizationId: string,
+  approval: { grantId: string; durationSeconds: number }
+): string {
+  return `${organizationId}/grant/${approval.grantId}/${approval.durationSeconds}s`;
+}
+
+/**
  * Step-up for support access changes.
  *
  * A support write needs a passkey proof minted for that one write against that
@@ -49,6 +60,9 @@ function refuse(actionClass: SupportActionClass): never {
  */
 export const supportStepUpPort: SupportStepUpPort = {
   async requireFresh(params) {
+    if (params.action === 'support_approval' && params.approval === undefined) {
+      throw new Error('A support approval proof must name the grant and its window');
+    }
     const enabled = isAdminStepUpEnabled();
     if (!enabled && isOperationStepUpClass(params.actionClass)) {
       refuse(params.actionClass);
@@ -59,8 +73,15 @@ export const supportStepUpPort: SupportStepUpPort = {
       userId: params.userId,
       credential: params.credential ?? 'human_bearer',
       webSessionId: params.webSessionId ?? null,
+      utsPasskeyVerifiedAt: params.utsPasskeyVerifiedAt,
       actionClass: params.actionClass,
-      target: { kind: 'organization', id: params.organizationId },
+      target: {
+        kind: 'organization',
+        id:
+          params.approval === undefined
+            ? params.organizationId
+            : supportApprovalTargetId(params.organizationId, params.approval),
+      },
       enabled: true,
       route: params.route ?? null,
       method: params.method ?? null,
@@ -105,8 +126,6 @@ export async function requireSupportWriteUseStepUp(params: {
     return false;
   }
 
-  // A fresh upstream state counts only when the middleware measured this
-  // support write against this organization.
   const upstreamCoversUse =
     params.upstreamStepUpState?.status === 'fresh' &&
     stepUpDecisionCovers(params.upstreamStepUpDecision, 'support_write', {

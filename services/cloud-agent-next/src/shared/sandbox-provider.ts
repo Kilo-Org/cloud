@@ -4,7 +4,12 @@ import type { SandboxProviderId } from '@kilocode/worker-utils/sandbox-provider-
  * The sandbox providers. Dependency-free, so the wrapper can share it;
  * `agentSandboxProviderSchema` in `src/types.ts` is built from this list.
  */
-export const AGENT_SANDBOX_PROVIDERS = ['cloudflare', 'vercel', 'cloudflare-containers'] as const;
+export const AGENT_SANDBOX_PROVIDERS = [
+  'cloudflare',
+  'vercel',
+  'cloudflare-containers',
+  'aws-ec2',
+] as const;
 
 export type AgentSandboxProvider = (typeof AGENT_SANDBOX_PROVIDERS)[number];
 
@@ -27,7 +32,11 @@ export function parseAgentSandboxProvider(
  * How contained SCM credentials reach the sandbox: the Worker's outbound
  * proxy injects them, or the provider's network policy forwards them.
  */
-export type CredentialTransport = 'outbound-proxy' | 'network-policy';
+export type CredentialTransport =
+  | 'outbound-proxy'
+  | 'network-policy'
+  | 'explicit-proxy'
+  | 'host-proxy';
 
 /**
  * Per-provider facts that are not product features. Feature support is in
@@ -51,11 +60,22 @@ export type ProviderDescriptor = {
   /** The provider keeps stopped names, so each allocation pins a unique physical name. */
   uniqueAllocationName: boolean;
   credentialTransport: CredentialTransport;
+  addsRuntimeProxyOriginProof: boolean;
   /** The runtime is retired and starts no new compute. */
   retired: boolean;
 };
 
 export const PROVIDER_DESCRIPTORS = {
+  'aws-ec2': {
+    label: 'AWS',
+    reservedPreviewPorts: [],
+    launchEnv: { PATH: '/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin' },
+    requiresCustomerCredential: true,
+    uniqueAllocationName: true,
+    credentialTransport: 'host-proxy',
+    addsRuntimeProxyOriginProof: false,
+    retired: false,
+  },
   cloudflare: {
     label: 'Cloudflare',
     // The `@cloudflare/sandbox` control server runs on `SERVER_PORT` (3000)
@@ -65,6 +85,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
+    addsRuntimeProxyOriginProof: false,
     retired: true,
   },
   vercel: {
@@ -80,6 +101,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'network-policy',
+    addsRuntimeProxyOriginProof: true,
     retired: false,
   },
   'cloudflare-containers': {
@@ -91,6 +113,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
+    addsRuntimeProxyOriginProof: true,
     retired: false,
   },
 } as const satisfies Readonly<Record<AgentSandboxProvider, ProviderDescriptor>>;

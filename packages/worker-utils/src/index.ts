@@ -1,15 +1,13 @@
 export { getCachedSecret, clearSecretCacheForTest } from './cached-secret.js';
 
-export { withDORetry, DEFAULT_DO_RETRY_CONFIG } from './do-retry.js';
-export type { DORetryConfig, DORetryScope } from './do-retry.js';
+export { withCallScope, stubRetryForDeadline } from './call-scope.js';
+export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
   isTransientDurableObjectFailure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
-
-export { backendAuthMiddleware } from './backend-auth-middleware.js';
 
 export { withTimeout } from './timeout.js';
 
@@ -69,7 +67,6 @@ export {
   KILOCLAW_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
   AI_ATTRIBUTION_AUDIENCE,
-  HTML_DEPLOY_AUDIENCE,
   PAGES_AUDIENCE,
   PAGES_DEV_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -78,6 +75,15 @@ export {
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from './internal-service-token-audiences.js';
+export {
+  EXPORT_DISPATCH_TARGET_AUDIENCE,
+  EXPORT_DISPATCH_TARGET_HEADER,
+  EXPORT_DISPATCH_TARGET_TTL_SECONDS,
+  ExportDispatchTargetClaimsSchema,
+  mintExportDispatchTarget,
+  verifyExportDispatchTarget,
+} from './export-dispatch-target.js';
+export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';
 export {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -144,6 +150,7 @@ export {
   verifyKiloToken,
   kiloTokenPayload,
   KILO_TOKEN_VERSION,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
 } from './kilo-token.js';
 export type { KiloTokenPayload, SignKiloTokenExtra } from './kilo-token.js';
 export {
@@ -180,6 +187,8 @@ export type { VercelExecutionRegion } from './vercel-execution-region.js';
 export { normalizeGitUrl } from './normalize-git-url.js';
 
 export { chunkArray } from './chunk-array.js';
+
+export { webUrlHost } from './web-url-host.js';
 
 export { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
@@ -284,3 +293,6 @@ export {
   autoCommitRecordSchema,
 } from './cloud-agent-commits.js';
 export type { AutoCommitRecord } from './cloud-agent-commits.js';
+
+export { honoExecutionCtx } from './sts-sender.js';
+export type { HonoExecutionContext, StsBinding } from './sts-sender.js';

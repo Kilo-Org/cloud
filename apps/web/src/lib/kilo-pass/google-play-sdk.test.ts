@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as GooglePlaySdk from './google-play-sdk';
 
 const mockGoogleAuth = jest.fn().mockImplementation((...args: unknown[]) => ({
@@ -32,6 +32,11 @@ jest.mock('@googleapis/androidpublisher', () => ({
   androidpublisher: mockAndroidPublisher,
 }));
 
+const mockCreateVercelWifAuthClient = jest.fn();
+jest.mock('../gcp/vercel-wif-auth', () => ({
+  createVercelWifAuthClient: (options: unknown) => mockCreateVercelWifAuthClient(options),
+}));
+
 function loadGooglePlaySdk(): typeof GooglePlaySdk {
   return jest.requireActual<typeof GooglePlaySdk>('./google-play-sdk');
 }
@@ -39,27 +44,34 @@ function loadGooglePlaySdk(): typeof GooglePlaySdk {
 describe('google-play-sdk', () => {
   beforeEach(() => {
     jest.resetModules();
+    globalThis.__kilocodeServerSecretRead = undefined;
+    mockCreateVercelWifAuthClient.mockReset();
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
       private_key: 'private-key',
     });
     jest.clearAllMocks();
+    mockCreateVercelWifAuthClient.mockReturnValue({ kind: 'vercel-wif-auth' });
   });
 
-  it('reuses the Android Publisher client for unchanged JSON', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reuses the Android Publisher client for unchanged JSON', async () => {
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    const first = createGooglePlayAndroidPublisherClient();
-    const second = createGooglePlayAndroidPublisherClient();
+    const first = await createGooglePlayAndroidPublisherClient();
+    const second = await createGooglePlayAndroidPublisherClient();
 
     expect(second).toBe(first);
     expect(mockAndroidPublisher).toHaveBeenCalledTimes(1);
   });
 
-  it('constructs GoogleAuth with the androidpublisher scope', () => {
+  it('constructs GoogleAuth with the androidpublisher scope', async () => {
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    createGooglePlayAndroidPublisherClient();
+    await createGooglePlayAndroidPublisherClient();
 
     expect(mockGoogleAuth).toHaveBeenCalledWith({
       credentials: expect.objectContaining({
@@ -68,6 +80,7 @@ describe('google-play-sdk', () => {
       }),
       scopes: ['https://www.googleapis.com/auth/androidpublisher'],
     });
+    expect(mockCreateVercelWifAuthClient).not.toHaveBeenCalled();
   });
 
   it('reads order fields for credit-pack refunds and propagates provider errors', async () => {
@@ -128,39 +141,39 @@ describe('google-play-sdk', () => {
     ).rejects.toThrow('provider unavailable');
   });
 
-  it('throws when the service account JSON is not set', () => {
+  it('throws when the service account JSON is not set', async () => {
     delete process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON;
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'Missing required environment variable GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
     );
   });
 
-  it('throws when the service account JSON is invalid', () => {
+  it('throws when the service account JSON is invalid', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
     });
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
   });
 
-  it('throws when the service account JSON is not an object', () => {
+  it('throws when the service account JSON is not an object', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = '[]';
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
   });
 
-  it('throws when a service account field is not a non-empty string', () => {
+  it('throws when a service account field is not a non-empty string', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
       private_key: 12345,
@@ -168,12 +181,12 @@ describe('google-play-sdk', () => {
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
   });
 
-  it('passes unknown service account fields through to the auth client', () => {
+  it('passes unknown service account fields through to the auth client', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
       private_key: 'private-key',
@@ -182,7 +195,7 @@ describe('google-play-sdk', () => {
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    createGooglePlayAndroidPublisherClient();
+    await createGooglePlayAndroidPublisherClient();
 
     expect(mockGoogleAuth).toHaveBeenCalledWith({
       credentials: expect.objectContaining({
@@ -194,13 +207,41 @@ describe('google-play-sdk', () => {
     });
   });
 
-  it('throws when the service account value is not JSON', () => {
+  it('throws when the service account value is not JSON', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = 'not-json';
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
+  });
+
+  it('uses keyless Vercel WIF in exact Production without reading the static credential', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      get GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON(): string {
+        throw new Error('static publisher credential was read');
+      },
+    });
+
+    const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
+    const client = await createGooglePlayAndroidPublisherClient();
+
+    expect(mockCreateVercelWifAuthClient).toHaveBeenCalledWith({
+      serviceAccountEmail: 'kilo-pass-publisher@kilo-app-expo.iam.gserviceaccount.com',
+      scopes: ['https://www.googleapis.com/auth/androidpublisher'],
+    });
+    expect(mockAndroidPublisher).toHaveBeenCalledWith({
+      version: 'v3',
+      auth: { kind: 'vercel-wif-auth' },
+    });
+    // The static service-account path never runs in production.
+    expect(mockGoogleAuth).not.toHaveBeenCalled();
+    // The keyless client is cached like the JSON-keyed one.
+    expect(await createGooglePlayAndroidPublisherClient()).toBe(client);
+    expect(mockCreateVercelWifAuthClient).toHaveBeenCalledTimes(1);
   });
 });

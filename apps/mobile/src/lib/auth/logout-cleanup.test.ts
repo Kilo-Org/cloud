@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- one cohesive logout-cleanup suite: runLogoutCleanup and the account/org-switch activity unregister share the SecureStore and delivery mocks */
+/* eslint-disable max-lines -- one cohesive logout-cleanup suite: the record store and the account/org-switch activity unregister share the SecureStore and delivery mocks */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = new Map<string, string>();
@@ -18,9 +18,9 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
 const trpcMock = vi.hoisted(() => ({
-  revokeCurrentDeviceSession: { mutate: vi.fn() },
   unregisterPushToken: { mutate: vi.fn() },
   unregisterActivityToken: { mutate: vi.fn() },
+  lookupDeliveryRegistrations: { query: vi.fn() },
 }));
 
 const deliveryMock = vi.hoisted(() => ({
@@ -36,13 +36,10 @@ vi.mock('@/lib/glanceable/sink-registry', () => ({
   getGlanceableDelivery: () => deliveryMock,
 }));
 
+// Reconciliation reads the device push token; the mock keeps the native notification chain out.
 vi.mock('@/lib/notifications', () => ({
   emitNotificationTokenUpdated: vi.fn(),
   getDevicePushTokenOutcome: vi.fn(),
-}));
-
-vi.mock('@/lib/auth/token-owner', () => ({
-  getActiveToken: vi.fn(),
 }));
 
 // The cleanup reads the cached user id from the read cache, which calls the
@@ -63,8 +60,8 @@ import {
   type LogoutCleanupRecord,
   readLogoutCleanupRecords,
   readLogoutCleanupStore,
-  runLogoutCleanup,
   unregisterActivityTokensAndTombstone,
+  writeLogoutCleanupRecords,
 } from '@/lib/auth/logout-cleanup';
 import { forgetUnreadableStoreReports } from '@/lib/auth/unreadable-store-report';
 import {
@@ -72,8 +69,6 @@ import {
   hasPendingActivityUnregister,
   resetLogoutReconciliationForTests,
 } from '@/lib/auth/logout-reconciliation';
-import { getDevicePushTokenOutcome } from '@/lib/notifications';
-import { getActiveToken } from '@/lib/auth/token-owner';
 import { queryClient } from '@/lib/query-client';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 /* eslint-enable import/first */
@@ -82,16 +77,6 @@ const GET_ME_QUERY_KEY: readonly unknown[] = [['user', 'getMe'], { type: 'query'
 
 /** Records written by these tests are fresh, so reconciliation processes them. */
 const RECENT_FAILED_AT = Date.now();
-
-function base64url(input: string): string {
-  return btoa(input).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-}
-
-function makeToken(payload: unknown): string {
-  return `${base64url('{"alg":"none"}')}.${base64url(JSON.stringify(payload))}.signature`;
-}
-
-const TOKEN_WITH_SESSION = makeToken({ sub: 'u1' });
 
 function seedUser(userId: string | null): void {
   if (userId === null) {
@@ -108,6 +93,7 @@ function makeRecord(overrides: Partial<LogoutCleanupRecord> = {}): LogoutCleanup
     pushLookupPending: false,
     needsActivityUnregister: false,
     activityTokens: [],
+    activityRegistrations: [],
     failedAt: RECENT_FAILED_AT,
     ...overrides,
   };
@@ -120,12 +106,6 @@ function seedRecords(records: LogoutCleanupRecord[]): void {
 async function storedRecordFor(owner: string | null): Promise<LogoutCleanupRecord | undefined> {
   const records = await readLogoutCleanupRecords();
   return records.find(record => record.userId === owner);
-}
-
-function pushOutcome(kind: 'token' | 'none' | 'lookup-failed', token?: string): void {
-  vi.mocked(getDevicePushTokenOutcome).mockResolvedValue(
-    kind === 'token' ? { kind: 'token', token: token ?? 'push-1' } : { kind }
-  );
 }
 
 // The store reports are claimed per process, so every case starts unclaimed.
@@ -189,294 +169,12 @@ describe('readLogoutCleanupStore', () => {
   });
 });
 
-describe('runLogoutCleanup', () => {
+describe('logout cleanup records', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     store.clear();
-    vi.mocked(getActiveToken).mockReturnValue({
-      token: TOKEN_WITH_SESSION,
-      expiresAtMs: null,
-    });
-    seedUser('u1');
-    deliveryMock.unregisterTokens.mockResolvedValue({ ok: true, tokens: [] });
   });
 
-  it('revokes the session and unregisters the token, then stores no record on full success', async () => {
-    seedRecords([]);
-    pushOutcome('token');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
-
-    await expect(runLogoutCleanup()).resolves.toBeUndefined();
-
-    expect(trpcMock.revokeCurrentDeviceSession.mutate).toHaveBeenCalledTimes(1);
-    expect(trpcMock.unregisterPushToken.mutate).toHaveBeenCalledWith({ token: 'push-1' });
-    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
-  });
-
-  it('unregisters activity tokens before the revoke ends the session auth', async () => {
-    pushOutcome('none');
-    const calls: string[] = [];
-    deliveryMock.unregisterTokens.mockImplementation(async () => {
-      calls.push('activity');
-      await Promise.resolve();
-      return { ok: true, tokens: ['activity-1'] };
-    });
-    trpcMock.revokeCurrentDeviceSession.mutate.mockImplementation(async () => {
-      calls.push('revoke');
-      await Promise.resolve();
-      return { outcome: 'revoked' };
-    });
-
-    await runLogoutCleanup();
-
-    expect(calls).toEqual(['activity', 'revoke']);
-  });
-
-  it('treats a fulfilled no_identifiable_session revoke as done', async () => {
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({
-      outcome: 'no_identifiable_session',
-    });
-
-    await runLogoutCleanup();
-
-    // No unregister call for a permission-denied device; the fulfilled revoke
-    // means nothing is outstanding.
-    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
-    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
-  });
-
-  it('records the push token when the unregister rejects', async () => {
-    pushOutcome('token');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockRejectedValue(new Error('network down'));
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toEqual({
-      userId: 'u1',
-      pushTokens: ['push-1'],
-      pushLookupPending: false,
-      needsActivityUnregister: false,
-      activityTokens: [],
-      failedAt: expect.any(Number),
-    });
-  });
-
-  it('records the failed activity tokens alongside the push token', async () => {
-    pushOutcome('token');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-    deliveryMock.unregisterTokens.mockResolvedValue({
-      ok: false,
-      tokens: ['activity-token-1'],
-    });
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toMatchObject({
-      userId: 'u1',
-      pushTokens: ['push-1'],
-      needsActivityUnregister: true,
-      activityTokens: ['activity-token-1'],
-    });
-  });
-
-  it('treats a NOT_FOUND revoke rejection as done', async () => {
-    pushOutcome('token');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockRejectedValue({ data: { code: 'NOT_FOUND' } });
-    trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
-
-    await runLogoutCleanup();
-
-    // Nothing outstanding: no record is stored.
-    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
-  });
-
-  it('records a lookup-failed push outcome as pending with no token value', async () => {
-    pushOutcome('lookup-failed');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-
-    await runLogoutCleanup();
-
-    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
-    expect(await storedRecordFor('u1')).toMatchObject({
-      pushLookupPending: true,
-      pushTokens: [],
-    });
-  });
-
-  it('never calls the unregister for a permission-denied device', async () => {
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-
-    await runLogoutCleanup();
-
-    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
-    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
-  });
-
-  it('awaits the activity unregister and records its failed tokens', async () => {
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    deliveryMock.unregisterTokens.mockResolvedValue({
-      ok: false,
-      tokens: ['activity-token-1', 'activity-token-2'],
-    });
-
-    await runLogoutCleanup();
-
-    expect(deliveryMock.unregisterTokens).toHaveBeenCalledTimes(1);
-    expect(await storedRecordFor('u1')).toMatchObject({
-      pushTokens: [],
-      needsActivityUnregister: true,
-      activityTokens: ['activity-token-1', 'activity-token-2'],
-    });
-  });
-
-  it('does not write the record until the activity unregister settles', async () => {
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    const gate = { release: null as (() => void) | null };
-    const unregisterGate = new Promise<void>(resolve => {
-      gate.release = resolve;
-    });
-    deliveryMock.unregisterTokens.mockImplementation(async () => {
-      await unregisterGate;
-      return { ok: false, tokens: ['activity-token-1'] };
-    });
-
-    const run = runLogoutCleanup();
-    // Flush microtasks and a macrotask: the activity unregister is still in
-    // flight, so the record must not be written yet.
-    await new Promise<void>(resolve => {
-      setTimeout(resolve, 0);
-    });
-    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
-
-    gate.release?.();
-    await run;
-
-    expect(await storedRecordFor('u1')).toMatchObject({
-      needsActivityUnregister: true,
-      activityTokens: ['activity-token-1'],
-    });
-  });
-
-  it('still resolves when a record write fails and reports it to Sentry', async () => {
-    pushOutcome('token');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockRejectedValue(new Error('network down'));
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-    const { captureException } = await import('@sentry/react-native');
-
-    store.clear();
-    const { setItemAsync } = await import('expo-secure-store');
-    vi.mocked(setItemAsync).mockRejectedValueOnce(new Error('secure store down'));
-
-    await expect(runLogoutCleanup()).resolves.toBeUndefined();
-    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-      tags: { 'error.subsystem': 'auth', 'error.operation': 'write_logout_tombstone' },
-    });
-  });
-
-  it('never throws when the push outcome lookup itself throws', async () => {
-    vi.mocked(getDevicePushTokenOutcome).mockRejectedValue(new Error('native error'));
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-
-    await expect(runLogoutCleanup()).resolves.toBeUndefined();
-
-    // The failed lookup is treated as outstanding so reconciliation re-reads.
-    expect(await storedRecordFor('u1')).toMatchObject({
-      pushLookupPending: true,
-      pushTokens: [],
-    });
-  });
-
-  it('merges new obligations into this account’s earlier pending record', async () => {
-    seedRecords([
-      makeRecord({
-        userId: 'u1',
-        pushTokens: ['earlier-push'],
-        needsActivityUnregister: true,
-        activityTokens: ['earlier-activity'],
-      }),
-    ]);
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-    deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['new-activity'] });
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toMatchObject({
-      userId: 'u1',
-      pushTokens: ['earlier-push', 'push-1'],
-      needsActivityUnregister: true,
-      activityTokens: ['earlier-activity', 'new-activity'],
-    });
-  });
-
-  it('keeps an earlier pending obligation when this logout completes its own push unregister', async () => {
-    seedRecords([
-      makeRecord({
-        userId: 'u1',
-        pushTokens: ['push-1', 'earlier-push'],
-        needsActivityUnregister: true,
-        activityTokens: ['earlier-activity'],
-      }),
-    ]);
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
-
-    await runLogoutCleanup();
-
-    // `push-1` was just unregistered; the earlier token and the pending
-    // activity tokens still need a retry, so the record stays.
-    expect(await storedRecordFor('u1')).toMatchObject({
-      userId: 'u1',
-      pushTokens: ['earlier-push'],
-      needsActivityUnregister: true,
-      activityTokens: ['earlier-activity'],
-    });
-  });
-
-  it('keeps a pending record of a different account on a successful logout', async () => {
-    seedRecords([
-      makeRecord({ userId: 'u1', pushTokens: ['push-a'], needsActivityUnregister: true }),
-    ]);
-    seedUser('u2');
-    pushOutcome('token', 'push-b');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockResolvedValue({ success: true });
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toMatchObject({
-      userId: 'u1',
-      pushTokens: ['push-a'],
-      needsActivityUnregister: true,
-    });
-    expect(await storedRecordFor('u2')).toBeUndefined();
-  });
-
-  it('keeps a pending record of a different account on a failed logout', async () => {
-    seedRecords([makeRecord({ userId: 'u1', pushTokens: ['push-a'] })]);
-    seedUser('u2');
-    pushOutcome('token', 'push-b');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toMatchObject({ userId: 'u1', pushTokens: ['push-a'] });
-    expect(await storedRecordFor('u2')).toMatchObject({ userId: 'u2', pushTokens: ['push-b'] });
-  });
-
-  // An omitted userId must not be read as `undefined` (which would become a
-  // different-account skip), and a non-finite failedAt must not survive: an
-  // invalid record is discarded as absent.
   it.each([
     ['omits every required field', { deviceSessionId: 'session-1' }, []],
     [
@@ -504,6 +202,7 @@ describe('runLogoutCleanup', () => {
           pushLookupPending: false,
           needsActivityUnregister: false,
           activityTokens: [],
+          activityRegistrations: [],
           failedAt: 1_700_000_000_000,
         },
       ],
@@ -518,6 +217,7 @@ describe('runLogoutCleanup', () => {
           pushLookupPending: true,
           needsActivityUnregister: false,
           activityTokens: [],
+          activityRegistrations: [],
           failedAt: 1_700_000_000_000,
         },
       ],
@@ -526,113 +226,6 @@ describe('runLogoutCleanup', () => {
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify(persisted));
 
     await expect(readLogoutCleanupRecords()).resolves.toEqual(expected);
-  });
-
-  it('migrates a previous-shape record when the list is next written', async () => {
-    store.set(
-      LOGOUT_CLEANUP_TOMBSTONE_KEY,
-      JSON.stringify({ userId: 'u2', pushToken: 'push-b', needsPushUnregister: true, failedAt: 1 })
-    );
-    seedUser('u1');
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-
-    await runLogoutCleanup();
-
-    expect(JSON.parse(store.get(LOGOUT_CLEANUP_TOMBSTONE_KEY) ?? '{}')).toMatchObject({
-      version: 2,
-      records: [
-        { userId: 'u2', pushTokens: ['push-b'] },
-        { userId: 'u1', pushTokens: ['push-1'] },
-      ],
-    });
-  });
-
-  it('keeps one record per account when the same account logs out twice', async () => {
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-
-    await runLogoutCleanup();
-    await runLogoutCleanup();
-
-    await expect(readLogoutCleanupRecords()).resolves.toMatchObject([
-      { userId: 'u1', pushTokens: ['push-1'] },
-    ]);
-  });
-
-  it('keeps the valid records when one stored entry is malformed', async () => {
-    store.set(
-      LOGOUT_CLEANUP_TOMBSTONE_KEY,
-      JSON.stringify({
-        version: 2,
-        records: [makeRecord({ userId: 'u1', pushTokens: ['push-a'] }), { userId: 'broken' }],
-      })
-    );
-    seedUser('u2');
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toMatchObject({ userId: 'u1', pushTokens: ['push-a'] });
-    expect(await storedRecordFor('u2')).toBeUndefined();
-  });
-
-  it('repairs an unparseable stored payload when a logout records its cleanup', async () => {
-    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, '{not json');
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-    const { captureException } = await import('@sentry/react-native');
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toMatchObject({ userId: 'u1', pushTokens: ['push-1'] });
-    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-      tags: {
-        'error.subsystem': 'auth',
-        'error.operation': 'read_logout_cleanup_store',
-        'logout.cleanup.store': 'corrupt',
-      },
-    });
-  });
-
-  it('removes an unparseable stored payload when a logout has nothing to record', async () => {
-    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, '{not json');
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-
-    await runLogoutCleanup();
-
-    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
-  });
-
-  it('leaves a stored payload of an unknown version untouched', async () => {
-    const payload = JSON.stringify({ version: 3, records: [{ userId: 'u9' }] });
-    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, payload);
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-
-    await runLogoutCleanup();
-
-    expect(store.get(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(payload);
-  });
-
-  it('leaves the store untouched when the keychain read fails', async () => {
-    const { getItemAsync } = await import('expo-secure-store');
-    seedRecords([makeRecord({ userId: 'u1', pushTokens: ['push-a'] })]);
-    vi.mocked(getItemAsync).mockRejectedValueOnce(new Error('keychain unavailable'));
-    seedUser('u2');
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-
-    await runLogoutCleanup();
-
-    expect(await storedRecordFor('u1')).toMatchObject({ userId: 'u1', pushTokens: ['push-a'] });
   });
 
   it('reads an unparseable stored payload as no pending records', async () => {
@@ -647,9 +240,6 @@ describe('runLogoutCleanup', () => {
 
     await readLogoutCleanupRecords();
     await readLogoutCleanupRecords();
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    await runLogoutCleanup();
 
     expect(captureException).toHaveBeenCalledTimes(1);
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
@@ -666,12 +256,9 @@ describe('runLogoutCleanup', () => {
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
     await readLogoutCleanupRecords();
 
-    // A logout with an outstanding push token repairs the payload.
-    pushOutcome('token', 'push-1');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
-    await runLogoutCleanup();
-    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(true);
+    // A write drops the unreadable payload and resets the once-per-state report.
+    await writeLogoutCleanupRecords([]);
+    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
     await readLogoutCleanupRecords();
     expect(captureException).toHaveBeenCalledTimes(1);
 
@@ -733,6 +320,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
       pushTokens: [],
       needsActivityUnregister: true,
       activityTokens: ['activity-token-1', 'activity-token-2'],
+      activityRegistrations: [],
     });
   });
 
@@ -766,38 +354,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
       userId: 'u1',
       needsActivityUnregister: true,
       activityTokens: ['ended-token'],
-    });
-  });
-
-  it('merges into the pending record of this account when logout follows a failed activity end', async () => {
-    const { setItemAsync } = await import('expo-secure-store');
-    const writing = Promise.withResolvers<undefined>();
-    const writeGate = Promise.withResolvers<undefined>();
-    vi.mocked(setItemAsync).mockImplementationOnce(async (key, value) => {
-      writing.resolve(undefined);
-      await writeGate.promise;
-      store.set(key, value);
-    });
-    deliveryMock.unregisterTokens
-      .mockResolvedValueOnce({ ok: false, tokens: ['ended-token'] })
-      .mockResolvedValue({ ok: true, tokens: [] });
-    pushOutcome('none');
-    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
-
-    const activityEnd = unregisterActivityTokensAndTombstone('activity');
-    await writing.promise;
-    const logout = runLogoutCleanup();
-    await new Promise<void>(resolve => {
-      setTimeout(resolve, 0);
-    });
-    writeGate.resolve(undefined);
-    await Promise.all([activityEnd, logout]);
-
-    // The failed activity token is still owed, so logout keeps it pending.
-    expect(await storedRecordFor('u1')).toMatchObject({
-      userId: 'u1',
-      needsActivityUnregister: true,
-      activityTokens: ['ended-token'],
+      activityRegistrations: [],
     });
   });
 
@@ -821,6 +378,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
         pushTokens: ['push-1', 'push-earlier'],
         needsActivityUnregister: true,
         activityTokens: ['earlier-activity', 'shared-activity'],
+        activityRegistrations: [],
       }),
     ]);
     deliveryMock.unregisterTokens.mockResolvedValue({
@@ -835,6 +393,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
       pushTokens: ['push-1', 'push-earlier'],
       needsActivityUnregister: true,
       activityTokens: ['earlier-activity', 'shared-activity', 'new-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -845,6 +404,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
         pushTokens: ['other-push'],
         needsActivityUnregister: true,
         activityTokens: ['other-activity'],
+        activityRegistrations: [],
       }),
     ]);
     deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['current-activity'] });
@@ -856,12 +416,14 @@ describe('unregisterActivityTokensAndTombstone', () => {
       pushTokens: ['other-push'],
       needsActivityUnregister: true,
       activityTokens: ['other-activity'],
+      activityRegistrations: [],
     });
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
       pushTokens: [],
       needsActivityUnregister: true,
       activityTokens: ['current-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -899,6 +461,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(await storedRecordFor('u1')).toMatchObject({
       needsActivityUnregister: true,
       activityTokens: ['first-activity', 'second-activity'],
+      activityRegistrations: [],
     });
   });
 
@@ -927,6 +490,22 @@ describe('unregisterActivityTokensAndTombstone', () => {
         return { success: true };
       });
       trpcMock.unregisterActivityToken.mutate.mockResolvedValue({ success: true });
+      trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
+        (input: { expoToken?: string; activityTokens?: string[] }) =>
+          input.expoToken === 'push-1'
+            ? { expo: { id: 'push-row', updatedAt: '1' }, activity: [] }
+            : {
+                expo: null,
+                activity: [
+                  {
+                    token: 'earlier-activity',
+                    sessionId: null,
+                    id: 'registration-earlier',
+                    updatedAt: '1',
+                  },
+                ],
+              }
+      );
       deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['later-activity'] });
 
       // Keep the auth epoch unchanged, as an organization switch does.
@@ -945,6 +524,7 @@ describe('unregisterActivityTokensAndTombstone', () => {
         userId: 'u1',
         needsActivityUnregister: true,
         activityTokens: ['later-activity'],
+        activityRegistrations: [],
       });
       if (!pushSucceeds) {
         expect(await storedRecordFor('u1')).toMatchObject({

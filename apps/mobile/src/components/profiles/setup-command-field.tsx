@@ -9,9 +9,15 @@ import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { FormField } from '@/components/ui/form-field';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { INPUT_BOX_SHAPE_CLASS } from '@/components/ui/input';
+import { INPUT_FRAME_CLASS } from '@/components/ui/input-frame';
 import { RemainingCharactersCounter } from '@/components/ui/remaining-characters-counter';
 import { SelectableText } from '@/components/ui/selectable-text';
-import { codeFieldTextStyle, hasRtlScript, withoutMonoFamily } from '@/lib/rtl-text';
+import {
+  codeFieldTextStyle,
+  containsJoinedScript,
+  hasRtlScript,
+  withoutMonoFamily,
+} from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 type SetupCommandFieldProps = Readonly<{
@@ -33,6 +39,13 @@ type SetupCommandFieldProps = Readonly<{
   readOnly?: boolean;
   /** The row is busy, not unmanageable: the field stays a field, dimmed. */
   disabled?: boolean;
+  /**
+   * Let the value hold line breaks, so a setup command can be a multi-line
+   * script. The profile editor opts in; the session-launch override keeps the
+   * single-line field. A multi-line field keeps the return key for a newline
+   * and commits on blur, so it never submits a half-typed script.
+   */
+  multiline?: boolean;
   accessibilityHint?: string;
   onChangeText: (next: string) => void;
   onEndEditing?: () => void;
@@ -49,6 +62,10 @@ type SetupCommandFieldProps = Readonly<{
  * command at the bound states what the bound is. The two states never render
  * together: at the bound the count is zero, which the sentence already says.
  *
+ * A `multiline` row lets the value keep its line breaks, so a setup command can
+ * be a whole script. The keyboard's return key then inserts a newline and the
+ * row commits on blur, never on a return that would save a half-typed script.
+ *
  * A viewer without manage rights reads the command instead of editing it. A
  * setup command is written to be run and a single line of it is rarely the
  * whole command, so the value renders through `SelectableText`, the app's
@@ -63,6 +80,7 @@ export function SetupCommandField({
   gapClassName,
   readOnly = false,
   disabled = false,
+  multiline = false,
   accessibilityHint,
   onChangeText,
   onEndEditing,
@@ -78,12 +96,7 @@ export function SetupCommandField({
       <View className="gap-1.5">
         <View className={gapClassName ?? 'gap-1.5'}>
           <FormFieldLabel label={label} />
-          <View
-            className={cn(
-              INPUT_BOX_SHAPE_CLASS,
-              'justify-center rounded-md border border-input bg-background py-2.5 dark:bg-[#FFFFFF0A]'
-            )}
-          >
+          <View className={cn(INPUT_BOX_SHAPE_CLASS, INPUT_FRAME_CLASS, 'justify-center py-2.5')}>
             <SelectableText
               accessibilityLabel={label}
               accessibilityHint={accessibilityHint}
@@ -104,14 +117,15 @@ export function SetupCommandField({
   const showsCounter = !disabled && remaining > 0 && remaining <= COMMAND_COUNTER_VISIBLE_REMAINING;
   const showsBound = !disabled && remaining <= 0;
   // A shell command is code: mono, on its own left edge, whatever the interface
-  // direction. The mono family ships no right-to-left glyphs, so only the empty
-  // field's localized placeholder in that script keeps the interface font (the
-  // rule `Text` uses). A field holding a command keeps mono: the value is Latin
-  // code either way, and dropping the family for good left the command in the
-  // proportional face after the first keystroke.
+  // direction. The mono family draws neither the right-to-left blocks nor the
+  // joined scripts, so only the empty field's localized placeholder in either
+  // set keeps the interface font (the rule `Text` uses). A field holding a
+  // command keeps mono: the value is Latin code either way, and dropping the
+  // family for good left the command in the proportional face after the first
+  // keystroke.
   const placeholder = t('profiles.commandPlaceholder');
   const monoClass =
-    command.length === 0 && hasRtlScript(placeholder)
+    command.length === 0 && (hasRtlScript(placeholder) || containsJoinedScript(placeholder))
       ? withoutMonoFamily('font-mono')
       : 'font-mono';
 
@@ -126,16 +140,18 @@ export function SetupCommandField({
         gapClassName={gapClassName}
         defaultValue={command}
         placeholder={placeholder}
-        className={monoClass}
+        className={multiline ? cn(monoClass, 'min-h-20 leading-[1.25rem]') : monoClass}
         style={codeFieldTextStyle()}
         maxLength={MAX_SETUP_COMMAND_LENGTH}
         autoCapitalize="none"
         autoCorrect={false}
-        returnKeyType="done"
+        multiline={multiline}
+        textAlignVertical={multiline ? 'top' : undefined}
+        returnKeyType={multiline ? undefined : 'done'}
         accessibilityHint={accessibilityHint}
         disabled={disabled}
         onEndEditing={onEndEditing}
-        onSubmitEditing={onSubmitEditing}
+        onSubmitEditing={multiline ? undefined : onSubmitEditing}
         onChangeText={onChangeText}
       />
       {showsCounter ? <RemainingCharactersCounter remaining={remaining} /> : null}

@@ -1,0 +1,627 @@
+import { reasonAllowed } from '@kilocode/uts-contracts';
+import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
+import {
+  endBrowserSessionsOf,
+  endDeviceGrantsOf,
+  liveBrowserSessionFeedEntries,
+} from '../bff/session-end';
+import type { UtsDb } from '../db/client';
+import {
+  accounts,
+  authorizationCodes,
+  browserSessions,
+  ciTrustPolicies,
+  credentialRemovalFences,
+  deviceSessions,
+  emailCodes,
+  gatePasses,
+  orgBotKeys,
+  personalAccessTokens,
+  revocations,
+  sandboxGrants,
+  signInMethods,
+  subjectTombstones,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+} from '../db/schema';
+import { type FeedMode, endGrant } from '../grants/end';
+import type { FeedEntry } from '../revocation/entries';
+import { feedEntriesOfTransaction } from '../revocation/store';
+import { base64url } from '../token/credentials';
+import { lockSubject } from './authority-locks';
+import {
+  beginAuthorityEffect,
+  rejectAuthorityEffect,
+  restoreHeldAccount,
+  settleAuthorityEffect,
+} from './held-effects';
+import { recordOperation, repeatedOperation } from './operation-receipts';
+import type { OperationInput, OperationRow } from './store';
+
+type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
+const now = sql`now()`;
+const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
+
+function emailProvenPass(gatePassId: SQLWrapper) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${gatePasses} AS gp
+    WHERE gp.id = ${gatePassId}
+      AND (
+        EXISTS (
+          SELECT 1 FROM ${browserSessions} AS bs
+          WHERE bs.id = gp.browser_session_id AND bs.amr && ${emailAmr}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ${deviceSessions} AS ds
+          WHERE ds.id = gp.device_session_id AND ds.amr && ${emailAmr}
+        )
+      )
+  )`;
+}
+const operationNames = {
+  revoke: 'revoke',
+  unblock: 'unblock',
+  'end-browser-sessions': 'end_browser_sessions',
+  'end-device-sessions': 'end_device_sessions',
+  'revoke-api-credentials': 'revoke_api_credentials',
+} as const;
+
+function audit(
+  tx: UtsDb,
+  input: OperationInput,
+  event: string,
+  classUid: number,
+  activityId: number,
+  attributes: Record<string, unknown>
+) {
+  return writeAuditEvent(tx, {
+    environment: input.environment,
+    type: `ai.kilo.uts.${event}`,
+    classUid,
+    activityId,
+    accountId: input.subject,
+    actor: { kind: 'workload', id: input.workload },
+    outcome: 'success',
+    attributes: {
+      operationId: input.operationId,
+      reason: input.reason,
+      requestedBy: input.actor,
+      sourceVersion: input.sourceVersion,
+      ...attributes,
+    },
+  });
+}
+
+/**
+ * Which of the subject's credentials a revocation reaches: only those an email-proven gate pass
+ * created (`proof`), only those bound to one organization (`orgId`), or every one.
+ */
+type CredentialScope = { proof?: 'email'; orgId?: string };
+
+/** When a bot key flagged now stops, unless an admin keeps it: 7 days, as UTC ISO text. */
+export const botKeyStopsAt = sql<string>`to_char((now() + interval '168 hours') AT TIME ZONE 'UTC',
+  'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+
+export async function revokePats(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  environment?: string,
+  { proof, orgId }: CredentialScope = {}
+) {
+  const p = personalAccessTokens;
+  const ended = await tx
+    .update(p)
+    .set({ status: 'revoked', revokedAt: now, revokeReason: reason })
+    .where(
+      and(
+        eq(p.accountId, subject),
+        eq(p.status, 'active'),
+        orgId === undefined ? undefined : eq(p.orgId, orgId),
+        proof === 'email' ? emailProvenPass(p.gatePassId) : undefined
+      )
+    )
+    .returning({ id: p.id, hash: p.tokenHash });
+  if (ended.length)
+    await tx.execute(sql`
+    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'pat', id, now() + interval '15 minutes'
+    FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
+    ON CONFLICT (kind, subject_id) DO NOTHING
+  `);
+  if (environment !== undefined) {
+    for (const { id, hash } of ended) {
+      await writeAuditEvent(tx, {
+        environment,
+        accountId: subject,
+        type: 'ai.kilo.uts.pat.revoked',
+        classUid: 6003,
+        activityId: 4,
+        outcome: 'success',
+        actor: { kind: 'system', id: 'uts' },
+        attributes: {
+          patId: id,
+          patRef: base64url(hash).slice(0, 8),
+          reason,
+          ...(orgId === undefined ? {} : { org: orgId }),
+        },
+      });
+    }
+  }
+  return ended.length;
+}
+
+export async function flagBotKeys(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  reason: string,
+  { proof, orgId }: CredentialScope = {}
+) {
+  const keys = orgBotKeys;
+  const flagged = await tx
+    .update(keys)
+    .set({ status: 'flagged', flaggedAt: now })
+    .where(
+      and(
+        eq(keys.createdBy, subject),
+        eq(keys.status, 'active'),
+        orgId === undefined ? undefined : eq(keys.orgId, orgId),
+        proof === 'email' ? emailProvenPass(keys.gatePassId) : undefined
+      )
+    )
+    .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
+  if (!flagged.length) return 0;
+  const {
+    rows: [{ stops_at: stopsAt }],
+  } = await tx.execute<{ stops_at: string }>(sql`SELECT ${botKeyStopsAt} AS stops_at`);
+  for (const { id, org, tokenHash } of flagged) {
+    await writeAuditEvent(tx, {
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.bot_key.flagged',
+      classUid: 6003,
+      activityId: 3,
+      outcome: 'success',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: {
+        botKeyId: id,
+        botKeyRef: base64url(tokenHash).slice(0, 8),
+        org,
+        reason,
+        stopsAt,
+      },
+    });
+  }
+  return flagged.length;
+}
+
+async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
+  const ci = ciTrustPolicies;
+  const { rowCount } = await tx
+    .update(ci)
+    .set({ status: 'revoked', revokedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(ci.accountId, subject),
+        eq(ci.status, 'active'),
+        proofScope === 'email' ? emailProvenPass(ci.gatePassId) : undefined
+      )
+    );
+  return rowCount;
+}
+
+/**
+ * The active third-party consents a mailbox session approved. `/authorize` approves a client that
+ * holds an active consent without asking again, so a consent planted through the old mailbox would
+ * otherwise send the new owner's later sign-in code to that client.
+ */
+async function revokeEmailConsents(tx: UtsDb, subject: string) {
+  const consent = thirdPartyConsents;
+  const { rowCount } = await tx
+    .update(consent)
+    .set({ status: 'revoked', revokedAt: now })
+    .where(
+      and(
+        eq(consent.accountId, subject),
+        eq(consent.status, 'active'),
+        emailProvenPass(consent.gatePassId)
+      )
+    );
+  return rowCount ?? 0;
+}
+
+export async function revokeEmailCredentials(tx: UtsDb, subject: string, environment: string) {
+  const reason = 'scim_mailbox_move';
+  return {
+    revokedEmailPats: await revokePats(tx, subject, reason, environment, { proof: 'email' }),
+    flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, { proof: 'email' }),
+    revokedEmailCiTrustPolicies: await revokeCiTrustPolicies(tx, subject, 'email'),
+    revokedEmailConsents: await revokeEmailConsents(tx, subject),
+  };
+}
+
+/**
+ * The sign-in codes and links still open for an address the account signs in with. A sign-in
+ * code names no account (its `account_id` is null) until it is used, so ending the account's
+ * sessions leaves them redeemable for up to their ten minutes; a reset or recovery consumes them.
+ */
+async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
+  const privilege = await tx.execute<{ allowed: boolean }>(
+    sql`SELECT has_column_privilege(current_user, 'uts.email_codes', 'status', 'UPDATE') AS allowed`
+  );
+  if (!privilege.rows[0]?.allowed) return 0;
+  const c = emailCodes;
+  const m = signInMethods;
+  const { rowCount } = await tx
+    .update(c)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(
+      and(
+        eq(c.purpose, 'sign_in'),
+        inArray(c.status, ['pending', 'exhausted']),
+        sql`${c.email} IN (
+          SELECT ${m.verifiedEmail} FROM ${m}
+          WHERE ${m.accountId} = ${subject} AND ${m.provider} = 'email'
+          UNION SELECT ${accounts.primaryEmail} FROM ${accounts} WHERE ${accounts.id} = ${subject}
+        )`
+      )
+    );
+  return rowCount ?? 0;
+}
+
+export async function revokeEverything(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  keepMinutes: number,
+  context: {
+    environment: string;
+    auditPats?: boolean;
+    botKeyReason?: string;
+    consumeEmailCodes?: boolean;
+  },
+  feedMode: FeedMode = 'credential'
+) {
+  const r = revocations;
+  const {
+    rows: [{ cutoff }],
+  } = await tx.execute<{ cutoff: string }>(sql`SELECT clock_timestamp()::text AS cutoff`);
+  await tx.execute(sql`
+    INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
+    VALUES ('subject', ${subject}, ${cutoff}, now() + make_interval(mins => ${keepMinutes}))
+    ON CONFLICT (kind, subject_id) DO UPDATE SET
+      revoked_before = greatest(${r.revokedBefore}, excluded.revoked_before),
+      revoked_at = now(),
+      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
+  `);
+  await tx
+    .update(accounts)
+    .set({ revokedBefore: cutoff, updatedAt: now })
+    .where(eq(accounts.id, subject));
+  const browserSessions = await endBrowserSessionsOf(tx, subject, reason, feedMode);
+  const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all');
+  const f = thirdPartyGrantFamilies;
+  const families = await tx
+    .select({ id: f.id })
+    .from(f)
+    .where(and(eq(f.accountId, subject), eq(f.status, 'active')));
+  let thirdPartyFamilies = 0;
+  for (const { id } of families)
+    if ((await endGrant(tx, 'third_party', id, reason, feedMode)) !== null) thirdPartyFamilies++;
+  const { environment, auditPats, botKeyReason = reason } = context;
+  const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
+  const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
+  const policies = await revokeCiTrustPolicies(tx, subject);
+  const s = sandboxGrants;
+  const sandboxes = await tx
+    .update(s)
+    .set({ status: 'ended', endedAt: now })
+    .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
+  const c = authorizationCodes;
+  const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
+  const signInCodes =
+    context.consumeEmailCodes === false ? 0 : await consumeSignInEmailCodes(tx, subject);
+  const consent = thirdPartyConsents;
+  const activeConsents = and(eq(consent.accountId, subject), eq(consent.status, 'active'));
+  // Erasure cascades to consents. Updating them first queues a deferred check whose family
+  // lookup needs columns the restricted mirror role cannot read.
+  const consents =
+    reason === 'account_deleted'
+      ? await tx.$count(consent, activeConsents)
+      : (await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents))
+          .rowCount;
+  return {
+    browserSessions,
+    ...devices,
+    thirdPartyFamilies,
+    pats,
+    flaggedBotKeys,
+    ciTrustPolicies: policies,
+    sandboxGrants: sandboxes.rowCount,
+    authorizationCodes: removed.rowCount,
+    signInCodes,
+    consents,
+  };
+}
+
+// Copy narrows credential proof under the subject lock, never while a hold is prepared.
+export async function revokeForMirrorNarrowing(
+  tx: UtsDb,
+  input: Omit<OperationInput, 'operation' | 'reason'>
+) {
+  const operation = { ...input, operation: 'revoke', reason: 'account_recovery' } as const;
+  const counts = await revokeEverything(
+    tx,
+    input.subject,
+    operation.reason,
+    70,
+    { environment: input.environment },
+    'conservative'
+  );
+  await audit(tx, operation, 'subject.revoked', 3001, 99, counts);
+  const entries = await feedEntriesOfTransaction(tx);
+  await recordOperation(
+    tx,
+    input.operationId,
+    operation.operation,
+    input.subject,
+    input.sourceVersion,
+    entries
+  );
+}
+
+export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
+  const r = revocations;
+  return tx.execute(sql`
+    INSERT INTO ${r} (kind, subject_id, feed_expires_at)
+    VALUES ('blocked_account', ${subject}, now() + make_interval(mins => ${keepMinutes}))
+    ON CONFLICT (kind, subject_id) DO UPDATE SET
+      revoked_at = now(),
+      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
+  `);
+}
+
+async function applyUnheld(
+  tx: UtsDb,
+  input: OperationInput,
+  operationId: string,
+  feedMode: FeedMode
+): Promise<OperationRow> {
+  const { operation, subject, reason, sourceVersion } = input;
+  const dbOperation = operationNames[operation];
+  const a = accounts;
+  const target = eq(a.id, subject);
+  if (operation === 'unblock') {
+    const [account] = await tx
+      .select({ recovery: a.credentialRecoveryRequired })
+      .from(a)
+      .where(target);
+    if (account?.recovery) return { outcome: 'refused', error: 'credential_recovery_required' };
+  }
+  const repeated = await repeatedOperation(tx, operationId, dbOperation, subject, sourceVersion);
+  if (repeated !== null) {
+    if (reason === 'account_deleted')
+      await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
+    let feedEntries = repeated;
+    if (repeated.some(entry => entry.kind === 'blocked_account')) {
+      // Do not republish a historical block entry after the account was later unblocked: once the
+      // feed's shorter unblock marker expires, replaying the old block would re-block an active
+      // account.
+      const [current] = await tx.select({ status: a.status }).from(a).where(target);
+      if (current?.status === 'active') {
+        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
+      }
+    }
+    return { outcome: 'already_applied', feedEntries };
+  }
+  const [account] = await tx
+    .select({
+      status: a.status,
+      version: a.statusVersion,
+      importVersion: a.credentialImportVersion,
+      wait: sql<number>`CASE WHEN ${a.blockedAt} > now() - interval '60 seconds'
+      THEN least(60, greatest(1, ceil(60 - extract(epoch FROM now() - ${a.blockedAt}))::integer)) ELSE 0 END`,
+    })
+    .from(a)
+    .where(target)
+    .for('update');
+  const tombstones = subjectTombstones;
+  const version = String(sourceVersion);
+  const tombstone = sql`
+    INSERT INTO ${tombstones} (subject, operation, reason, source_version, operation_id)
+    VALUES (${subject}, ${dbOperation}, ${reason}, ${version}, ${operationId})
+  `;
+  if (!account) {
+    const [deleted] = await tx
+      .select({ subject: tombstones.subject })
+      .from(tombstones)
+      .where(and(eq(tombstones.subject, subject), eq(tombstones.reason, 'account_deleted')))
+      .limit(1);
+    if (deleted && operation === 'unblock') return { outcome: 'refused', error: 'account_deleted' };
+    if (!deleted) {
+      await tx.execute(tombstone);
+      await audit(tx, input, 'subject.tombstoned', 3001, 99, { operation: dbOperation });
+    }
+    await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, []);
+    if (reason === 'account_deleted')
+      await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
+    return {
+      outcome: deleted && reason === 'account_deleted' ? 'already_applied' : 'no_subject',
+      feedEntries: [],
+    };
+  }
+  const r = revocations;
+  const stale =
+    BigInt(account.version) > BigInt(version) ||
+    (input.workload === 'web' &&
+      account.importVersion !== null &&
+      BigInt(account.importVersion) > BigInt(version));
+  let changed: boolean;
+  let event: string;
+  let classUid = 3001;
+  let activityId = 99;
+  let counts: Record<string, unknown> = {};
+  switch (operation) {
+    case 'unblock': {
+      event = 'subject.unblocked';
+      changed = !stale && account.status === 'blocked';
+      if (changed) {
+        if (account.wait > 0) return { outcome: 'retry_later', retryAfterSeconds: account.wait };
+        await tx
+          .update(a)
+          .set({ status: 'active', blockedAt: null, statusVersion: version, updatedAt: now })
+          .where(target);
+        await tx.execute(sql`
+          INSERT INTO ${r} (kind, subject_id, feed_expires_at)
+          VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
+          ON CONFLICT (kind, subject_id) DO UPDATE SET
+            revoked_at = now(), feed_expires_at = excluded.feed_expires_at
+        `);
+        await tx
+          .update(r)
+          .set({ feedExpiresAt: sql`now() + interval '10 minutes'` })
+          .where(
+            and(eq(r.kind, 'blocked_account'), eq(r.subjectId, subject), gt(r.feedExpiresAt, now))
+          );
+      }
+      break;
+    }
+    case 'revoke': {
+      event = 'subject.revoked';
+      changed = reason !== 'access_block' || (!stale && account.status !== 'blocked');
+      if (changed) {
+        const deleting = reason === 'account_deleted';
+        const block = reason === 'access_block';
+        const revokeReason = block
+          ? 'account_blocked'
+          : reason === 'account_reset'
+            ? 'account_reset'
+            : deleting
+              ? 'account_deleted'
+              : 'account_recovery';
+        const keep = deleting ? 1440 : 70;
+        counts = await revokeEverything(
+          tx,
+          subject,
+          revokeReason,
+          keep,
+          { environment: input.environment, botKeyReason: reason },
+          feedMode
+        );
+        if (block)
+          await tx
+            .update(a)
+            .set({ status: 'blocked', blockedAt: now, updatedAt: now })
+            .where(target);
+        if (block || deleting) await blockInFeed(tx, subject, keep);
+      }
+      break;
+    }
+    case 'end-browser-sessions': {
+      event = 'browser_sessions.ended';
+      classUid = 3002;
+      activityId = 2;
+      const browserReason =
+        reason === 'sign_out' ||
+        reason === 'workos_relink' ||
+        reason === 'scim_mailbox_move' ||
+        reason === 'apple_consent_revoked'
+          ? reason
+          : 'staff_signout';
+      const count = await endBrowserSessionsOf(tx, subject, browserReason, feedMode);
+      counts = { browserSessions: count };
+      changed = count > 0;
+      break;
+    }
+    case 'end-device-sessions': {
+      event = 'device_sessions.ended';
+      classUid = 3002;
+      activityId = 2;
+      const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
+      counts = ended;
+      changed = ended.deviceGrants > 0 || ended.deviceCodes > 0;
+      break;
+    }
+    case 'revoke-api-credentials': {
+      event = 'api_credentials.revoked';
+      classUid = 6003;
+      activityId = 4;
+      const count = await revokePats(tx, subject, 'staff_api_reset');
+      counts = { pats: count };
+      changed = count > 0;
+      break;
+    }
+  }
+  if (!stale && (reason === 'access_block' || reason === 'access_unblock')) {
+    await tx
+      .update(a)
+      .set({ statusVersion: version })
+      .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
+  }
+  const feedEntries = await feedEntriesOfTransaction(tx);
+  if (operation === 'end-browser-sessions') {
+    const seen = new Set(feedEntries.map(entry => `${entry.kind}\0${entry.id}`));
+    for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
+      if (!seen.has(`${entry.kind}\0${entry.id}`)) feedEntries.push(entry);
+    }
+  }
+  if (reason === 'account_deleted') {
+    await tx.execute(tombstone);
+    await tx.delete(a).where(target);
+    await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
+  }
+  if (changed) await audit(tx, input, event, classUid, activityId, counts);
+  else if (
+    !stale &&
+    (reason === 'access_block' || reason === 'access_unblock') &&
+    BigInt(account.version) < BigInt(version)
+  )
+    await audit(tx, input, 'subject.status_version_advanced', classUid, activityId, {});
+  await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+  return { outcome: changed ? 'applied' : 'already_applied', feedEntries };
+}
+
+export async function applySubjectOperation(
+  tx: UtsDb,
+  input: OperationInput,
+  feedMode: FeedMode = 'credential'
+): Promise<OperationRow> {
+  if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
+  const { subject, workload, operation, reason, actor, sourceVersion } = input;
+  const operationId = input.operationId.toLowerCase();
+  await lockSubject(tx, subject);
+  const effect = await beginAuthorityEffect(tx, {
+    operationId,
+    subject,
+    workload,
+    kind: operation,
+    body: { operation_id: operationId, subject, reason, actor, source_version: sourceVersion },
+  });
+  if (effect.kind === 'replay')
+    return effect.outcome === 'refused'
+      ? {
+          outcome: 'refused',
+          error:
+            effect.error === 'account_deleted' ? 'account_deleted' : 'credential_recovery_required',
+        }
+      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+  if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
+  const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
+  if (effect.kind === 'held') {
+    const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
+    await settleAuthorityEffect(tx, {
+      subject,
+      operationId,
+      effectKind: operation,
+      hold: effect,
+      result: {
+        outcome: result.outcome,
+        error: 'error' in result ? result.error : null,
+        feedEntries,
+      },
+    });
+  }
+  return result;
+}

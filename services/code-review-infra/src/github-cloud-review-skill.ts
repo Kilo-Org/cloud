@@ -1,5 +1,5 @@
 export const GITHUB_CLOUD_REVIEW_SKILL_NAME = 'github-cloud-review';
-export const GITHUB_CLOUD_REVIEW_SKILL_VERSION = '3';
+export const GITHUB_CLOUD_REVIEW_SKILL_VERSION = '4';
 
 const rawMarkdown = `---
 name: github-cloud-review
@@ -21,6 +21,7 @@ Use only these allowed command forms for GitHub state:
 
 \`\`\`bash
 gh pr view <PR> --repo <OWNER>/<REPO> --json number,title,body,author,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url
+gh api repos/<OWNER>/<REPO>/pulls/<PR>
 gh pr diff <PR> --repo <OWNER>/<REPO> --name-only
 gh pr diff <PR> --repo <OWNER>/<REPO> --patch --color never
 gh api repos/<OWNER>/<REPO>/pulls/<PR>/comments --paginate --jq '.[] | {id,path,subject_type,line,side,original_line,position,commit_id,original_commit_id,in_reply_to_id,user:.user.login,body}'
@@ -29,6 +30,12 @@ gh api repos/<OWNER>/<REPO>/pulls/<PR>/reviews --paginate --jq '.[] | {id,state,
 \`\`\`
 
 Every list read uses --paginate. Never assume the first 30 results are complete.
+
+\`gh pr view\` reads through GraphQL. When it fails with an HTTP 502 or another gateway error, read the pull request with the REST form above. It takes no flag: read the JSON body directly. The REST names differ from the \`--json\` names:
+- \`author\` is \`user.login\`; \`isDraft\` is \`draft\`; \`url\` is \`html_url\`.
+- \`headRefName\` is \`head.ref\`; \`headRefOid\` is \`head.sha\`.
+- \`baseRefName\` is \`base.ref\`; \`baseRefOid\` is \`base.sha\`.
+- \`number\`, \`title\`, \`body\` and \`state\` keep their names.
 
 ## Reconcile Findings
 
@@ -45,7 +52,7 @@ Every list read uses --paginate. Never assume the first 30 results are complete.
 
 ## Target And Publish Correctly
 
-- Capture headRefOid before analysis and re-read it immediately before writing. If it changed, discard targets and restart once; stop if it changes again.
+- Capture headRefOid (or \`head.sha\` from the REST read) before analysis and re-read it immediately before writing. If it changed, discard targets and restart once; stop if it changes again.
 - Use modern line/side targets only; never publish position.
 - Use current RIGHT-side lines. Keep deletion-only or unstable Code Review Findings summary-only, matching current product behavior.
 - Analyze and deduplicate everything before any write.
@@ -93,7 +100,7 @@ gh api repos/<OWNER>/<REPO>/issues/comments/<COMMENT_ID> -X PATCH --input -
 
 ## Pre-Publication Checklist
 
-- Current HEAD confirmed.
+- Current HEAD confirmed (\`headRefOid\`, or \`head.sha\` from the REST read).
 - Complete pagination used.
 - Code Review Findings verified against current code.
 - No stale or history findings included.

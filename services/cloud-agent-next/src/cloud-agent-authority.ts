@@ -4,15 +4,24 @@ import {
   CloudAgentAuthoritySchema,
   cloudAgentAuthorityProcedure,
   validateCloudAgentAuthorityRequest,
+  workspaceAnchorSessionId,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { environmentSetupClaimSchema } from '@kilocode/worker-utils/environment-setup-authority';
 import { egressModeSchema } from '@kilocode/worker-utils/egress-allowlist';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   RuntimeAuthorizationSchema,
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization-contract';
+import {
+  WorkspaceParentBindingSchema,
+  type WorkspaceParentBinding,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { backendUrlForSandbox } from './kilo/kilo-targets.js';
+import { controlPlaneCloudAgentMcpUrlSchema } from './shared/control-plane-protocol.js';
+import { environmentReferenceSchema } from './environment-build/reference.js';
+import { SessionProfileBundleSchema } from './persistence/schemas.js';
 import {
   isLegacySharedSandboxWorkspace,
   type SessionMetadata,
@@ -48,10 +57,7 @@ export function workspaceSessionIdForScope(
   if (scopeId === null || scopeId === undefined || !scopeId.startsWith(WORKTREE_ID_PREFIX)) {
     return sessionId;
   }
-  const parsed = workspaceSessionIdSchema.safeParse(
-    `${WORKSPACE_SESSION_ID_PREFIX}${scopeId.slice(WORKTREE_ID_PREFIX.length)}`
-  );
-  return parsed.success ? parsed.data : undefined;
+  return workspaceAnchorSessionId(scopeId);
 }
 
 export function workspaceSessionIdForMetadata(metadata: SessionMetadata): string | undefined {
@@ -72,6 +78,21 @@ export const workspaceEgressSchema = z
   })
   .strict();
 
+const workspaceSpawnConfigurationSchema = z.object({
+  profile: SessionProfileBundleSchema.optional(),
+  environment: environmentReferenceSchema.optional(),
+});
+export type WorkspaceSpawnConfiguration = z.infer<typeof workspaceSpawnConfigurationSchema>;
+
+export const workspaceSpawnContextSchema = z.object({
+  token: z.string(),
+  createdOnPlatform: z.string().optional(),
+  egress: workspaceEgressSchema.optional(),
+  configuration: workspaceSpawnConfigurationSchema.optional(),
+  environmentSetup: environmentSetupClaimSchema.optional(),
+});
+export type WorkspaceSpawnContext = z.infer<typeof workspaceSpawnContextSchema>;
+
 /**
  * The workspace's own Cloud Agent authority. It is bound to the canonical
  * workspace ID, owner and organization, and carries its own runtime
@@ -86,7 +107,10 @@ export const WorkspaceAuthorityRecordSchema = z
     organizationId: z.string().min(1).nullable(),
     createdOnPlatform: z.string().optional(),
     egress: workspaceEgressSchema.optional(),
+    spawnConfiguration: workspaceSpawnConfigurationSchema.optional(),
+    environmentSetup: environmentSetupClaimSchema.optional(),
     authorization: RuntimeAuthorizationSchema,
+    sidebarParent: WorkspaceParentBindingSchema.optional(),
     establishedAt: z.number().int().nonnegative(),
   })
   .strict()
@@ -96,6 +120,12 @@ export const WorkspaceAuthorityRecordSchema = z
       record.authorization.resourceId !== record.workspaceSessionId ||
       record.authorization.userId !== record.ownerId ||
       (record.authorization.organizationId ?? null) !== record.organizationId ||
+      (record.sidebarParent !== undefined &&
+        (record.sidebarParent.authorizationId !== record.authorization.id ||
+          record.sidebarParent.workspaceSessionId !== record.workspaceSessionId ||
+          record.sidebarParent.ownerId !== record.ownerId ||
+          record.sidebarParent.organizationId !== record.organizationId ||
+          record.sidebarParent.worktreeId !== record.worktreeId)) ||
       (record.worktreeId !== null &&
         workspaceSessionIdForScope(record.worktreeId, record.workspaceSessionId) !==
           record.workspaceSessionId)
@@ -105,6 +135,44 @@ export const WorkspaceAuthorityRecordSchema = z
   });
 
 export type WorkspaceAuthorityRecord = z.infer<typeof WorkspaceAuthorityRecordSchema>;
+
+/**
+ * The workspace's identity before any chat established its authority. A
+ * workspace-first sandbox records this so the first attached chat can prove it
+ * is the same workspace. It carries no runtime authorization and grants no
+ * child launch or MCP authority.
+ */
+export const WorkspaceIdentityRecordSchema = z
+  .object({
+    version: z.literal(1),
+    workspaceSessionId: workspaceSessionIdSchema,
+    worktreeId: cloudAgentWorktreeIdSchema.nullable(),
+    ownerId: z.string().min(1),
+    organizationId: z.string().min(1).nullable(),
+    establishedAt: z.number().int().nonnegative(),
+  })
+  .strict()
+  .superRefine((record, ctx) => {
+    if (
+      record.worktreeId !== null &&
+      workspaceSessionIdForScope(record.worktreeId, record.workspaceSessionId) !==
+        record.workspaceSessionId
+    ) {
+      ctx.addIssue({ code: 'custom', message: 'Workspace identity binding mismatch' });
+    }
+  });
+
+export type WorkspaceIdentityRecord = z.infer<typeof WorkspaceIdentityRecordSchema>;
+
+export const workspacePrincipalSchema = z
+  .object({
+    ownerId: z.string().min(1),
+    organizationId: z.string().min(1).nullable(),
+    worktreeId: cloudAgentWorktreeIdSchema,
+  })
+  .strict();
+
+export type WorkspacePrincipal = z.infer<typeof workspacePrincipalSchema>;
 
 export type WorkspaceChildEntry = {
   cloudAgentSessionId: string;
@@ -116,6 +184,7 @@ export type WorkspaceChildEntry = {
 export type WorkspaceAuthoritySeed = {
   metadata: SessionMetadata;
   authorization: unknown;
+  sidebarParent?: WorkspaceParentBinding;
   children: WorkspaceChildEntry[];
 };
 export type WorkspaceEgress = z.infer<typeof workspaceEgressSchema>;
@@ -143,7 +212,11 @@ export function workspaceEgressFromMetadata(
  * their own expiry.
  */
 export function workspaceAuthorityFromAnchor(
-  seed: { metadata: SessionMetadata; authorization: unknown },
+  seed: {
+    metadata: SessionMetadata;
+    authorization: unknown;
+    sidebarParent?: WorkspaceParentBinding;
+  },
   now: number
 ): WorkspaceAuthorityRecord | undefined {
   const { metadata } = seed;
@@ -156,6 +229,7 @@ export function workspaceAuthorityFromAnchor(
   }
   const authorization = RuntimeAuthorizationSchema.safeParse(seed.authorization);
   if (!authorization.success) return undefined;
+  const setup = metadata.environmentSetup;
   const record = WorkspaceAuthorityRecordSchema.safeParse({
     version: 1,
     workspaceSessionId: metadata.identity.sessionId,
@@ -168,7 +242,14 @@ export function workspaceAuthorityFromAnchor(
     ...(workspaceEgressFromMetadata(metadata) === undefined
       ? {}
       : { egress: workspaceEgressFromMetadata(metadata) }),
+    ...(setup === undefined
+      ? { spawnConfiguration: { profile: metadata.profile, environment: metadata.environment } }
+      : {}),
+    ...(setup?.role === 'setup'
+      ? { environmentSetup: { runId: setup.runId, environmentId: setup.environmentId } }
+      : {}),
     authorization: authorization.data,
+    ...(seed.sidebarParent === undefined ? {} : { sidebarParent: seed.sidebarParent }),
     establishedAt: now,
   });
   return record.success ? record.data : undefined;
@@ -196,6 +277,7 @@ export function workspaceAuthorityScope(record: WorkspaceAuthorityRecord): Cloud
     organizationId: record.organizationId,
     authorizationId: record.authorization.id,
     expiresAt: Math.floor(Date.parse(record.authorization.delegationExpiresAt) / 1000),
+    ...(record.environmentSetup === undefined ? {} : { environmentSetup: record.environmentSetup }),
   };
 }
 
@@ -208,6 +290,8 @@ function hasWorkspaceAuthorityMismatch(
     scope.ownerId !== record.ownerId ||
     scope.organizationId !== record.organizationId ||
     scope.authorizationId !== record.authorization.id ||
+    scope.environmentSetup?.runId !== record.environmentSetup?.runId ||
+    scope.environmentSetup?.environmentId !== record.environmentSetup?.environmentId ||
     scope.expiresAt * 1000 > Date.parse(record.authorization.delegationExpiresAt)
   );
 }
@@ -246,15 +330,20 @@ export function matchesWorkspaceMcpBinding(
   );
 }
 
-export function resolveCloudAgentMcpUrl(override?: string): string {
+/** Names the setting in logs and errors. Its value can hold a private URL, so it is never logged. */
+export const CLOUD_AGENT_MCP_URL_OVERRIDE_KEY = 'CLOUD_AGENT_MCP_URL_OVERRIDE';
+export const INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE = `${CLOUD_AGENT_MCP_URL_OVERRIDE_KEY} is not a Cloud Agent MCP URL the sandbox accepts`;
+
+/**
+ * The MCP URL the sandbox receives. Unset uses production. A set value must
+ * match the prepare frame schema after the sandbox host rewrite; otherwise
+ * this returns null and the caller fails with `invalid_configuration`, because
+ * a frame with that URL can never parse.
+ */
+export function resolveCloudAgentMcpUrl(override?: string): string | null {
   if (!override) return CLOUD_AGENT_MCP_URL;
-  try {
-    const url = new URL(override);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return CLOUD_AGENT_MCP_URL;
-    return backendUrlForSandbox(override);
-  } catch {
-    return CLOUD_AGENT_MCP_URL;
-  }
+  const url = controlPlaneCloudAgentMcpUrlSchema.safeParse(backendUrlForSandbox(override));
+  return url.success ? url.data : null;
 }
 
 /** Signs the workspace MCP credential. Its lifetime ends with the workspace delegation. */
@@ -265,6 +354,8 @@ export async function signWorkspaceMcpGrant(input: {
   mcpUrl?: string;
   now: number;
 }): Promise<{ url: string; token: string; expiresAt: number }> {
+  const url = resolveCloudAgentMcpUrl(input.mcpUrl);
+  if (url === null) throw new Error(INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE);
   const scope = workspaceAuthorityScope(input.record);
   const issuedAt = Math.floor(input.now / 1000);
   const { token } = await signModernKiloToken({
@@ -282,12 +373,18 @@ export async function signWorkspaceMcpGrant(input: {
     },
     now: new Date(issuedAt * 1000),
   });
-  return { url: resolveCloudAgentMcpUrl(input.mcpUrl), token, expiresAt: scope.expiresAt };
+  return { url, token, expiresAt: scope.expiresAt };
 }
 
 /**
  * A runtime authorization for a direct child or a new chat in this workspace.
  * It inherits the workspace's bindings and never outlives its delegation.
+ *
+ * `resourceId` must be a session id this service allocated (`workspace_` plus a
+ * UUID); the caller parses it with `workspaceSessionIdSchema` at the Durable
+ * Object RPC boundary before calling this function. The child registry entry
+ * that records parent lineage is written only after this authorization is
+ * issued, so this function cannot consult it.
  */
 export function deriveWorkspaceRuntimeAuthorization(
   record: WorkspaceAuthorityRecord,
@@ -310,7 +407,10 @@ export function deriveWorkspaceRuntimeAuthorization(
 
 const workerPreparationMetadataSchema = z
   .object({
-    platform: z.literal('github').optional(),
+    platform: z.enum(['github', 'gitlab', 'bitbucket']).optional(),
+    gitUrl: z.url({ protocol: /^https$/ }).optional(),
+    bitbucketWorkspaceUuid: z.uuid().optional(),
+    bitbucketRepositoryUuid: z.uuid().optional(),
     createdOnPlatform: z.enum(['cloud-agent', 'cloud-agent-web']).optional(),
     githubAccessPurpose: z.enum(['agent', 'workflow']).optional(),
     clientProvenance: z.enum(['browser', 'mobile']).optional(),
@@ -339,8 +439,25 @@ export function validateScopedWorkerPreparation(authority: CloudAgentAuthority, 
   }
   const input = { ...parsed };
   for (const key of Object.keys(workerPreparationMetadataSchema.shape)) delete input[key];
+  if (parsed.parentWorktreeId !== undefined) delete input.githubRepo;
+  const gitUrl = parsed.gitUrl === undefined ? undefined : new URL(parsed.gitUrl);
+  const repository =
+    parsed.parentWorktreeId !== undefined || gitUrl === undefined
+      ? {}
+      : parsed.platform === 'gitlab'
+        ? { gitlabProject: gitUrl.pathname.slice(1).replace(/\.git$/, '') }
+        : parsed.platform === 'bitbucket'
+          ? {
+              bitbucketRepo: {
+                fullName: gitUrl.pathname.slice(1).replace(/\.git$/, ''),
+                workspaceUuid: parsed.bitbucketWorkspaceUuid,
+                repositoryUuid: parsed.bitbucketRepositoryUuid,
+              },
+            }
+          : { publicRepoUrl: parsed.gitUrl };
   return validateCloudAgentAuthorityRequest(authority, cloudAgentAuthorityProcedure(authority), {
     ...input,
+    ...repository,
     ...(parsed.parentWorktreeId === undefined
       ? {}
       : { stackOnWorktreeId: parsed.parentWorktreeId }),

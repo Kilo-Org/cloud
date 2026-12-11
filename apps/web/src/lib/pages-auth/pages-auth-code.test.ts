@@ -5,10 +5,6 @@ import {
 import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode, verifyPagesAuthCode } from './pages-auth-code';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-pages-auth-code-secret',
-}));
-
 const NOW = new Date('2026-03-01T12:00:00.000Z');
 const grant = {
   userId: 'user-1',
@@ -26,38 +22,48 @@ describe('pages-auth-code', () => {
     jest.useRealTimers();
   });
 
-  test('a code verifies to the grant it was minted for', () => {
-    expect(verifyPagesAuthCode(createPagesAuthCode(grant))).toEqual(grant);
+  test('a code verifies to the grant it was minted for', async () => {
+    expect(await verifyPagesAuthCode(await createPagesAuthCode(grant))).toEqual(grant);
   });
 
-  test('a code is good for a minute and no longer', () => {
-    const code = createPagesAuthCode(grant);
+  test('a code carries an optional challenge', async () => {
+    const challenge = 'C'.repeat(43);
+    const bound = { ...grant, challenge };
+    expect(await verifyPagesAuthCode(await createPagesAuthCode(bound))).toEqual(bound);
+  });
+
+  test('a code is good for a minute and no longer', async () => {
+    const code = await createPagesAuthCode(grant);
 
     jest.setSystemTime(new Date(NOW.getTime() + 60_000));
-    expect(verifyPagesAuthCode(code)).toEqual(grant);
+    expect(await verifyPagesAuthCode(code)).toEqual(grant);
 
     jest.setSystemTime(new Date(NOW.getTime() + 61_000));
-    expect(verifyPagesAuthCode(code)).toBeNull();
+    expect(await verifyPagesAuthCode(code)).toBeNull();
   });
 
-  test('a missing or tampered code is refused', () => {
-    const code = createPagesAuthCode(grant);
+  test('a missing or tampered code is refused', async () => {
+    const code = await createPagesAuthCode(grant);
     const tampered = code.slice(0, -1) + (code.at(-1) === 'a' ? 'b' : 'a');
 
-    expect(verifyPagesAuthCode(null)).toBeNull();
-    expect(verifyPagesAuthCode('')).toBeNull();
-    expect(verifyPagesAuthCode('not-a-code')).toBeNull();
-    expect(verifyPagesAuthCode(tampered)).toBeNull();
+    expect(await verifyPagesAuthCode(null)).toBeNull();
+    expect(await verifyPagesAuthCode('')).toBeNull();
+    expect(await verifyPagesAuthCode('not-a-code')).toBeNull();
+    expect(await verifyPagesAuthCode(tampered)).toBeNull();
   });
 
-  test('a signed token minted for another purpose is not a Pages code', () => {
-    expect(verifyPagesAuthCode(createDeviceAuthViewerToken('ABCD-EFGH', 'user-1'))).toBeNull();
-    expect(verifyPagesAuthCode(createSignedToken({ ...grant }))).toBeNull();
-    expect(verifyPagesAuthCode(createSignedToken({ ...grant, purpose: 'other' }))).toBeNull();
+  test('a signed token minted for another purpose is not a Pages code', async () => {
+    expect(
+      await verifyPagesAuthCode(await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1'))
+    ).toBeNull();
+    expect(await verifyPagesAuthCode(await createSignedToken({ ...grant }))).toBeNull();
+    expect(
+      await verifyPagesAuthCode(await createSignedToken({ ...grant, purpose: 'other' }))
+    ).toBeNull();
   });
 
-  test('a Pages code is not accepted as a device-auth viewer token', () => {
-    expect(verifyDeviceAuthViewerToken(createPagesAuthCode(grant))).toBeNull();
+  test('a Pages code is not accepted as a device-auth viewer token', async () => {
+    expect(await verifyDeviceAuthViewerToken(await createPagesAuthCode(grant))).toBeNull();
   });
 
   test.each([
@@ -66,9 +72,12 @@ describe('pages-auth-code', () => {
     { ...grant, state: 'short' },
     { ...grant, state: `${'A'.repeat(42)}/` },
     { ...grant, state: 7 },
-  ])('a signed payload with an unusable field is refused: %j', payload => {
-    const code = createSignedToken({ ...payload, purpose: 'pages-auth' });
+    { ...grant, challenge: 'short' },
+    { ...grant, challenge: `${'C'.repeat(42)}/` },
+    { ...grant, challenge: 7 },
+  ])('a signed payload with an unusable field is refused: %j', async payload => {
+    const code = await createSignedToken({ ...payload, purpose: 'pages-auth' });
 
-    expect(verifyPagesAuthCode(code)).toBeNull();
+    expect(await verifyPagesAuthCode(code)).toBeNull();
   });
 });

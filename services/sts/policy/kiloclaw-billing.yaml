@@ -1,0 +1,9 @@
+# The kiloclaw-billing Worker (services/kiloclaw-billing/wrangler.jsonc). It reads its runtime
+# secrets over the `STS` SecretsBroker binding in production. INTERNAL_API_SECRET resolves from /shared.
+workload: kiloclaw-billing
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - INTERNAL_API_SECRET

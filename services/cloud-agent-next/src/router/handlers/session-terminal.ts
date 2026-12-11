@@ -2,10 +2,10 @@ import { TRPCError } from '@trpc/server';
 import { logger, withLogTags } from '../../logger.js';
 import type { OperationResult } from '../../persistence/types.js';
 import type { SessionId } from '../../types/ids.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { protectedProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { SANDBOX_STATUS_DETAIL_MESSAGES } from '../../shared/sandbox-status.js';
 import {
   CloseTerminalInput,
@@ -46,19 +46,17 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
 
           // Generate once so a retry reuses the same creation identity.
           const operationId = crypto.randomUUID();
-          const result = await withDORetry(
-            () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-            stub =>
-              stub.terminalCreate({
-                operationId,
-                cols: input.cols,
-                rows: input.rows,
-              }),
-            'terminalCreate'
+          const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).terminalCreate(
+            {
+              operationId,
+              cols: input.cols,
+              rows: input.rows,
+            }
           );
 
           if (!result.success || !result.data) {
@@ -81,16 +79,14 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
-          const result = await withDORetry(
-            () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-            stub =>
-              stub.terminalResize({
-                ptyId: input.ptyId,
-                cols: input.cols,
-                rows: input.rows,
-              }),
-            'terminalResize'
+          const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).terminalResize(
+            {
+              ptyId: input.ptyId,
+              cols: input.cols,
+              rows: input.rows,
+            }
           );
 
           if (!result.success || !result.data) {
@@ -113,13 +109,12 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
 
-          const result = await withDORetry(
-            () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-            stub => stub.terminalClose({ ptyId: input.ptyId }),
-            'terminalClose'
-          );
+          const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).terminalClose({
+            ptyId: input.ptyId,
+          });
 
           if (!result.success || !result.data) {
             throwTerminalError(result);

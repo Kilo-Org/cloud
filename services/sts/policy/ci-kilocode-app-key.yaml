@@ -1,0 +1,42 @@
+# kilocode automation jobs that push with a Kilo Maintainer app installation token.
+# legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
+# GITHUB_LEGACY_SUBJECT_REPOSITORY in src/policy/schema.ts for why and how to upgrade.
+workload: ci-kilocode-app-key
+environments:
+  - production
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: automation
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main
+    - Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main
+    - Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main
+  events:
+    - push
+    - workflow_dispatch
+  jobWorkflowEvents:
+    Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main: [schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      contents: write
+      metadata: read
+      pull_requests: write
+    maxPerHour: 12
+    maxPerRun: 4
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/cloud
+    permissions:
+      metadata: read
+    maxPerHour: 12
+    maxPerRun: 4

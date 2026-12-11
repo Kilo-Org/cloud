@@ -1,12 +1,15 @@
 import { shellQuote } from '../kilo/utils.js';
 import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js';
+import { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV } from '../shared/runtime-environment.js';
 import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
   CONTROL_PLANE_SUPERVISOR,
   GIT_CREDENTIAL_HELPER,
+  GIT_SIGNING_HELPER,
   RUNTIME_DISTRIBUTION,
   RUNTIME_PROCESS_PATH,
   RUNTIME_RESERVED_ROOT,
+  SANDBOX_LOG_DIRECTORY,
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
@@ -24,6 +27,7 @@ import {
   runtimeReleaseHarness,
 } from './runtime-release.js';
 import { STARTUP_FAILURES } from './startup-failure.js';
+import { SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV } from '../shared/control-plane-protocol.js';
 
 const exitCodes = Object.fromEntries(
   Object.entries(STARTUP_FAILURES).map(([code, value]) => [code, value.exitCode])
@@ -33,12 +37,15 @@ const aliases = [
   runtimeInstallPath(CONTROL_PLANE_SUPERVISOR.installName),
   GIT_CREDENTIAL_HELPER.realPath,
   GIT_CREDENTIAL_HELPER.linkPath,
+  GIT_SIGNING_HELPER.realPath,
+  GIT_SIGNING_HELPER.linkPath,
 ];
 
 // Only launch-owned values cross into host tools and the selected runtime.
 const inheritedEnv = [
   'SANDBOX_CONTROL_URL',
   'SANDBOX_CONTROL_CREDENTIAL',
+  SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV,
   'CONTROL_PLANE_ALLOCATION_ID',
   'PROVIDER_INSTANCE_ID',
   'WRAPPER_LOG_PATH',
@@ -52,12 +59,29 @@ const inheritedEnv = [
   'CONTROL_WORKLOAD_CGROUP',
   'CONTROL_WORKLOAD_LIMIT_MB',
   CONTROL_PLANE_NATIVE_LOGS_ENV,
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   'SANDBOX_INTERCEPT_HTTPS',
-  'NODE_EXTRA_CA_CERTS',
   CONTROL_SANDBOX_PROVIDER_ENV,
   'KILO_PLATFORM',
   'KILO_DISABLE_AUTOUPDATE',
   'KILO_DEBUG_SESSION_INGEST',
+];
+
+// Optional trust settings must stay absent when the launch did not supply them.
+const optionalInheritedEnv = [
+  'NODE_EXTRA_CA_CERTS',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'NO_PROXY',
+  'https_proxy',
+  'http_proxy',
+  'no_proxy',
+  'NODE_USE_ENV_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'GIT_SSL_CAINFO',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
 ];
 
 const INSTALLER = String.raw`
@@ -105,6 +129,7 @@ function atomicLink(target, link) {
 function prepare() {
   deadline();
   realDirectory(C.root);
+  realDirectory(C.logDirectory);
   for (const directory of ['archives', 'cli', 'control', 'releases']) realDirectory(path.join(C.root, directory));
   const lock = stat(path.join(C.root, '.setup.lock'));
   if (lock && (!lock.isFile() || lock.isSymbolicLink())) fail('artifact_invalid');
@@ -291,8 +316,13 @@ async function install() {
   atomicLink(release, path.join(C.root, 'active'));
   for (const alias of C.aliases) {
     realDirectory(path.dirname(alias));
-    const relative = alias === C.credentialHelperLink ? C.credentialHelper.slice(1) : alias.slice(1);
-    atomicLink(path.join(C.root, 'active', 'control', relative), alias);
+    const helper =
+      alias === C.credentialHelperLink
+        ? C.credentialHelper
+        : alias === C.gitSignHelperLink
+          ? C.gitSignHelper
+          : alias;
+    atomicLink(path.join(C.root, 'active', 'control', helper.slice(1)), alias);
   }
   collect(previous ? [release, previous] : [release]);
   process.stdout.write(safePath(cli, C.descriptor.cliExecutable));
@@ -370,6 +400,7 @@ export function renderRuntimeBootstrap(input: {
     ...input,
     descriptor,
     root: RUNTIME_RESERVED_ROOT,
+    logDirectory: SANDBOX_LOG_DIRECTORY,
     aliases,
     exitCodes,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,
@@ -381,6 +412,8 @@ export function renderRuntimeBootstrap(input: {
     maxExpandedBytes: RUNTIME_HARD_MAX_EXPANDED_BYTES,
     credentialHelper: GIT_CREDENTIAL_HELPER.realPath,
     credentialHelperLink: GIT_CREDENTIAL_HELPER.linkPath,
+    gitSignHelper: GIT_SIGNING_HELPER.realPath,
+    gitSignHelperLink: GIT_SIGNING_HELPER.linkPath,
   });
   const environment = [
     '/usr/bin/env',
@@ -391,6 +424,7 @@ export function renderRuntimeBootstrap(input: {
     'LC_ALL=en_US.UTF-8',
     'DEBIAN_FRONTEND=noninteractive',
     ...inheritedEnv.map(name => `${name}="\${${name}:-}"`),
+    ...optionalInheritedEnv.map(name => `\${${name}+"${name}=\${${name}}"}`),
   ].join(' ');
   const installer = shellQuote(`${RUNTIME_ARCHIVE_SCANNER_SOURCE}\n${INSTALLER}`);
   const node = `${environment} /usr/local/bin/node --input-type=module -e`;
@@ -417,5 +451,5 @@ export function renderRuntimeBootstrap(input: {
     'trap - 0',
     `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainArgv}`,
   ].join('\n');
-  return { argv: ['/bin/sh', '-c', script] };
+  return { argv: ['/bin/sh', '-c', script], deadlineAt: input.deadlineAt };
 }

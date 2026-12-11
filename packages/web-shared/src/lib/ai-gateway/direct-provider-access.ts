@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
-import { modelNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { modelNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
@@ -8,7 +8,10 @@ import {
   readGatewayBalance,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import {
+  resolveOrganizationDefaultModelDecision,
+  resolveOrganizationMemberModelDecision,
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
 export type DirectProviderAccessResult =
   | { rejection: NextResponse; access?: never }
@@ -24,10 +27,22 @@ export async function checkDirectProviderAccess(params: {
   provider: string;
   isFreeUsage: boolean;
   hasByok: boolean;
+  /** An organization bot key pays from the organization alone. */
+  organizationBot?: boolean;
+  /**
+   * Refuses a request a key of the owner should have served, before the balance check, when the
+   * owner's Kilo-credits fallback setting (read from the account's settings) does not allow Kilo
+   * to pay instead.
+   */
+  byokRefusal?: (account: BalanceAndOrgSettings) => NextResponse | null;
 }): Promise<DirectProviderAccessResult> {
-  const { user, organizationId, model, provider } = params;
-  const account = await readGatewayBalance(user, organizationId, model);
+  const { user, organizationId, model, provider, organizationBot } = params;
+  const account = await readGatewayBalance(user, organizationId, model, {
+    organizationBot: organizationBot === true,
+  });
   const { balance, plan, payer } = account;
+  const byokRefusal = params.byokRefusal?.(account);
+  if (byokRefusal) return { rejection: byokRefusal };
 
   // Answered without the full credits response, which reads payment and top-up
   // state, to keep this high-volume autocomplete path cheap.
@@ -37,6 +52,7 @@ export async function checkDirectProviderAccess(params: {
       organizationId,
       account,
       exempt: params.isFreeUsage || params.hasByok,
+      organizationBot: organizationBot === true,
     })
   ) {
     return {
@@ -51,12 +67,17 @@ export async function checkDirectProviderAccess(params: {
   }
 
   if (organizationId) {
-    const { decision } = await resolveOrganizationMemberModelDecision({
-      organizationId,
-      kiloUserId: user.id,
-      modelId: model,
-      fromDb: readDb,
-    });
+    const decision =
+      organizationBot === true
+        ? await resolveOrganizationDefaultModelDecision({ organizationId, modelId: model })
+        : (
+            await resolveOrganizationMemberModelDecision({
+              organizationId,
+              kiloUserId: user.id,
+              modelId: model,
+              fromDb: readDb,
+            })
+          ).decision;
     if (
       !decision.allowed ||
       (decision.eligibleProviderRoutes && !decision.eligibleProviderRoutes.has(provider))

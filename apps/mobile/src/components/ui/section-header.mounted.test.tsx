@@ -69,8 +69,8 @@ describe('SectionHeader mounted layout', () => {
       node => Object.is(node.type, 'Text') && node.children.includes('Live now')
     );
 
-    // The Latin display treatment is LTR-only (home-ar-loading) and is
-    // asserted per direction by the letterspacing test below.
+    // The display treatment follows the copy's script (home-ar-loading) and is
+    // asserted by the letterspacing test below.
     expect((label.props.className as string).split(' ')).toEqual(
       expect.arrayContaining([
         'grow',
@@ -100,18 +100,6 @@ describe('SectionHeader mounted layout', () => {
       expect(text.props.style).toBeUndefined();
     }
 
-    // The action copy must sit at the row's end in both directions: the row's
-    // main axis starts at the gutter, so the label always begins there, and the
-    // action box takes the free space in front of itself (`ms-auto`) — a lone
-    // action box on a wrapped line still lands on the row's outer edge. The box
-    // must not grow: when both children grew the row split in half and the
-    // action sat at the inner edge of its half (the screen centre in Arabic)
-    // instead of the margin the tab bar, cards and rows below share
-    // (home-arabic-rtl, home). The layout is direction-relative and identical
-    // under RTL: the auto margin resolves to the row's end in either direction,
-    // never through a physical text alignment. The row must not pack its lines
-    // to the end (`justify-end`), or a label that is not the growing item lands
-    // at the outer edge — the wide-window "CATEGORIES" and "PERSONAL" labels.
     const rowClasses = ((action.parent?.props.className as string | undefined) ?? '').split(' ');
     expect(rowClasses).toContain('flex-wrap');
     expect(rowClasses).not.toContain('justify-end');
@@ -121,9 +109,6 @@ describe('SectionHeader mounted layout', () => {
     expect(actionBoxClasses).toContain('ms-auto');
     expect(actionBoxClasses).not.toContain('grow');
     expect(actionBoxClasses).not.toContain('justify-end');
-    // The row keeps its one-line content edge, and the action box is centred on
-    // that line: the box cancels its own height, so its copy sits on the label's
-    // line without the row growing for it (home section-label gap).
     expect(rowClasses.filter(name => name.startsWith('items-'))).toEqual(['items-end']);
     expect(actionBoxClasses).toContain('items-center');
     const actionTextClasses = (text.props.className as string).split(' ');
@@ -211,40 +196,42 @@ describe('SectionHeader mounted layout', () => {
     }
   );
 
-  // Finding home-ar-loading: the Arabic section labels carried the Latin
-  // uppercase letter-spacing, whose glyph gaps break a cursive script's joins
-  // ('ال جلسا ت'). The display treatment is LTR-only.
   it.each([
-    { isRTL: false, tracked: true },
-    { isRTL: true, tracked: false },
-  ])('letterspaces the section labels only outside RTL (RTL=$isRTL)', ({ isRTL, tracked }) => {
-    i18nManager.isRTL = isRTL;
-    const root = mount(
-      createElement(SectionHeader, {
-        label: 'الجلسات الجارية الآن',
-        actionLabel: 'عرض الكل',
-        onActionPress: () => undefined,
-      })
-    );
-    const action = root.findByProps({ accessibilityRole: 'button' });
-    const text = action.find(node => Object.is(node.type, 'Text'));
-    const label = root.find(
-      node => Object.is(node.type, 'Text') && node.children.includes('الجلسات الجارية الآن')
-    );
+    { isRTL: false, label: 'Sessions running now', action: 'See all', tracked: true },
+    { isRTL: true, label: 'Sessions running now', action: 'See all', tracked: true },
+    { isRTL: false, label: 'الجلسات الجارية الآن', action: 'عرض الكل', tracked: true },
+    { isRTL: true, label: 'الجلسات الجارية الآن', action: 'عرض الكل', tracked: false },
+  ])(
+    'letterspaces copy by script, never by direction alone (RTL=$isRTL)',
+    ({ isRTL, label, action, tracked }) => {
+      i18nManager.isRTL = isRTL;
+      const root = mount(
+        createElement(SectionHeader, {
+          label,
+          actionLabel: action,
+          onActionPress: () => undefined,
+        })
+      );
+      const actionButton = root.findByProps({ accessibilityRole: 'button' });
+      const actionText = actionButton.find(node => Object.is(node.type, 'Text'));
+      const labelText = root.find(
+        node => Object.is(node.type, 'Text') && node.children.includes(label)
+      );
 
-    for (const node of [label, text]) {
-      const classes = (node.props.className as string).split(' ');
-      if (tracked) {
-        expect(classes).toEqual(expect.arrayContaining(['uppercase', 'tracking-[1.5px]']));
-      } else {
-        expect(classes).not.toContain('uppercase');
-        expect(classes.some(name => name.startsWith('tracking'))).toBe(false);
+      for (const node of [labelText, actionText]) {
+        const classes = (node.props.className as string).split(' ');
+        if (tracked) {
+          expect(classes).toEqual(expect.arrayContaining(['uppercase', 'tracking-[1.5px]']));
+        } else {
+          expect(classes).not.toContain('uppercase');
+          expect(classes.some(name => name.startsWith('tracking'))).toBe(false);
+        }
       }
     }
-  });
+  );
 
-  // The action's display treatment intentionally branches on direction (the
-  // LTR-only letterspacing); the layout must not.
+  // The action's display treatment follows the copy's script, not the direction
+  // (see the letterspacing test above); the layout must not branch at all.
   it('does not branch the action layout on direction', () => {
     function actionLayout(isRTL: boolean) {
       i18nManager.isRTL = isRTL;
@@ -400,9 +387,6 @@ describe('SectionHeader mounted layout', () => {
   });
 
   it('announces the section label as a heading', () => {
-    // A section label is one of the few headings a long settings screen has; a
-    // reader navigates by jumping between them, so every one of them carries the
-    // role without the caller opting in.
     const root = mount(createElement(SectionHeader, { label: 'Explore' }));
     const label = root.find(
       node => Object.is(node.type, 'Text') && node.children.includes('Explore')
@@ -499,9 +483,6 @@ describe('SectionHeader mounted layout', () => {
     const withActionSkeleton = shape(createElement(SectionHeaderSkeleton, { action: true }));
     expect(withActionSkeleton.row).toEqual(withActionHeader.row);
     expect(withActionSkeleton.bars).toHaveLength(2);
-    // The action reserves the label's own line, so it holds no height of its
-    // own: a header with an action keeps the plain header's row exactly, and the
-    // action cannot grow the header when it arrives.
     expect(withActionHeader.row).toEqual(plainHeader.row);
     expect(withActionSkeleton.row).toEqual(plainSkeleton.row);
     expect(withActionSkeleton.bars[1]).toEqual(expect.arrayContaining(['h-3.5', 'w-12']));

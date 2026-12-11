@@ -8,6 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
 import {
   ClaudeBillingShareError,
+  claudeBillingEffectiveConnection,
   claudeBillingOwnerKey,
   describeClaudeBillingSharing,
   getGrantedClaudeBillingConnection,
@@ -20,6 +21,7 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { isClaudeBillingLinkingConfigured } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
@@ -105,12 +107,12 @@ async function resolveOwner(
   };
 }
 
-function statusOf(
+async function statusOf(
   row: ClaudeBillingConnectionRow | null,
   canManage: boolean,
   state: ClaudeBillingConnectionState,
   sharing: ClaudeBillingScopeSharing = { shareableLinks: [], sharedWith: [] }
-): ClaudeBillingStatus {
+): Promise<ClaudeBillingStatus> {
   const canSharePersonal = sharing.shareableLinks.some(
     link => link.source.organizationId === undefined
   );
@@ -118,7 +120,7 @@ function statusOf(
     providerId: CLAUDE_BILLING_PROVIDER_ID,
     providerName: CLAUDE_BILLING_PROVIDER_NAME,
     canManage,
-    linkingAvailable: isClaudeBillingLinkingConfigured() && isClaudeOperatorConfigured(),
+    linkingAvailable: isClaudeOperatorConfigured() && (await isClaudeBillingLinkingConfigured()),
     canSharePersonal,
     shareableLinks: sharing.shareableLinks,
     sharedWith: sharing.sharedWith,
@@ -133,7 +135,8 @@ async function buildScopeStatus(
   owner: ClaudeBillingOwner,
   canManage: boolean
 ): Promise<ClaudeBillingStatus> {
-  const current = await getGrantedClaudeBillingConnection(owner);
+  const granted = await getGrantedClaudeBillingConnection(owner);
+  const current = granted ? claudeBillingEffectiveConnection(granted) : null;
   const [sharing, state] = await Promise.all([
     describeClaudeBillingSharing(userId, owner, canManage, current),
     claudeBillingConnectionState(owner, current),
@@ -153,7 +156,7 @@ async function executeShare(
   targetInput: z.infer<typeof ClaudeBillingOwnerInputSchema>
 ): Promise<ClaudeBillingStatus> {
   const targetResolved = await resolveOwner(ctx, targetInput.organizationId);
-  if (ctx.authViaToken || ctx.credential !== 'session') {
+  if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Share a Claude link from the Kilo web app.',

@@ -30,16 +30,16 @@ const RETIRED = 'The retired runtime starts no new compute.';
  */
 const PROVIDER_GAPS: readonly ProviderGap[] = [
   {
+    provider: 'aws-ec2',
+    feature: 'meteredBilling',
+    class: 'intentional',
+    reason: 'The customer pays AWS.',
+  },
+  {
     provider: 'vercel',
     feature: 'workspaceSnapshots',
     class: 'gap',
     reason: 'The adapter has no per-workspace capture and restore.',
-  },
-  {
-    provider: 'vercel',
-    feature: 'egressProxy',
-    class: 'gap',
-    reason: 'The Vercel network policy does not forward egress to the Worker proxy yet.',
   },
   {
     provider: 'vercel',

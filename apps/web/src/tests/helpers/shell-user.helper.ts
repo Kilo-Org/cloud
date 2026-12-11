@@ -25,6 +25,9 @@ export function shellUser(id: string): User {
     can_view_sessions: false,
     can_manage_credits: false,
     can_export_api_request_logs: false,
+    can_export_org_usage: false,
+    can_use_internal_read_proxy: false,
+    internal_read_proxy_generation: 1,
     total_microdollars_acquired: 0,
     next_credit_expiration_at: null,
     has_validation_stytch: null,
@@ -53,5 +56,9 @@ export function shellUser(id: string): User {
     email_domain: null,
     external_id: null,
     personal_account_disabled: false,
+    byok_kilo_credits_fallback: false,
+    has_usage: false,
+    anthropic_user_profile_id: null,
+    user_numeric_id: 1,
   };
 }

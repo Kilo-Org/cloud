@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CONTROL_PLANE_SUPERVISOR,
   GIT_CREDENTIAL_HELPER,
+  GIT_SIGNING_HELPER,
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../src/shared/runtime-distribution.js';
@@ -183,6 +184,11 @@ export async function controlBundleEntries(packageRoot: string): Promise<TarEntr
       mode: 0o100755,
       local: path.resolve(packageRoot, GIT_CREDENTIAL_HELPER.packagePath),
     },
+    {
+      path: normalizeBundlePath(GIT_SIGNING_HELPER.realPath),
+      mode: 0o100755,
+      local: path.resolve(packageRoot, GIT_SIGNING_HELPER.packagePath),
+    },
   ];
   return Promise.all(
     sources.map(async source => ({
@@ -330,6 +336,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     RUNTIME_R2_ACCOUNT_ID: accountId,
     RUNTIME_R2_ACCESS_KEY_ID: accessKeyId,
     RUNTIME_R2_SECRET_ACCESS_KEY: secretAccessKey,
+    // Present with R2 temporary credentials (the STS publish path), absent with the stored keys.
+    RUNTIME_R2_SESSION_TOKEN: sessionToken,
   } = process.env;
   if (bucket && (!accountId || !accessKeyId || !secretAccessKey))
     throw new Error('Runtime publisher credentials are missing');
@@ -339,7 +347,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     (out !== undefined
       ? localDirectoryArtifactStore(out)
       : bucket && accountId && accessKeyId && secretAccessKey
-        ? remoteArtifactStore({ accountId, bucket, accessKeyId, secretAccessKey })
+        ? remoteArtifactStore({
+            accountId,
+            bucket,
+            accessKeyId,
+            secretAccessKey,
+            sessionToken: sessionToken || undefined,
+          })
         : null);
   if (!store) throw new Error('Runtime publisher target is invalid');
   try {

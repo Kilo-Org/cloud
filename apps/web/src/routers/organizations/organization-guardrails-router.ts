@@ -1,19 +1,16 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   ENKRYPT_DETECTOR_IDS,
-  ENKRYPT_OUTPUT_DETECTOR_IDS,
   EnkryptInputDetectorsSchema,
   EnkryptInputDetectorsUpdateSchema,
   EnkryptInputGuardrailSettingsSchema,
   EnkryptOutputDetectorsSchema,
-  EnkryptOutputDetectorsUpdateSchema,
-  EnkryptOutputGuardrailSettingsSchema,
   type OrganizationSettings,
 } from '@kilocode/db/schema-types';
 import { organization_groups } from '@kilocode/db/schema';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
-  enabledEnkryptOutputDetectorIds,
+  createDefaultEnkryptInputDetectors,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   enforcedEnkryptInputDetectors,
   storableEnkryptInputDetectors,
@@ -21,12 +18,7 @@ import {
 import {
   enkryptInputGuardrailGroupId,
   readStoredEnkryptDetectors,
-  readStoredEnkryptOutputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
-import {
-  isOrganizationFeatureEnabled,
-  readOrganizationFeatures,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/organization-groups';
@@ -42,10 +34,21 @@ import { and, asc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { requireGuardrailsOrganization } from '@/lib/organizations/require-guardrails-organization';
 
+/*
+ * Output guardrails were removed, but may be re-added in the future. The responses still carry a
+ * disabled `output` guardrail, `invalid_saved_output_detectors: false`, and
+ * `output_available: false` for released mobile builds that read them. Released builds from
+ * before the removal still show the output section: saving with output off works and ignores it,
+ * and turning output on is rejected with a message to update the app.
+ */
 const OrganizationOutputGuardrailConfigSchema = z.object({
   enabled: z.boolean(),
   detectors: EnkryptOutputDetectorsSchema,
 });
+
+function disabledOutputGuardrail() {
+  return { enabled: false, detectors: createEmptyEnkryptOutputDetectors() };
+}
 
 /** `group_id`: the organization group the input guardrail is limited to; null for every member. */
 const OrganizationGuardrailsConfigSchema = z.object({
@@ -56,16 +59,15 @@ const OrganizationGuardrailsConfigSchema = z.object({
 });
 
 /**
- * Saves cap policies at fewer rules than saved settings may hold. Omitting `output` preserves
- * output guardrails when their configuration UI is unavailable, and omitting `group_id` preserves
- * the saved group for clients from before it could be chosen.
+ * Saves limit PII detection to the entities admins can select. Omitting `group_id` preserves the
+ * saved value, for clients from before groups could be chosen. `output` is accepted only for
+ * released mobile builds that still send it: it is ignored unless it enables output guardrails,
+ * which are no longer supported. Its detectors are not validated.
  */
 const OrganizationGuardrailsUpdateSchema = OrganizationGuardrailsConfigSchema.extend({
   group_id: z.uuid().nullable().optional(),
   detectors: EnkryptInputDetectorsUpdateSchema,
-  output: OrganizationOutputGuardrailConfigSchema.extend({
-    detectors: EnkryptOutputDetectorsUpdateSchema,
-  }).optional(),
+  output: z.object({ enabled: z.boolean(), detectors: z.unknown() }).optional(),
 });
 
 export type OrganizationGuardrailsConfig = z.infer<typeof OrganizationGuardrailsConfigSchema>;
@@ -76,14 +78,14 @@ type GuardrailGroup = z.infer<typeof GuardrailGroupSchema>;
 
 /**
  * `invalid_saved_detectors`: the saved input detectors no longer validate, so the gateway rejects
- * every scanned request while the guardrail is enabled. `detectors` then holds Kilo Default as a
- * starting point for the admin to review and save. `invalid_saved_output_detectors` is the same for
- * the output guardrail, which then withholds every response and starts from no detector. `groups`
- * are the organization groups the input guardrail can be limited to.
+ * every scanned request while the guardrail is enabled. `detectors` then holds the defaults as a
+ * starting point for the admin to review and save. `groups` are the organization groups the input
+ * guardrail can be limited to. `output`, `output_available`, and `invalid_saved_output_detectors`
+ * are constants kept for released mobile builds; see `OrganizationOutputGuardrailConfigSchema`.
  */
 const OrganizationGuardrailsResponseSchema = OrganizationGuardrailsConfigSchema.extend({
   groups: z.array(GuardrailGroupSchema),
-  output_available: z.boolean(),
+  output_available: z.literal(false),
   invalid_saved_detectors: z.boolean(),
   invalid_saved_output_detectors: z.boolean(),
 });
@@ -132,8 +134,6 @@ export function describeGuardrailsConfig(
     `Updated AI guardrails: ${config.enabled ? 'enabled' : 'disabled'}`,
     `applies to: ${group ? `group "${group.name}" (${group.id})` : 'all members'}`,
     `detectors: ${describeDetectors(ENKRYPT_DETECTOR_IDS, enforcedEnkryptInputDetectors(config.detectors))}`,
-    `output guardrails: ${config.output.enabled ? 'enabled' : 'disabled'}`,
-    `output detectors: ${describeDetectors(ENKRYPT_OUTPUT_DETECTOR_IDS, config.output.detectors)}`,
   ].join('; ');
 }
 
@@ -143,7 +143,7 @@ function savedInputGuardrail(organizationId: string, settings: OrganizationSetti
     return {
       enabled: false,
       group_id: null,
-      detectors: createKiloDefaultEnkryptInputDetectors(),
+      detectors: createDefaultEnkryptInputDetectors(),
       invalid_saved_detectors: false,
     };
   }
@@ -151,8 +151,7 @@ function savedInputGuardrail(organizationId: string, settings: OrganizationSetti
   return {
     enabled: saved.data.enabled,
     group_id: enkryptInputGuardrailGroupId(settings),
-    detectors:
-      stored.status === 'found' ? stored.detectors : createKiloDefaultEnkryptInputDetectors(),
+    detectors: stored.status === 'found' ? stored.detectors : createDefaultEnkryptInputDetectors(),
     invalid_saved_detectors: stored.status === 'invalid',
   };
 }
@@ -191,46 +190,23 @@ async function lockGuardrailGroup(
   return group;
 }
 
-function savedOutputGuardrail(organizationId: string, settings: OrganizationSettings) {
-  const saved = EnkryptOutputGuardrailSettingsSchema.safeParse(settings.enkrypt?.output_guardrail);
-  if (!saved.success) {
-    return {
-      output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
-      invalid_saved_output_detectors: false,
-    };
-  }
-  const stored = readStoredEnkryptOutputDetectors(organizationId, saved.data.detectors);
-  return {
-    output: {
-      enabled: saved.data.enabled,
-      detectors: stored.status === 'found' ? stored.detectors : createEmptyEnkryptOutputDetectors(),
-    },
-    invalid_saved_output_detectors: stored.status === 'invalid',
-  };
-}
-
-async function isOutputGuardrailAvailable(organizationId: string): Promise<boolean> {
-  return isOrganizationFeatureEnabled(
-    await readOrganizationFeatures(db),
-    'enkrypt_output_guardrail',
-    organizationId
-  );
-}
-
 export const organizationGuardrailsRouter = createTRPCRouter({
   get: organizationAdminProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(OrganizationGuardrailsResponseSchema)
     .query(async ({ input }) => {
       const organization = await requireGuardrailsOrganization(input.organizationId);
       return {
-        output_available: await isOutputGuardrailAvailable(input.organizationId),
+        output_available: false as const,
         groups: await listGuardrailGroups(input.organizationId),
         ...savedInputGuardrail(input.organizationId, organization.settings),
-        ...savedOutputGuardrail(input.organizationId, organization.settings),
+        output: disabledOutputGuardrail(),
+        invalid_saved_output_detectors: false,
       };
     }),
 
   update: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema.extend(OrganizationGuardrailsUpdateSchema.shape))
     .output(OrganizationGuardrailsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -248,17 +224,13 @@ export const organizationGuardrailsRouter = createTRPCRouter({
             ? requestedGroupId
             : savedInputGuardrail(organizationId, settings).group_id,
       };
-      const outputAvailable = await isOutputGuardrailAvailable(organizationId);
-      if (requestedOutput && !outputAvailable) {
+      if (requestedOutput?.enabled) {
         throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Enkrypt output guardrails are not available for this organization.',
+          code: 'BAD_REQUEST',
+          message:
+            'Output guardrails are no longer supported. Update the Kilo app to the latest version.',
         });
       }
-      const { output, invalid_saved_output_detectors } = requestedOutput
-        ? { output: requestedOutput, invalid_saved_output_detectors: false }
-        : savedOutputGuardrail(organizationId, settings);
-      const config = { ...inputGuardrail, output };
       if (
         inputGuardrail.enabled &&
         !ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.some(id => inputGuardrail.detectors[id].enabled)
@@ -268,32 +240,32 @@ export const organizationGuardrailsRouter = createTRPCRouter({
           message: 'Turn on at least one input detector.',
         });
       }
-      if (
-        requestedOutput?.enabled &&
-        enabledEnkryptOutputDetectorIds(requestedOutput.detectors).length === 0
-      ) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Turn on at least one output detector.',
-        });
-      }
+      const storedDetectors = storableEnkryptInputDetectors(inputGuardrail.detectors);
+      // The response answers with the detectors as saved, as `get` would read them back.
+      const config = {
+        ...inputGuardrail,
+        detectors: EnkryptInputDetectorsSchema.parse(storedDetectors),
+        output: disabledOutputGuardrail(),
+      };
       await db.transaction(async tx => {
         const group = inputGuardrail.group_id
           ? await lockGuardrailGroup(tx, organizationId, inputGuardrail.group_id)
           : null;
         await mutateOrganizationSettings(
           organizationId,
-          organization => ({
-            ...organization.settings,
-            enkrypt: {
-              ...organization.settings.enkrypt,
-              input_guardrail: {
-                ...inputGuardrail,
-                detectors: storableEnkryptInputDetectors(inputGuardrail.detectors),
+          organization => {
+            const { output_guardrail: _removed, ...enkrypt } = organization.settings.enkrypt ?? {};
+            return {
+              ...organization.settings,
+              enkrypt: {
+                ...enkrypt,
+                input_guardrail: {
+                  ...inputGuardrail,
+                  detectors: storedDetectors,
+                },
               },
-              ...(requestedOutput ? { output_guardrail: requestedOutput } : {}),
-            },
-          }),
+            };
+          },
           tx
         );
         await createAuditLog({
@@ -301,6 +273,11 @@ export const organizationGuardrailsRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'guardrail.config',
+            enabled: config.enabled,
+            ...(group === null ? {} : { group: group.name }),
+          },
           message: describeGuardrailsConfig(config, group),
           organization_id: organizationId,
           tx,
@@ -309,9 +286,9 @@ export const organizationGuardrailsRouter = createTRPCRouter({
       return {
         ...config,
         groups: await listGuardrailGroups(organizationId),
-        output_available: outputAvailable,
+        output_available: false as const,
         invalid_saved_detectors: false,
-        invalid_saved_output_detectors,
+        invalid_saved_output_detectors: false,
       };
     }),
 });

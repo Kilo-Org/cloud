@@ -1,4 +1,15 @@
 import { Validator, type OutputUnit, type SchemaDraft } from '@cfworker/json-schema';
+import {
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  isGuardedMcpTarget,
+  isMcpPostQuery,
+  mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForTarget,
+  mcpInvokeTenantMatches,
+} from '@kilocode/uts-contracts';
+import { z } from 'zod';
+import { ENVIRONMENT_SETUP_PROCEDURE_PREFIX } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { isGuardedRow } from './search';
 import {
@@ -13,10 +24,17 @@ import {
   type ForwardedAuth,
   type ProtectedRequestsApi,
 } from './types';
+import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32000;
+
+const PreDispatchUnavailableSchema = z.object({
+  error: z.object({
+    data: z.object({ bearerRefusal: z.object({ error: z.literal('temporarily_unavailable') }) }),
+  }),
+});
 
 /**
  * The one refusal a scoped grant gets for a denied call: a bad authority
@@ -317,8 +335,9 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
  * already-validated call to apps/web over its public tRPC transport, chosen by
  * the catalog row's `kind`:
  *
- * - `query`: `GET {WEB_BASE_URL}/api/trpc/{path}` with `?input=<JSON>` only when
- *   input is sent. A network failure is retryable: a GET changed nothing.
+ * - `query`: usually `GET {WEB_BASE_URL}/api/trpc/{path}` with `?input=<JSON>`
+ *   when input is sent. Request logs use POST to keep project IDs out of URLs.
+ *   Query network failures are retryable regardless of transport.
  * - `mutation`: `POST` to the same URL with no `input` query parameter,
  *   `Content-Type: application/json`, and a JSON body (`{}` for a procedure
  *   that takes no input). tRPC accepts a mutation only on POST and its
@@ -334,7 +353,7 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
  *   come back as an error envelope — a mutation reports a 5xx-class tRPC error
  *   as ambiguous as well. A 4xx-class tRPC error is raised before the write
  *   (validation, authorization, not-found, precondition) and keeps the ordinary
- *   mapping. A query keeps its plain upstream error: a GET changed nothing.
+ *   mapping. Queries keep their plain upstream errors.
  *
  * apps/web resolves identity from the forwarded bearer and the organization
  * header — both come from the verified grant props (see
@@ -355,8 +374,9 @@ export async function forwardCatalogCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  maxResultBytes?: number;
 }): Promise<{ text: string; truncated: boolean }> {
-  return serializeWithCap(await fetchCatalogCall(options));
+  return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
 
 export async function fetchCatalogCall(options: {
@@ -367,34 +387,64 @@ export async function fetchCatalogCall(options: {
   fetchImpl?: typeof fetch;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
+  if (auth.credential === 'uts') {
+    const org = auth.organizationId ?? null;
+    let allowed: boolean;
+    switch (auth.catalogScope) {
+      case KILO_MCP_CATALOG_INVOKE_SCOPE: {
+        // The catalog serializes the three known inputless model queries as an empty object.
+        const inputlessModel = row.path === 'models.list' || isMcpDelegatedReadPath(row.path);
+        const schemas =
+          inputlessModel && Object.keys(row.inputSchema).length === 0 ? [] : [row.inputSchema];
+        allowed =
+          !isGuardedMcpTarget(row.path) &&
+          mcpInvokeTenantMatches(org, input, mcpInvokeTenantForTarget(row.path, schemas));
+        break;
+      }
+      case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
+        allowed =
+          row.path === MCP_ORG_PENDING_INTERACTIONS_PATH &&
+          row.kind === 'query' &&
+          mcpInvokeRequiredOrganizationMatches(org, input);
+        break;
+      default:
+        allowed = row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
+    }
+    if (!allowed || isGuardedRow(row)) {
+      throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+    }
+  }
   assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
+  const postInput = row.kind === 'mutation' || isMcpPostQuery(path);
   const url = new URL(`/api/trpc/${row.path}`, webBaseUrl);
-  if (row.kind === 'query' && sendInput) {
+  if (!postInput && sendInput) {
     url.searchParams.set('input', JSON.stringify(input));
   }
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    Authorization: auth.authorization,
+    Authorization:
+      auth.credential === 'uts'
+        ? await auth.kiloApiAuthorization(
+            auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE ? path : undefined
+          )
+        : auth.authorization,
   };
   if (auth.organizationId) {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  // A mutation carries its input in the JSON body (tRPC reads a mutation from
-  // POST only); a query sends it as the `?input=` param. Either way the body is
-  // never empty for a mutation: `{}` is the accepted shape for a procedure that
-  // takes no input, and an empty body is a 400.
-  const init: RequestInit =
-    row.kind === 'mutation'
-      ? {
-          method: 'POST',
-          headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify(sendInput ? input : {}),
-        }
-      : { method: 'GET', headers };
+  // An empty POST body is a 400. Use an empty object for procedures without input.
+  const init: RequestInit = postInput
+    ? {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        body: JSON.stringify(sendInput ? input : {}),
+      }
+    : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
 
   let response: Response;
   try {
@@ -419,6 +469,21 @@ export async function fetchCatalogCall(options: {
     body = await response.json();
   } catch {
     body = null;
+  }
+
+  if (
+    auth.credential === 'uts' &&
+    response.status === 503 &&
+    PreDispatchUnavailableSchema.safeParse(body).success
+  ) {
+    const retryAfterSeconds = Number(response.headers.get('retry-after'));
+    if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API could not authorize "${path}" before dispatch. Retry after ${retryAfterSeconds} seconds.`,
+        { path, httpStatus: 503, retryable: true, retryAfterSeconds }
+      );
+    }
   }
 
   if (!response.ok) {
@@ -486,6 +551,7 @@ export async function callCatalogEndpoint(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  maxResultBytes?: number;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -505,7 +571,7 @@ export async function callCatalogEndpoint(options: {
   }
 
   let inputSchema: Record<string, unknown>;
-  if (scopedSchema !== undefined) {
+  if (scopedSchema !== undefined && !path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
     inputSchema = scopedSchema;
   } else {
     if (!row) {
@@ -543,6 +609,7 @@ export async function callCatalogEndpoint(options: {
     auth,
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
   });
 }
 

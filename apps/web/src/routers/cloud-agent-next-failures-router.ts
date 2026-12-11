@@ -19,6 +19,12 @@ import {
   type CloudAgentSessionFailureCode,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 const RUN_HISTORY_LIMIT = 50;
 const RUN_EXPORT_LIMIT = 500;
@@ -170,10 +176,11 @@ type SessionFailureDetail = {
 };
 
 async function loadSessionFailureDetail(
-  userId: string,
+  ctx: TRPCContext,
   cloudAgentSessionId: string,
   runLimit: number
 ): Promise<SessionFailureDetail> {
+  const userId = ctx.user.id;
   const accessible = await queryAccessibleCloudAgentSession(db, {
     kiloUserId: userId,
     cloudAgentSessionId,
@@ -207,6 +214,15 @@ async function loadSessionFailureDetail(
       code: 'NOT_FOUND',
       message: 'Session not found or access denied',
     });
+  }
+
+  // The stored row's tenant decides before any diagnostic detail is read: a
+  // personal delegated grant never reads an organization's failure history,
+  // an organization row needs live membership, and its SSO policy applies.
+  assertSignedOrganizationScope(ctx, cliRow.organizationId ?? undefined);
+  if (cliRow.organizationId) {
+    await ensureOrganizationAccess(ctx, cliRow.organizationId);
+    await assertOrganizationSso(ctx, cliRow.organizationId);
   }
 
   const sessionRow = (
@@ -422,7 +438,7 @@ export const cloudAgentNextFailuresRouter = createTRPCRouter({
     .output(failureHistoryOutputSchema)
     .query(async ({ ctx, input }) => {
       const detail = await loadSessionFailureDetail(
-        ctx.user.id,
+        ctx,
         input.cloudAgentSessionId,
         RUN_HISTORY_LIMIT
       );
@@ -441,7 +457,7 @@ export const cloudAgentNextFailuresRouter = createTRPCRouter({
     .output(failureExportOutputSchema)
     .query(async ({ ctx, input }) => {
       const detail = await loadSessionFailureDetail(
-        ctx.user.id,
+        ctx,
         input.cloudAgentSessionId,
         RUN_EXPORT_LIMIT
       );

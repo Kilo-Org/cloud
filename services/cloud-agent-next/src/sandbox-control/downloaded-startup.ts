@@ -1,49 +1,77 @@
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { RuntimeHarness } from '../shared/control-plane-runtime-contract.js';
 import type { Env } from '../types.js';
 import { ProviderCreationError, type ProviderStartupCommand } from './provider.js';
-import { loadRuntimeRelease } from './runtime-release-loader.js';
+import { loadRuntimeRelease, RuntimeReleaseStorageError } from './runtime-release-loader.js';
 import { mintRuntimeArtifactGrant } from './runtime-artifact-grant.js';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
 import {
-  runtimeArtifactForRole,
+  runtimeArtifactHashes,
   runtimeReleaseHarness,
   RUNTIME_ARTIFACT_HTTP_PREFIX,
   serializeRuntimeRelease,
 } from './runtime-release.js';
 
+export const RUNTIME_RELEASE_FAULT_ENV = 'RUNTIME_RELEASE_FAULT_UNTIL';
+
+/** Development-only storage fault window; see `RUNTIME_RELEASE_FAULT_ENV`. */
+type RuntimeReleaseFaultEnv = { ENVIRONMENT?: string; [RUNTIME_RELEASE_FAULT_ENV]?: string };
+
+/**
+ * Development-only fault window, so a local run can reproduce a storage outage:
+ * every release read fails until this epoch instant. It is inert outside the
+ * development environment, like the control-plane timer override, so a stray
+ * variable in a deployment cannot inject startup failures.
+ */
+function storageFaultUntil(source: RuntimeReleaseFaultEnv): number | null {
+  if (source.ENVIRONMENT !== 'development') return null;
+  const raw = Number(source[RUNTIME_RELEASE_FAULT_ENV]);
+  return Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
 export async function downloadedStartup(input: {
-  env: Pick<Env, 'WORKER_URL' | 'NEXTAUTH_SECRET' | 'RUNTIME_RELEASE_BUCKET'>;
+  env: Pick<Env, 'WORKER_URL' | 'NEXTAUTH_SECRET' | 'RUNTIME_RELEASE_BUCKET'> &
+    RuntimeReleaseFaultEnv;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   descriptor: string;
   sandboxId: string;
   allocationId: string;
   deadlineAt: number;
   mainProcess?: 'environment-builder';
+  /** The owning coordinator receives builder startup failures. */
+  reportUrl?: string;
   /** The sandbox's stored harness. A release for another harness is a configuration error. */
   harness?: RuntimeHarness;
 }): Promise<ProviderStartupCommand> {
+  const faultUntil = storageFaultUntil(input.env);
+  if (faultUntil !== null && Date.now() < faultUntil) {
+    throw new RuntimeReleaseStorageError(
+      'runtime_release_read',
+      new Error('Simulated runtime release storage outage (10001)')
+    );
+  }
   const release = await loadRuntimeRelease(input.descriptor, input.env.RUNTIME_RELEASE_BUCKET);
   if (runtimeReleaseHarness(release) !== (input.harness ?? 'kilo'))
     throw new ProviderCreationError('invalid_configuration');
-  const secret = await resolveSecret(input.env.NEXTAUTH_SECRET);
-  if (!secret) throw new Error('Runtime signing unavailable');
-  const grant = mintRuntimeArtifactGrant(
-    [
-      runtimeArtifactForRole(release, 'cli').sha256,
-      runtimeArtifactForRole(release, 'control').sha256,
-    ],
-    secret,
-    input.deadlineAt
+  const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(
+    () => null
   );
+  if (!secret) throw new Error('Runtime signing unavailable');
+  const hashes = runtimeArtifactHashes(release);
+  const grant = mintRuntimeArtifactGrant(hashes, secret, input.deadlineAt);
   let command: ProviderStartupCommand;
   try {
     command = renderRuntimeBootstrap({
       descriptor: new TextDecoder().decode(serializeRuntimeRelease(release)),
       artifactBaseUrl: new URL(RUNTIME_ARTIFACT_HTTP_PREFIX, input.env.WORKER_URL).toString(),
-      reportUrl: new URL(
-        `/sandbox-control/${encodeURIComponent(input.sandboxId)}/startup-failure`,
-        input.env.WORKER_URL
-      ).toString(),
+      reportUrl:
+        input.reportUrl ??
+        new URL(
+          `/sandbox-control/${encodeURIComponent(input.sandboxId)}/startup-failure`,
+          input.env.WORKER_URL
+        ).toString(),
       allocationId: input.allocationId,
       grant,
       deadlineAt: input.deadlineAt,
@@ -54,5 +82,5 @@ export async function downloadedStartup(input: {
   }
   if (command.argv.some(arg => new TextEncoder().encode(arg).byteLength >= 128 * 1024))
     throw new ProviderCreationError('invalid_configuration');
-  return { ...command, user: 'root' };
+  return { ...command, user: 'root', runtimeArtifactHashes: hashes };
 }

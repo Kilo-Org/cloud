@@ -1,0 +1,235 @@
+import { AuditEventSchema } from '@kilocode/sts-contracts';
+import {
+  BOUNCER_WATCH_BOT,
+  GATEWAY_CI_BOTS,
+  InternalBotAccountResponseSchema,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KWF_INTERNAL_BOT_SLUGS,
+  UTS_INTERNAL_BOT_ACCOUNT_PATH,
+  type EnsurableInternalBot,
+} from '@kilocode/uts-contracts';
+import type pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
+import { TestDatabase } from './harness';
+
+/**
+ * The insert policy admits only the exact fixed and CI identities.
+ * The app login writes no membership, leaves conflicting rows alone, and audits each decision.
+ */
+
+let db: TestDatabase;
+let owner: pg.Client;
+
+beforeAll(async () => {
+  db = await TestDatabase.create();
+  owner = await db.connectAsOwner();
+});
+afterAll(() => db.drop());
+
+const WATCH = { ...BOUNCER_WATCH_BOT, bot: 'bouncer-watch' } as const;
+const BENCHMARK = {
+  bot: 'benchmark',
+  userId: 'bot-internal-benchmark',
+  organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+} as const;
+const KWF = {
+  bot: 'kwf-factory-control',
+  userId: 'bot-internal-kwf-factory-control',
+  email: 'kwf-factory-control-internal-bot@kilocode.internal',
+} as const;
+const BOTS: ReadonlyArray<{
+  bot: EnsurableInternalBot;
+  userId: string;
+  organizationId: string;
+}> = [
+  WATCH,
+  BENCHMARK,
+  ...Object.values(GATEWAY_CI_BOTS).map(bot => ({
+    bot: bot.slug,
+    userId: bot.accountId,
+    organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  })),
+  ...KWF_INTERNAL_BOT_SLUGS.map(bot => ({
+    bot,
+    userId: `bot-internal-${bot}`,
+    organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+  })),
+];
+
+async function ensure(bot: string, workload = 'web') {
+  const pending: Promise<unknown>[] = [];
+  const context = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) };
+  const response = await handleInternalBotAccount(
+    new Request(`https://fixture.invalid${UTS_INTERNAL_BOT_ACCOUNT_PATH}`, {
+      method: 'POST',
+      body: JSON.stringify({ bot }),
+    }),
+    async () => ({ status: 'verified', workload }),
+    key => ensureInternalBotAccount(db.url('uts_app_a'), context, 'development', key)
+  );
+  await Promise.all(pending);
+  return response;
+}
+
+async function auditTypes(accountId: string) {
+  const rows = await owner.query(
+    'SELECT event_type, event FROM uts.audit_events WHERE account_id = $1 ORDER BY id',
+    [accountId]
+  );
+  return rows.rows.map(row => {
+    AuditEventSchema.parse(row.event);
+    return z.string().parse(row.event_type);
+  });
+}
+
+async function reset() {
+  for (const { userId } of BOTS) {
+    await owner.query('DELETE FROM uts.subject_tombstones WHERE subject = $1', [userId]);
+    await owner.query('DELETE FROM uts.revocations WHERE subject_id = $1', [userId]);
+    await owner.query('DELETE FROM uts.accounts WHERE id = $1', [userId]);
+  }
+}
+
+describe('uts.ensure_internal_bot_account', () => {
+  beforeEach(reset);
+
+  it.each(BOTS)('creates $bot once and retries safely', async bot => {
+    expect(await auditTypes(bot.userId)).toEqual([]);
+    const first = await ensure(bot.bot);
+    expect(first.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await first.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: true,
+      membershipCreated: false,
+    });
+    const retry = await ensure(bot.bot);
+    expect(retry.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await retry.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: false,
+      membershipCreated: false,
+    });
+    expect(await auditTypes(bot.userId)).toEqual([
+      'ai.kilo.uts.internal_bot_account.ensured',
+      'ai.kilo.uts.internal_bot_account.ensured',
+    ]);
+  });
+
+  it('leaves an existing account untouched and reports no membership change', async () => {
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      BENCHMARK.userId,
+      'benchmark-internal-bot@kilocode.internal',
+    ]);
+    const response = await ensure(BENCHMARK.bot);
+    expect(response.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await response.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: false,
+      membershipCreated: false,
+    });
+  });
+
+  it.each([
+    [
+      'a blocked account',
+      'UPDATE uts.accounts SET status = $2, blocked_at = now() WHERE id = $1',
+      'blocked',
+    ],
+    ['another email', 'UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', 'x@example.com'],
+  ])('refuses %s without changing it', async (_name, change, value) => {
+    expect((await ensure(KWF.bot)).status).toBe(200);
+    await owner.query(change, [KWF.userId, value]);
+    const state = () =>
+      owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [KWF.userId]);
+    const before = await state();
+    const response = await ensure(KWF.bot);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'account_unusable' });
+    expect((await state()).rows).toEqual(before.rows);
+    expect((await auditTypes(KWF.userId)).at(-1)).toBe('ai.kilo.uts.internal_bot_account.denied');
+  });
+
+  it.each([
+    [
+      'a deletion tombstone',
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES ($1, 'revoke', 'account_deleted', 1, gen_random_uuid())`,
+    ],
+    [
+      'a subject revocation',
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, now(), now() + interval '10 minutes')`,
+    ],
+  ])('does not create an account with %s', async (_name, insert) => {
+    await owner.query(insert, [KWF.userId]);
+    expect((await ensure(KWF.bot)).status).toBe(409);
+    expect(
+      (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [KWF.userId])).rows
+    ).toEqual([]);
+  });
+
+  it('refuses a canonical email that belongs to a different account', async () => {
+    const otherSubject = 'fixture-other-account';
+    const priorAudit = await auditTypes(KWF.userId);
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      otherSubject,
+      KWF.email,
+    ]);
+    try {
+      expect((await ensure(KWF.bot)).status).toBe(409);
+      expect(
+        (await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [KWF.email]))
+          .rows
+      ).toEqual([{ id: otherSubject }]);
+      expect(await auditTypes(KWF.userId)).toEqual([
+        ...priorAudit,
+        'ai.kilo.uts.internal_bot_account.denied',
+      ]);
+    } finally {
+      await owner.query('DELETE FROM uts.accounts WHERE id = $1', [otherSubject]);
+    }
+  });
+
+  it('refuses an unlisted slug and a non-Web workload without provisioning', async () => {
+    const priorAudit = await auditTypes(KWF.userId);
+    expect((await ensure('kwf-unlisted')).status).toBe(400);
+    expect((await ensure(KWF.bot, 'kwf-drain')).status).toBe(403);
+    expect(await auditTypes(KWF.userId)).toEqual(priorAudit);
+  });
+});
+
+describe('reserved bot identities', () => {
+  it('restrict provisioning to the fixed identities', async () => {
+    const app = await db.connect('uts_app_a');
+    const ciBot = GATEWAY_CI_BOTS['ci-handbook-kilo-review'];
+    const bot = ciBot.accountId;
+    const ensure = (id: string, email: string) =>
+      app.query('insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]);
+    // The same app role registers ordinary accounts through the sign-in flow.
+    await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
+      rowCount: 1,
+    });
+    await expect(
+      ensure('bot-ci-unknown', 'ci-bot-unknown@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-unknown', 'unknown-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure(
+        'bot-internal-ci-kilo-bench-unknown',
+        'ci-kilo-bench-unknown-internal-bot@kilocode.internal'
+      )
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-kwf-unlisted', 'kwf-unlisted-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure(KWF.userId, 'kwf-experiment-a-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
+    await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });
+  });
+});

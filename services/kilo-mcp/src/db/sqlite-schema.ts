@@ -12,11 +12,9 @@ import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqli
  */
 
 /**
- * Short-lived pending-authorization records for the library-owned OAuth flow
- * (`@cloudflare/workers-oauth-provider`). Created by GET /authorize and read by
- * /authorize/status and /authorize/org while the apps/web device-auth pairing
- * is in flight; the library AuthRequest JSON is the whole authorize request.
- * This is the only hand-rolled state the library does not own (s2).
+ * Short-lived pending-authorization rows, kept for expiry housekeeping. The
+ * legacy consent flow that created them is refused with 404, so no handler
+ * reads or writes them; the alarm still drains expired rows.
  */
 export const oauthPendingAuthorizations = sqliteTable(
   'oauth_pending_authorizations',
@@ -31,7 +29,7 @@ export const oauthPendingAuthorizations = sqliteTable(
     status: text('status', {
       enum: ['pending', 'approved', 'denied', 'expired', 'completed'],
     }).notNull(),
-    /** Set by recordPairingApproval (first-writer-wins); the library identity. */
+    /** Set once the Kilo pairing is recorded (first-writer-wins); the library identity. */
     kilo_user_id: text('kilo_user_id'),
     /** Null for personal (org-less) identities; chosen at /authorize/org. */
     organization_id: text('organization_id'),
@@ -69,16 +67,19 @@ export const oauthRefreshTokenHistory = sqliteTable(
     previous: integer('previous', { mode: 'boolean' }).notNull().default(false),
     expires_at: text('expires_at').notNull(),
   },
-  table => [index('idx_oauth_refresh_token_grant').on(table.user_id, table.grant_id)]
+  table => [
+    index('idx_oauth_refresh_token_grant').on(table.user_id, table.grant_id),
+    // Housekeeping arms its next alarm from the earliest expiry; the index answers it in order.
+    index('idx_oauth_refresh_token_history_expires_at').on(table.expires_at),
+  ]
 );
 
 /**
- * One TOTP authenticator per admin (o2). The row is created on first
- * enrollment and its `secret` is immutable afterwards: a picker re-render must
- * never invalidate the secret the admin already scanned. `verified_at` stays
- * null until `confirmAuthenticator` proves possession with a current code;
- * `last_used_step` records the RFC 6238 step of the last accepted execution
- * code, which is what makes an accepted code single use.
+ * One TOTP authenticator per admin (o2). The `secret` is immutable once
+ * written, so re-reading the row never invalidates the secret the admin
+ * already scanned. `verified_at` stays null until a current code proves
+ * possession; `last_used_step` records the RFC 6238 step of the last accepted
+ * execution code, which is what makes an accepted code single use.
  *
  * `failed_attempts` and `locked_until` are the account-wide wrong-code limiter:
  * a protected request's own `attempts` cap is reset by every new
@@ -148,5 +149,7 @@ export const mcpProtectedRequests = sqliteTable(
       table.status,
       table.expires_at
     ),
+    // Housekeeping arms its next alarm from the earliest expiry; the index answers it in order.
+    index('idx_mcp_protected_requests_expires_at').on(table.expires_at),
   ]
 );

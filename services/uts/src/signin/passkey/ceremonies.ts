@@ -1,0 +1,452 @@
+import type * as WebAuthn from '@simplewebauthn/server';
+import type { RegistrationResponseJSON } from '@simplewebauthn/server';
+import { aaguidOrNull } from '@kilocode/uts-contracts';
+import { Buffer } from 'node:buffer';
+import { z } from 'zod';
+import { failureResponse } from '../../oauth/errors';
+import { jsonResponse } from '../../responses';
+import { base64url, randomCredential, sha256 } from '../../token/credentials';
+import { ssoDomain } from '../identity-settlement';
+import { lastMethodCookie } from '../last-method';
+import { anonymousWriteRefusal } from '../limits';
+import { requestNetwork } from '../network';
+import { readSameOriginJson } from '../requests';
+import { sessionCookie, sessionCookieValue } from '../session';
+import type { SignInDeps } from '../deps';
+import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
+import {
+  AuthenticationResponseSchema,
+  type ResponseChallenge,
+  challengeHashOf,
+  signInWithPasskeyAssertion,
+  verifyAssertion,
+} from './assertion';
+
+/**
+ * `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
+ * start, so the token, refresh and ticket paths of the same Worker never pay for them.
+ */
+let library: Promise<typeof WebAuthn> | null = null;
+const webauthn = () => (library ??= import('@simplewebauthn/server'));
+
+/**
+ * The WebAuthn ceremonies of the sign-in pages (design 5.14), through `@simplewebauthn/server`:
+ * sign-in with a discoverable passkey, which starts a browser session; registration of a passkey
+ * in a signed-in session, a tier A action; and a passkey step-up of a session, a tier B check.
+ *
+ * * `POST /signin/passkey/options` stores a challenge (one statement) and answers the options.
+ * * `POST /signin/passkey/verify` reads the challenge and the passkey (one statement), verifies
+ *   the response in the Worker, and records the result (one statement): the session, the
+ *   registration or the step-up, which consumes the challenge. Both statements share one
+ *   connection.
+ *
+ * Every ceremony requires user verification, as the web app's passkeys do today. The relying
+ * party comes from configuration (`WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`), never from the request.
+ */
+
+/** The browser's timeout for a ceremony; the challenge lives 5 minutes. */
+const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
+const RP_NAME = 'Kilo';
+/**
+ * The step-up context: `device` marks the device approval's step-up, whose refusal may offer the
+ * SSO recovery; `staff` marks the staff step-up page (src/signin/passkey-step-up.ts), the one
+ * ceremony whose proof the step-up-gated staff scopes accept. A header, never a body field, so a
+ * page served by the new script still passes the previous Worker's strict request schema during
+ * a gradual rollout or a rollback; `Headers.get` matches the name case-insensitively.
+ */
+const STEP_UP_CONTEXT = 'x-uts-step-up-context';
+
+function stepUpPurposeOf(request: Request): StepUpPurpose {
+  return request.headers.get(STEP_UP_CONTEXT) === 'staff' ? 'staff' : 'generic';
+}
+
+/**
+ * The hash a staff step-up's challenge is stored and looked up under. Options and verification
+ * both name the purpose, so a challenge issued for a generic step-up never completes as the
+ * staff one, nor the reverse.
+ */
+const staffChallengeHash = (challenge: string) => sha256(`staff:${challenge}`);
+
+/** A passkey request body holds one authenticator response; a larger body is refused unread. */
+const MAX_BODY_BYTES = 16 * 1024;
+
+const Base64Url = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+$/)
+  .max(8192);
+const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'] as const;
+
+const RegistrationResponseSchema = z.strictObject({
+  id: Base64Url,
+  rawId: Base64Url,
+  type: z.literal('public-key'),
+  authenticatorAttachment: z.enum(['cross-platform', 'platform']).optional(),
+  clientExtensionResults: z.looseObject({}),
+  response: z.strictObject({
+    clientDataJSON: Base64Url,
+    attestationObject: Base64Url,
+    authenticatorData: Base64Url.optional(),
+    transports: z.array(z.enum(TRANSPORTS)).max(8).optional(),
+    publicKeyAlgorithm: z.number().int().optional(),
+    publicKey: Base64Url.optional(),
+  }),
+});
+
+/** A passkey's name as the user's list shows it. */
+const PasskeyNameSchema = z
+  .string()
+  .trim()
+  .regex(/^[^\p{Cc}\p{Cf}]{1,100}$/u);
+
+/**
+ * The options request: `autofill` marks the passkey page's conditional request, which asks for a
+ * challenge on every sign-in page view and so counts in a smaller window than the passkey button
+ * (src/signin/limits.ts). Only the sign-in ceremony has one.
+ */
+const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
+  z.strictObject({ ceremony: z.literal('sign_in'), autofill: z.boolean().optional() }),
+  z.strictObject({ ceremony: z.literal('registration') }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    expectedSessionId: z.uuid().optional(),
+  }),
+]);
+
+const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
+  z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    response: AuthenticationResponseSchema,
+    expectedSessionId: z.uuid().optional(),
+  }),
+  z.strictObject({
+    ceremony: z.literal('registration'),
+    response: RegistrationResponseSchema,
+    name: PasskeyNameSchema,
+  }),
+]);
+
+/** The reason strings of a refused ceremony; the response and the audit row carry only these. */
+type Refusal =
+  | 'no_session'
+  | 'unknown_challenge'
+  | 'unknown_passkey'
+  | 'passkey_refused'
+  | 'challenge_used'
+  | 'gate_required'
+  | 'already_registered'
+  | 'limit_reached'
+  | 'account_inactive'
+  | 'account_managed_by_web'
+  | 'sso_required'
+  | 'session_mismatch';
+
+const REFUSAL_STATUS: Record<Refusal, number> = {
+  no_session: 401,
+  unknown_challenge: 400,
+  unknown_passkey: 400,
+  passkey_refused: 400,
+  challenge_used: 400,
+  gate_required: 403,
+  already_registered: 409,
+  limit_reached: 409,
+  account_inactive: 403,
+  account_managed_by_web: 409,
+  // The account's address is in a domain whose org requires SSO (design 5.2).
+  sso_required: 403,
+  // Another tab replaced the issuer cookie after this page rendered for one session.
+  session_mismatch: 403,
+};
+
+function refused(reason: Refusal): Response {
+  return jsonResponse({ error: reason }, REFUSAL_STATUS[reason]);
+}
+
+function descriptorsJson(passkeys: readonly PasskeyDescriptor[]) {
+  return passkeys.map(passkey => ({
+    id: base64url(passkey.credentialId),
+    transports: [...passkey.transports],
+  }));
+}
+
+/** A fresh challenge: 32 random bytes, and the SHA-256 the identity store keeps. */
+async function newChallenge(): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
+  const value = crypto.getRandomValues(new Uint8Array(32));
+  return { value, hash: await sha256(base64url(value)) };
+}
+
+async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
+  const value = sessionCookieValue(request);
+  return value === null ? null : await sha256(value);
+}
+
+export async function handlePasskeyOptions(request: Request, deps: SignInDeps): Promise<Response> {
+  const body = await readSameOriginJson(request, OptionsRequestSchema, MAX_BODY_BYTES);
+  if (body instanceof Response) return body;
+  const { rpId } = deps.config.relyingParty;
+  const { ceremony } = body;
+  const sessionTokenHash = ceremony === 'sign_in' ? null : await sessionHashOf(request);
+  if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
+  // Every challenge is a row: a sign-in counts per network in its own windows, and a session
+  // ceremony (registration, step-up) counts in one of its own before its session read.
+  const address = requestNetwork(request).clientIp;
+  const autofill = 'autofill' in body && body.autofill === true;
+  const limited = anonymousWriteRefusal(
+    address,
+    ceremony !== 'sign_in'
+      ? 'passkey_session_challenge'
+      : autofill
+        ? 'passkey_autofill_challenge'
+        : 'passkey_sign_in_challenge'
+  );
+  if (limited !== null) return limited;
+  const challenge = await newChallenge();
+  const challengeHash =
+    ceremony === 'step_up' && stepUpPurposeOf(request) === 'staff'
+      ? await staffChallengeHash(base64url(challenge.value))
+      : challenge.hash;
+
+  try {
+    const created = await deps.signIn(async store =>
+      store.createChallenge({
+        ceremony,
+        challengeHash,
+        rpId,
+        sessionTokenHash,
+        newUserHandle:
+          ceremony === 'registration' ? crypto.getRandomValues(new Uint8Array(32)) : null,
+        ...(body.ceremony === 'step_up' && body.expectedSessionId !== undefined
+          ? { expectedSessionId: body.expectedSessionId }
+          : {}),
+      })
+    );
+    // A step-up for an account without a passkey names what the device page can offer: only a
+    // live read tells whether its address's domain can still start SSO, and that read runs only
+    // here, for the device page's own step-up, when a user actually reaches the recovery. The
+    // consent and passkey step-up pages ignore `sso`, so they never pay for it. Every other
+    // refusal stays reason-only, and the address itself never leaves the Worker.
+    if (created.outcome === 'no_passkey') {
+      let ssoStartable = false;
+      const ssoStartAvailable = deps.methods.ssoStartAvailable;
+      if (
+        request.headers.get(STEP_UP_CONTEXT) === 'device' &&
+        !created.recent &&
+        created.sso &&
+        deps.methods.settings.sso.status === 'on' &&
+        ssoStartAvailable !== undefined &&
+        created.email !== null
+      ) {
+        try {
+          ssoStartable = await ssoStartAvailable(ssoDomain(created.email));
+        } catch {
+          ssoStartable = false;
+        }
+      }
+      return jsonResponse({ error: 'no_passkey', recent: created.recent, sso: ssoStartable }, 409);
+    }
+    if (created.outcome !== 'created') return refused(created.outcome);
+    if (ceremony === 'registration') {
+      if (created.registration === null) throw new Error('a registration challenge without a user');
+      const { generateRegistrationOptions } = await webauthn();
+      const options = await generateRegistrationOptions({
+        rpName: RP_NAME,
+        rpID: rpId,
+        userName: created.registration.accountEmail,
+        userID: new Uint8Array(created.registration.userHandle),
+        challenge: challenge.value,
+        timeout: CEREMONY_TIMEOUT_MS,
+        attestationType: 'none',
+        excludeCredentials: descriptorsJson(created.passkeys),
+        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      });
+      return jsonResponse({ options }, 200);
+    }
+    const { generateAuthenticationOptions } = await webauthn();
+    const options = await generateAuthenticationOptions({
+      rpID: rpId,
+      challenge: challenge.value,
+      timeout: CEREMONY_TIMEOUT_MS,
+      userVerification: 'required',
+      allowCredentials: ceremony === 'step_up' ? descriptorsJson(created.passkeys) : [],
+    });
+    return jsonResponse({ options }, 200);
+  } catch (error) {
+    return failureResponse(error, 'passkey_options');
+  }
+}
+
+type Verified = z.output<typeof VerifyRequestSchema>;
+
+async function verifySignIn(
+  request: Request,
+  body: Extract<Verified, { ceremony: 'sign_in' }>,
+  deps: SignInDeps,
+  store: SignInStore
+): Promise<Response> {
+  const sessionToken = randomCredential();
+  const result = await signInWithPasskeyAssertion(
+    body.response,
+    deps,
+    store,
+    requestNetwork(request),
+    await sha256(sessionToken)
+  );
+  if (result.outcome === 'temporarily_unavailable') {
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503);
+  }
+  // The assertion verified, so the page may name the address its organization requires; every
+  // refusal before that point answers with its reason alone.
+  if (result.outcome === 'sso_required') {
+    return jsonResponse({ error: 'sso_required', email: result.email }, 403);
+  }
+  // An unknown credential answers like a refused one, so the answer never tells which credential
+  // ids exist.
+  if (result.outcome === 'unknown_passkey') return refused('passkey_refused');
+  if (result.outcome !== 'signed_in') return refused(result.outcome);
+  const response = jsonResponse({ outcome: 'signed_in' }, 200, {
+    'Set-Cookie': sessionCookie(sessionToken),
+  });
+  response.headers.append('Set-Cookie', lastMethodCookie('passkey'));
+  return response;
+}
+
+async function verifyStepUp(
+  body: Extract<Verified, { ceremony: 'step_up' }>,
+  { sessionTokenHash, challenge }: SessionCeremony,
+  purpose: StepUpPurpose,
+  deps: SignInDeps,
+  store: SignInStore
+): Promise<Response> {
+  const local = await store.readAssertion({
+    ceremony: 'step_up',
+    challengeHash: challenge.hash,
+    credentialId: Buffer.from(body.response.rawId, 'base64url'),
+    sessionTokenHash,
+    ...(body.expectedSessionId === undefined ? {} : { expectedSessionId: body.expectedSessionId }),
+  });
+  if (local.outcome !== 'ok') return refused(local.outcome);
+  const result = await verifyAssertion(body.response, challenge.challenge, local, deps, 'step_up');
+  if (result === null) {
+    await store.recordPasskeyFailure(
+      deps.config.environment,
+      local.passkeyId,
+      'step_up',
+      'assertion invalid'
+    );
+    return refused('passkey_refused');
+  }
+  const stepUp = await store.completeStepUp({
+    challengeHash: challenge.hash,
+    passkeyId: local.passkeyId,
+    previousCount: local.signCount,
+    newCount: result.newCount,
+    backedUp: result.backedUp,
+    environment: deps.config.environment,
+    sessionTokenHash,
+    expectedSessionId: body.expectedSessionId,
+    purpose,
+  });
+  if (stepUp.outcome !== 'completed') {
+    return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
+  }
+  return jsonResponse(
+    {
+      outcome: 'step_up_completed',
+      expires_at: stepUp.expiresAt.toISOString(),
+      handle_updated: stepUp.handleUpdated,
+    },
+    200
+  );
+}
+
+/** A session ceremony's request: the session cookie's hash and the response's own challenge. */
+type SessionCeremony = {
+  sessionTokenHash: Uint8Array;
+  challenge: ResponseChallenge;
+};
+
+async function verifyRegistration(
+  body: Extract<Verified, { ceremony: 'registration' }>,
+  { sessionTokenHash, challenge }: SessionCeremony,
+  deps: SignInDeps,
+  store: SignInStore
+): Promise<Response> {
+  const json: RegistrationResponseJSON = { ...body.response, clientExtensionResults: {} };
+  let info;
+  try {
+    const { verifyRegistrationResponse } = await webauthn();
+    const verified = await verifyRegistrationResponse({
+      response: json,
+      // The registration statement accepts only a challenge this session was given.
+      expectedChallenge: challenge.challenge,
+      expectedOrigin: [...deps.config.relyingParty.origins],
+      expectedRPID: deps.config.relyingParty.rpId,
+      requireUserVerification: true,
+    });
+    if (!verified.verified) return refused('passkey_refused');
+    info = verified.registrationInfo;
+  } catch {
+    return refused('passkey_refused');
+  }
+  const registered = await store.registerPasskey({
+    environment: deps.config.environment,
+    challengeHash: challenge.hash,
+    sessionTokenHash,
+    credentialId: Buffer.from(info.credential.id, 'base64url'),
+    publicKey: info.credential.publicKey,
+    signCount: BigInt(info.credential.counter),
+    aaguid: aaguidOrNull(info.aaguid),
+    transports: body.response.response.transports ?? [],
+    backupEligible: info.credentialDeviceType === 'multiDevice',
+    backedUp: info.credentialBackedUp,
+    name: body.name,
+  });
+  if (registered.outcome !== 'registered') return refused(registered.outcome);
+  return jsonResponse({ outcome: 'registered', passkey_id: registered.passkeyId }, 201);
+}
+
+export async function handlePasskeyVerify(request: Request, deps: SignInDeps): Promise<Response> {
+  const body = await readSameOriginJson(request, VerifyRequestSchema, MAX_BODY_BYTES);
+  if (body instanceof Response) return body;
+  // Every cheap refusal runs before the store opens a connection: an anonymous sign-in counts in
+  // its own window (each one can reach Web's resolver), and a session ceremony counts in another,
+  // then needs its cookie and a decodable challenge.
+  const limited = anonymousWriteRefusal(
+    requestNetwork(request).clientIp,
+    body.ceremony === 'sign_in' ? 'passkey_sign_in_verify' : 'passkey_session_verify'
+  );
+  if (limited !== null) return limited;
+  if (body.ceremony === 'sign_in') {
+    if ((await challengeHashOf(body.response.response.clientDataJSON)) === null)
+      return refused('unknown_challenge');
+    return await inStore(deps, store => verifySignIn(request, body, deps, store));
+  }
+  const sessionTokenHash = await sessionHashOf(request);
+  if (sessionTokenHash === null) return refused('no_session');
+  const challenge = await challengeHashOf(body.response.response.clientDataJSON);
+  if (challenge === null) return refused('unknown_challenge');
+  if (body.ceremony === 'registration') {
+    const session = { sessionTokenHash, challenge };
+    return await inStore(deps, store => verifyRegistration(body, session, deps, store));
+  }
+  const purpose = stepUpPurposeOf(request);
+  const session = {
+    sessionTokenHash,
+    challenge:
+      purpose === 'staff'
+        ? { challenge: challenge.challenge, hash: await staffChallengeHash(challenge.challenge) }
+        : challenge,
+  };
+  return await inStore(deps, store => verifyStepUp(body, session, purpose, deps, store));
+}
+
+async function inStore(
+  deps: SignInDeps,
+  verify: (store: SignInStore) => Promise<Response>
+): Promise<Response> {
+  try {
+    return await deps.signIn(verify);
+  } catch (error) {
+    return failureResponse(error, 'passkey_verify');
+  }
+}

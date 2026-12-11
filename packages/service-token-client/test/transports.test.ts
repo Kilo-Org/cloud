@@ -1,0 +1,501 @@
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MINT_BATCH_WINDOW_MS } from '../src/client';
+import { ServiceTokenError, ServiceTokenTransportError } from '../src/errors';
+import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
+import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
+
+const WEB = { audience: 'web', scope: 'web:sts.canary' };
+
+function issued(request: MintRequest): MintResult {
+  return {
+    status: 'ok',
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'issued',
+      audience,
+      scope,
+      token: 'header.payload.signature',
+      jti: 'jti-1',
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  };
+}
+
+/** A 200 answer whose body never arrives; aborting `signal` ends it with the abort reason. */
+function stalledResponse(signal: AbortSignal): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        if (signal.aborted) controller.error(signal.reason);
+        else {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        }
+      },
+    }),
+    { status: 200 }
+  );
+}
+
+async function settle<T>(promise: Promise<T>, ms = MINT_BATCH_WINDOW_MS + 5): Promise<T> {
+  await vi.advanceTimersByTimeAsync(ms);
+  return await promise;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('createWorkerServiceTokens', () => {
+  it('mints through the binding and disposes the RPC result', async () => {
+    const dispose = vi.fn();
+    const mintTokens = vi.fn(async (request: MintRequest) => ({
+      ...issued(request),
+      [Symbol.dispose]: dispose,
+    }));
+    const tokens = createWorkerServiceTokens({ mintTokens });
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(mintTokens).toHaveBeenCalledWith({ tokens: [WEB] });
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses one client for one binding and keeps separate bindings apart', () => {
+    const binding = { mintTokens: vi.fn(async (request: MintRequest) => issued(request)) };
+    const first = workerServiceTokensFor(binding);
+    expect(workerServiceTokensFor(binding)).toBe(first);
+    expect(workerServiceTokensFor({ mintTokens: binding.mintTokens })).not.toBe(first);
+  });
+});
+
+describe('createHttpServiceTokens', () => {
+  it('posts the mint request with the identity token to /v1/token', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    // The client posts a string URL and a JSON string body.
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init: init ?? {} });
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      return Response.json(issued(request), { status: 200 });
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test/',
+      getIdentityToken: async () => 'identity-token',
+      fetch: fetchFn as typeof fetch,
+    });
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://sts.test/v1/token');
+    expect(calls[0].init.method).toBe('POST');
+    expect(new Headers(calls[0].init.headers).get('authorization')).toBe('Bearer identity-token');
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ tokens: [WEB] });
+  });
+
+  it('maps a 401 identity_rejected to a denial', async () => {
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: () => 'identity-token',
+      fetch: (async () =>
+        Response.json({ status: 'identity_rejected' }, { status: 401 })) as typeof fetch,
+    });
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+  });
+
+  it('never follows a redirect: the mint is manual and a 3xx is unavailable', async () => {
+    const redirects: (RequestRedirect | undefined)[] = [];
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) => {
+        redirects.push(init?.redirect);
+        // A followed redirect would carry the identity token to the target and answer its body.
+        return init?.redirect === 'manual'
+          ? new Response(null, { status: 302, headers: { location: 'https://elsewhere.test/' } })
+          : Response.json(issued(JSON.parse(init?.body as string) as MintRequest));
+      }) as typeof fetch,
+    });
+    expect(await settle(tokens.get(WEB).catch((caught: unknown) => caught))).toMatchObject({
+      reason: 'unavailable',
+    });
+    expect(redirects).toEqual(['manual']);
+  });
+
+  it('treats a failing identity provider and a status that disagrees with the body as unavailable', async () => {
+    const failing = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => {
+        throw new Error('no Vercel token for the STS audience: no token before the deadline');
+      },
+      fetch: (async () => {
+        throw new Error('not called');
+      }) as typeof fetch,
+    });
+    expect(await settle(failing.get(WEB).catch((caught: unknown) => caught))).toMatchObject({
+      reason: 'unavailable',
+    });
+
+    const mismatched = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) =>
+        Response.json(issued(JSON.parse(init?.body as string) as MintRequest), {
+          status: 503,
+        })) as typeof fetch,
+    });
+    expect(await settle(mismatched.get(WEB).catch((caught: unknown) => caught))).toMatchObject({
+      reason: 'unavailable',
+    });
+  });
+
+  it('ends both tries of a refused attempt before the client stops waiting', async () => {
+    // STS refuses the first identity token after 9 s; the fresh one would take 20 s more, then
+    // a mint: about 40 s in all without one deadline for both tries.
+    let identities = 0;
+    const getIdentityToken = Object.assign(
+      async () => {
+        identities += 1;
+        if (identities > 1) {
+          const fresh = Promise.withResolvers<void>();
+          setTimeout(fresh.resolve, 20_000);
+          await fresh.promise;
+        }
+        return `identity-${identities}`;
+      },
+      { invalidate: async () => true }
+    );
+    const fetchFn = vi.fn(async () => {
+      const answered = Promise.withResolvers<void>();
+      setTimeout(answered.resolve, 9_000);
+      await answered.promise;
+      return Response.json({ status: 'identity_rejected' }, { status: 401 });
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+
+    let settled: unknown = null;
+    void tokens.get(WEB).catch((caught: unknown) => {
+      settled = caught;
+    });
+    await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS - 1);
+    expect(settled).toBeInstanceOf(ServiceTokenError);
+    expect(settled).toMatchObject({
+      reason: 'unavailable',
+      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+    });
+    expect(identities).toBe(2);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the refusal when the identity source cannot invalidate before the deadline', async () => {
+    const invalidate = vi.fn(() => Promise.withResolvers<boolean>().promise);
+    const getIdentityToken = Object.assign(async () => 'identity-token', { invalidate });
+    const fetchFn = vi.fn(async () =>
+      Response.json({ status: 'identity_rejected' }, { status: 401 })
+    );
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+
+    let settled: unknown = null;
+    void tokens.get(WEB).catch((caught: unknown) => {
+      settled = caught;
+    });
+    await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS - 1);
+    expect(settled).toBeInstanceOf(ServiceTokenError);
+    expect(settled).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused attempt whose fresh identity token fits the deadline still mints', async () => {
+    let identities = 0;
+    const getIdentityToken = Object.assign(
+      async () => {
+        identities += 1;
+        if (identities > 1) {
+          const fresh = Promise.withResolvers<void>();
+          setTimeout(fresh.resolve, 10_000);
+          await fresh.promise;
+        }
+        return `identity-${identities}`;
+      },
+      { invalidate: async () => true }
+    );
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      const answered = Promise.withResolvers<void>();
+      setTimeout(answered.resolve, 9_000);
+      await answered.promise;
+      return new Headers(init?.headers).get('authorization') === 'Bearer identity-1'
+        ? Response.json({ status: 'identity_rejected' }, { status: 401 })
+        : Response.json(issued(JSON.parse(init?.body as string) as MintRequest));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+    expect(await settle(tokens.get(WEB), HTTP_ATTEMPT_TIMEOUT_MS - 1)).toBe(
+      'header.payload.signature'
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('a transport failure on the retry after a dropped identity is a pending denial, not an outage', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(async () => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn(async () => {
+      if (identities <= 1) return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      throw new Error('STS unreachable');
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('a valid 503 on the retry after a dropped identity drops the held token for its retry delay', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(async () => `identity-${++identities}`, { invalidate });
+    let calls = 0;
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 2) return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      if (calls === 3) {
+        return Response.json({ status: 'unavailable', retryAfterSeconds: 30 }, { status: 503 });
+      }
+      return Response.json(issued(JSON.parse(init?.body as string) as MintRequest));
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    // Past renewal (240 s) but inside the held token's usable window (270 s): an ordinary
+    // 503 would keep serving it, the pending denial must drop it for the 503's own delay.
+    await vi.advanceTimersByTimeAsync(241_000);
+    await settle(tokens.get(WEB).catch(() => undefined));
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryAfterSeconds: 30 });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('failure codes', () => {
+  function http(fetchFn: typeof fetch, getIdentityToken: () => string | Promise<string>) {
+    return createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn,
+    });
+  }
+
+  it('classifies an attempt that never answers as a timeout', async () => {
+    const tokens = http(
+      (() => new Promise<Response>(() => {})) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(
+      tokens.get(WEB).catch((caught: unknown) => caught),
+      HTTP_ATTEMPT_TIMEOUT_MS + MINT_BATCH_WINDOW_MS + 100
+    );
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'timeout',
+    });
+  });
+
+  it('classifies an unavailable answer as the upstream and keeps its retry delay', async () => {
+    const tokens = http(
+      (async () =>
+        Response.json(
+          { status: 'unavailable', retryAfterSeconds: 5 },
+          { status: 503, headers: { 'Retry-After': '5' } }
+        )) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryAfterSeconds: 5,
+      code: 'upstream_unavailable',
+    });
+    expect((error as ServiceTokenError).cause).toBeInstanceOf(ServiceTokenTransportError);
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      code: 'upstream_unavailable',
+      status: 503,
+      retryAfterSeconds: 5,
+    });
+  });
+
+  it('classifies a mint answer whose body the deadline aborts as a timeout', async () => {
+    const abort = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
+    const tokens = http(
+      async () => stalledResponse(abort.signal),
+      () => 'identity-token'
+    );
+
+    const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+    abort.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    const error = await settle(reading, HTTP_ATTEMPT_TIMEOUT_MS);
+
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'timeout',
+      status: 200,
+    });
+  });
+
+  it('classifies a mint answer whose body fails in transit as the upstream, not as malformed', async () => {
+    const tokens = http(
+      (async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'upstream_unavailable',
+      status: 200,
+    });
+  });
+
+  it('classifies a 200 mint body that is not JSON as malformed', async () => {
+    const tokens = http(
+      (async () => new Response('upstream proxy error', { status: 200 })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'malformed_response',
+      status: 200,
+    });
+  });
+
+  it('classifies a 5xx whose body breaks the contract as the upstream, not as malformed', async () => {
+    const tokens = http(
+      (async () =>
+        new Response('upstream proxy error', {
+          status: 503,
+          headers: { 'Retry-After': '30' },
+        })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'upstream_unavailable',
+      status: 503,
+      retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies a contract-less answer as malformed', async () => {
+    const tokens = http(
+      (async () => Response.json({ status: 'ok' })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'ServiceTokenTransportError',
+      code: 'malformed_response',
+      status: 200,
+    });
+  });
+
+  it('classifies a denial as denied', async () => {
+    const tokens = http(
+      (async () => Response.json({ status: 'identity_rejected' }, { status: 401 })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({
+      reason: 'denied',
+      deniedReason: 'identity_rejected',
+      code: 'denied',
+    });
+  });
+
+  it('classifies an empty identity token as a configuration failure', async () => {
+    const tokens = http(
+      (async () => {
+        throw new Error('not called');
+      }) as typeof fetch,
+      () => ''
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'configuration' });
+  });
+
+  it('classifies a request the client cannot build as a configuration failure', async () => {
+    const tokens = http(
+      (async () => {
+        throw new Error('not called');
+      }) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await tokens
+      .get({ audience: 'web', scope: 'not a scope' })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      reason: 'denied',
+      deniedReason: 'invalid_request',
+      code: 'configuration',
+    });
+  });
+});

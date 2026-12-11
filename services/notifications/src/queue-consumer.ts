@@ -1,49 +1,67 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { user_push_tokens } from '@kilocode/db/schema';
-import { inArray } from 'drizzle-orm';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
+import {
+  expoReceiptErrorLabel,
+  toDiagnosticError,
+  withDiagnosticStage,
+} from './lib/diagnostic-error';
 import type { TicketTokenPair } from './lib/expo-push';
 import { checkPushReceipts } from './lib/expo-push';
+import { deleteStalePushRegistrations } from './lib/stale-push-tokens';
+import { readNotificationsSecret } from './secrets';
 
 type ReceiptCheckMessage = {
   ticketTokenPairs: TicketTokenPair[];
 };
 
-export async function queue(batch: MessageBatch<ReceiptCheckMessage>, env: Env): Promise<void> {
+export async function queue(
+  batch: MessageBatch<ReceiptCheckMessage>,
+  env: Env,
+  ctx: SecretsExecutionContext
+): Promise<void> {
   for (const msg of batch.messages) {
     try {
-      await processReceiptCheck(env, msg.body);
+      await processReceiptCheck(env, msg.body, ctx);
       msg.ack();
     } catch (err) {
       console.error('Receipt check failed, will retry', {
         ticketCount: msg.body.ticketTokenPairs.length,
-        error: err instanceof Error ? err.message : String(err),
+        error: toDiagnosticError('receipt_check', err).message,
       });
       msg.retry();
     }
   }
 }
 
-async function processReceiptCheck(env: Env, message: ReceiptCheckMessage): Promise<void> {
-  const accessToken = await env.EXPO_ACCESS_TOKEN.get();
-  const { staleTokens, receiptErrors } = await checkPushReceipts(
+async function processReceiptCheck(
+  env: Env,
+  message: ReceiptCheckMessage,
+  ctx: SecretsExecutionContext
+): Promise<void> {
+  const accessToken = await readNotificationsSecret(env, 'NOTIFICATIONS_EXPO_ACCESS_TOKEN', ctx);
+  const { staleRegistrations = [], receiptErrors } = await checkPushReceipts(
     message.ticketTokenPairs,
     accessToken
   );
 
-  if (staleTokens.length > 0) {
+  if (staleRegistrations.length > 0) {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-    await db.delete(user_push_tokens).where(inArray(user_push_tokens.token, staleTokens));
-    console.log(`Receipt check: cleaned up ${staleTokens.length} stale push token(s)`);
+    const cleanup = await withDiagnosticStage('stale_push_token_cleanup', () =>
+      deleteStalePushRegistrations(db, staleRegistrations)
+    );
+    console.log(
+      `Receipt check: cleaned up ${cleanup.deleted} stale push token(s), skipped ${cleanup.skippedUnversioned} unversioned`
+    );
   }
 
   if (receiptErrors.length > 0) {
+    // The documented Expo code only: the receipt's provider text is never logged.
     console.warn('Receipt check returned non-stale Expo receipt error(s)', {
       errorCount: receiptErrors.length,
       errors: receiptErrors.map(error => ({
         ticketId: error.ticketId,
-        errorCode: error.errorCode,
-        message: error.message,
+        errorCode: expoReceiptErrorLabel(error.errorCode),
       })),
     });
   }

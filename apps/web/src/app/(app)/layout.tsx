@@ -11,6 +11,7 @@ import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';
 import { LegacySessionDatabasePurge } from '@/components/LegacySessionDatabasePurge';
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
+import { MaintenanceBanner } from './components/MaintenanceBanner';
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleTestingProvider>
@@ -33,6 +34,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 </Suspense>
                 <SidebarInset>
                   <AppTopbar />
+                  <MaintenanceBanner />
                   <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
                     {children}
                   </main>

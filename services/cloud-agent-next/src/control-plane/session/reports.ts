@@ -26,20 +26,32 @@ import {
 import {
   classifyControlPlaneRunFailure,
   type ControlPlaneRunFailure,
+  type ControlPlaneFailureClassification,
 } from '../../telemetry/control-plane-failure.js';
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
 import type { SessionMessage } from './messages.js';
 
 /**
- * Bounded assistant facts that only the outcome carries. The message row stores
- * no assistant facts (spec §5), so a report built after settlement must be told
- * them by the settling caller.
+ * Bounded facts supplied by the settling caller and retained in the message's
+ * settlement record for polling (spec §5).
  */
 export type ControlPlaneReportFacts = {
   assistantReason?: CloudAgentAssistantFailureReason;
   providerOwnership?: CloudAgentProviderOwnership;
   workspaceSubtype?: WorkspaceFailureSubtype;
   gateResult?: 'pass' | 'fail';
+};
+
+/**
+ * Subtypes added after the public failure contract froze. The callback and public
+ * projection keep their specific message but name a legacy subtype, so an older
+ * strict reader still accepts the record and its classifier keeps the right category.
+ */
+const PUBLIC_LEGACY_WORKSPACE_SUBTYPES: Partial<
+  Record<WorkspaceFailureSubtype, WorkspaceFailureSubtype>
+> = {
+  commit_read_timeout: 'workspace_setup_unknown',
+  git_ip_allow_list_blocked: 'git_authentication_failed',
 };
 
 /** The message state vocabulary maps onto the report `run.status` (spec §10). */
@@ -84,29 +96,41 @@ export function classifySettledMessageFailure(
   });
 }
 
+export type SettledMessageFailure = SafeFailureProjection & ControlPlaneFailureClassification;
+
 /**
  * The structured failure a terminal callback carries. It mirrors the legacy
  * plane's `projectSafeFailure(state)` so a receiver can classify the failure
  * from structure (stage, code, workspace subtype, assistant reason) rather than
- * matching error text. Returns `undefined` for a non-terminal message.
+ * matching error text. Only failed or cancelled messages have a failure.
  */
 export function projectSettledMessageFailure(
   message: SessionMessage,
   facts: ControlPlaneReportFacts
-): SafeFailureProjection | undefined {
+): SettledMessageFailure | undefined {
   if (message.state !== 'failed' && message.state !== 'cancelled') return undefined;
   const classification = classifySettledMessageFailure(message, facts);
-  return projectSafeFailure({
+  const projected = projectSafeFailure({
     failureStage: classification.stage,
     failureCode: classification.code,
-    ...(facts.workspaceSubtype === undefined ? {} : { failureSubtype: facts.workspaceSubtype }),
-    ...(facts.assistantReason === undefined
-      ? {}
-      : { assistantFailureReason: facts.assistantReason }),
-    ...(facts.providerOwnership === undefined
-      ? {}
-      : { providerOwnership: facts.providerOwnership }),
+    failureSubtype: facts.workspaceSubtype,
+    assistantFailureReason: facts.assistantReason,
+    providerOwnership: facts.providerOwnership,
   });
+  const publicSubtype =
+    projected?.subtype === undefined
+      ? undefined
+      : PUBLIC_LEGACY_WORKSPACE_SUBTYPES[projected.subtype];
+  return {
+    ...projected,
+    // Callback targets and public polling are not version-locked with this
+    // Worker. The projected message keeps the specific cause, but the public
+    // subtype stays the legacy value an older reader already accepts, so a
+    // strict pre-upgrade reader still reads the whole failure record.
+    ...(publicSubtype === undefined ? {} : { subtype: publicSubtype }),
+    stage: classification.stage,
+    code: classification.code,
+  };
 }
 
 function timestamp(value: number): string {

@@ -1,10 +1,15 @@
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
 import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -15,6 +20,9 @@ import type {
   PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
+import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   OrganizationPlan,
@@ -22,6 +30,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { BalancePayer } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
+  resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
   type EffectiveModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
@@ -29,11 +38,15 @@ import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gatewa
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { modelDoesNotExistResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
-  extractHeaderAndLimitLength,
-  makeErrorReadable,
-  modelDoesNotExistResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+  credentialUnreadableResponse,
+  byokKiloCreditsFallbackRefusedResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import {
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
@@ -45,6 +58,8 @@ import {
   resolveGatewayCaller,
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
   getRouteInferenceRegion,
   type OrganizationGatewaySettings,
@@ -63,11 +78,11 @@ import {
   emitGatewayApiMetrics,
   type ApiMetricsParams,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   responseUsageContext,
   rewriteModelResponse_UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { fetchUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
@@ -101,6 +116,8 @@ type UsageEndpointUpstreamBodyInput<Body> = {
 type UsageEndpointUpstreamResponse = {
   response: Response;
   usageContext: MicrodollarUsageContext;
+  /** The `microdollar_usage.id` the request records, which the response reports as its id. */
+  usageId: string;
   requestSpan: Span;
   provider: Provider;
   userByok: BYOKResult[] | null;
@@ -137,7 +154,13 @@ export type UsageEndpoint<Body> = {
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
-  }): Promise<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }>;
+    /** The owner's `resolveByokKiloCreditsFallback` setting. */
+    kiloCreditsFallback: boolean;
+  }): Promise<
+    | { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }
+    | ByokKeysUnreadable
+    | NonChatKiloCreditsFallbackRefused
+  >;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
   buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<
@@ -165,8 +188,13 @@ export async function handleUsageEndpointRequest<Body>(
   const requestStartedAtMs = Date.now();
 
   const ipAddress = rawClientIp(request);
-  // Like chat, cap the account before reading the body or authenticating.
-  const accountRateLimited = await gatewayAccountRateLimitRejection(request, ipAddress);
+  // Like chat, cap the account before reading the body or resolving the account.
+  const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const accountRateLimited = await gatewayAccountRateLimitRejection(
+    request,
+    ipAddress,
+    gatewayBearer
+  );
   if (accountRateLimited) return accountRateLimited;
 
   const parsed = await endpoint.parse(request);
@@ -185,28 +213,32 @@ export async function handleUsageEndpointRequest<Body>(
   }
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const auth = await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE });
+  const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
+  const requestedModelIsFree = await isFreeModel(requestedModelLowerCased);
   const caller = endpoint.allowAnonymousFreeModels
     ? resolveGatewayCaller(auth, {
-        allowAnonymous: isFreeModel(requestedModelLowerCased),
+        allowAnonymous: requestedModelIsFree,
         ipAddress,
       })
     : resolveGatewayCaller(auth, { allowAnonymous: false, passThroughAuthFailure: true });
   authSpan.end();
-  if (caller.kind === 'rejected') return caller.response;
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
 
-  // Custom LLMs are served only through chat routes; never forward their ids
+  // Custom LLMs and private providers are served only through chat routes; never forward their ids
   // elsewhere. Checked after auth so anonymous callers cannot probe for them.
-  if (await isCustomLlm(requestedModelLowerCased)) {
+  if (
+    isByokPrivateModelId(requestedModelLowerCased) ||
+    (await isCustomLlm(requestedModelLowerCased))
+  ) {
     return modelDoesNotExistResponse();
   }
 
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) || endpoint.defaultFeature
   );
-  if (isFreeModel(requestedModelLowerCased)) {
+  if (requestedModelIsFree) {
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller,
@@ -219,35 +251,66 @@ export async function handleUsageEndpointRequest<Body>(
   const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt });
 
   let organizationDecisionPromise: Promise<EffectiveModelDecision | undefined> | undefined;
+  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
+  const principalKiloUserId =
+    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
   const organizationDecision = () =>
     (organizationDecisionPromise ??=
       caller.kind === 'signed-in' && organizationId
-        ? resolveOrganizationMemberModelDecision({
-            organizationId,
-            kiloUserId: user.id,
-            modelId: requestedModelLowerCased,
-            fromDb: readDb,
-          }).then(({ decision }) => decision)
+        ? organizationBot
+          ? resolveOrganizationDefaultModelDecision({
+              organizationId,
+              modelId: requestedModelLowerCased,
+            })
+          : resolveOrganizationMemberModelDecision({
+              organizationId,
+              kiloUserId: user.id,
+              modelId: requestedModelLowerCased,
+              fromDb: readDb,
+            }).then(({ decision }) => decision)
         : Promise.resolve(undefined));
 
   // Anonymous callers can only use free models, so they have no balance or organization to check.
   const account =
     caller.kind === 'signed-in'
-      ? await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased)
+      ? await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased, {
+          organizationBot: isOrganizationBot(caller.botId),
+        })
       : undefined;
-  const gatewaySettings = await resolveOrganizationGatewaySettings({
-    organizationId,
-    plan: account?.plan,
-    settings: account?.settings,
-  });
+  let gatewaySettings;
+  try {
+    gatewaySettings = await resolveOrganizationGatewaySettings({
+      organizationId,
+      plan: account?.plan,
+      settings: account?.settings,
+    });
+  } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return temporarilyUnavailableResponse();
+    }
+    throw error;
+  }
 
-  const { provider, userByok, isFree } = await endpoint.resolveProvider({
+  const resolved = await endpoint.resolveProvider({
     requestedModelLowerCased,
     user,
     organizationId,
     organizationDecision,
     gatewaySettings,
+    kiloCreditsFallback:
+      caller.kind === 'signed-in' &&
+      resolveByokKiloCreditsFallback(
+        organizationId
+          ? { kind: 'organization', settings: account?.settings }
+          : { kind: 'user', user: caller.user }
+      ),
   });
+  if ('kind' in resolved) {
+    return resolved.kind === 'unreadable'
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
+      : byokKiloCreditsFallbackRefusedResponse(resolved.reasons, organizationId);
+  }
+  const { provider, userByok, isFree } = resolved;
 
   const bouncerIp = bareIpLiteral(ipAddress);
   const ja4Digest = usageBase.context.fraudHeaders.http_x_vercel_ja4_digest;
@@ -256,14 +319,18 @@ export async function handleUsageEndpointRequest<Body>(
       ? signedInBouncerRequest({
           ip: bouncerIp,
           ja4Digest,
-          userId: user.id,
+          userId: principalKiloUserId,
           organizationId,
           feature,
         })
       : anonymousBouncerRequest({ ip: bouncerIp, ja4Digest });
 
+  // The one usage row of this request: a request that never reaches accounting returns before
+  // `accountAndRespond`, and the accounting writes a single row for its context.
+  const usageId = createUsageId();
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
+    usageId,
     api_kind: endpoint.apiKind,
     provider: provider.type,
     requested_model: requestedModelLowerCased,
@@ -309,6 +376,7 @@ export async function handleUsageEndpointRequest<Body>(
       organizationId,
       account,
       exempt: usageContext.is_free || !!userByok,
+      organizationBot: caller.botId !== undefined && isOrganizationBot(caller.botId),
     });
     if (creditsBlocked) return await creditsBlocked();
 
@@ -344,7 +412,7 @@ export async function handleUsageEndpointRequest<Body>(
     provider,
     userByok,
     // Always set the hashed identifier for upstream abuse attribution / safety scoping.
-    safetyIdentifier: generateProviderSpecificHash(user.id, provider),
+    safetyIdentifier: generateProviderSpecificHash(principalKiloUserId, provider),
     requestProvider: parsed.requestProvider,
     organizationProvider,
     organizationSettings,
@@ -426,6 +494,7 @@ export async function handleUsageEndpointRequest<Body>(
   return await endpoint.accountAndRespond({
     response,
     usageContext,
+    usageId,
     requestSpan,
     provider,
     userByok,
@@ -447,7 +516,9 @@ export async function accountAndRewriteUsageResponse(
     usageContext: MicrodollarUsageContext,
     requestSpan: Span,
     provider: Provider
-  ) => { statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null> }
+  ) => {
+    statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider' | 'messageId'> | null>;
+  }
 ): Promise<NextResponseType<unknown>> {
   const { response, usageContext, provider, userByok } = upstream;
   // Reading the body is side-effectful, so accounting reads a clone.
@@ -456,6 +527,11 @@ export async function accountAndRewriteUsageResponse(
     usageContext,
     upstream.requestSpan,
     provider
+  );
+  const responseIds = archivedResponseIds(
+    upstream.usageId,
+    upstream.vercelRequestId,
+    accounting.statsPromise.then(stats => stats?.messageId)
   );
   emitApiMetricsForResponse(
     upstream.metricsParams,
@@ -469,12 +545,14 @@ export async function accountAndRewriteUsageResponse(
     request: null,
     response,
     userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+    responseIds,
   });
   if (readableError) return readableError;
 
   return await rewriteModelResponse_UsageEndpoint({
     response,
-    usageContext: responseUsageContext(usageContext, await getCustomPricingConfig()),
+    usageContext: responseUsageContext(usageContext),
+    responseIds,
     vercelRequestId: upstream.vercelRequestId,
   });
 }

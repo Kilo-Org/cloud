@@ -3,7 +3,6 @@ package com.kilocode.homewidgetrefresh
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
-import org.json.JSONArray
 
 class HomeWidgetRefreshModule : Module() {
   private val operationLock = Any()
@@ -19,25 +18,34 @@ class HomeWidgetRefreshModule : Module() {
    * module never writes. `configure` and `clear` take an epoch; every other
    * registration deliberately does not.
    */
-  private fun withEpoch(epoch: Long, action: () -> Unit) {
-    synchronized(operationLock) {
-      if (destroyed || epoch <= operationEpoch) return
-      operationEpoch = epoch
-      action()
-    }
+  private fun withEpoch(epoch: Long, action: () -> Unit): Boolean = synchronized(operationLock) {
+    if (destroyed || epoch <= operationEpoch) return@synchronized false
+    operationEpoch = epoch
+    action()
+    true
   }
 
   override fun definition() = ModuleDefinition {
     Name("HomeWidgetRefresh")
     Function("getOperationEpoch") { currentOperationEpoch() }
+    AsyncFunction("createUtsWidgetKey") { environment: String -> HomeWidgetUts.createKey(environment) }
+    AsyncFunction("utsWidgetKeySupport") { environment: String -> HomeWidgetUts.supportsKeyCreation(environment) }
+    AsyncFunction("appUtsTokenProof") { key: String -> HomeWidgetUts.tokenProof(HomeWidgetUts.target(key)) }
+    AsyncFunction("deleteUtsWidgetKey") { key: String -> HomeWidgetStore.retireUtsKey(context, key) }
+    AsyncFunction("prepareUtsWidgetGrant") { key: String, scope: String, epoch: Long ->
+      synchronized(operationLock) {
+        if (destroyed || epoch <= operationEpoch) "superseded" else HomeWidgetStore.prepareUtsGrant(context, key, scope)
+      }
+    }
     AsyncFunction("configure") { payload: String ->
       val json = JSONObject(payload)
       withEpoch(json.getLong("operationEpoch")) { HomeWidgetStore.configure(context, json) }
     }
     AsyncFunction("clear") { epoch: Long -> withEpoch(epoch) { HomeWidgetStore.clear(context) } }
     AsyncFunction("setFixtureMode") { enabled: Boolean -> HomeWidgetStore.fixture(context, enabled) }
+    AsyncFunction("disableBackground") { HomeWidgetStore.disableBackground(context) }
+    AsyncFunction("clearUtsRefusal") { key: String, scope: String -> HomeWidgetStore.clearUtsRefusal(context, key, scope) }
     AsyncFunction("getData") { HomeWidgetStore.data(context)?.let { jsonMap(it) } }
-    AsyncFunction("getWidgetPushToken") { null as String? }
     AsyncFunction("widgetsChanged") { HomeWidgetStore.schedule(context, replace = true) }
     AsyncFunction("isCurrent") { scope: String, epoch: Long, generation: String -> HomeWidgetStore.current(context, scope, epoch, generation) }
     OnDestroy {
@@ -48,11 +56,3 @@ class HomeWidgetRefreshModule : Module() {
     }
   }
 }
-
-internal fun jsonValue(value: Any?): Any? = when (value) {
-  JSONObject.NULL -> null
-  is JSONObject -> jsonMap(value)
-  is JSONArray -> (0 until value.length()).map { jsonValue(value.get(it)) }
-  else -> value
-}
-internal fun jsonMap(value: JSONObject): Map<String, Any?> = value.keys().asSequence().associateWith { jsonValue(value.get(it)) }

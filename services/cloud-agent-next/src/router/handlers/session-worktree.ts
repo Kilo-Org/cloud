@@ -13,6 +13,7 @@ import {
   type OperationLedgerRow,
 } from '@kilocode/db/schema';
 import {
+  cloudAgentWorktreeProvider,
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
@@ -33,6 +34,8 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
   CurrentSessionMetadataSchema,
   getSandboxProviderBinding,
@@ -41,7 +44,10 @@ import {
 } from '../../persistence/session-metadata.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
+import { readSessionMetadata } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { registrationRejectionReasonSchema } from '../../control-plane/session/registration-rejection.js';
+import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { generateSessionId } from '../../session-identity.js';
 import { buildControlPlaneSandboxSelection } from '../../session/control-plane-session-input.js';
 import { createMessageId } from '../../session/message-id.js';
@@ -53,15 +59,20 @@ import {
   SESSION_CREATE_INTENT_FINGERPRINT_KEY,
 } from '../../session/session-registration.js';
 import type { Env, TRPCContext } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { generateKiloSessionId } from '../../utils/kilo-session-id.js';
 import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from '../../session/runtime-authorization-lifetime.js';
+import {
+  issuedRuntimeTokenAuth,
+  issuedRuntimeTokens,
+  runtimeTokenAudienceMode,
+  type DelegatedRuntimeTokens,
+} from '../../session/runtime-authorization-persistence.js';
 import { getWorktreeWorkspacePath } from '../../workspace.js';
-import { protectedProcedure } from '../auth.js';
-import { resolveSecret } from '../../auth.js';
+import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
+import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   AgentVariantSchema,
   AttachmentsSchema,
@@ -179,7 +190,13 @@ const ingestResultSchema = z.discriminatedUnion('status', [
 
 const registrationResultSchema = z.discriminatedUnion('success', [
   z.object({ success: z.literal(true) }).strip(),
-  z.object({ success: z.literal(false), error: z.string().optional() }).strip(),
+  z
+    .object({
+      success: z.literal(false),
+      error: z.string().optional(),
+      rejectionReason: registrationRejectionReasonSchema.catch('unknown'),
+    })
+    .strip(),
 ]);
 
 type WorktreeInput = z.infer<typeof CreateWorktreeChatInput>;
@@ -291,7 +308,7 @@ function canonicalRepositoryUrl(repository: WorktreeSource['repository']): strin
 
 /** Original source origins for each endpoint; inherited child origins are additive. */
 const LEGACY_WORKTREE_SOURCE_ORIGINS = new Set(['cloud-agent-web']);
-const HOSTED_WORKSPACE_SOURCE_ORIGINS = new Set(['cloud-agent-web', 'agent-manager']);
+const HOSTED_WORKSPACE_SOURCE_ORIGINS = new Set(['cloud-agent-web', 'agent-manager', 'sandbox-v1']);
 
 type SourceRequirements = {
   organizationId: string | undefined;
@@ -308,11 +325,11 @@ async function loadSourceMetadata(
   worktreeId: CloudAgentWorktreeId,
   requirements: SourceRequirements
 ): Promise<WorktreeSource | null> {
-  const rawMetadata = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, ownership.cloudAgentSessionId),
-    stub => stub.getMetadata(),
-    'getMetadata'
-  );
+  const rawMetadata = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    ownership.cloudAgentSessionId
+  ).getMetadata();
   const parsedMetadata = CurrentSessionMetadataSchema.safeParse(rawMetadata);
   if (!parsedMetadata.success) return null;
 
@@ -320,9 +337,9 @@ async function loadSourceMetadata(
   const workspace = metadata.workspace;
   const repository = metadata.repository;
   const sourceOriginAllowed =
+    ctx.cloudAgentAuthority !== undefined ||
+    requirements.allowInteractiveOrigin === true ||
     requirements.allowedOrigins.has(ownership.createdOnPlatform) ||
-    (requirements.allowInteractiveOrigin === true &&
-      isInteractiveSessionOrigin(ownership.createdOnPlatform)) ||
     (metadata.parentCloudAgentSessionId !== undefined &&
       isInteractiveSessionOrigin(ownership.createdOnPlatform));
   if (
@@ -340,7 +357,7 @@ async function loadSourceMetadata(
     !sourceOriginAllowed ||
     (requirements.requireSourceScopeId !== undefined &&
       ownership.cloudAgentSessionScopeId !== requirements.requireSourceScopeId) ||
-    metadata.identity.botId !== undefined ||
+    (metadata.identity.botId !== undefined && requirements.allowInteractiveOrigin !== true) ||
     retiredRuntimeMessage(metadata) !== null ||
     workspace.worktreeId !== worktreeId ||
     workspace.workspacePath !==
@@ -438,6 +455,7 @@ async function loadWorkspaceSource(
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
+  assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
   if (organizationId) {
     await assertOrganizationMembership(db, ctx.userId, organizationId);
   }
@@ -617,7 +635,7 @@ function resultFromProgress(progress: OperationProgress, replayed = false): Work
   return replayed ? { ...result, replayed: true } : result;
 }
 
-type WorktreeRuntimeAuthorization = { token: string; seal: string } | undefined;
+type WorktreeRuntimeAuthorization = (DelegatedRuntimeTokens & { seal: string }) | undefined;
 
 /**
  * Establish whether the current caller presented modern control authority.
@@ -627,7 +645,11 @@ type WorktreeRuntimeAuthorization = { token: string; seal: string } | undefined;
  * bindings.
  */
 async function requiresRuntimeAuthorization(ctx: TRPCContext): Promise<boolean> {
-  const secret = await resolveSecret(ctx.env.NEXTAUTH_SECRET);
+  // A browser worktree-chat admission already proved the account; only its handler sees it.
+  if (ctx.worktreeChatAdmission !== undefined) return true;
+  const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
+    () => null
+  );
   if (!secret) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
   }
@@ -654,9 +676,39 @@ async function createDestinationRuntimeAuthorization(
   progress: OperationProgress,
   organizationId: string | undefined
 ): Promise<WorktreeRuntimeAuthorization> {
+  const admission = ctx.worktreeChatAdmission;
+  if (admission !== undefined) {
+    const secret = await readCloudAgentNextSecret(
+      ctx.env,
+      'NEXTAUTH_SECRET',
+      ctx.executionCtx
+    ).catch(() => null);
+    if (!secret) {
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
+    }
+    try {
+      const created = await admission.sealRuntimeAuthorization({
+        secret,
+        connectionString: ctx.env.HYPERDRIVE.connectionString,
+        resourceId: progress.cloudAgentSessionId,
+        ...(organizationId ? { organizationId } : {}),
+        environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
+        ...runtimeAuthorizationLifetime(ctx.env),
+        audienceMode: runtimeTokenAudienceMode(),
+      });
+      return {
+        ...issuedRuntimeTokens(created.tokens),
+        seal: await sealRuntimeAuthorization(created.authorization, secret),
+      };
+    } catch {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    }
+  }
   if (!(await requiresRuntimeAuthorization(ctx))) return undefined;
 
-  const secret = await resolveSecret(ctx.env.NEXTAUTH_SECRET);
+  const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
+    () => null
+  );
   if (!secret) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
   }
@@ -669,12 +721,13 @@ async function createDestinationRuntimeAuthorization(
       resourceId: progress.cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
+      audienceMode: runtimeTokenAudienceMode(),
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(progress.cloudAgentSessionId, 'admission', reason),
       ...(organizationId ? { organizationId } : {}),
     });
     return {
-      token: created.token,
+      ...issuedRuntimeTokens(created.tokens),
       seal: await sealRuntimeAuthorization(created.authorization, secret),
     };
   } catch {
@@ -694,10 +747,7 @@ async function assertNewDestinationRuntimeAdmission(ctx: TRPCContext): Promise<v
  * (`loadSourceMetadata`), so the sandbox needs no check here.
  */
 function allowsSubagentSessionsForWorktree(source: WorktreeSource): boolean {
-  return (
-    source.metadata.allowSubagentSessions !== false &&
-    isInteractiveSessionOrigin(source.metadata.identity.createdOnPlatform)
-  );
+  return source.metadata.allowSubagentSessions === true;
 }
 
 function sourceWorktreeBranchName(source: WorktreeSource): string {
@@ -742,18 +792,26 @@ function buildRegistrationInput(
   // message. Siblings reuse their workspace's exclusive sandbox, never another workspace's.
   const metadata: SessionMetadata = {
     metadataSchemaVersion: 2,
+    ...(ctx.cloudAgentAuthority
+      ? { parentCloudAgentSessionId: ctx.cloudAgentAuthority.parentSessionId }
+      : {}),
     allowSubagentSessions:
       allowsSubagentSessionsForWorktree(source) && runtimeAuthorization !== undefined,
     identity: { ...source.metadata.identity, sessionId: progress.cloudAgentSessionId },
+    // A sibling never inherits its source's runtime tokens.
     auth: {
-      ...source.metadata.auth,
       kiloSessionId: progress.kiloSessionId,
-      kilocodeToken: runtimeAuthorization?.token ?? ctx.authToken,
+      ...(runtimeAuthorization
+        ? issuedRuntimeTokenAuth(runtimeAuthorization)
+        : { kilocodeToken: ctx.authToken }),
     },
     agent,
     repository,
     ...(source.metadata.profile ? { profile: source.metadata.profile } : {}),
     ...(source.metadata.environment ? { environment: source.metadata.environment } : {}),
+    ...(source.metadata.hostedGitHubRepositories
+      ? { hostedGitHubRepositories: source.metadata.hostedGitHubRepositories }
+      : {}),
     ...(source.metadata.finalization ? { finalization: source.metadata.finalization } : {}),
     workspace,
     ...(continuation ? { continuation: true as const } : {}),
@@ -773,11 +831,11 @@ async function assertDestinationRuntimeAuthorizationActive(
   preissued = false
 ): Promise<void> {
   if (!preissued && !(await requiresRuntimeAuthorization(ctx))) return;
-  const status = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    stub => stub.getRuntimeAuthorizationStatus(),
-    'getRuntimeAuthorizationStatus'
-  );
+  const status = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    sessionId
+  ).getRuntimeAuthorizationStatus();
   if (status.state !== 'active') {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   }
@@ -814,6 +872,12 @@ function assertRegisteredMetadata(
       getSandboxProviderBinding(source.metadata)
     ) ||
     workspace.branchName !== sourceWorktreeBranchName(source) ||
+    !sameHostedGitHubRepositories(
+      metadata.hostedGitHubRepositories,
+      source.metadata.hostedGitHubRepositories
+    ) ||
+    (source.metadata.hostedGitHubRepositories !== undefined &&
+      workspace.generatedBranchName !== source.workspace.generatedBranchName) ||
     JSON.stringify(workspace.sandboxRoute) !== JSON.stringify(source.workspace.sandboxRoute) ||
     workspace.sandboxKind !== source.workspace.sandboxKind ||
     !metadata.repository ||
@@ -881,7 +945,7 @@ async function createOwnershipRow(
       cloudAgentWorktreeId: source.worktreeId,
       cloudAgentWorktreeLocation: {
         sandboxId: source.workspace.sandboxId,
-        provider: source.workspace.sandboxProvider,
+        provider: cloudAgentWorktreeProvider(source.workspace.sandboxProvider),
       },
       organizationId: source.ownership.organizationId ?? undefined,
       createdOnPlatform: source.ownership.createdOnPlatform,
@@ -1038,6 +1102,15 @@ async function completeOperation(
   }
 }
 
+function isAmbiguousRegistrationFailure(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'retryable' in error &&
+    error.retryable === true &&
+    !('overloaded' in error && error.overloaded === true)
+  );
+}
+
 async function registerWorktreeSession(
   db: WorkerDb,
   rowId: string,
@@ -1056,78 +1129,79 @@ async function registerWorktreeSession(
     cloudAgentSessionId: progress.cloudAgentSessionId,
     kiloSessionId: progress.kiloSessionId,
   };
-  let registrationAttempted = false;
   let response: unknown;
 
+  const destinationStub = getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId);
   try {
-    const initialCommands = await withDORetry(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, source.ownership.cloudAgentSessionId),
-      stub => stub.getAvailableCommands(),
-      'getAvailableCommands'
-    ).catch(() => {
+    const initialCommands = await getSandboxSessionStub(
+      ctx.env,
+      ctx.userId,
+      source.ownership.cloudAgentSessionId
+    )
+      .getAvailableCommands()
+      .catch(() => {
+        logControlDiagnostic(
+          'worktree_chat_command_catalog',
+          { ...diagnostic, result: 'unavailable', reason: 'source_catalog_read_failed' },
+          'warn'
+        );
+        return undefined;
+      });
+    const runtimeAuthorization =
+      preissuedRuntimeAuthorization ??
+      (await createDestinationRuntimeAuthorization(
+        ctx,
+        progress,
+        source.ownership.organizationId ?? undefined
+      ));
+    response = await destinationStub.registerSessionFromMetadata({
+      ...buildRegistrationInput(
+        source,
+        ctx,
+        progress,
+        runtimeAuthorization,
+        options?.agent,
+        options?.continuation
+      ),
+      initialCommands,
+    });
+  } catch (error) {
+    const recovered = isAmbiguousRegistrationFailure(error)
+      ? await readSessionMetadata(destinationStub).catch(() => null)
+      : null;
+    if (recovered) {
+      try {
+        assertRegisteredMetadata(recovered, source, progress);
+        await assertDestinationRuntimeAuthorizationActive(
+          ctx,
+          progress.cloudAgentSessionId,
+          preissuedRuntimeAuthorization !== undefined
+        );
+      } catch (recoveryError) {
+        await markPending(db, rowId);
+        throw recoveryError;
+      }
+      logControlDiagnostic('worktree_chat_reconciliation', {
+        ...diagnostic,
+        result: 'registration_recovered',
+        durationMs: Date.now() - startedAt,
+      });
+      response = { success: true };
+    } else {
       logControlDiagnostic(
-        'worktree_chat_command_catalog',
-        { ...diagnostic, result: 'unavailable', reason: 'source_catalog_read_failed' },
+        'worktree_chat_result',
+        {
+          ...diagnostic,
+          result: 'reconciliation_pending',
+          stage: 'registration',
+          reason: 'registration_outcome_unknown',
+          durationMs: Date.now() - startedAt,
+        },
         'warn'
       );
-      return undefined;
-    });
-    response = await withDORetry(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId),
-      async stub => {
-        if (registrationAttempted) {
-          const existing = await stub.getMetadata();
-          if (existing) {
-            assertRegisteredMetadata(existing, source, progress);
-            await assertDestinationRuntimeAuthorizationActive(
-              ctx,
-              progress.cloudAgentSessionId,
-              preissuedRuntimeAuthorization !== undefined
-            );
-            logControlDiagnostic('worktree_chat_reconciliation', {
-              ...diagnostic,
-              result: 'registration_recovered',
-              durationMs: Date.now() - startedAt,
-            });
-            return { success: true };
-          }
-        }
-        registrationAttempted = true;
-        const runtimeAuthorization =
-          preissuedRuntimeAuthorization ??
-          (await createDestinationRuntimeAuthorization(
-            ctx,
-            progress,
-            source.ownership.organizationId ?? undefined
-          ));
-        return stub.registerSessionFromMetadata({
-          ...buildRegistrationInput(
-            source,
-            ctx,
-            progress,
-            runtimeAuthorization,
-            options?.agent,
-            options?.continuation
-          ),
-          initialCommands,
-        });
-      },
-      'registerSession'
-    );
-  } catch (error) {
-    logControlDiagnostic(
-      'worktree_chat_result',
-      {
-        ...diagnostic,
-        result: 'reconciliation_pending',
-        stage: 'registration',
-        reason: 'registration_outcome_unknown',
-        durationMs: Date.now() - startedAt,
-      },
-      'warn'
-    );
-    await markPending(db, rowId);
-    throw error;
+      await markPending(db, rowId);
+      throw error;
+    }
   }
 
   const result = registrationResultSchema.safeParse(response);
@@ -1205,6 +1279,7 @@ async function registerWorktreeSession(
         result: 'rejected',
         stage: 'registration',
         reason: 'registration_rejected',
+        rejectionReason: result.data.rejectionReason,
         durationMs: Date.now() - startedAt,
       },
       'warn'
@@ -1332,23 +1407,25 @@ async function reconcileWorktreeCreate(
     return executeWorktreeCreate(db, row, source, ctx, options, preissuedRuntimeAuthorization);
   }
 
-  const existingMetadata = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId),
-    stub => stub.getMetadata(),
-    'getMetadata'
-  ).catch(error => {
-    logControlDiagnostic(
-      'worktree_chat_reconciliation',
-      {
-        ...diagnostic,
-        result: 'failed',
-        stage: 'reconciliation_metadata_read',
-        durationMs: Date.now() - startedAt,
-      },
-      'warn'
-    );
-    throw error;
-  });
+  const existingMetadata = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    progress.cloudAgentSessionId
+  )
+    .getMetadata()
+    .catch(error => {
+      logControlDiagnostic(
+        'worktree_chat_reconciliation',
+        {
+          ...diagnostic,
+          result: 'failed',
+          stage: 'reconciliation_metadata_read',
+          durationMs: Date.now() - startedAt,
+        },
+        'warn'
+      );
+      throw error;
+    });
   if (existingMetadata) {
     try {
       assertRegisteredMetadata(existingMetadata, source, progress);
@@ -1486,7 +1563,21 @@ export type SiblingCreateRun = {
 export async function runSiblingCreate(
   run: SiblingCreateRun
 ): Promise<WorktreeResult | HostedWorkspaceSessionResult> {
-  const { db, ctx, source, intent, operationKey, organizationId, options } = run;
+  const { db, ctx, source, intent, operationKey, organizationId } = run;
+  const hostedGitHubRepositories = source.metadata.hostedGitHubRepositories;
+  const options =
+    hostedGitHubRepositories === undefined
+      ? run.options
+      : {
+          ...run.options,
+          fingerprint: await sha256Hex(
+            JSON.stringify({
+              fingerprint: run.options.fingerprint,
+              hostedGitHubRepositories,
+              generatedBranchName: source.workspace.generatedBranchName,
+            })
+          ),
+        };
   const preissuedRuntimeAuthorization = run.preissuedRuntimeAuthorization;
   const startedAt = Date.now();
   const admission = await admitOperation(db, {
@@ -1674,11 +1765,11 @@ async function initialTurnState(
   progress: OperationProgress,
   messageId: string
 ): Promise<'admitted' | 'missing' | 'failed'> {
-  const result: MessageResultRPCResponse = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId),
-    (stub): Promise<MessageResultRPCResponse> => stub.getMessageResult(messageId),
-    'getMessageResult'
-  );
+  const result: MessageResultRPCResponse = await getSandboxSessionStub(
+    ctx.env,
+    ctx.userId,
+    progress.cloudAgentSessionId
+  ).getMessageResult(messageId);
   if (result.type === 'state-invalid') throw creationInProgress();
   if (result.type !== 'found') return 'missing';
   return classifyStoredInitialTurn(result.result).type === 'terminal-failure'
@@ -1721,11 +1812,17 @@ async function discardUnadmittedSibling(
     throw error;
   }
   try {
-    await withDORetry(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId),
-      stub => stub.deleteSession(),
-      'deleteSession'
-    );
+    const result = await getSandboxSessionStub(
+      ctx.env,
+      ctx.userId,
+      progress.cloudAgentSessionId
+    ).deleteSession();
+    if (result === 'revocation-pending') {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'bot_runtime_revocation_pending',
+      });
+    }
   } catch (error) {
     logControlDiagnostic(
       'worktree_chat_result',
@@ -1743,14 +1840,67 @@ async function discardUnadmittedSibling(
   }
 }
 
-const createWorktreeChatHandler = protectedProcedure
+const createWorktreeChatHandler = cloudAgentManagedProcedure
   .input(CreateWorktreeChatInput)
   .output(CreateWorktreeChatOutput)
   .mutation(async ({ input, ctx }) => {
+    const admission = ctx.worktreeChatAdmission;
+    if (admission !== undefined) {
+      if (
+        admission.userId !== ctx.userId ||
+        (admission.organizationId ?? null) !== (input.kilocodeOrganizationId ?? null)
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
+      // Re-read the account before the first write: a block or pepper rotation after admission
+      // must refuse here instead of leaving a session without its runtime authorization.
+      try {
+        await admission.assertStillAdmitted({
+          connectionString: ctx.env.HYPERDRIVE.connectionString,
+        });
+      } catch {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+      }
+      // The destination seal needs the signing secret. Require it before the create writes a
+      // session; the later seal read stays as the authority for the actual signing.
+      const signingSecret = await readCloudAgentNextSecret(
+        ctx.env,
+        'NEXTAUTH_SECRET',
+        ctx.executionCtx
+      ).catch(() => null);
+      if (!signingSecret) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Authentication unavailable',
+        });
+      }
+    }
     const db = getPgDb(ctx.env);
     const source = await loadWorktreeSource(db, ctx, input);
-    const fingerprint = await worktreeIntentFingerprint(input, source);
-    return CreateWorktreeChatOutput.parse(
+    const sourceFingerprint = await worktreeIntentFingerprint(input, source);
+    const authority = ctx.cloudAgentAuthority;
+    const fingerprint = authority
+      ? await sha256Hex(`${sourceFingerprint}:${authority.parentSessionId}`)
+      : sourceFingerprint;
+    const authorization = authority
+      ? await (async () => {
+          const hex = await sha256Hex(
+            `child-chat:${ctx.userId}:${authority.parentSessionId}:${input.operationKey}`
+          );
+          const chatSessionId = `workspace_${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+          const runtimeAuthorization = await getWorkspaceStub(
+            ctx.env,
+            ctx.userId,
+            authority.parentSessionId
+          ).authorizeChildChat({
+            authority,
+            childSessionId: input.sourceCloudAgentSessionId,
+            chatSessionId,
+          });
+          return { chatSessionId, runtimeAuthorization };
+        })()
+      : undefined;
+    const result = CreateWorktreeChatOutput.parse(
       await runSiblingCreate({
         db,
         ctx,
@@ -1758,7 +1908,12 @@ const createWorktreeChatHandler = protectedProcedure
         intent: 'create_worktree_chat',
         operationKey: input.operationKey,
         organizationId: input.kilocodeOrganizationId,
-        options: { fingerprint, requestedKiloSessionId: input.kiloSessionId },
+        options: {
+          fingerprint,
+          requestedKiloSessionId: input.kiloSessionId,
+          requestedCloudAgentSessionId: authorization?.chatSessionId,
+        },
+        preissuedRuntimeAuthorization: authorization?.runtimeAuthorization,
         sourceSession: {
           kiloSessionId: input.sourceKiloSessionId,
           cloudAgentSessionId: input.sourceCloudAgentSessionId,
@@ -1766,6 +1921,21 @@ const createWorktreeChatHandler = protectedProcedure
         mapProgress: (progress, replayed) => resultFromProgress(progress, replayed),
       })
     );
+    if (authority) {
+      try {
+        await getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).recordChild({
+          cloudAgentSessionId: result.cloudAgentSessionId,
+          worktreeId: result.worktreeId,
+        });
+      } catch {
+        logControlDiagnostic(
+          'worktree_chat_child_registry_write_failed',
+          { cloudAgentSessionId: result.cloudAgentSessionId, worktreeId: result.worktreeId },
+          'warn'
+        );
+      }
+    }
+    return result;
   });
 
 const createHostedWorkspaceSessionHandler = protectedProcedure
@@ -1936,7 +2106,7 @@ export async function createWorkspaceCallbackSession(input: {
   messageId: string;
   prompt: string;
   title: string;
-  runtimeAuthorization: { token: string; seal: string };
+  runtimeAuthorization: DelegatedRuntimeTokens & { seal: string };
 }): Promise<WorktreeResult> {
   const db = getPgDb(input.env);
   const ctx: TRPCContext = {

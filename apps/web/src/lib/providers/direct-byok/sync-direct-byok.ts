@@ -1,9 +1,6 @@
 import * as z from 'zod';
-import type {
-  DirectByokModel,
-  DirectByokProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
+import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import { directByokProviderList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import type { DirectUserByokInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { direct_byok_model_lists } from '@kilocode/db/schema';
@@ -18,18 +15,16 @@ import {
   loadModelsDevCatalog,
   modelsDevCatalogSource,
   isUsableModelsDevModel,
+  normalizeRawModel,
   shortenDisplayName,
   toRawModel,
   type ModelsDevCatalog,
   type ModelsDevProvider,
   type RawModel,
 } from './models-dev';
-import { parseAwsBedrockModelsDevModels } from './bedrock-models';
-import { parseGcpVertexModelsDevModels } from './vertex-models';
-import { recordSyncCompleted } from '@/lib/providers/openrouter/sync-providers-stale-alert';
-
-const DEFAULT_CONTENT_LENGTH = 200_000;
-const DEFAULT_MAX_COMPLETION_TOKENS = 32_000;
+import { recordSyncCompleted } from '@/lib/providers/sync-state';
+import { captureException } from '@sentry/nextjs';
+import { removeUnsupportedByokKeys } from './remove-unsupported-byok-keys';
 
 const OpenAICompatibleModelsResponseSchema = z.object({
   data: z.array(
@@ -57,14 +52,6 @@ function openAICompatibleModelsSource(url: string): MetadataSource<OpenAICompati
     },
   };
 }
-
-// A models.dev per-model `provider.npm` names the SDK for the model's own endpoint. Several SDK
-// names, such as `@ai-sdk/mistral`, still speak Chat Completions, so only SDKs for the native
-// Gemini API, which the gateway cannot proxy, are excluded.
-const GEMINI_API_MODELS_DEV_SDKS: ReadonlySet<string> = new Set([
-  '@ai-sdk/google',
-  '@ai-sdk/google-vertex',
-]);
 
 const MODELS_DEV_OPENROUTER_ID = 'openrouter';
 
@@ -112,23 +99,19 @@ function toOpenAICompatibleRawModels(parsed: OpenAICompatibleModelsResponse): Ra
 
 export function parseModelsDevProviderModels(
   entry: unknown,
-  providerId: DirectUserByokInferenceProviderId,
   availableModelIds?: ReadonlySet<string>
 ): RawModel[] {
   const provider = ModelsDevProviderSchema.parse(entry);
   return Object.values(provider.models)
     .filter(
       model =>
-        isUsableModelsDevModel(model) &&
-        (!availableModelIds || availableModelIds.has(model.id)) &&
-        (!model.provider?.npm || !GEMINI_API_MODELS_DEV_SDKS.has(model.provider.npm))
+        isUsableModelsDevModel(model) && (!availableModelIds || availableModelIds.has(model.id))
     )
     .map(model => toRawModel(model));
 }
 
 function getModelsDevId(providerId: DirectUserByokInferenceProviderId): string | undefined {
-  const providers: ReadonlyArray<DirectByokProvider> = DIRECT_BYOK_PROVIDERS;
-  return providers.find(provider => provider.id === providerId)?.models_dev_id;
+  return directByokProviderList.find(provider => provider.id === providerId)?.models_dev_id;
 }
 
 function isPreferredCatalogModelId(candidate: string, current: string, canonicalId: string) {
@@ -159,21 +142,31 @@ export function indexCatalogModelIdsByCanonicalId(
   return index;
 }
 
-async function getCatalogModelIds(
-  providerId: DirectUserByokInferenceProviderId,
-  ctx: SyncContext
-): Promise<ReadonlyMap<string, string>> {
+/** Maps each model of a models.dev provider entry to the Kilo catalog model id it serves, if any. */
+export function mapModelsDevModelsToCatalogIds(
+  provider: ModelsDevProvider,
+  byCanonicalId: ReadonlyMap<string, string>
+): Map<string, string> {
   const catalogModelIds = new Map<string, string>();
-  const modelsDevId = getModelsDevId(providerId);
-  if (!modelsDevId) return catalogModelIds;
-  const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
-  if (!entry) return catalogModelIds;
-  const byCanonicalId = await ctx.getCatalogModelIdsByCanonicalId();
-  for (const model of Object.values(ModelsDevProviderSchema.parse(entry).models)) {
+  for (const model of Object.values(provider.models)) {
     const catalogModelId = model.canonical_model_id && byCanonicalId.get(model.canonical_model_id);
     if (catalogModelId) catalogModelIds.set(model.id, catalogModelId);
   }
   return catalogModelIds;
+}
+
+async function getCatalogModelIds(
+  providerId: DirectUserByokInferenceProviderId,
+  ctx: SyncContext
+): Promise<ReadonlyMap<string, string>> {
+  const modelsDevId = getModelsDevId(providerId);
+  if (!modelsDevId) return new Map();
+  const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
+  if (!entry) return new Map();
+  return mapModelsDevModelsToCatalogIds(
+    ModelsDevProviderSchema.parse(entry),
+    await ctx.getCatalogModelIdsByCanonicalId()
+  );
 }
 
 function getModelsDevEntry(
@@ -191,21 +184,6 @@ function getModelsDevEntry(
   return entry;
 }
 
-/** Parses a provider's models.dev entry with a provider-specific selection. */
-function customModelsDevFetcher(
-  providerId: DirectUserByokInferenceProviderId,
-  parse: (provider: ModelsDevProvider) => RawModel[]
-): ProviderFetcher {
-  return {
-    providerId,
-    metadataSources: [modelsDevCatalogSource],
-    async fetch(ctx) {
-      const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
-      return parse(ModelsDevProviderSchema.parse(entry));
-    },
-  };
-}
-
 function modelsDevFetcher(
   providerId: DirectUserByokInferenceProviderId,
   availableModelsUrl?: string
@@ -221,11 +199,11 @@ function modelsDevFetcher(
     async fetch(ctx) {
       const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
       if (!metadataSource) {
-        return parseModelsDevProviderModels(entry, providerId);
+        return parseModelsDevProviderModels(entry);
       }
       const availableModels = await getMetadata(metadataSource, readDb);
       const availableModelIds = new Set(availableModels.data.map(model => model.id));
-      return parseModelsDevProviderModels(entry, providerId, availableModelIds);
+      return parseModelsDevProviderModels(entry, availableModelIds);
     },
   };
 }
@@ -263,8 +241,6 @@ const FETCHERS: ReadonlyArray<ProviderFetcher> = [
   modelsDevFetcher('opencode-go', 'https://opencode.ai/zen/go/v1/models'),
   modelsDevFetcher('xiaomi-token-plan-ams'),
   modelsDevFetcher('xiaomi-token-plan-sgp'),
-  customModelsDevFetcher('bedrock-byok', parseAwsBedrockModelsDevModels),
-  customModelsDevFetcher('vertex-byok', parseGcpVertexModelsDevModels),
 ];
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
@@ -281,23 +257,9 @@ async function syncProvider(fetcher: ProviderFetcher, ctx: SyncContext): Promise
   const models: DirectByokModel[] = [];
 
   for (const raw of fetched) {
-    const name = raw.name ?? shortenDisplayName(raw.id);
-    const context_length = raw.context_length ?? DEFAULT_CONTENT_LENGTH;
-    const flags = new Set(raw.flags);
-    if (raw.input_modalities?.includes('image')) flags.add('vision');
-    const max_completion_tokens = Math.min(
-      raw.max_completion_tokens ?? DEFAULT_MAX_COMPLETION_TOKENS,
-      context_length
-    );
     models.push({
-      id: raw.id,
-      name,
-      flags: flags.size > 0 ? [...flags] : undefined,
-      context_length,
-      max_completion_tokens,
-      reasoning_options: raw.reasoning_options,
+      ...normalizeRawModel(raw),
       catalog_model_id: catalogModelIds.get(raw.id),
-      ...(raw.endpoint && { endpoint: raw.endpoint }),
     });
   }
 
@@ -332,10 +294,28 @@ export async function syncDirectByokModels(): Promise<
   return Object.fromEntries(entries);
 }
 
+async function removeUnsupportedByokKeysSafely(): Promise<number> {
+  try {
+    const providerIds = await removeUnsupportedByokKeys();
+    if (providerIds.length > 0) {
+      console.log(
+        `[sync-direct-byok-providers] removed ${providerIds.length} BYOK keys of unsupported providers:`,
+        [...new Set(providerIds)]
+      );
+    }
+    return providerIds.length;
+  } catch (err) {
+    console.error('[sync-direct-byok-providers] removing unsupported BYOK keys failed', err);
+    captureException(err, { tags: { component: 'sync-direct-byok-unsupported-keys' } });
+    return 0;
+  }
+}
+
 export async function syncAndStoreDirectByokProviders() {
   const startTime = performance.now();
   const direct_byok_model_counts = await syncDirectByokModels();
   console.log('[sync-direct-byok-providers] model counts:', direct_byok_model_counts);
+  const removed_unsupported_byok_keys = await removeUnsupportedByokKeysSafely();
   const completed_at = await recordSyncCompleted('direct_byok');
   const counts = Object.values(direct_byok_model_counts);
   return {
@@ -343,6 +323,7 @@ export async function syncAndStoreDirectByokProviders() {
     total_providers: counts.length,
     total_models: counts.reduce((sum, count) => sum + count, 0),
     direct_byok_model_counts,
+    removed_unsupported_byok_keys,
     time: performance.now() - startTime,
   };
 }

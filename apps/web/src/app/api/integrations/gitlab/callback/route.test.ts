@@ -11,7 +11,7 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   instanceUrlChanged: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
   resetCodeReviewConfigForOwner: jest.fn(),
@@ -76,7 +76,7 @@ describe('GET /api/integrations/gitlab/callback', () => {
   });
 
   test('rejects a signed state created for a different user', async () => {
-    const state = createGitLabOAuthState(
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: OTHER_USER_ID },
       },
@@ -93,7 +93,7 @@ describe('GET /api/integrations/gitlab/callback', () => {
   });
 
   test('uses verified GitLab state for missing-code redirects', async () => {
-    const state = createGitLabOAuthState(
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: USER_ID },
         instanceUrl: 'https://gitlab.example.com',
@@ -111,7 +111,7 @@ describe('GET /api/integrations/gitlab/callback', () => {
   });
 
   test('redirects oauth errors to returnTo when signed state carries one', async () => {
-    const state = createGitLabOAuthState(
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: USER_ID },
         returnTo: '/claw/new?step=gitlab',
@@ -129,7 +129,7 @@ describe('GET /api/integrations/gitlab/callback', () => {
   });
 
   test('uses returnTo for missing-code redirects when signed state carries one', async () => {
-    const state = createGitLabOAuthState(
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: USER_ID },
         returnTo: '/claw/new?step=gitlab',
@@ -145,7 +145,7 @@ describe('GET /api/integrations/gitlab/callback', () => {
   });
 
   test('rejects callback exchange when cached custom OAuth credentials have expired', async () => {
-    const state = createGitLabOAuthState(
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: USER_ID },
         instanceUrl: 'https://gitlab.example.com',
@@ -165,7 +165,7 @@ describe('GET /api/integrations/gitlab/callback', () => {
   });
 
   test('rejects signed state with an http instance URL before exchanging an OAuth code', async () => {
-    const state = createGitLabOAuthState(
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: USER_ID },
         instanceUrl: 'http://gitlab.example.com',
@@ -192,7 +192,7 @@ describe('GET /api/integrations/gitlab/callback', () => {
     });
     mockedExchangeGitLabOAuthCode.mockRejectedValueOnce(new Error('stop after exchange'));
 
-    const state = createGitLabOAuthState(
+    const state = await createGitLabOAuthState(
       {
         owner: { type: 'user', id: USER_ID },
         instanceUrl: 'https://gitlab.example.com',

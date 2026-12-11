@@ -1,6 +1,8 @@
-import { describe, test, expect } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import '@/tests/setup/mock-device-session-realtime';
+import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { eq, sql } from 'drizzle-orm';
 import {
+  app_shell_handoff_tokens,
   kilocode_users,
   device_auth_requests,
   device_sessions,
@@ -12,7 +14,15 @@ import {
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { blockUser } from '@/lib/user/block';
+
+import {
+  closeBlockedAccounts,
+  scheduleDeviceSessionRealtimeClose,
+} from '@/lib/auth/device-session-realtime';
+import { blockUser, blockUsersAndCloseSockets } from '@/lib/user/block';
+import { consumeAppShellHandoff, createAppShellHandoff } from '@/lib/app-shell/handoff-token';
+
+const scheduleClose = jest.mocked(scheduleDeviceSessionRealtimeClose);
 
 async function getUser(id: string) {
   return db.query.kilocode_users.findFirst({
@@ -26,7 +36,20 @@ async function getUser(id: string) {
   });
 }
 
+it('does not dispatch a bulk close when the write rolls back', async () => {
+  const close = jest.mocked(closeBlockedAccounts);
+  close.mockClear();
+  await expect(
+    blockUsersAndCloseSockets({ where: sql`1 / 0 = 0`, reason: 'test-block' })
+  ).rejects.toThrow();
+  expect(close).not.toHaveBeenCalled();
+});
+
 describe('blockUser (integration)', () => {
+  beforeEach(() => {
+    scheduleClose.mockClear();
+  });
+
   test('blocks an unblocked user and rotates the api_token_pepper', async () => {
     const actor = await insertTestUser({ is_admin: true });
     const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
@@ -38,6 +61,8 @@ describe('blockUser (integration)', () => {
     });
 
     expect(didBlock).toBe(true);
+
+    expect(scheduleClose).toHaveBeenCalledWith({ kiloUserId: user.id });
 
     const after = await getUser(user.id);
     expect(after?.blocked_reason).toBe('manual block');
@@ -74,6 +99,25 @@ describe('blockUser (integration)', () => {
     expect(after?.api_token_pepper).toBe('initial-pepper');
   });
 
+  test('preserves an existing block recorded only by timestamp', async () => {
+    const originalActor = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({
+      blocked_at: '2025-01-01T00:00:00.000Z',
+      blocked_by_kilo_user_id: originalActor.id,
+      api_token_pepper: 'initial-pepper',
+    });
+
+    const didBlock = await blockUser({ kiloUserId: user.id, reason: 'new reason' });
+
+    expect(didBlock).toBe(false);
+    expect(await getUser(user.id)).toEqual({
+      blocked_at: user.blocked_at,
+      blocked_reason: null,
+      blocked_by_kilo_user_id: originalActor.id,
+      api_token_pepper: 'initial-pepper',
+    });
+  });
+
   test('returns false for a non-existent user', async () => {
     const didBlock = await blockUser({ kiloUserId: 'does-not-exist', reason: 'nope' });
     expect(didBlock).toBe(false);
@@ -91,6 +135,8 @@ describe('blockUser (integration)', () => {
       expect(didBlock).toBe(true);
     });
 
+    expect(scheduleClose).not.toHaveBeenCalled();
+
     const after = await getUser(user.id);
     expect(after?.blocked_reason).toBe('tx block');
     expect(after?.api_token_pepper).not.toBe('initial-pepper');
@@ -105,6 +151,8 @@ describe('blockUser (integration)', () => {
         throw new Error('boom');
       })
     ).rejects.toThrow('boom');
+
+    expect(scheduleClose).not.toHaveBeenCalled();
 
     const after = await getUser(user.id);
     expect(after?.blocked_reason).toBeNull();
@@ -210,6 +258,34 @@ describe('blockUser (integration)', () => {
       where: eq(native_attested_keys.key_id, 'test-key-block'),
     });
     expect(afterKey).toBeUndefined();
+  });
+
+  test('deletes unconsumed app-shell hand-off tokens and keeps consumed ones', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
+    const spent = await createAppShellHandoff({
+      userId: user.id,
+      targetPath: '/app-shell/github-app',
+    });
+    await expect(consumeAppShellHandoff(spent)).resolves.not.toBeNull();
+    const pending = await createAppShellHandoff({
+      userId: user.id,
+      targetPath: '/app-shell/connected-accounts',
+    });
+
+    const didBlock = await blockUser({ kiloUserId: user.id, reason: 'hand-off block' });
+
+    expect(didBlock).toBe(true);
+    await expect(consumeAppShellHandoff(pending)).resolves.toBeNull();
+    const remaining = await db
+      .select({
+        targetPath: app_shell_handoff_tokens.target_path,
+        consumedAt: app_shell_handoff_tokens.consumed_at,
+      })
+      .from(app_shell_handoff_tokens)
+      .where(eq(app_shell_handoff_tokens.kilo_user_id, user.id));
+    expect(remaining).toEqual([
+      { targetPath: '/app-shell/github-app', consumedAt: expect.any(String) },
+    ]);
   });
 
   test('does not revoke an already-revoked session', async () => {

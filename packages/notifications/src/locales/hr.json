@@ -7,7 +7,9 @@
       "spendAlert": "Vaša potrošnja zahtijeva pozornost",
       "securityFinding": "Sigurnosni nalaz zahtijeva pozornost",
       "securityUpdate": "Sigurnosna provjera ima ažuriranje",
-      "activeAgentsGlanceable": "Aktivni agenti imaju ažuriranje"
+      "agentBriefing": "Vaše izvješće agenta je spremno",
+      "activeAgentsGlanceable": "Aktivni agenti imaju ažuriranje",
+      "accountSecurity": "Na vašem računu bilo je sigurnosne aktivnosti"
     }
   },
   "agentSession": {
@@ -30,11 +32,57 @@
     "securityFindingNew": {
       "title": "Novi sigurnosni nalaz ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritično",
+      "high": "Visoko",
+      "medium": "Srednje",
+      "low": "Nisko"
+    },
     "securityFindingSlaWarning": {
       "title": "Upozorenje o SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Kršenje SLA"
+    },
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Pristupni ključ dodan je na vaš račun"
+      },
+      "passkeyRemoved": {
+        "title": "Pristupni ključ uklonjen je s vašeg računa"
+      },
+      "signInMethodLinked": {
+        "title": "Način prijave dodan je na vaš račun"
+      },
+      "signInMethodUnlinked": {
+        "title": "Način prijave uklonjen je s vašeg računa"
+      },
+      "deviceSignInApproved": {
+        "title": "Prijava s uređaja je odobrena"
+      },
+      "apiKeyReset": {
+        "title": "API token je poništen"
+      },
+      "browserSessionsRevoked": {
+        "title": "Odjavljeni ste iz svih preglednika"
+      },
+      "deviceSessionRevoked": {
+        "title": "Uređaj je odjavljen s vašeg računa"
+      },
+      "signInResetBySupport": {
+        "title": "Prijavu je poništila Kilo podrška"
+      },
+      "newSignIn": {
+        "title": "Nova prijava na vaš račun"
+      },
+      "body": {
+        "deviceAndLocation": "S uređaja {{device}} u blizini {{location}}. Niste vi? Odmah provjerite sigurnost svog računa.",
+        "device": "S uređaja {{device}}. Niste vi? Odmah provjerite sigurnost svog računa.",
+        "location": "U blizini {{location}}. Niste vi? Odmah provjerite sigurnost svog računa.",
+        "unknown": "Niste vi? Odmah provjerite sigurnost svog računa.",
+        "selfNamedDevice": "S uređaja koji se sam nazvao \"{{name}}\". Niste vi? Odmah provjerite sigurnost svog računa.",
+        "support": "Učinila je Kilo podrška. Ako to niste tražili, obratite se podršci."
+      }
     }
   },
   "sessionReady": {

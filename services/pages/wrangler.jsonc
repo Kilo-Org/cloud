@@ -31,6 +31,9 @@
   ],
   "observability": {
     "enabled": true,
+    "traces": {
+      "enabled": false,
+    },
   },
   "durable_objects": {
     "bindings": [
@@ -65,6 +68,19 @@
   ],
   // Images and other files people add to a Page.
   "r2_buckets": [{ "binding": "PAGES_ASSETS", "bucket_name": "pages-dev-assets" }],
+  // STS serves the session keyring and the two Slack keys over the account-internal binding.
+  // `props.caller` is what STS authorizes on and must equal this Worker's top-level name;
+  // services/sts/policy/pages-dev.yaml grants all three names.
+  // The Worker also exchanges a sign-in code and searches organization members at the web app with
+  // its own STS token (`web:pages-auth.exchange`, `web:pages-auth.organization-members.read`).
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "pages-dev" },
+    },
+  ],
   "vars": {
     "NOTEBOOK_CLOUD_PUBLIC_ORIGIN": "https://pages-dev.kiloapps.io",
     "NOTEBOOK_CLOUD_ANACONDA_API_KEY_USERINFO_URL": "https://anaconda.com/api/auth/sessions/whoami",
@@ -73,7 +89,29 @@
     "PAGES_DEFAULT_PAGE_QUOTA": "250",
     "PAGES_KILO_APP_URL": "https://app.kilo.ai",
     "PAGES_KILO_AUDIENCE": "pages-dev",
+    // Browser sign-in mints a `web:pages-auth.exchange` token at STS and sends
+    // the browser challenge; no shared deployment secret is configured.
+    "PAGES_KILO_SCOPED_EXCHANGE": "true",
+    // Member search and member resolution mint
+    // `web:pages-auth.organization-members.read` tokens at STS instead of
+    // presenting the shared deployment secret.
+    "PAGES_KILO_SCOPED_DIRECTORY": "true",
     "NOTEBOOK_CLOUD_OIDC_FLOW": "server",
     "PAGES_OAUTH_METADATA_EGRESS": "public-https",
+    // The link-preview card, a PNG in PAGES_ASSETS. The 12 hex digits in its
+    // key version /social-card.png, so a new card needs a new key.
+    "PAGES_SOCIAL_CARD": "brand/social-card-bd333d89160d.png",
+    // Body-text search epoch label. "false" turns search off. Turning it back
+    // on, or deploying again after a rollback, takes a label this deployment
+    // has never used, so every index re-checks its Pages.
+    "PAGES_SEARCH_INDEX": "1",
+    // Per-account comment inbox. "false" turns it off; a Page deleted while it
+    // is off still leaves the inboxes it reached.
+    "PAGES_COMMENT_INBOX": "true",
+    // One-time ten-minute browser render links for agents (`set_view` preview
+    // URLs and `read_page` `render: "link"`).
+    "PAGES_RENDER_LINKS": "true",
+    // Public Anaconda Slack workspace ID for optional Slack Work Objects link previews.
+    "PAGES_SLACK_TEAM_ID": "TB84ZLMDM",
   },
 }

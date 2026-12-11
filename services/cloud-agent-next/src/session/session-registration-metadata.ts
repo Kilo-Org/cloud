@@ -1,5 +1,6 @@
 /** Builds the grouped metadata used by control-plane session registration. */
 import { sessionReferenceOf, type EnvironmentScope } from '../environment-build/reference.js';
+import type { HostedGitHubRepositories } from '../persistence/hosted-github-repositories.js';
 import {
   isLegacySharedSandboxWorkspace,
   serializeSessionMetadata,
@@ -16,6 +17,7 @@ import type {
 import { launchRepositoryIdentity } from './environment-launch.js';
 import type { SessionRepositoryRequest } from './session-requests.js';
 import { withStackedWorkspaceInstruction } from './stacked-workspace-instruction.js';
+import type { EnvironmentSetupBinding } from '../shared/environment-setup.js';
 
 export type GroupedRegisterSessionInput = {
   /** Worker-selected before ownership registration, stable across retries. */
@@ -39,9 +41,12 @@ export type GroupedRegisterSessionInput = {
     appendSystemPrompt?: string;
   };
   repository?: SessionRepositoryRequest;
+  hostedGitHubRepositories?: HostedGitHubRepositories;
   profile?: SessionProfileBundle;
   /** The environment scope preflight authorized; registration adds the branch of each V2 repository. */
   environment?: EnvironmentScope;
+  /** The environment setup role preflight bound; never client-controlled. */
+  environmentSetup?: EnvironmentSetupBinding;
   /** The additional-repository branches the client requested for the environment. */
   requestedEnvironmentRepositories?: { repoFullName: string; branch?: string }[];
   finalization?: SessionFinalization;
@@ -50,6 +55,7 @@ export type GroupedRegisterSessionInput = {
     NonNullable<SessionMetadata['workspace']>,
     | 'sandboxId'
     | 'sandboxKind'
+    | 'worktreeId'
     | 'parentWorktreeId'
     | 'sandboxProvider'
     | 'sandboxProviderBinding'
@@ -84,6 +90,9 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.githubIntegrationId
           ? { githubIntegrationId: repository.githubIntegrationId }
           : {}),
+        ...(repository.githubRepositoryId !== undefined
+          ? { githubRepositoryId: repository.githubRepositoryId }
+          : {}),
         ...(repository.pullRequestNumber !== undefined
           ? { pullRequestNumber: repository.pullRequestNumber }
           : {}),
@@ -96,6 +105,9 @@ function repositoryMetadataFromRegistrationInput(
         type: 'gitlab',
         url: repository.url,
         platform: 'gitlab',
+        ...(repository.mergeRequestIid === undefined
+          ? {}
+          : { mergeRequestIid: repository.mergeRequestIid }),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),
@@ -108,6 +120,7 @@ function repositoryMetadataFromRegistrationInput(
         workspaceUuid: repository.workspaceUuid,
         repositoryUuid: repository.repositoryUuid,
         bitbucketIntegrationId: repository.bitbucketIntegrationId,
+        ...(repository.reviewTarget ? { reviewTarget: repository.reviewTarget } : {}),
         upstreamBranch: repository.branch,
         ...(repository.baseBranch === undefined ? {} : { baseBranch: repository.baseBranch }),
         ...(repository.baseSha === undefined ? {} : { baseSha: repository.baseSha }),
@@ -267,13 +280,19 @@ export async function buildSessionMetadataFromRegistration(
     finalization: input.finalization,
     profile: input.profile,
     ...(environment.reference ? { environment: environment.reference } : {}),
+    ...(input.environmentSetup ? { environmentSetup: input.environmentSetup } : {}),
+    ...(input.hostedGitHubRepositories
+      ? { hostedGitHubRepositories: input.hostedGitHubRepositories }
+      : {}),
     callback: input.callback,
     workspace: {
       ...input.workspace,
       ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
       sandboxProvider: input.workspace?.sandboxProvider ?? 'cloudflare',
       branchName,
-      ...(environment.reference?.repositories ? { generatedBranchName: generatedBranch } : {}),
+      ...(environment.reference?.repositories || input.hostedGitHubRepositories
+        ? { generatedBranchName: generatedBranch }
+        : {}),
     },
     lifecycle: {
       version: now,

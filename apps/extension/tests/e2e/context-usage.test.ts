@@ -32,9 +32,11 @@ const readStoredConversationsJson = (page: Page): Promise<string> =>
       throw new Error('Extension runtime storage is unavailable.');
     }
 
-    const items = await storage.get(['kiloAgentConversations']);
+    const items = await storage.get(['kiloAgentConversations', 'kiloAgentConversations:user-1']);
 
-    return JSON.stringify(items['kiloAgentConversations'] ?? null);
+    return JSON.stringify(
+      items['kiloAgentConversations:user-1'] ?? items['kiloAgentConversations'] ?? null
+    );
   });
 
 const modelWithContextLength = [

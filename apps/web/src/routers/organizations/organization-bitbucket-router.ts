@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -11,6 +12,11 @@ import {
   refreshBitbucketOAuthRepositories,
   selectBitbucketOAuthWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
+import {
+  BitbucketWorkspaceGrantRetirementError,
+  createGitForgeGrant,
+  retireBitbucketWorkspaceAccessTokenGrant,
+} from '@/lib/integrations/platforms/git-forge-grants';
 import {
   BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError,
   getBitbucketWorkspaceAccessTokenStatus,
@@ -28,28 +34,38 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import {
   OrganizationIdInputSchema,
   ensureOrganizationAccess,
+  organizationBillingMemberProcedure,
   organizationBillingProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { platform_integrations } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { recordElevatedOrganizationAdminAction } from '@/lib/admin/admin-action-audit';
+import {
+  addAdminAuditMetadata,
+  runElevatedOrganizationWrite,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 // Bitbucket credential changes by a Kilo admin without an owner or billing
-// role in the organization are recorded durably. Tokens are never logged.
-async function recordBitbucketWrite(
+// role in the organization are recorded durably, failures included. Tokens are
+// never logged.
+function runBitbucketWrite<TResult>(
   ctx: TRPCContext,
   organizationId: string,
   operation: string,
-  metadata: Record<string, unknown> = {}
-) {
-  await recordElevatedOrganizationAdminAction(ctx, {
-    organizationId,
-    requiredRoles: ORGANIZATION_BILLING_ROLES,
-    action: 'organization.bitbucket.update',
-    message: `Bitbucket: ${operation}`,
-    metadata: { operation, ...metadata },
-  });
+  metadata: Record<string, unknown>,
+  run: () => Promise<TResult>
+): Promise<TResult> {
+  return runElevatedOrganizationWrite(
+    ctx,
+    {
+      organizationId,
+      requiredRoles: ORGANIZATION_BILLING_ROLES,
+      action: 'organization.bitbucket.update',
+      message: `Bitbucket: ${operation}`,
+      metadata: { operation, ...metadata },
+    },
+    run
+  );
 }
 
 const AccessTokenSchema = z.string().trim().min(1).max(8_192);
@@ -116,6 +132,13 @@ async function findOrganizationBitbucketIntegration(input: {
 }
 
 function rethrowBitbucketMutationError(error: unknown): never {
+  if (error instanceof BitbucketWorkspaceGrantRetirementError) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Retiring the Bitbucket authorization failed. Try again.',
+    });
+  }
+
   if (error instanceof BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError) {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: error.message });
   }
@@ -156,57 +179,86 @@ function rethrowBitbucketMutationError(error: unknown): never {
   throw error;
 }
 
+/**
+ * The consent hook a workspace-access-token connect or replace runs with: one fresh
+ * `git-forge` grant for the organization. Retirement is binding-aware settlement inside the
+ * credential service, never a blind retire from here.
+ */
+function bitbucketWorkspaceGrantHooks(ctx: { user: { id: string }; headersList?: Headers }) {
+  return {
+    createWorkflowGrant: async (targetOrganizationId: string) => {
+      if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
+      const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
+        scopes: ['git-token-service:bitbucket.workspace-access-token'],
+        org: targetOrganizationId,
+      });
+      if (grant.kind === 'created') return grant.grantId;
+      if (grant.kind === 'denied') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Sign in again to connect Bitbucket.',
+        });
+      }
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
+      });
+    },
+  };
+}
+
 export const organizationBitbucketRouter = createTRPCRouter({
-  getStatus: baseProcedure.input(OrganizationIdInputSchema).query(async ({ ctx, input }) => {
-    const role = await ensureOrganizationAccess(ctx, input.organizationId);
-    const canManage = role === 'owner' || role === 'billing_manager';
-    const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
-      input.organizationId
-    );
-    if (workspaceAccessTokenStatus.integrationId) {
-      return {
-        ...workspaceAccessTokenStatus,
-        canManage,
-      };
-    }
+  getStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(OrganizationIdInputSchema)
+    .query(async ({ ctx, input }) => {
+      const role = await ensureOrganizationAccess(ctx, input.organizationId);
+      const canManage = role === 'owner' || role === 'billing_manager';
+      const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
+        input.organizationId
+      );
+      if (workspaceAccessTokenStatus.integrationId) {
+        return {
+          ...workspaceAccessTokenStatus,
+          canManage,
+        };
+      }
 
-    const oauthStatus = await getBitbucketOAuthIntegrationStatus(
-      { type: 'org', id: input.organizationId },
-      canManage
-    );
-    return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
-  }),
+      const oauthStatus = await getBitbucketOAuthIntegrationStatus(
+        { type: 'org', id: input.organizationId },
+        canManage
+      );
+      return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
+    }),
 
-  connect: organizationBillingProcedure
+  connect: organizationBillingMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        const result = await connectBitbucketWorkspaceAccessToken({
+        return await connectBitbucketWorkspaceAccessToken({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
+          ...bitbucketWorkspaceGrantHooks(ctx),
         });
-        await recordBitbucketWrite(ctx, input.organizationId, 'connect_workspace_access_token');
-        return result;
       } catch (error) {
         rethrowBitbucketMutationError(error);
       }
     }),
 
-  replaceToken: organizationBillingProcedure
+  replaceToken: organizationBillingMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ReplaceTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        const result = await rotateBitbucketWorkspaceAccessToken({
+        return await rotateBitbucketWorkspaceAccessToken({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           integrationId: input.integrationId,
           accessToken: input.accessToken,
+          ...bitbucketWorkspaceGrantHooks(ctx),
         });
-        await recordBitbucketWrite(ctx, input.organizationId, 'replace_workspace_access_token', {
-          integrationId: input.integrationId,
-        });
-        return result;
       } catch (error) {
         rethrowBitbucketMutationError(error);
       }
@@ -214,36 +266,67 @@ export const organizationBitbucketRouter = createTRPCRouter({
 
   selectWorkspace: organizationBillingProcedure
     .input(SelectWorkspaceInputSchema)
-    .mutation(async ({ ctx, input }) => {
-      const result = await selectBitbucketOAuthWorkspace({
-        owner: { type: 'org', id: input.organizationId },
-        kiloUserId: ctx.user.id,
-        workspaceUuid: input.workspaceUuid,
-        workspaceSlug: input.workspaceSlug,
-      });
-      await recordBitbucketWrite(ctx, input.organizationId, 'select_workspace', {
-        workspaceSlug: input.workspaceSlug,
-      });
-      return result;
+    .mutation(({ ctx, input }) => {
+      // Only a browser request through a UTS session carries the mint context.
+      const mint =
+        ctx.scopedUtsBrowserSession === true && ctx.headersList
+          ? {
+              userId: ctx.user.id,
+              headersList: ctx.headersList,
+              scopedUtsBrowserSession: true,
+              webSessionId: ctx.webSessionId,
+              webSessionPepper: ctx.webSessionPepper,
+            }
+          : undefined;
+      return runBitbucketWrite(
+        ctx,
+        input.organizationId,
+        'select_workspace',
+        { workspaceSlug: input.workspaceSlug },
+        () =>
+          selectBitbucketOAuthWorkspace({
+            owner: { type: 'org', id: input.organizationId },
+            kiloUserId: ctx.user.id,
+            workspaceUuid: input.workspaceUuid,
+            workspaceSlug: input.workspaceSlug,
+            ...(mint === undefined ? {} : { mint }),
+          })
+      );
     }),
 
   refreshRepositories: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
+        // Only a browser request through a UTS session carries the mint context.
+        const mint =
+          ctx.scopedUtsBrowserSession === true && ctx.headersList
+            ? {
+                userId: ctx.user.id,
+                headersList: ctx.headersList,
+                scopedUtsBrowserSession: true,
+                webSessionId: ctx.webSessionId,
+                webSessionPepper: ctx.webSessionPepper,
+              }
+            : undefined;
         const integration = await findOrganizationBitbucketIntegration(input);
         if (integration.integrationType === 'oauth') {
           return await refreshBitbucketOAuthRepositories({
             owner: { type: 'org', id: input.organizationId },
             kiloUserId: ctx.user.id,
             expectedIntegrationId: input.integrationId,
+            ...(mint === undefined ? {} : { mint }),
           });
         }
 
+        // The locked recheck follows how the procedure boundary admitted the caller.
         return await refreshBitbucketWorkspaceAccessTokenRepositories({
           organizationId: input.organizationId,
           kiloUserId: ctx.user.id,
           expectedIntegrationId: input.integrationId,
+          authority: ctx.organizationAccess.kind === 'member' ? 'member' : 'staff',
+          ...(mint === undefined ? {} : { mint }),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -251,39 +334,46 @@ export const organizationBitbucketRouter = createTRPCRouter({
     }),
 
   disconnect: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(ExistingIntegrationInputSchema)
-    .mutation(async ({ ctx, input }) => {
-      try {
-        const integration = await findOrganizationBitbucketIntegration(input);
-        if (integration.integrationType === 'oauth') {
-          const disconnected = await disconnectBitbucketOAuthIntegration({
-            owner: { type: 'org', id: input.organizationId },
-            integrationId: input.integrationId,
-          });
-          await recordBitbucketWrite(ctx, input.organizationId, 'disconnect', {
-            integrationId: input.integrationId,
-            integrationType: 'oauth',
-          });
-          return { integrationId: disconnected.integrationId };
-        }
+    .mutation(({ ctx, input }) =>
+      runBitbucketWrite(
+        ctx,
+        input.organizationId,
+        'disconnect',
+        { integrationId: input.integrationId },
+        async () => {
+          try {
+            const integration = await findOrganizationBitbucketIntegration(input);
+            addAdminAuditMetadata({ integrationType: integration.integrationType });
+            if (integration.integrationType === 'oauth') {
+              const disconnected = await disconnectBitbucketOAuthIntegration({
+                owner: { type: 'org', id: input.organizationId },
+                integrationId: input.integrationId,
+              });
+              return { integrationId: disconnected.integrationId };
+            }
 
-        await cleanupBitbucketCodeReviewerForIntegration({
-          organizationId: input.organizationId,
-          integrationId: input.integrationId,
-          workspace: integration.workspace,
-        });
-        const result = await disconnectBitbucketWorkspaceAccessToken({
-          organizationId: input.organizationId,
-          actorUserId: ctx.user.id,
-          integrationId: input.integrationId,
-        });
-        await recordBitbucketWrite(ctx, input.organizationId, 'disconnect', {
-          integrationId: input.integrationId,
-          integrationType: 'workspace_access_token',
-        });
-        return result;
-      } catch (error) {
-        rethrowBitbucketMutationError(error);
-      }
-    }),
+            // The boundary admits inherited roles, which the credential service
+            // refuses, so cleanup waits for the service to confirm authority.
+            return await disconnectBitbucketWorkspaceAccessToken({
+              organizationId: input.organizationId,
+              actorUserId: ctx.user.id,
+              integrationId: input.integrationId,
+              authority: ctx.organizationAccess.kind === 'member' ? 'member' : 'staff',
+              beforeDisconnect: () =>
+                cleanupBitbucketCodeReviewerForIntegration({
+                  organizationId: input.organizationId,
+                  integrationId: input.integrationId,
+                  workspace: integration.workspace,
+                }),
+              retireWorkflowGrant: (grantId: string) =>
+                retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
+            });
+          } catch (error) {
+            rethrowBitbucketMutationError(error);
+          }
+        }
+      )
+    ),
 });

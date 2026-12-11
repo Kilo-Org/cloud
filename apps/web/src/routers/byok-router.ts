@@ -1,3 +1,5 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   ORGANIZATION_BILLING_ROLES,
@@ -5,9 +7,13 @@ import {
   canManageOrganization,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
-  BYOK_PROVIDER_UNAVAILABLE_MESSAGE,
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  ensureMemberOrganizationAccess,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import {
   MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE,
   MANAGED_KEY_READ_ONLY_MESSAGE,
 } from '@kilocode/app-shared/byok-errors';
@@ -19,7 +25,12 @@ import {
   previewByokRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { byok_api_keys, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
+import { byok_api_keys, kilocode_users, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
+import {
+  getOrganizationById,
+  mutateOrganizationSettings,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -32,7 +43,17 @@ import {
   ReorderBYOKKeysInputSchema,
   TestBYOKKeyInputSchema,
   PreviewBYOKRoutingInputSchema,
+  KiloCreditsFallbackSchema,
+  SetKiloCreditsFallbackInputSchema,
   BYOKApiKeyResponseSchema,
+  CreateByokPrivateProviderInputSchema,
+  UpdateByokPrivateProviderInputSchema,
+  ListByokPrivateProviderModelsInputSchema,
+  ListByokPrivateProviderModelsResponseSchema,
+  ListModelsDevProvidersForPrivateProviderInputSchema,
+  ListModelsDevProvidersForPrivateProviderResponseSchema,
+  ProposeByokPrivateProviderFromModelsDevInputSchema,
+  ByokPrivateProviderModelsDevProposalSchema,
   BYOKKeyTestResultSchema,
   type BYOKApiKeyResponse,
   type BYOKKeyTestResult,
@@ -45,8 +66,6 @@ import {
   UserByokTestModels,
   getVercelUserByokProviderIdForEndpoint,
   VercelUserByokInferenceProviderIdSchema,
-  isExperimentalByokProviderId,
-  type ExperimentalByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   getVercelModelsMetadataFromDatabase,
@@ -56,6 +75,8 @@ import {
 import { createGateway, generateText } from 'ai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
@@ -66,8 +87,11 @@ import {
   decryptByokRow,
   getByokKmsContext,
   getModelGatewayUserByokProviders,
+  readByokPrivateProviderDefinition,
   isGatewayUserByokEligibleModel,
+  parseByokSettings,
   servesCatalogModels,
+  StoredPrivateProviderSettingsSchema,
   type ByokOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { encryptByokForStorage } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
@@ -76,11 +100,7 @@ import {
   getVercelModelIdOverrides,
   mapModelIdToVercel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import {
-  findVercelOnlyModels,
-  getVendorNamesByModelPrefix,
-  getVercelOnlyModelName,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
+import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import type { NonChatVercelModelType } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
@@ -88,18 +108,56 @@ import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-ga
 import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import {
   createAiSdkProvider,
+  directByokProviderForKey,
+  findDirectByokProvider,
   formatDirectByokModelId,
-  listDirectByokCatalogModels,
+  listCatalogModelsOfProvider,
   offersCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { parseAwsBedrockCredentials } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/bedrock-byok';
-import { parseGcpVertexCredentials } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/vertex-byok';
-import { isExperimentalByokEnabled } from '@/lib/byok/experimental-byok';
+import { isByokPrivateProvidersEnabled } from '@/lib/byok/private-provider-feature';
 import { ADD_BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { sortByokKeysInRouteOrder } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import {
+  generateByokPrivateProviderId,
+  isByokPrivateProviderId,
+  parseByokPrivateProviderCredentials,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
+import {
+  BYOK_PRIVATE_PROVIDER_MAX_MODELS,
+  type ByokPrivateProviderCredentials,
+  type ByokPrivateProviderDefinition,
+} from '@kilocode/db/schema-types';
+import {
+  ByokPrivateProviderRequestError,
+  fetchByokPrivateProviderModels,
+  findByokPrivateProviderBaseUrlViolation,
+} from '@/lib/byok/private-provider-upstream';
+import { testByokPrivateProvider } from '@/lib/byok/private-provider-test';
+import {
+  listModelsDevProvidersForPrivateProvider,
+  proposeByokPrivateProviderFromModelsDev,
+} from '@/lib/byok/private-provider-models-dev';
+import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
+import {
+  findPrivateProviderCredentialsChange,
+  findPrivateProviderModelsUrlChange,
+  getPrivateProviderOrigin,
+  PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES,
+} from '@/lib/byok/private-provider-origin';
+import {
+  getByokPrivateModelBaseUrls,
+  getByokPrivateProviderModelsUrl,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 
 const KEYS_CHANGED_MESSAGE = 'Your API keys changed. Reload the page and try again.';
+const PRIVATE_PROVIDER_NOT_FOUND_MESSAGE = 'BYOK private provider not found';
+const PRIVATE_PROVIDER_CHANGED_MESSAGE = 'The private provider changed; reload and try again';
+const PRIVATE_PROVIDER_UNREADABLE_DEFINITION_MESSAGE =
+  'The saved private provider configuration is no longer valid; enter the credentials again';
+const PRIVATE_PROVIDER_CREDENTIALS_UNREADABLE_MESSAGE =
+  'The stored private provider credentials could not be read. Try again, or enter the credentials again.';
 const logByokWarning = sentryLogger('byok-key-test', 'warning');
 const logByokWriteWarning = sentryLogger('byok-key-write', 'warning');
 
@@ -165,27 +223,15 @@ function testResultWithLegacyCopy(
   }
 }
 
-const EXPERIMENTAL_BYOK_CREDENTIAL_PARSERS = {
-  'bedrock-byok': parseAwsBedrockCredentials,
-  'vertex-byok': parseGcpVertexCredentials,
-} satisfies Record<ExperimentalByokProviderId, (credential: string) => unknown>;
-
 function validateUserByokCredential(providerId: string, credential: string) {
   const parsedProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(providerId);
-  const parseExperimentalCredential = isExperimentalByokProviderId(providerId)
-    ? EXPERIMENTAL_BYOK_CREDENTIAL_PARSERS[providerId]
-    : undefined;
-  if (!parsedProviderId.success && !parseExperimentalCredential) return;
+  if (!parsedProviderId.success) return;
 
   try {
-    if (parsedProviderId.success) {
-      getVercelInferenceProviderConfigForUserByok({
-        providerId: parsedProviderId.data,
-        decryptedAPIKey: credential,
-      });
-    } else {
-      parseExperimentalCredential?.(credential);
-    }
+    getVercelInferenceProviderConfigForUserByok({
+      providerId: parsedProviderId.data,
+      decryptedAPIKey: credential,
+    });
   } catch {
     throw new TRPCError({
       code: 'UNPROCESSABLE_CONTENT',
@@ -203,13 +249,16 @@ const BYOK_KEY_COLUMNS = {
   management_source: byok_api_keys.management_source,
   is_enabled: byok_api_keys.is_enabled,
   settings: byok_api_keys.settings,
+  organization_id: byok_api_keys.organization_id,
 };
 
 function inRouteOrder<T extends { provider_id: string; settings: unknown }>(keys: T[]): T[] {
-  return sortByokKeysInRouteOrder(keys, key => ({
+  const prioritized = keys.map(key => ({
+    key,
     providerId: key.provider_id,
-    priority: getByokKeyPriority(key.settings),
+    priority: getByokKeyPriority(parseByokSettings(key.settings)),
   }));
+  return sortByokKeysInRouteOrder(prioritized, entry => entry).map(({ key }) => key);
 }
 
 function ownedKeys(owner: ByokOwner) {
@@ -234,8 +283,12 @@ async function writeKeyPriorities(
 
 type BYOKKeyRow = Omit<
   BYOKApiKeyResponse,
-  'provider_name' | 'serve_catalog_models' | 'supports_catalog_mode' | 'can_change_catalog_mode'
-> & { settings: unknown };
+  | 'provider_name'
+  | 'serve_catalog_models'
+  | 'supports_catalog_mode'
+  | 'can_change_catalog_mode'
+  | 'private_provider'
+> & { settings: unknown; organization_id: string | null };
 
 /**
  * Catalog mode decides whether organization model and provider policies apply to the key, so on organization
@@ -245,15 +298,37 @@ function canChangeCatalogMode(organizationRole: OrganizationRole | null) {
   return organizationRole === null || canManageOrganization(organizationRole);
 }
 
+/** The private provider definition names the organization's upstream, so only the roles that manage keys see it. */
+function canReadPrivateProviderDefinition(organizationRole: OrganizationRole | null) {
+  return (
+    organizationRole === null ||
+    (ORGANIZATION_BILLING_ROLES as readonly OrganizationRole[]).includes(organizationRole)
+  );
+}
+
+async function supportsCatalogMode(providerId: string) {
+  if (isByokPrivateProviderId(providerId)) return true;
+  const provider = findDirectByokProvider(providerId);
+  return provider !== undefined && offersCatalogMode(provider);
+}
+
 async function toBYOKApiKeyResponse(
-  { settings, ...key }: BYOKKeyRow,
+  { settings, organization_id, ...key }: BYOKKeyRow,
   organizationRole: OrganizationRole | null
 ): Promise<BYOKApiKeyResponse> {
-  const supportsCatalog = await offersCatalogMode(key.provider_id);
-  const serveCatalogModels = servesCatalogModels(settings);
+  // A stored definition that no longer parses is listed without it, so the rest of the list still loads.
+  const definition = readByokPrivateProviderDefinition({
+    provider_id: key.provider_id,
+    organization_id,
+    settings,
+  });
+  const supportsCatalog = await supportsCatalogMode(key.provider_id);
+  const serveCatalogModels = servesCatalogModels(parseByokSettings(settings));
   return {
     ...key,
-    provider_name: getByokProviderDisplayName(key.provider_id),
+    provider_name: definition?.name ?? getByokProviderDisplayName(key.provider_id),
+    private_provider:
+      definition && canReadPrivateProviderDefinition(organizationRole) ? definition : null,
     serve_catalog_models: serveCatalogModels,
     supports_catalog_mode: supportsCatalog,
     // An enabled key can always leave catalog mode, even after its provider loses its mappings.
@@ -264,22 +339,137 @@ async function toBYOKApiKeyResponse(
   };
 }
 
-async function rejectUnavailableExperimentalProvider(
-  providerId: string,
-  organizationId: string | null | undefined
-) {
-  if (
-    isExperimentalByokProviderId(providerId) &&
-    !(await isExperimentalByokEnabled(organizationId))
-  ) {
-    logByokWriteWarning('BYOK key write refused: provider is not available for this account', {
-      providerId,
-      organizationId: organizationId ?? null,
-    });
+async function rejectUnavailablePrivateProviders(organizationId: string) {
+  if (!(await isByokPrivateProvidersEnabled(organizationId))) {
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: BYOK_PROVIDER_UNAVAILABLE_MESSAGE,
+      message: 'BYOK private providers are not available yet.',
     });
+  }
+}
+
+/**
+ * Applies the upstream URL policy to every base URL `definition`'s models use. The policy depends
+ * only on the scheme and host, so each origin is checked once.
+ */
+async function rejectDisallowedPrivateProviderUrls(definition: ByokPrivateProviderDefinition) {
+  const byOrigin = new Map<string, string>();
+  for (const baseUrl of getByokPrivateModelBaseUrls(definition)) {
+    const origin = getPrivateProviderOrigin(baseUrl) ?? baseUrl;
+    if (!byOrigin.has(origin)) byOrigin.set(origin, baseUrl);
+  }
+  const violations = await Promise.all(
+    [...byOrigin.values()].map(findByokPrivateProviderBaseUrlViolation)
+  );
+  const violation = violations.find(found => found !== null);
+  if (violation) throw new TRPCError({ code: 'BAD_REQUEST', message: violation });
+}
+
+/**
+ * A model's own catalog mode decides, like the key's, whether organization model and provider
+ * policies apply to it, so only the roles that may change catalog mode may set or change it.
+ */
+function rejectModelCatalogModeChanges(
+  organizationRole: OrganizationRole | null,
+  stored: ByokPrivateProviderDefinition | null,
+  definition: ByokPrivateProviderDefinition
+) {
+  if (canChangeCatalogMode(organizationRole)) return;
+  const storedModes = new Map(
+    (stored?.models ?? []).map(model => [model.id, model.serve_catalog_models])
+  );
+  const changed = definition.models.some(
+    model => model.serve_catalog_models !== storedModes.get(model.id)
+  );
+  if (changed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Only organization owners and admins can change the Kilo catalog model ID setting.',
+    });
+  }
+}
+
+/** The organization's private provider key `id`, or NOT_FOUND for any other key. */
+async function findOrganizationPrivateProviderKey(organizationId: string, id: string) {
+  const [key] = await db
+    .select({
+      id: byok_api_keys.id,
+      organization_id: byok_api_keys.organization_id,
+      kilo_user_id: byok_api_keys.kilo_user_id,
+      provider_id: byok_api_keys.provider_id,
+      encrypted_api_key_envelope: byok_api_keys.encrypted_api_key_envelope,
+      management_source: byok_api_keys.management_source,
+      settings: byok_api_keys.settings,
+    })
+    .from(byok_api_keys)
+    .where(and(eq(byok_api_keys.id, id), eq(byok_api_keys.organization_id, organizationId)));
+  if (!key || !isByokPrivateProviderId(key.provider_id)) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: PRIVATE_PROVIDER_NOT_FOUND_MESSAGE });
+  }
+  return key;
+}
+
+/**
+ * The stored definition of private provider key `key`, or BAD_REQUEST when it no longer parses: its
+ * credentials can then only be replaced, together with the definition.
+ */
+function readStoredPrivateProviderDefinition(
+  key: Parameters<typeof readByokPrivateProviderDefinition>[0]
+): ByokPrivateProviderDefinition {
+  const stored = readByokPrivateProviderDefinition(key);
+  if (!stored) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: PRIVATE_PROVIDER_UNREADABLE_DEFINITION_MESSAGE,
+    });
+  }
+  return stored;
+}
+
+/**
+ * Stored credentials may only be kept for the same provider type and credentials type, and sent
+ * only to the hosts they were saved for (`findPrivateProviderCredentialsChange`).
+ */
+function rejectPrivateProviderCredentialsChange(
+  key: Parameters<typeof readByokPrivateProviderDefinition>[0],
+  definition: ByokPrivateProviderDefinition
+): void {
+  const change = findPrivateProviderCredentialsChange(
+    readStoredPrivateProviderDefinition(key),
+    definition
+  );
+  if (change) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES[change],
+    });
+  }
+}
+
+/** The credentials must be of the type the definition says they are. */
+function rejectCredentialsTypeMismatch(
+  credentials: ByokPrivateProviderCredentials,
+  connection: Pick<ByokPrivateProviderDefinition, 'credentials_type'>
+): void {
+  if (credentials.type !== connection.credentials_type) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `The credentials must be of type ${connection.credentials_type}, as the private provider says`,
+    });
+  }
+}
+
+async function decryptPrivateProviderCredentials(
+  row: Parameters<typeof decryptByokRow>[0]
+): Promise<ByokPrivateProviderCredentials | null> {
+  try {
+    return parseByokPrivateProviderCredentials((await decryptByokRow(row)).decryptedAPIKey);
+  } catch (e) {
+    logByokWarning('Could not decrypt BYOK private provider credentials', {
+      providerId: row.provider_id,
+      message: e instanceof Error ? e.message : undefined,
+    });
+    return null;
   }
 }
 
@@ -292,11 +482,36 @@ function rejectManagedKeyMutation(managementSource: 'user' | 'coding_plan') {
   }
 }
 
+/**
+ * The owner's fall-back-to-Kilo-credits setting, read from the primary so the settings page shows
+ * what was just saved.
+ */
+async function readKiloCreditsFallback(userId: string, organizationId: string | undefined) {
+  if (organizationId) {
+    const organization = await getOrganizationById(organizationId);
+    if (!organization) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+    return {
+      enabled: resolveByokKiloCreditsFallback({
+        kind: 'organization',
+        settings: organization.settings,
+      }),
+    };
+  }
+  const [user] = await db
+    .select({ byok_kilo_credits_fallback: kilocode_users.byok_kilo_credits_fallback })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId));
+  if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+  return { enabled: resolveByokKiloCreditsFallback({ kind: 'user', user }) };
+}
+
 async function fetchCatalogModeSupportedModels(): Promise<Record<string, string[]>> {
   const openRouterModelMetadata = await getOpenRouterModelsMetadataFromDatabase();
   const result: Record<string, string[]> = {};
   for (const provider of DIRECT_BYOK_PROVIDERS) {
-    const entries = await listDirectByokCatalogModels(provider.id);
+    const entries = await listCatalogModelsOfProvider(provider);
     if (entries.length === 0) continue;
     result[provider.id] = entries
       .map(({ catalogModelId, model }) => {
@@ -362,7 +577,6 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
     await addGatewayModel(openRouterModel);
   }
 
-  const vendorNames = getVendorNamesByModelPrefix(openRouterModels);
   const vercelOnlyModels = findVercelOnlyModels({
     openRouterModelIds: Object.keys(openRouterModelMetadata),
     openRouterModels,
@@ -370,10 +584,7 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
     overrides: await getVercelModelIdOverrides(),
   });
   for (const vercelOnlyModel of vercelOnlyModels) {
-    await addGatewayModel({
-      id: vercelOnlyModel.id,
-      name: getVercelOnlyModelName(vercelOnlyModel, vendorNames),
-    });
+    await addGatewayModel({ id: vercelOnlyModel.id, name: vercelOnlyModel.name });
   }
 
   // Embeddings and System One use the OpenRouter key, the Vercel AI Gateway key, and provider keys
@@ -383,7 +594,7 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
     model: { id: string; name: string },
     endpoint: { label: string; vercelType?: NonChatVercelModelType }
   ) => {
-    if (!isGatewayUserByokEligibleModel(model.id)) return;
+    if (!(await isGatewayUserByokEligibleModel(model.id))) return;
     const labelled = { id: model.id, name: `${model.name}, ${endpoint.label}` };
     addSupportedModel('openrouter', labelled);
     if (!endpoint.vercelType) return;
@@ -439,22 +650,27 @@ export const byokRouter = createTRPCRouter({
     .output(z.record(z.string(), z.array(z.string())))
     .query(fetchCatalogModeSupportedModels),
 
-  /** Whether keys for experimental BYOK providers, currently direct Amazon Bedrock and Google Vertex AI, can be added. */
-  experimentalByokEnabled: baseProcedure
+  /** Whether BYOK private providers can be added. */
+  privateProvidersEnabled: baseProcedure
     .input(ListBYOKKeysInputSchema)
     .output(z.boolean())
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      return isExperimentalByokEnabled(input.organizationId);
+      return isByokPrivateProvidersEnabled(input.organizationId);
     }),
 
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokRead })
     .input(ListBYOKKeysInputSchema)
     .output(z.array(BYOKApiKeyResponseSchema))
     .query(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       // If organizationId provided, verify membership; otherwise use user's own keys
       const organizationRole = organizationId
@@ -484,16 +700,16 @@ export const byokRouter = createTRPCRouter({
    * copy of the provider table.
    */
   listProviders: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokRead })
     .input(ListBYOKKeysInputSchema)
     .output(z.array(z.object({ id: UserByokProviderIdSchema, name: z.string() })))
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      const experimentalByokEnabled = await isExperimentalByokEnabled(input.organizationId);
-      return ADD_BYOK_PROVIDERS.filter(
-        provider => experimentalByokEnabled || !isExperimentalByokProviderId(provider.id)
-      );
+      return [...ADD_BYOK_PROVIDERS];
     }),
 
   /**
@@ -505,6 +721,8 @@ export const byokRouter = createTRPCRouter({
     .output(z.array(BYOKApiKeyResponseSchema))
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
         : null;
@@ -526,6 +744,7 @@ export const byokRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: { id: 'setting.byokPriorities' },
             message: 'Updated BYOK key priorities',
             organization_id: organizationId,
             tx,
@@ -551,29 +770,109 @@ export const byokRouter = createTRPCRouter({
     .output(ByokRoutingPreviewSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, modelId, apiKind } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
+      const { enabled } = await readKiloCreditsFallback(ctx.user.id, organizationId);
       return previewByokRouting({
         fromDb: db,
         owner: byokOwner(ctx.user.id, organizationId),
         requestedModel: modelId.toLowerCase(),
         apiKind,
+        kiloCreditsFallback: enabled,
       });
     }),
 
+  /**
+   * Whether a request the owner's BYOK cannot serve continues on Kilo credits. Any organization
+   * member reads it, because it governs their requests too.
+   */
+  getKiloCreditsFallback: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokRead })
+    .input(ListBYOKKeysInputSchema)
+    .output(KiloCreditsFallbackSchema)
+    .query(async ({ input, ctx }) => {
+      const { organizationId } = input;
+      if (organizationId) {
+        await ensureOrganizationAccess(ctx, organizationId);
+      }
+      return readKiloCreditsFallback(ctx.user.id, organizationId);
+    }),
+
+  /** Turns the Kilo credits fallback on or off. Only organization owners and admins change an organization's. */
+  setKiloCreditsFallback: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
+    .input(SetKiloCreditsFallbackInputSchema)
+    .output(KiloCreditsFallbackSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, enabled } = input;
+      if (!organizationId) {
+        await db
+          .update(kilocode_users)
+          .set({ byok_kilo_credits_fallback: enabled })
+          .where(eq(kilocode_users.id, ctx.user.id));
+        return { enabled };
+      }
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+      await db.transaction(async tx => {
+        let previouslyEnabled = enabled;
+        await mutateOrganizationSettings(
+          organizationId,
+          organization => {
+            previouslyEnabled = resolveByokKiloCreditsFallback({
+              kind: 'organization',
+              settings: organization.settings,
+            });
+            return {
+              ...organization.settings,
+              byok_kilo_credits_fallback: enabled,
+            };
+          },
+          tx
+        );
+        if (previouslyEnabled === enabled) return;
+        await createAuditLog({
+          action: 'organization.settings.change',
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          actor_name: ctx.user.google_user_name,
+          message: `BYOK fallback to Kilo credits turned ${enabled ? 'on' : 'off'}`,
+          organization_id: organizationId,
+          tx,
+        });
+      });
+      return { enabled };
+    }),
+
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(CreateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, provider_id, api_key } = input;
 
-      // If organizationId provided, verify owner/billing access
+      // Storing an organization credential needs a real owner or billing-manager
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
-        ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
+        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
-      await rejectUnavailableExperimentalProvider(provider_id, organizationId);
+      if (isByokPrivateProviderId(provider_id)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Private providers are added with createPrivateProvider.',
+        });
+      }
       validateUserByokCredential(provider_id, api_key);
 
       const keyId = crypto.randomUUID();
@@ -660,6 +959,7 @@ export const byokRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.keyAdded', integration: 'byok', provider: provider_id },
           message: `Added BYOK key for provider: ${provider_id}`,
           organization_id: organizationId,
         });
@@ -669,15 +969,25 @@ export const byokRouter = createTRPCRouter({
     }),
 
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(UpdateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, api_key } = input;
 
-      // If organizationId provided, verify owner/billing access
+      // Replacing an organization credential needs a real owner or billing-manager
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
-        ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
+        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db
@@ -716,10 +1026,19 @@ export const byokRouter = createTRPCRouter({
       }
 
       rejectManagedKeyMutation(existingKey.management_source);
-      await rejectUnavailableExperimentalProvider(
-        existingKey.provider_id,
-        existingKey.organization_id
-      );
+      // A key whose provider was removed serves no request, so a new credential would be stored for nothing.
+      if (!UserByokProviderIdSchema.safeParse(existingKey.provider_id).success) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Provider ${existingKey.provider_id} is no longer supported. Delete this key instead.`,
+        });
+      }
+      if (isByokPrivateProviderId(existingKey.provider_id)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Private providers are updated with updatePrivateProvider.',
+        });
+      }
       validateUserByokCredential(existingKey.provider_id, api_key);
 
       const envelope = await encryptByokForStorage({
@@ -760,6 +1079,11 @@ export const byokRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'integration.keyUpdated',
+            integration: 'byok',
+            provider: existingKey.provider_id,
+          },
           message: `Updated BYOK key for provider: ${existingKey.provider_id}`,
           organization_id: existingKey.organization_id,
         });
@@ -769,10 +1093,13 @@ export const byokRouter = createTRPCRouter({
     }),
 
   setEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(SetBYOKKeyEnabledInputSchema)
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, is_enabled } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
@@ -827,6 +1154,12 @@ export const byokRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'integration.keyToggled',
+            integration: 'byok',
+            provider: existingKey.provider_id,
+            enabled: is_enabled,
+          },
           message: `${is_enabled ? 'Enabled' : 'Disabled'} BYOK key for provider: ${existingKey.provider_id}`,
           organization_id: existingKey.organization_id,
         });
@@ -840,6 +1173,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, serve_catalog_models } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
@@ -864,7 +1199,7 @@ export const byokRouter = createTRPCRouter({
 
       rejectManagedKeyMutation(existingKey.management_source);
       // Turning catalog mode off stays possible after a provider loses its catalog mappings.
-      if (serve_catalog_models && !(await offersCatalogMode(existingKey.provider_id))) {
+      if (serve_catalog_models && !(await supportsCatalogMode(existingKey.provider_id))) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: `Provider ${existingKey.provider_id} does not support Kilo catalog model IDs.`,
@@ -885,6 +1220,13 @@ export const byokRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'integration.keyToggled',
+            integration: 'byok',
+            provider: existingKey.provider_id,
+            enabled: updatedKey.is_enabled,
+            catalogModels: serve_catalog_models,
+          },
           message: `${serve_catalog_models ? 'Enabled' : 'Disabled'} Kilo catalog model IDs for BYOK key for provider: ${existingKey.provider_id}`,
           organization_id: existingKey.organization_id,
         });
@@ -894,10 +1236,13 @@ export const byokRouter = createTRPCRouter({
     }),
 
   testApiKey: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(TestBYOKKeyInputSchema)
     .output(BYOKKeyTestResultSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
-      const { organizationId, id } = input;
+      const { organizationId, id, modelId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
@@ -911,6 +1256,7 @@ export const byokRouter = createTRPCRouter({
           provider_id: byok_api_keys.provider_id,
           encrypted_api_key_envelope: byok_api_keys.encrypted_api_key_envelope,
           management_source: byok_api_keys.management_source,
+          settings: byok_api_keys.settings,
         })
         .from(byok_api_keys)
         .where(eq(byok_api_keys.id, id));
@@ -948,6 +1294,34 @@ export const byokRouter = createTRPCRouter({
         return testResultWithLegacyCopy({ outcome: 'unreadable-key' });
       }
 
+      if (isByokPrivateProviderId(existingKey.provider_id)) {
+        const privateProvider = readByokPrivateProviderDefinition(existingKey) ?? undefined;
+        const provider = directByokProviderForKey({ providerId: providerId.data, privateProvider });
+        if (!provider || !existingKey.organization_id) {
+          return testResultWithLegacyCopy({
+            outcome: 'failed',
+            detail: 'the stored private provider configuration is invalid.',
+          });
+        }
+        try {
+          return testResultWithLegacyCopy(
+            await testByokPrivateProvider({
+              provider,
+              credential: decryptedKey.decryptedAPIKey,
+              modelId,
+              userId: ctx.user.id,
+              organizationId: existingKey.organization_id,
+            })
+          );
+        } catch (e) {
+          logByokWarning('BYOK private provider test request failed', {
+            providerId: existingKey.provider_id,
+            message: e instanceof Error ? e.message : undefined,
+          });
+          return testResultWithLegacyCopy({ outcome: 'failed' });
+        }
+      }
+
       // Codestral is deprecated and its key only authenticates against codestral.mistral.ai,
       // which the gateway test path below cannot reach (it routes codestral to api.mistral.ai).
       // Decline to test it rather than returning a misleading failure for a still-valid key.
@@ -955,8 +1329,12 @@ export const byokRouter = createTRPCRouter({
         return testResultWithLegacyCopy({ outcome: 'deprecated-provider' });
       }
 
+      const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
+
       async function setup() {
         const provider = UserByokProviderIdSchema.parse(decryptedKey.providerId);
+        if (isByokPrivateProviderId(provider))
+          throw new Error('Private provider keys are tested above');
         const model = UserByokTestModels[provider];
 
         const directByokProvider = DIRECT_BYOK_PROVIDERS.find(plan => plan.id === provider);
@@ -964,13 +1342,19 @@ export const byokRouter = createTRPCRouter({
           return {
             finalProvider: provider,
             model: (
-              await createAiSdkProvider(directByokProvider, decryptedKey.decryptedAPIKey, model)
+              await createAiSdkProvider(
+                directByokProvider,
+                providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
+                model
+              )
             )(model),
           };
         }
 
         if (provider === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']) {
-          const userGateway = createGateway({ apiKey: decryptedKey.decryptedAPIKey });
+          const userGateway = createGateway({
+            apiKey: providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
+          });
           return {
             finalProvider: provider,
             model: userGateway(model),
@@ -987,18 +1371,22 @@ export const byokRouter = createTRPCRouter({
             model: createOpenAICompatible({
               name: 'openrouter',
               baseURL: OPENROUTER.apiUrl,
-              apiKey: decryptedKey.decryptedAPIKey,
+              apiKey: providerApiKeyHeaderValue(decryptedKey.decryptedAPIKey, 'raw'),
               headers: ATTRIBUTION_HEADERS,
             })(model),
           };
         }
 
         const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(decryptedKey);
+        const apiKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey).catch(
+          (error: unknown) => {
+            if (!serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')) throw error;
+            throw platformCredentialUnavailable;
+          }
+        );
         return {
           finalProvider,
-          model: createGateway({
-            apiKey: VERCEL_AI_GATEWAY.apiKey,
-          })(model),
+          model: createGateway({ apiKey })(model),
           providerOptions: {
             gateway: {
               only: [finalProvider],
@@ -1041,7 +1429,10 @@ export const byokRouter = createTRPCRouter({
           model: testedModel,
         });
       } catch (e) {
-        const message = e instanceof Error ? e.message : undefined;
+        const message =
+          e === platformCredentialUnavailable
+            ? platformCredentialUnavailable.message
+            : 'BYOK key test request failed';
         logByokWarning('BYOK key test request failed', {
           providerId: decryptedKey.providerId,
           message,
@@ -1052,22 +1443,280 @@ export const byokRouter = createTRPCRouter({
         ) {
           return testResultWithLegacyCopy({ outcome: 'rejected' });
         }
-        return testResultWithLegacyCopy(
-          message ? { outcome: 'failed', detail: message } : { outcome: 'failed' }
+        return testResultWithLegacyCopy({ outcome: 'failed', detail: message });
+      }
+    }),
+
+  /**
+   * Which of the given private provider model ids a catalog-mode private provider would serve, that is, which are
+   * live Kilo catalog ids that the private provider may take over.
+   */
+  listPrivateProviderCatalogModelIds: baseProcedure
+    .input(
+      z.object({
+        organizationId: z.string(),
+        modelIds: z.array(z.string().max(200)).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS * 10),
+      })
+    )
+    .output(z.array(z.string()))
+    .query(async ({ input, ctx }) => {
+      await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_BILLING_ROLES);
+      const modelIds = [...new Set(input.modelIds)];
+      const served = await Promise.all(modelIds.map(isByokServableCatalogModelId));
+      return modelIds.filter((_, index) => served[index]);
+    }),
+
+  /**
+   * The models.dev providers that a private provider can be proposed from, by name, each with the
+   * number of models the proposal would hold.
+   */
+  listModelsDevProvidersForPrivateProvider: baseProcedure
+    .input(ListModelsDevProvidersForPrivateProviderInputSchema)
+    .output(ListModelsDevProvidersForPrivateProviderResponseSchema)
+    .query(async ({ input, ctx }) => {
+      const { organizationId } = input;
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await rejectUnavailablePrivateProviders(organizationId);
+
+      return listModelsDevProvidersForPrivateProvider(await loadModelsDevCatalog());
+    }),
+
+  /**
+   * An initial private provider configuration from a models.dev provider, for a one-time fill of
+   * the form: nothing is stored and no credentials are used. Base URLs may hold `${NAME}`
+   * templates, listed in `placeholders`, for the client to fill in.
+   */
+  proposePrivateProviderFromModelsDev: baseProcedure
+    .input(ProposeByokPrivateProviderFromModelsDevInputSchema)
+    .output(ByokPrivateProviderModelsDevProposalSchema)
+    .query(async ({ input, ctx }) => {
+      const { organizationId, modelsDevProviderId } = input;
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await rejectUnavailablePrivateProviders(organizationId);
+
+      const proposal = await proposeByokPrivateProviderFromModelsDev(
+        await loadModelsDevCatalog(),
+        modelsDevProviderId,
+        { isServableCatalogModelId: isByokServableCatalogModelId }
+      );
+      if (!proposal) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'models.dev has no models to import for this provider.',
+        });
+      }
+      return proposal;
+    }),
+
+  /** Adds an organization's own private provider as a BYOK key. */
+  createPrivateProvider: baseProcedure
+    .input(CreateByokPrivateProviderInputSchema)
+    .output(BYOKApiKeyResponseSchema)
+    .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
+      const { organizationId, definition, credentials } = input;
+      const organizationRole = await ensureOrganizationAccess(
+        ctx,
+        organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
+      await rejectUnavailablePrivateProviders(organizationId);
+      rejectCredentialsTypeMismatch(credentials, definition);
+      rejectModelCatalogModeChanges(organizationRole, null, definition);
+      await rejectDisallowedPrivateProviderUrls(definition);
+
+      const keyId = crypto.randomUUID();
+      const providerId = generateByokPrivateProviderId();
+      const envelope = await encryptByokForStorage({
+        apiKey: JSON.stringify(credentials),
+        context: {
+          key_id: keyId,
+          owner_type: 'organization',
+          owner_id: organizationId,
+          provider_id: providerId,
+        },
+        actorUserId: ctx.user.id,
+      });
+
+      const [newKey] = await db
+        .insert(byok_api_keys)
+        .values({
+          id: keyId,
+          organization_id: organizationId,
+          provider_id: providerId,
+          encrypted_api_key_envelope: envelope,
+          settings: { private_provider: definition },
+          created_by: ctx.user.id,
+        })
+        .returning(BYOK_KEY_COLUMNS);
+
+      await createAuditLog({
+        action: 'organization.settings.change',
+        actor_email: ctx.user.google_user_email,
+        actor_id: ctx.user.id,
+        actor_name: ctx.user.google_user_name,
+        message: `Added BYOK private provider ${definition.name} (${providerId})`,
+        organization_id: organizationId,
+      });
+
+      return toBYOKApiKeyResponse(newKey, organizationRole);
+    }),
+
+  /** Replaces a private provider's definition, and its credentials when given. */
+  updatePrivateProvider: baseProcedure
+    .input(UpdateByokPrivateProviderInputSchema)
+    .output(BYOKApiKeyResponseSchema)
+    .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
+      const { organizationId, id, definition, credentials } = input;
+      const organizationRole = await ensureOrganizationAccess(
+        ctx,
+        organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
+      await rejectUnavailablePrivateProviders(organizationId);
+      const existingKey = await findOrganizationPrivateProviderKey(organizationId, id);
+      rejectManagedKeyMutation(existingKey.management_source);
+      rejectModelCatalogModeChanges(
+        organizationRole,
+        readByokPrivateProviderDefinition(existingKey),
+        definition
+      );
+      const keepsCredentials = !credentials;
+      // Without new credentials, the write is valid only while the definition the check read, and
+      // with it every host the saved credentials may be sent to, is still in place.
+      if (credentials) rejectCredentialsTypeMismatch(credentials, definition);
+      else rejectPrivateProviderCredentialsChange(existingKey, definition);
+      // The stored definition as written, which the conditional write compares against.
+      const checkedDefinition = keepsCredentials
+        ? StoredPrivateProviderSettingsSchema.parse(existingKey.settings).private_provider
+        : undefined;
+      await rejectDisallowedPrivateProviderUrls(definition);
+
+      const envelope = credentials
+        ? await encryptByokForStorage({
+            apiKey: JSON.stringify(credentials),
+            context: getByokKmsContext(existingKey),
+            actorUserId: ctx.user.id,
+          })
+        : undefined;
+      const [updatedKey] = await db
+        .update(byok_api_keys)
+        .set({
+          // Merged like the other settings writes, so priority and catalog mode stay.
+          settings: sql`${byok_api_keys.settings} || ${JSON.stringify({ private_provider: definition })}::jsonb`,
+          ...(envelope && { encrypted_api_key_envelope: envelope }),
+        })
+        .where(
+          and(
+            eq(byok_api_keys.id, id),
+            eq(byok_api_keys.organization_id, organizationId),
+            keepsCredentials
+              ? sql`${byok_api_keys.settings}->'private_provider' = ${JSON.stringify(checkedDefinition)}::jsonb`
+              : undefined
+          )
+        )
+        .returning(BYOK_KEY_COLUMNS);
+      if (!updatedKey) {
+        throw new TRPCError(
+          keepsCredentials
+            ? { code: 'CONFLICT', message: PRIVATE_PROVIDER_CHANGED_MESSAGE }
+            : { code: 'NOT_FOUND', message: PRIVATE_PROVIDER_NOT_FOUND_MESSAGE }
         );
+      }
+
+      await createAuditLog({
+        action: 'organization.settings.change',
+        actor_email: ctx.user.google_user_email,
+        actor_id: ctx.user.id,
+        actor_name: ctx.user.google_user_name,
+        message: `Updated BYOK private provider ${definition.name} (${existingKey.provider_id})${credentials ? ' and its credentials' : ''}`,
+        organization_id: organizationId,
+      });
+
+      return toBYOKApiKeyResponse(updatedKey, organizationRole);
+    }),
+
+  /**
+   * The models a private provider connection lists (`getByokPrivateProviderModelsUrl`), ready to add
+   * to its definition. Uses the given credentials, or the stored credentials of private provider key
+   * `id`, which must have been saved for the same provider type, credentials type and host.
+   */
+  listModelsFromPrivateProvider: baseProcedure
+    .input(ListByokPrivateProviderModelsInputSchema)
+    .output(ListByokPrivateProviderModelsResponseSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, connection, id } = input;
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+      await rejectUnavailablePrivateProviders(organizationId);
+      const modelsUrl = getByokPrivateProviderModelsUrl(connection);
+      if (!modelsUrl) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'This private provider cannot list its models; add them by hand.',
+        });
+      }
+
+      let credentials = input.credentials;
+      if (credentials) rejectCredentialsTypeMismatch(credentials, connection);
+      else if (id) {
+        const key = await findOrganizationPrivateProviderKey(organizationId, id);
+        const definition = readStoredPrivateProviderDefinition(key);
+        const change = findPrivateProviderModelsUrlChange(definition, connection, modelsUrl);
+        if (change) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES[change],
+          });
+        }
+        const stored = await decryptPrivateProviderCredentials(key);
+        if (stored?.type !== definition.credentials_type) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: PRIVATE_PROVIDER_CREDENTIALS_UNREADABLE_MESSAGE,
+          });
+        }
+        credentials = stored;
+      }
+      if (!credentials) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Enter credentials to import models' });
+      }
+
+      try {
+        return await fetchByokPrivateProviderModels({ connection, credentials });
+      } catch (e) {
+        if (e instanceof ByokPrivateProviderRequestError) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: e.message });
+        }
+        logByokWarning('BYOK private provider model import failed', {
+          message: e instanceof Error ? e.message : undefined,
+        });
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message:
+            'The private provider models could not be imported. Check the URL and credentials.',
+        });
       }
     }),
 
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(DeleteBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // deletes anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ input, ctx }) => {
       const { organizationId, id } = input;
 
-      // If organizationId provided, verify owner/billing access
+      // Removing an organization credential needs a real owner or billing-manager
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       if (organizationId) {
-        await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
+        await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES);
       }
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db
@@ -1116,6 +1765,11 @@ export const byokRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'integration.keyDeleted',
+            integration: 'byok',
+            provider: existingKey.provider_id,
+          },
           message: `Deleted BYOK key for provider: ${existingKey.provider_id}`,
           organization_id: existingKey.organization_id,
         });

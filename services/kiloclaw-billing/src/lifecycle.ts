@@ -3,6 +3,7 @@ import { addMonths, format } from 'date-fns';
 
 import type { WorkerDb } from '@kilocode/db';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
+import { isKiloClawPaidHostingAvailable } from '@kilocode/db/kiloclaw-paid-hosting';
 import {
   countUnresolvedTerminalRenewalFailures,
   findLatestPreCutoffUserCommitSwitchQualification,
@@ -11,7 +12,6 @@ import {
   getKiloClawPricingCatalogEntry,
   KILOCLAW_COMMIT_SALES_CUTOFF,
   KILOCLAW_COMMIT_STRIPE_GUARD_LEAD_DAYS,
-  KILOCLAW_PRICE_VERSIONS,
   listUnresolvedTerminalRenewalFailures,
   markInstanceDestroyedWithPersonalSubscriptionCollapse,
   markTerminalRenewalFailureResolved,
@@ -34,7 +34,6 @@ import type {
   KiloclawStartReason,
   KiloclawStopReason,
 } from '@kilocode/worker-utils';
-import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import {
   BILLING_FLOW,
   createBillingCorrelationHeaders,
@@ -81,10 +80,10 @@ import type {
   OrganizationTrialExpiryPageQueueMessage,
   TrialExpiryContinuationQueueMessage,
   TrialExpiryPageQueueMessage,
-  TrialInactivityStopCandidateQueueMessage,
 } from './types.js';
 import { logger, withLogTags, type BillingLogFields } from './logger.js';
-import { getMissingSnowflakeConfig, queryKiloclawActiveUserIds } from './snowflake.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readKiloclawBillingSecret } from './secrets.js';
 
 const MS_PER_DAY = 86_400_000;
 const DESTRUCTION_GRACE_DAYS = 7;
@@ -106,16 +105,9 @@ const INSTANCE_DESTRUCTION_BATCH_SIZE = 75;
 const COMMIT_RETIREMENT_GUARD_DEFAULT_PAGE_BUDGET = 12;
 const COMMIT_RETIREMENT_GUARD_DEFAULT_WALL_CLOCK_BUDGET_MS = 90_000;
 const COMMIT_RETIREMENT_GUARD_CONCURRENCY = 3;
-const TRIAL_INACTIVITY_BATCH_SIZE = 50;
 const SOFT_DELETED_EMAIL_SUFFIX = '@deleted.invalid';
 const TRIAL_ENDING_SOON_MIN_DURATION_DAYS = 2;
 const TRIAL_EXPIRES_TOMORROW_MIN_DURATION_DAYS = 2;
-const TRIAL_INACTIVITY_MIN_DURATION_DAYS = 2;
-const TRIAL_INACTIVITY_PRICE_VERSIONS = KILOCLAW_PRICE_VERSIONS.filter(
-  priceVersion =>
-    getKiloClawPricingCatalogEntry(priceVersion).trialDurationDays >=
-    TRIAL_INACTIVITY_MIN_DURATION_DAYS
-);
 const LIFECYCLE_ACTOR = {
   actorType: 'system',
   actorId: 'billing-lifecycle-job',
@@ -140,9 +132,7 @@ type TemplateName =
   | 'clawCreditRenewalFailed'
   | 'clawComplementaryInferenceEnded';
 
-type SendResult =
-  | { sent: true }
-  | { sent: false; reason: 'neverbounce_rejected' | 'provider_not_configured' };
+type SendResult = { sent: true } | { sent: false; reason: 'provider_not_configured' };
 
 type BillingSummary = {
   credit_renewals: number;
@@ -153,12 +143,6 @@ type BillingSummary = {
   commit_retirement_guard_candidates: number;
   commit_retirement_guard_requests: number;
   interrupted_auto_resume_requests: number;
-  trial_inactivity_candidates: number;
-  trial_inactivity_batches: number;
-  trial_inactivity_batch_fallbacks: number;
-  trial_inactivity_stop_messages_enqueued: number;
-  trial_inactivity_stops: number;
-  trial_inactivity_dry_run_candidates: number;
   trial_warnings: number;
   earlybird_warnings: number;
   sweep1_trial_expiry: number;
@@ -312,22 +296,18 @@ type InterruptedAutoResumeRow = {
   auto_resume_attempt_count: number;
 };
 
-type TrialInactivityCandidateRow = {
-  subscription_id: string;
-  user_id: string;
-  instance_id: string;
-  sandbox_id: string;
-  organization_id: string | null;
-  instance_destroyed_at: string | null;
-  instance_created_at: string;
-  kiloclaw_price_version: string;
-};
-
 type SweepExecutionContext = BillingCorrelationContext & {
   billingFlow: typeof BILLING_FLOW;
   billingRunId: string;
   billingSweep: BillingMessageSweep;
   billingAttempt: number;
+  /**
+   * The invocation that owns this sweep (a queue batch, a cron tick or an HTTP request), so a
+   * bundle revalidation started by a secret read is handed to its `waitUntil` instead of dying
+   * with the read. It is an invocation handle, not sweep data: `sweepLogTags` keeps it out of
+   * every log line, and it never reaches the database or an outbound payload.
+   */
+  ctx?: SecretsExecutionContext;
 };
 
 type SideEffectRequest =
@@ -427,12 +407,6 @@ function createSummary(): BillingSummary {
     commit_retirement_guard_candidates: 0,
     commit_retirement_guard_requests: 0,
     interrupted_auto_resume_requests: 0,
-    trial_inactivity_candidates: 0,
-    trial_inactivity_batches: 0,
-    trial_inactivity_batch_fallbacks: 0,
-    trial_inactivity_stop_messages_enqueued: 0,
-    trial_inactivity_stops: 0,
-    trial_inactivity_dry_run_candidates: 0,
     trial_warnings: 0,
     earlybird_warnings: 0,
     sweep1_trial_expiry: 0,
@@ -698,19 +672,6 @@ function workerInstanceId(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-// Defence-in-depth check. The trial inactivity SQL queries already restrict to
-// `TRIAL_INACTIVITY_PRICE_VERSIONS`, which is the same set of price versions
-// whose `trialDurationDays >= TRIAL_INACTIVITY_MIN_DURATION_DAYS`. This helper
-// re-validates the catalog entry on each row so that a future SQL change that
-// drops or weakens the `inArray` predicate cannot silently send one-day (or
-// otherwise ineligible) trials through the inactivity-stop pipeline.
-function hasTrialInactivityEligibleDuration(row: { kiloclaw_price_version: string }): boolean {
-  return (
-    getKiloClawPricingCatalogEntry(row.kiloclaw_price_version).trialDurationDays >=
-    TRIAL_INACTIVITY_MIN_DURATION_DAYS
-  );
 }
 
 async function getSubscriptionById(
@@ -996,15 +957,23 @@ function organizationTrialLifecycleEmailLogTypesCondition(instanceId: string) {
   );
 }
 
+/** The loggable fields of a sweep context: the invocation handle never reaches a log line. */
+function sweepLogTags(context: SweepExecutionContext): Omit<SweepExecutionContext, 'ctx'> {
+  const { ctx: _invocation, ...tags } = context;
+  return tags;
+}
+
 function createSweepContext(
   message: { runId: string; sweep: BillingMessageSweep },
-  attempt: number
+  attempt: number,
+  ctx?: SecretsExecutionContext
 ): SweepExecutionContext {
   return {
     billingFlow: BILLING_FLOW,
     billingRunId: message.runId,
     billingSweep: message.sweep,
     billingAttempt: attempt,
+    ...(ctx === undefined ? {} : { ctx }),
   };
 }
 
@@ -1014,15 +983,19 @@ async function callBillingSideEffect<T extends SideEffectRequest>(
   request: T,
   entityFields: BillingEntityFields = {}
 ): Promise<SideEffectResponse<T>> {
-  if (!env.INTERNAL_API_SECRET) {
+  const internalApiSecret = await readKiloclawBillingSecret(
+    env,
+    'INTERNAL_API_SECRET',
+    context.ctx
+  );
+  if (!internalApiSecret) {
     throw new Error('INTERNAL_API_SECRET is not configured');
   }
-  const internalApiSecret = env.INTERNAL_API_SECRET;
 
   const billingCallId = crypto.randomUUID();
   const startedAt = performance.now();
   const callContext = {
-    ...context,
+    ...sweepLogTags(context),
     billingCallId,
   };
 
@@ -1082,15 +1055,19 @@ async function requestKiloClaw<T>(
   entityFields: BillingEntityFields = {},
   options: { handledErrorStatuses?: readonly number[] } = {}
 ): Promise<T> {
-  if (!env.INTERNAL_API_SECRET) {
+  const internalApiSecret = await readKiloclawBillingSecret(
+    env,
+    'INTERNAL_API_SECRET',
+    context.ctx
+  );
+  if (!internalApiSecret) {
     throw new Error('INTERNAL_API_SECRET is not configured');
   }
-  const internalApiSecret = env.INTERNAL_API_SECRET;
 
   const billingCallId = crypto.randomUUID();
   const startedAt = performance.now();
   const callContext = {
-    ...context,
+    ...sweepLogTags(context),
     billingCallId,
   };
 
@@ -1139,55 +1116,6 @@ async function requestKiloClaw<T>(
       }
 
       return (await response.json()) as T;
-    }
-  );
-}
-
-function isEnvFlagEnabled(value: string | undefined): boolean {
-  if (!value) {
-    return false;
-  }
-
-  const normalized = value.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
-}
-
-async function getPlatformStatus(
-  env: BillingWorkerEnv,
-  context: SweepExecutionContext,
-  userId: string,
-  instanceId?: string
-): Promise<{ status: string | null }> {
-  const params = new URLSearchParams({ userId });
-  if (instanceId) {
-    params.set('instanceId', instanceId);
-  }
-
-  return await requestKiloClaw<{ status: string | null }>(
-    env,
-    context,
-    `/api/platform/status?${params.toString()}`,
-    undefined,
-    { userId, instanceId }
-  );
-}
-
-function snowflakeLog(
-  context: SweepExecutionContext,
-  level: 'info' | 'warn' | 'error',
-  message: string,
-  fields: BillingLogFields
-) {
-  return withLogTags(
-    {
-      source: 'snowflake',
-      tags: {
-        ...context,
-        billingComponent: 'snowflake_sql_api',
-      },
-    },
-    async () => {
-      log(level, message, fields);
     }
   );
 }
@@ -1887,14 +1815,36 @@ async function processCreditRenewalRow(
     }
 
     const userId = current.user_id;
+    const hostingEnded = !isKiloClawPaidHostingAvailable();
+    if (hostingEnded) {
+      const paidPeriodEnd = Date.parse(current.current_period_end ?? '');
+      if (!Number.isFinite(paidPeriodEnd)) {
+        logSkippedSubscriptionRow(
+          'Skipping credit expiry without a valid paid period end',
+          current,
+          {
+            reason: 'invalid_current_period_end',
+            currentPeriodEnd: current.current_period_end,
+            renewalBoundary: renewalAt,
+          }
+        );
+        return { kind: 'skipped' } satisfies CreditRenewalTransactionOutcome;
+      }
+      if (paidPeriodEnd > Date.now()) {
+        return { kind: 'skipped' } satisfies CreditRenewalTransactionOutcome;
+      }
+    }
     const pendingSwitchQualification =
-      current.plan === 'standard' && current.scheduled_plan === 'commit'
+      !hostingEnded && current.plan === 'standard' && current.scheduled_plan === 'commit'
         ? await findLatestPreCutoffUserCommitSwitchQualification(tx, current.id)
         : null;
-    const retirementDecision = decideCommitRetirementCreditRenewal(
-      current,
-      pendingSwitchQualification !== null
-    );
+    const hasAmbiguousCommitEnd =
+      hostingEnded &&
+      current.plan === 'commit' &&
+      current.commit_ends_at !== current.current_period_end;
+    const retirementDecision: CommitRetirementRenewalDecision = hostingEnded
+      ? { kind: hasAmbiguousCommitEnd ? 'ambiguous' : 'ordinary' }
+      : decideCommitRetirementCreditRenewal(current, pendingSwitchQualification !== null);
     if (retirementDecision.kind === 'ambiguous') {
       log('error', 'Skipping ambiguous Commit credit renewal', {
         event: 'commit_credit_renewal_ambiguous',
@@ -1918,7 +1868,7 @@ async function processCreditRenewalRow(
     }
 
     const cancelAtFinalCommitBoundary = retirementDecision.kind === 'cancel_final_commit';
-    if (current.cancel_at_period_end || cancelAtFinalCommitBoundary) {
+    if (hostingEnded || current.cancel_at_period_end || cancelAtFinalCommitBoundary) {
       const before = await getSubscriptionById(tx, current.id);
       const [updated] = await tx
         .update(kiloclaw_subscriptions)
@@ -1926,6 +1876,7 @@ async function processCreditRenewalRow(
           status: 'canceled',
           cancel_at_period_end: false,
           auto_top_up_triggered_for_period: null,
+          ...(hostingEnded ? { scheduled_plan: null, scheduled_by: null } : {}),
           ...(cancelAtFinalCommitBoundary
             ? { commit_ends_at: current.commit_ends_at ?? current.current_period_end }
             : {}),
@@ -1938,9 +1889,11 @@ async function processCreditRenewalRow(
           subscriptionId: current.id,
           actor: LIFECYCLE_ACTOR,
           action: 'canceled',
-          reason: cancelAtFinalCommitBoundary
-            ? 'commit_retirement_final_boundary_canceled'
-            : 'credit_renewal_cancel_at_period_end',
+          reason: hostingEnded
+            ? 'credit_renewal_hosting_ended'
+            : cancelAtFinalCommitBoundary
+              ? 'commit_retirement_final_boundary_canceled'
+              : 'credit_renewal_cancel_at_period_end',
           before,
           after: updated,
         });
@@ -2538,15 +2491,16 @@ async function fetchCreditRenewalItemRow(
 export async function processCreditRenewalDiscovery(
   env: BillingWorkerEnv,
   message: CreditRenewalDiscoveryQueueMessage | CreditRenewalDiscoveryContinuationQueueMessage,
-  attempt = 1
+  attempt = 1,
+  ctx?: SecretsExecutionContext
 ): Promise<BillingSummary> {
-  const context = createSweepContext(message, attempt);
+  const context = createSweepContext(message, attempt, ctx);
 
   return await withLogTags(
     {
       source: 'processCreditRenewalDiscovery',
       tags: {
-        ...context,
+        ...sweepLogTags(context),
         billingComponent: 'worker',
       },
     },
@@ -2636,15 +2590,16 @@ export async function processCreditRenewalDiscovery(
 export async function processCreditRenewalItem(
   env: BillingWorkerEnv,
   message: CreditRenewalItemQueueMessage,
-  attempt = 1
+  attempt = 1,
+  ctx?: SecretsExecutionContext
 ): Promise<BillingSummary> {
-  const context = createSweepContext(message, attempt);
+  const context = createSweepContext(message, attempt, ctx);
 
   return await withLogTags(
     {
       source: 'processCreditRenewalItem',
       tags: {
-        ...context,
+        ...sweepLogTags(context),
         billingComponent: 'worker',
         kiloclawSubscriptionId: message.subscriptionId,
       },
@@ -2897,13 +2852,14 @@ export async function runCommitRetirementGuardSweep(
 export async function processCommitRetirementGuardPage(
   env: BillingWorkerEnv,
   message: CommitRetirementGuardMessage,
-  attempt = 1
+  attempt = 1,
+  ctx?: SecretsExecutionContext
 ): Promise<{ summary: BillingSummary; continuationEnqueued: boolean }> {
-  const context = createSweepContext(message, attempt);
+  const context = createSweepContext(message, attempt, ctx);
   return await withLogTags(
     {
       source: 'processCommitRetirementGuardPage',
-      tags: { ...context, billingComponent: 'worker' },
+      tags: { ...sweepLogTags(context), billingComponent: 'worker' },
     },
     async () => {
       const summary = createSummary();
@@ -3180,7 +3136,7 @@ async function processTrialExpiryRow(
     .where(eq(kiloclaw_subscriptions.id, row.id))
     .returning();
 
-  await setInactiveTrialStoppedAt(database, row.instance_id, null);
+  await clearInactiveTrialStoppedAt(database, row.instance_id);
 
   await insertLifecycleChangeLogBestEffort(database, {
     subscriptionId: row.id,
@@ -3227,15 +3183,16 @@ async function processTrialExpiryRow(
 export async function processTrialExpiryPage(
   env: BillingWorkerEnv,
   message: TrialExpiryPageQueueMessage | TrialExpiryContinuationQueueMessage,
-  attempt = 1
+  attempt = 1,
+  ctx?: SecretsExecutionContext
 ): Promise<{ summary: BillingSummary; continuationEnqueued: boolean }> {
-  const context = createSweepContext(message, attempt);
+  const context = createSweepContext(message, attempt, ctx);
 
   return await withLogTags(
     {
       source: 'processTrialExpiryPage',
       tags: {
-        ...context,
+        ...sweepLogTags(context),
         billingComponent: 'worker',
       },
     },
@@ -3870,15 +3827,16 @@ export async function processOrganizationTrialExpiryPage(
   message:
     | OrganizationTrialExpiryPageQueueMessage
     | OrganizationTrialExpiryContinuationQueueMessage,
-  attempt = 1
+  attempt = 1,
+  ctx?: SecretsExecutionContext
 ): Promise<{ summary: BillingSummary; continuationEnqueued: boolean }> {
-  const context = createSweepContext(message, attempt);
+  const context = createSweepContext(message, attempt, ctx);
 
   return await withLogTags(
     {
       source: 'processOrganizationTrialExpiryPage',
       tags: {
-        ...context,
+        ...sweepLogTags(context),
         billingComponent: 'worker',
       },
     },
@@ -4644,6 +4602,7 @@ async function runIntroScheduleRepairSweep(
   context: SweepExecutionContext,
   summary: BillingSummary
 ): Promise<void> {
+  if (!isKiloClawPaidHostingAvailable()) return;
   const strandedIntroRows = await database
     .select({
       user_id: kiloclaw_subscriptions.user_id,
@@ -5160,452 +5119,26 @@ async function runComplementaryInferenceEndedSweep(
   }
 }
 
-async function setInactiveTrialStoppedAt(
-  database: WorkerDb,
-  instanceId: string,
-  stoppedAtIso: string | null
-): Promise<void> {
+async function clearInactiveTrialStoppedAt(database: WorkerDb, instanceId: string): Promise<void> {
   await database
     .update(kiloclaw_instances)
-    .set({ inactive_trial_stopped_at: stoppedAtIso })
+    .set({ inactive_trial_stopped_at: null })
     .where(eq(kiloclaw_instances.id, instanceId));
-}
-
-async function stopInstanceForTrialInactivity(
-  database: WorkerDb,
-  env: BillingWorkerEnv,
-  context: SweepExecutionContext,
-  row: TrialInactivityCandidateRow,
-  summary: BillingSummary,
-  dryRun: boolean
-): Promise<void> {
-  try {
-    if (dryRun) {
-      const platformStatus = await getPlatformStatus(env, context, row.user_id, row.instance_id);
-      if (platformStatus.status !== 'running') {
-        logSkippedSubscriptionRow(
-          'Skipping trial inactivity stop because instance is not running',
-          {
-            id: row.subscription_id,
-            user_id: row.user_id,
-            instance_id: row.instance_id,
-          },
-          {
-            reason: 'instance_not_running',
-            platformStatus: platformStatus.status,
-          }
-        );
-        return;
-      }
-
-      summary.trial_inactivity_dry_run_candidates++;
-      log('info', 'Trial inactivity dry-run candidate identified', {
-        event: 'trial_inactivity_dry_run_candidate',
-        outcome: 'completed',
-        subscriptionId: row.subscription_id,
-        userId: row.user_id,
-        instanceId: row.instance_id,
-      });
-      return;
-    }
-
-    const stopResult = await stopInstance(
-      env,
-      context,
-      row.user_id,
-      row.instance_id,
-      'trial_inactivity'
-    );
-    if (!stopResult.stopped) {
-      logSkippedSubscriptionRow(
-        'Skipping trial inactivity stop because instance is not running',
-        {
-          id: row.subscription_id,
-          user_id: row.user_id,
-          instance_id: row.instance_id,
-        },
-        {
-          reason: 'instance_not_running',
-          platformStatus: stopResult.currentStatus ?? stopResult.previousStatus,
-        }
-      );
-      return;
-    }
-
-    const stoppedAtIso = new Date(stopResult.stoppedAt ?? Date.now()).toISOString();
-    await setInactiveTrialStoppedAt(database, row.instance_id, stoppedAtIso);
-    summary.trial_inactivity_stops++;
-
-    log('info', 'Stopped trial instance for inactivity', {
-      event: 'trial_inactivity_stop',
-      outcome: 'completed',
-      subscriptionId: row.subscription_id,
-      userId: row.user_id,
-      instanceId: row.instance_id,
-      stoppedAt: stoppedAtIso,
-    });
-  } catch (error) {
-    if (error instanceof KiloClawApiError && error.statusCode === 404) {
-      logSkippedSubscriptionRow(
-        'Skipping trial inactivity stop because instance is no longer available',
-        {
-          id: row.subscription_id,
-          user_id: row.user_id,
-          instance_id: row.instance_id,
-        },
-        {
-          reason: 'instance_unavailable',
-        }
-      );
-      return;
-    }
-
-    summary.errors++;
-    log('error', 'Trial inactivity stop failed for user', {
-      event: 'trial_inactivity_stop',
-      outcome: 'failed',
-      subscriptionId: row.subscription_id,
-      userId: row.user_id,
-      instanceId: row.instance_id,
-      error: errorMessage(error),
-    });
-  }
-}
-
-async function loadTrialInactivityCandidateByMessage(
-  database: WorkerDb,
-  message: Pick<
-    TrialInactivityStopCandidateQueueMessage,
-    'subscriptionId' | 'userId' | 'instanceId'
-  >
-): Promise<TrialInactivityCandidateRow | null> {
-  const cutoffIso = new Date(Date.now() - 2 * MS_PER_DAY).toISOString();
-  const rows = await database
-    .select({
-      subscription_id: kiloclaw_subscriptions.id,
-      user_id: kiloclaw_subscriptions.user_id,
-      instance_id: kiloclaw_instances.id,
-      sandbox_id: kiloclaw_instances.sandbox_id,
-      organization_id: kiloclaw_instances.organization_id,
-      instance_destroyed_at: kiloclaw_instances.destroyed_at,
-      instance_created_at: kiloclaw_instances.created_at,
-      kiloclaw_price_version: kiloclaw_subscriptions.kiloclaw_price_version,
-    })
-    .from(kiloclaw_subscriptions)
-    .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
-    .where(
-      and(
-        eq(kiloclaw_subscriptions.id, message.subscriptionId),
-        eq(kiloclaw_subscriptions.user_id, message.userId),
-        eq(kiloclaw_instances.id, message.instanceId),
-        eq(kiloclaw_subscriptions.plan, 'trial'),
-        eq(kiloclaw_subscriptions.status, 'trialing'),
-        currentSubscriptionRowFilter(),
-        isNull(kiloclaw_instances.organization_id),
-        isNull(kiloclaw_instances.destroyed_at),
-        lte(kiloclaw_instances.created_at, cutoffIso),
-        isNull(kiloclaw_instances.inactive_trial_stopped_at),
-        inArray(kiloclaw_subscriptions.kiloclaw_price_version, [...TRIAL_INACTIVITY_PRICE_VERSIONS])
-      )
-    )
-    .limit(1);
-
-  const candidate = rows[0] ?? null;
-  if (!candidate || !hasTrialInactivityEligibleDuration(candidate)) return null;
-
-  return candidate;
-}
-
-async function runTrialInactivityStopSweep(
-  database: WorkerDb,
-  env: BillingWorkerEnv,
-  context: SweepExecutionContext,
-  summary: BillingSummary
-): Promise<void> {
-  if (!isEnvFlagEnabled(env.TRIAL_INACTIVITY_STOP_ENABLED)) {
-    log('info', 'Trial inactivity stop is disabled', {
-      event: 'trial_inactivity_disabled',
-      outcome: 'completed',
-    });
-    return;
-  }
-
-  const missingSnowflakeConfig = getMissingSnowflakeConfig(env);
-  if (missingSnowflakeConfig.length > 0) {
-    summary.errors++;
-    log('error', 'Skipping trial inactivity stop due to missing Snowflake config', {
-      event: 'trial_inactivity_config_missing',
-      outcome: 'failed',
-      missingSnowflakeConfig,
-    });
-    return;
-  }
-
-  const dryRun = isEnvFlagEnabled(env.TRIAL_INACTIVITY_STOP_DRY_RUN);
-  const cutoffIso = new Date(Date.now() - 2 * MS_PER_DAY).toISOString();
-  const candidates = await database
-    .select({
-      subscription_id: kiloclaw_subscriptions.id,
-      user_id: kiloclaw_subscriptions.user_id,
-      instance_id: kiloclaw_instances.id,
-      sandbox_id: kiloclaw_instances.sandbox_id,
-      organization_id: kiloclaw_instances.organization_id,
-      instance_destroyed_at: kiloclaw_instances.destroyed_at,
-      instance_created_at: kiloclaw_instances.created_at,
-      kiloclaw_price_version: kiloclaw_subscriptions.kiloclaw_price_version,
-    })
-    .from(kiloclaw_subscriptions)
-    .innerJoin(kiloclaw_instances, eq(kiloclaw_subscriptions.instance_id, kiloclaw_instances.id))
-    .where(
-      and(
-        eq(kiloclaw_subscriptions.plan, 'trial'),
-        eq(kiloclaw_subscriptions.status, 'trialing'),
-        currentSubscriptionRowFilter(),
-        isNull(kiloclaw_instances.organization_id),
-        isNull(kiloclaw_instances.destroyed_at),
-        lte(kiloclaw_instances.created_at, cutoffIso),
-        isNull(kiloclaw_instances.inactive_trial_stopped_at),
-        inArray(kiloclaw_subscriptions.kiloclaw_price_version, [...TRIAL_INACTIVITY_PRICE_VERSIONS])
-      )
-    );
-  const eligibleCandidates = candidates.filter(hasTrialInactivityEligibleDuration);
-
-  summary.trial_inactivity_candidates = eligibleCandidates.length;
-  if (eligibleCandidates.length === 0) {
-    log('info', 'No trial inactivity candidates found', {
-      event: 'trial_inactivity_candidates_loaded',
-      outcome: 'completed',
-      candidateCount: 0,
-      dryRun,
-    });
-    return;
-  }
-
-  const candidateBatches = chunkArray(eligibleCandidates, TRIAL_INACTIVITY_BATCH_SIZE);
-  for (const batch of candidateBatches) {
-    summary.trial_inactivity_batches++;
-
-    try {
-      const snowflakeContext = {
-        ...context,
-        billingCallId: crypto.randomUUID(),
-      } satisfies SweepExecutionContext;
-      const activeUserIds = await queryKiloclawActiveUserIds({
-        env,
-        userIds: batch.map(candidate => candidate.user_id),
-        log: (level, message, fields) => {
-          void snowflakeLog(snowflakeContext, level, message, fields);
-        },
-      });
-
-      const stopMessages: TrialInactivityStopCandidateQueueMessage[] = [];
-      for (const row of batch) {
-        if (activeUserIds.has(row.user_id)) {
-          logSkippedSubscriptionRow(
-            'Skipping trial inactivity stop because Snowflake reported recent usage',
-            {
-              id: row.subscription_id,
-              user_id: row.user_id,
-              instance_id: row.instance_id,
-            },
-            {
-              reason: 'recent_snowflake_usage',
-            }
-          );
-          continue;
-        }
-
-        stopMessages.push({
-          kind: 'trial_inactivity_stop_candidate',
-          runId: context.billingRunId,
-          sweep: 'trial_inactivity_stop_candidate',
-          subscriptionId: row.subscription_id,
-          userId: row.user_id,
-          instanceId: row.instance_id,
-        });
-      }
-
-      if (stopMessages.length === 0) {
-        continue;
-      }
-
-      await env.TRIAL_INACTIVITY_QUEUE.sendBatch(stopMessages.map(message => ({ body: message })));
-      summary.trial_inactivity_stop_messages_enqueued += stopMessages.length;
-      log('info', 'Enqueued trial inactivity stop candidates', {
-        event: 'trial_inactivity_stop_candidates_enqueued',
-        outcome: 'completed',
-        batchSize: batch.length,
-        enqueuedCount: stopMessages.length,
-        dryRun,
-      });
-    } catch (batchError) {
-      summary.trial_inactivity_batch_fallbacks++;
-      log('warn', 'Snowflake batch query failed, falling back to per-user checks', {
-        event: 'trial_inactivity_batch_fallback',
-        outcome: 'retry',
-        batchSize: batch.length,
-        error: errorMessage(batchError),
-      });
-
-      for (const row of batch) {
-        try {
-          const snowflakeContext = {
-            ...context,
-            billingCallId: crypto.randomUUID(),
-          } satisfies SweepExecutionContext;
-          const activeUserIds = await queryKiloclawActiveUserIds({
-            env,
-            userIds: [row.user_id],
-            log: (level, message, fields) => {
-              void snowflakeLog(snowflakeContext, level, message, {
-                ...fields,
-                userId: row.user_id,
-                instanceId: row.instance_id,
-              });
-            },
-          });
-
-          if (activeUserIds.has(row.user_id)) {
-            logSkippedSubscriptionRow(
-              'Skipping trial inactivity stop because Snowflake reported recent usage',
-              {
-                id: row.subscription_id,
-                user_id: row.user_id,
-                instance_id: row.instance_id,
-              },
-              {
-                reason: 'recent_snowflake_usage',
-              }
-            );
-            continue;
-          }
-
-          await env.TRIAL_INACTIVITY_QUEUE.send({
-            kind: 'trial_inactivity_stop_candidate',
-            runId: context.billingRunId,
-            sweep: 'trial_inactivity_stop_candidate',
-            subscriptionId: row.subscription_id,
-            userId: row.user_id,
-            instanceId: row.instance_id,
-          });
-          summary.trial_inactivity_stop_messages_enqueued++;
-          log('info', 'Enqueued trial inactivity stop candidate', {
-            event: 'trial_inactivity_stop_candidates_enqueued',
-            outcome: 'completed',
-            batchSize: 1,
-            enqueuedCount: 1,
-            subscriptionId: row.subscription_id,
-            userId: row.user_id,
-            instanceId: row.instance_id,
-            dryRun,
-          });
-        } catch (error) {
-          summary.errors++;
-          log('warn', 'Snowflake per-user trial inactivity query failed; failing open', {
-            event: 'trial_inactivity_user_query_failed',
-            outcome: 'failed',
-            subscriptionId: row.subscription_id,
-            userId: row.user_id,
-            instanceId: row.instance_id,
-            error: errorMessage(error),
-          });
-        }
-      }
-    }
-  }
-}
-
-export async function processTrialInactivityStopCandidate(
-  env: BillingWorkerEnv,
-  message: TrialInactivityStopCandidateQueueMessage,
-  attempt = 1
-): Promise<BillingSummary> {
-  const context = createSweepContext(message, attempt);
-
-  return await withLogTags(
-    {
-      source: 'runSweep',
-      tags: {
-        ...context,
-        billingComponent: 'worker',
-        userId: message.userId,
-        instanceId: message.instanceId,
-      },
-    },
-    async () => {
-      const database = getDb(env);
-      const summary = createSummary();
-      const startedAt = performance.now();
-
-      log('info', 'Starting trial inactivity stop candidate', {
-        event: 'sweep_started',
-        outcome: 'started',
-        subscriptionId: message.subscriptionId,
-        userId: message.userId,
-        instanceId: message.instanceId,
-      });
-
-      try {
-        const candidate = await loadTrialInactivityCandidateByMessage(database, message);
-        if (!candidate) {
-          logSkippedSubscriptionRow(
-            'Skipping trial inactivity stop because candidate is no longer eligible',
-            {
-              id: message.subscriptionId,
-              user_id: message.userId,
-              instance_id: message.instanceId,
-            },
-            {
-              reason: 'candidate_no_longer_eligible',
-            }
-          );
-        } else {
-          summary.trial_inactivity_candidates = 1;
-          await stopInstanceForTrialInactivity(
-            database,
-            env,
-            context,
-            candidate,
-            summary,
-            isEnvFlagEnabled(env.TRIAL_INACTIVITY_STOP_DRY_RUN)
-          );
-        }
-      } catch (error) {
-        summary.errors++;
-        log('error', 'Trial inactivity stop candidate failed', {
-          event: 'trial_inactivity_stop',
-          outcome: 'failed',
-          subscriptionId: message.subscriptionId,
-          userId: message.userId,
-          instanceId: message.instanceId,
-          error: errorMessage(error),
-        });
-      }
-
-      log('info', 'Completed billing sweep', {
-        event: 'sweep_completed',
-        outcome: 'completed',
-        durationMs: performance.now() - startedAt,
-        summary,
-      });
-
-      return summary;
-    }
-  );
 }
 
 export async function runSweep(
   env: BillingWorkerEnv,
   message: { runId: string; sweep: BillingMessageSweep },
-  attempt = 1
+  attempt = 1,
+  ctx?: SecretsExecutionContext
 ): Promise<BillingSummary> {
-  const context = createSweepContext(message, attempt);
+  const context = createSweepContext(message, attempt, ctx);
 
   return await withLogTags(
     {
       source: 'runSweep',
       tags: {
-        ...context,
+        ...sweepLogTags(context),
         billingComponent: 'worker',
       },
     },
@@ -5675,9 +5208,6 @@ export async function runSweep(
             break;
           case 'complementary_inference_ended':
             await runComplementaryInferenceEndedSweep(database, env, context, summary);
-            break;
-          case 'trial_inactivity_stop':
-            await runTrialInactivityStopSweep(database, env, context, summary);
             break;
         }
 

@@ -1,4 +1,11 @@
+import { MAX_GIT_BRANCH_LENGTH, gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudBackgroundActivityChangedEventSchema,
+  cloudSandboxStatusEventSchema,
+  cloudWakeupUpdatedEventSchema,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
+import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
 // Use z.string() for session IDs (not the strict sessionIdSchema from ws-protocol)
 // because the CLI's remote-protocol.ts uses z.string() — the strict ses_ format
@@ -18,22 +25,36 @@ const instanceSchema = z.object({
   // until all supported metadata-free producers and attachments have retired.
   kind: z.enum(['cli', 'remote']).optional(),
   startedAt: z.string().datetime({ precision: 3 }).length(24).optional(),
-  gitBranch: z.string().max(24).optional(),
+  // A branch longer than MAX_GIT_BRANCH_LENGTH is shortened to that length, not
+  // rejected.
+  gitBranch: gitBranchValueSchema.optional(),
 });
 
 export type Instance = z.infer<typeof instanceSchema>;
 
 // -- Heartbeat session bounds -------------------------------------------------
 
-// The heartbeat session list and every free-form string in one row carry
-// explicit limits, so the work one heartbeat describes is fixed by the
-// contract. Each limit keeps clear margin over the values a supported producer
-// sends in that field.
+// Every free-form string in one heartbeat row carries an explicit limit, so a
+// kept row has a bounded shape; each limit keeps clear margin over the values a
+// supported producer sends in that field. The row count is not a wire limit: a
+// longer list is accepted and the relay keeps at most MAX_HEARTBEAT_SESSIONS
+// rows (see below).
 
-// The presence relay advertises at most 100 sessions, the socket attachment
-// frame holds roughly 270 minimal rows, and a CLI advertises only sessions with
-// an active status entry.
+// The live presence bound: the number of rows a heartbeat keeps for ownership,
+// web broadcasts and the socket attachment frame (which holds roughly 270
+// minimal rows). A larger frame is accepted and the rows beyond the bound are
+// dropped, because rejecting it as a whole also refuses the connection's
+// liveness: the CLI then loses presence, reconnects and resends the same frame.
+// Producers can exceed the bound: a CLI advertises the sessions its viewers
+// attach (up to 1000 per viewer), and builds before the client-side cap send the
+// whole list.
 export const MAX_HEARTBEAT_SESSIONS = 256;
+// Hard ceiling on the rows one heartbeat frame may send, checked before per-row
+// validation so a pathological frame costs one array-length read. A CLI
+// advertises up to 1000 attached sessions per viewer plus its status entries, so
+// 2048 leaves margin above every legitimate producer. A frame above the ceiling
+// is refused; a frame under it keeps at most MAX_HEARTBEAT_SESSIONS rows.
+export const MAX_HEARTBEAT_FRAME_SESSIONS = 2048;
 // Session identifiers are `ses_` plus 26 characters; the session-sync contract
 // caps an entity id at 256.
 export const MAX_HEARTBEAT_SESSION_ID_LENGTH = 256;
@@ -47,7 +68,7 @@ export const MAX_HEARTBEAT_TITLE_LENGTH = 1024;
 export const MAX_HEARTBEAT_GIT_URL_LENGTH = 2048;
 // A per-session branch; the create-session contract caps `gitBranch` and
 // `baseBranch` at 256.
-export const MAX_HEARTBEAT_GIT_BRANCH_LENGTH = 256;
+export const MAX_HEARTBEAT_GIT_BRANCH_LENGTH = MAX_GIT_BRANCH_LENGTH;
 // A parent identifier is another session id, so it shares that bound.
 export const MAX_HEARTBEAT_PARENT_SESSION_ID_LENGTH = 256;
 // An ISO-8601 timestamp at millisecond precision is 24 characters; keep room
@@ -85,6 +106,7 @@ export function heartbeatSessionCount(parsed: unknown): number | undefined {
 export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('heartbeat'),
+    confirmationId: z.uuid().optional(),
     // Absent on CLI builds older than the protocolVersion field itself — treat
     // a missing value as a legacy CLI with no negotiated wire protocol.
     protocolVersion: z.string().optional(),
@@ -106,64 +128,58 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
     // persists it in the WebSocket attachment and exposes it via
     // `getConnectedInstances()`.
     instance: instanceSchema.optional(),
-    sessions: z
-      .array(
-        z.object({
-          // Identity fields keep a hard limit: a cut id would name a different
-          // session, and a cut status could read as another known status.
-          id: z.string().max(MAX_HEARTBEAT_SESSION_ID_LENGTH),
-          status: z.string().max(MAX_HEARTBEAT_STATUS_LENGTH),
-          // Wake time for a `scheduled` session (ISO-8601). Sent beside `status`;
-          // absent for every other status and on legacy CLIs that predate
-          // scheduling. A producer that serializes the absent field as an explicit
-          // null, a value that is not a time at all, or a value longer than a
-          // timestamp is treated as absent, so the field stays optional in the
-          // parsed row.
-          scheduledAt: z
-            .string()
-            .max(MAX_HEARTBEAT_SCHEDULED_AT_LENGTH)
-            .optional()
-            .catch(undefined),
-          // Display metadata is shortened to its limit.
-          title: boundedMetadata(MAX_HEARTBEAT_TITLE_LENGTH),
-          gitUrl: boundedMetadata(MAX_HEARTBEAT_GIT_URL_LENGTH).optional(),
-          gitBranch: boundedMetadata(MAX_HEARTBEAT_GIT_BRANCH_LENGTH).optional(),
-          parentSessionId: z.string().max(MAX_HEARTBEAT_PARENT_SESSION_ID_LENGTH).optional(),
-          // Platform the session is running on (e.g. "darwin", "linux", "vscode").
-          // Optional for backward compatibility with legacy CLIs.
-          platform: z.string().max(32).optional(),
-          // Pull-request link reported by the CLI. Distinct from `platform`
-          // above, which is the client OS and stays unchanged. Absent on legacy
-          // CLIs that predate this field.
-          prLink: z
-            .object({
-              platform: z.string().min(1).max(32),
-              prUrl: z.string().max(2048),
-              prNumber: z.number().int().positive(),
-              // Branch the session pushed and the commit it pushed to that
-              // branch. Optional for older CLIs; these fields supply per-session
-              // evidence for verification. Like parallel ingest, null means no
-              // evidence; normalize it to the legacy absent form without catching
-              // other errors.
-              headRef: z
-                .string()
-                .min(1)
-                .max(256)
-                .nullable()
-                .optional()
-                .transform(value => value ?? undefined),
-              headSha: z
-                .string()
-                .min(1)
-                .max(64)
-                .nullable()
-                .optional()
-                .transform(value => value ?? undefined),
-            })
-            .optional(),
-        })
-      )
-      .max(MAX_HEARTBEAT_SESSIONS),
+    sessions: z.array(
+      z.object({
+        // Identity fields keep a hard limit: a cut id would name a different
+        // session, and a cut status could read as another known status.
+        id: z.string().max(MAX_HEARTBEAT_SESSION_ID_LENGTH),
+        status: z.string().max(MAX_HEARTBEAT_STATUS_LENGTH),
+        // Wake time for a `scheduled` session (ISO-8601). Sent beside `status`;
+        // absent for every other status and on legacy CLIs that predate
+        // scheduling. A producer that serializes the absent field as an explicit
+        // null, a value that is not a time at all, or a value longer than a
+        // timestamp is treated as absent, so the field stays optional in the
+        // parsed row.
+        scheduledAt: z.string().max(MAX_HEARTBEAT_SCHEDULED_AT_LENGTH).optional().catch(undefined),
+        // Display metadata is shortened to its limit.
+        title: boundedMetadata(MAX_HEARTBEAT_TITLE_LENGTH),
+        gitUrl: boundedMetadata(MAX_HEARTBEAT_GIT_URL_LENGTH).optional(),
+        gitBranch: gitBranchValueSchema.optional(),
+        parentSessionId: z.string().max(MAX_HEARTBEAT_PARENT_SESSION_ID_LENGTH).optional(),
+        // Platform the session is running on (e.g. "darwin", "linux", "vscode").
+        // Optional for backward compatibility with legacy CLIs.
+        platform: z.string().max(32).optional(),
+        // Pull-request link reported by the CLI. Distinct from `platform`
+        // above, which is the client OS and stays unchanged. Absent on legacy
+        // CLIs that predate this field.
+        prLink: z
+          .object({
+            platform: z.string().min(1).max(32),
+            prUrl: z.string().max(2048),
+            prNumber: z.number().int().positive(),
+            // Branch the session pushed and the commit it pushed to that
+            // branch. Optional for older CLIs; these fields supply per-session
+            // evidence for verification. Like parallel ingest, null means no
+            // evidence; normalize it to the legacy absent form without catching
+            // other errors.
+            headRef: z
+              .string()
+              .min(1)
+              .max(256)
+              .nullable()
+              .optional()
+              .transform(value => value ?? undefined),
+            headSha: z
+              .string()
+              .min(1)
+              .max(64)
+              .nullable()
+              .optional()
+              .transform(value => value ?? undefined),
+          })
+          .optional(),
+      })
+    ),
   }),
   z.object({
     type: z.literal('event'),
@@ -211,6 +227,8 @@ export const CLIInboundMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('heartbeat_ack'),
+    confirmationId: z.uuid().optional(),
+    confirmedSessionIds: z.array(z.string()).max(MAX_HEARTBEAT_SESSIONS).optional(),
   }),
 ]);
 
@@ -304,6 +322,7 @@ export const SessionStatusUpdatedPayloadSchema = z.union([
 export const SessionDeletedPayloadSchema = z.object({
   source: z.literal('v2'),
   sessionId: z.string(),
+  worktreeId: z.string().nullable().optional(),
   parentSessionId: z.string().nullable(),
   organizationId: z.string().nullable(),
   gitUrl: z.string().nullable(),
@@ -312,11 +331,23 @@ export const SessionDeletedPayloadSchema = z.object({
   deletedAt: z.string(),
 });
 
+export const WorkspaceUpdateIdsSchema = z
+  .array(cloudAgentWorktreeIdSchema)
+  .max(200)
+  .refine(ids => new Set(ids).size === ids.length, 'worktreeIds must be unique');
+
 export const SessionEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.created'), data: SessionRowEventPayloadSchema }),
   z.object({ type: z.literal('session.updated'), data: SessionRowEventPayloadSchema }),
   z.object({ type: z.literal('session.status.updated'), data: SessionStatusUpdatedPayloadSchema }),
   z.object({ type: z.literal('session.deleted'), data: SessionDeletedPayloadSchema }),
+  z.object({ type: z.literal('workspace.updated'), data: z.object({ worktreeId: z.string() }) }),
+  z.object({ type: z.literal('cloud.wakeup.updated'), data: cloudWakeupUpdatedEventSchema }),
+  z.object({
+    type: z.literal('cloud.background.activity.changed'),
+    data: cloudBackgroundActivityChangedEventSchema,
+  }),
+  z.object({ type: z.literal('cloud.sandbox.status'), data: cloudSandboxStatusEventSchema }),
 ]);
 
 // -- DO → Web UI (WebInbound) -------------------------------------------------

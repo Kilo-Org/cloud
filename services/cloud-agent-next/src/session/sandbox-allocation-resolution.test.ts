@@ -9,7 +9,9 @@ import {
   requestedSandboxAllocation,
   resolveSavedSandboxAllocation,
   withSavedSandboxAllocation,
+  withTrustedCodeReviewAllocationFallback,
 } from './sandbox-allocation-resolution.js';
+import { CODE_REVIEW_WORKLOAD } from '../session-identity.js';
 import type {
   SessionCreateRequest,
   SessionRepositoryRequest,
@@ -91,6 +93,7 @@ function resolve(
     capability?: 'review' | 'remediation';
     environmentAllocation?: string;
     readiness?: { vercelUnavailableReason?: string };
+    ctx?: { waitUntil(promise: Promise<unknown>): void };
   } = {}
 ) {
   return resolveSavedSandboxAllocation({
@@ -101,6 +104,7 @@ function resolve(
     ...(args.capability ? { capability: args.capability } : {}),
     ...(args.environmentAllocation ? { environmentAllocation: args.environmentAllocation } : {}),
     ...(args.readiness ? { readiness: args.readiness } : {}),
+    ...(args.ctx ? { ctx: args.ctx } : {}),
   });
 }
 
@@ -135,11 +139,33 @@ describe('resolveSavedSandboxAllocation', () => {
 
   it('falls back to the repository override when the environment allocation is unavailable', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
-      repositoryAllocation: 'cloudflare-single',
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+      contextAllocation: 'cloudflare-containers-standard-3',
     });
 
     await expect(
       resolve({ env: withoutVercelEnv, environmentAllocation: 'vercel-large' })
+    ).resolves.toBe('cloudflare-containers-standard-4');
+  });
+
+  it('resolves nothing when the environment allocation and every owner default are unavailable', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-single',
+      contextAllocation: 'vercel-small',
+    });
+
+    await expect(
+      resolve({ env: withoutVercelEnv, environmentAllocation: 'vercel-large' })
+    ).resolves.toBeUndefined();
+  });
+
+  it('resolves nothing for an available environment allocation when selection is disabled', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      contextAllocation: 'cloudflare-containers-standard-4',
+    });
+
+    await expect(
+      resolve({ env: disabledEnv, environmentAllocation: 'cloudflare-containers-standard-4' })
     ).resolves.toBeUndefined();
   });
 
@@ -302,8 +328,18 @@ describe('resolveSavedSandboxAllocation', () => {
     );
     expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(
       { ...env, BYOC_VERCEL_IDS: owner.orgId },
-      owner.orgId
+      owner.orgId,
+      undefined
     );
+  });
+
+  it('hands its invocation context to the BYOC enrollment lookup', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({ contextAllocation: 'vercel-small' });
+    const ctx = { waitUntil: vi.fn() };
+    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
+
+    await expect(resolve({ env: byocEnv, ctx })).resolves.toBe('vercel-small');
+    expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(byocEnv, owner.orgId, ctx);
   });
 
   it('resolves a saved Vercel choice from BYOC enrollment without the selection allowlist', async () => {
@@ -530,6 +566,25 @@ describe('withSavedSandboxAllocation', () => {
     expect(requestedSandboxAllocation(resolved)).toBe('cloudflare-containers-standard-4');
   });
 
+  it('falls back to an available owner default for a multi-repository environment', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({
+      repositoryAllocation: 'cloudflare-containers-standard-4',
+    });
+
+    const resolved = await withSavedSandboxAllocation(
+      request({ environment: v2, environmentSandboxAllocation: 'vercel-large' }),
+      { ...args, env: withoutVercelEnv }
+    );
+
+    expect(requestedSandboxAllocation(resolved)).toBe('cloudflare-containers-standard-4');
+    expect(() =>
+      assertEnvironmentSupportsSandbox({
+        environment: v2,
+        allocation: requestedSandboxAllocation(resolved),
+      })
+    ).not.toThrow();
+  });
+
   it("keeps the client's choice and never reads settings", async () => {
     const explicit = request({ runtime: { sandboxAllocation: 'vercel-small' } });
 
@@ -580,9 +635,19 @@ describe('withSavedSandboxAllocation', () => {
 
   describe('egress policy', () => {
     const vercelArgs = { ...args, env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env };
+    // A Vercel sandbox enforces an allowlist, but cannot audit without one.
     const restricted: [string, SessionRuntimeIntent][] = [
-      ['an allowlist', { egressMode: 'allowlist', egressAllowlist: ['example.com'] }],
       ['an egress audit', { egressAudit: true }],
+      ['an unrestricted egress audit', { egressMode: 'unrestricted', egressAudit: true }],
+    ];
+    const supported: [string, SessionRuntimeIntent | undefined][] = [
+      ['no policy', undefined],
+      ['an unrestricted policy', { egressMode: 'unrestricted', egressAudit: false }],
+      ['an allowlist', { egressMode: 'allowlist', egressAllowlist: ['example.com'] }],
+      [
+        'an audited allowlist',
+        { egressMode: 'allowlist', egressAllowlist: ['example.com'], egressAudit: true },
+      ],
     ];
     const environments = [
       ['V1', v1],
@@ -625,15 +690,7 @@ describe('withSavedSandboxAllocation', () => {
 
     it.each(
       environments.flatMap(([version, environment]) =>
-        [undefined, { egressMode: 'unrestricted', egressAudit: false } as const].map(
-          runtime =>
-            [
-              version,
-              runtime === undefined ? 'no policy' : 'an unrestricted policy',
-              environment,
-              runtime,
-            ] as const
-        )
+        supported.map(([policy, runtime]) => [version, policy, environment, runtime] as const)
       )
     )(
       'keeps a Vercel owner default for a %s environment with %s',
@@ -718,5 +775,63 @@ describe('assertEnvironmentSupportsSandbox', () => {
     for (const environment of [v1, undefined]) {
       expect(() => assertEnvironmentSupportsSandbox({ environment, allocation })).not.toThrow();
     }
+  });
+});
+
+describe('withTrustedCodeReviewAllocationFallback', () => {
+  const reviewArgs = {
+    env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env,
+    userId: owner.userId,
+    repositoryType: 'github' as const,
+    billingOrigin: 'code-review',
+    internalServiceWorkload: CODE_REVIEW_WORKLOAD,
+  };
+  const reviewRequest = () =>
+    ({
+      agent: { mode: 'code', model: 'kilo/test' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'code-review', kilocodeOrganizationId: owner.orgId },
+      runtime: { sandboxAllocation: 'vercel-small' },
+    }) as SessionCreateRequest;
+
+  function enrolledWith(runtimeDigest: string | null | undefined) {
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: owner.orgId,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4ad',
+      setupStatus: 'ready',
+      ...(runtimeDigest === undefined ? {} : { runtimeDigest }),
+    });
+  }
+
+  it('keeps a review Vercel allocation on the snapshot the review tools need', async () => {
+    enrolledWith(await vercelRuntimeBaseDigest());
+
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), reviewArgs);
+
+    expect(input.runtime?.sandboxAllocation).toBe('vercel-small');
+  });
+
+  it.each([
+    ['an older base digest', 'downloaded-base-v1:older'],
+    ['no stored digest', null],
+    ['an older web response', undefined],
+  ] as const)('drops a review Vercel allocation with %s', async (_name, runtimeDigest) => {
+    enrolledWith(runtimeDigest);
+
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), reviewArgs);
+
+    expect(input.runtime?.sandboxAllocation).toBeUndefined();
+    expect(input.savedSandboxAllocation).toBeNull();
+  });
+
+  it('leaves a caller that is not the trusted review worker to the refusal', async () => {
+    enrolledWith('downloaded-base-v1:older');
+
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), {
+      ...reviewArgs,
+      internalServiceWorkload: undefined,
+    });
+
+    expect(input.runtime?.sandboxAllocation).toBe('vercel-small');
   });
 });

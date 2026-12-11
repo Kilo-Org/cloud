@@ -1,5 +1,7 @@
+import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { z } from 'zod';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
+import { modelNameWithRetirement } from './retirement-note';
 export {
   fetchKiloGatewayChatCompletionStream,
   KiloGatewayHttpError,
@@ -22,6 +24,7 @@ export interface KiloGatewayModelOption {
   readonly isFree?: boolean;
   readonly isPreferred: boolean;
   readonly mayTrainOnYourPrompts?: boolean;
+  /** The catalog name with the English retirement note already composed in. */
   readonly name: string;
   readonly supportsImages?: boolean;
   readonly variants: string[];
@@ -56,12 +59,30 @@ interface ParsedGatewayModelOption {
   mayTrainOnYourPrompts?: boolean;
   name: string;
   preferredIndex?: number;
+  retires_on?: string;
   supportsImages?: boolean;
   variants: string[];
 }
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const nonEmptyStringSchema = z.string().min(1);
+const optionalStringSchema = z.string();
+const reasoningOptionsSchema = z.array(z.unknown());
+/** Bad catalog data in these fields must never break parsing: anything that does not match is `null`. */
+const lenientStringSchema = z
+  .unknown()
+  .optional()
+  .transform(value => {
+    const parsed = optionalStringSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  });
+const lenientArraySchema = z
+  .unknown()
+  .optional()
+  .transform(value => {
+    const parsed = reasoningOptionsSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  });
 const modelSchema = z.object({
   architecture: z
     .object({
@@ -76,10 +97,14 @@ const modelSchema = z.object({
   name: nonEmptyStringSchema,
   opencode: z
     .object({
-      variants: z.record(z.string(), z.unknown()).optional(),
+      ai_sdk_provider: lenientStringSchema,
+      reasoning_options: lenientArraySchema,
+      variants: z.record(z.string(), z.unknown()).nullable().default(null),
     })
     .optional(),
   preferredIndex: z.number().optional(),
+  /** The date this catalog entry retires, when the picker must show the English note. */
+  retires_on: z.string().optional(),
 });
 const gatewayModelsResponseSchema = z.object({
   data: z.array(z.unknown()),
@@ -107,9 +132,6 @@ const withOrganizationHeader = (
     ? headers
     : { ...headers, [organizationHeaderName]: organizationId };
 
-const getModelVariants = (model: z.infer<typeof modelSchema>): string[] =>
-  Object.keys(model.opencode?.variants ?? {});
-
 const compareModelOptions = (
   left: ParsedGatewayModelOption,
   right: ParsedGatewayModelOption
@@ -135,7 +157,7 @@ const compareModelOptions = (
 const toGatewayModelOption = (model: ParsedGatewayModelOption): KiloGatewayModelOption => ({
   id: model.id,
   isPreferred: model.isPreferred,
-  name: model.name,
+  name: modelNameWithRetirement(model),
   variants: model.variants,
   ...(model.contextLength === undefined ? {} : { contextLength: model.contextLength }),
   ...(model.hasUserByokAvailable === undefined
@@ -167,7 +189,8 @@ export const parseKiloGatewayModelsResponse = (value: unknown): KiloGatewayModel
         id: model.data.id,
         isPreferred: model.data.preferredIndex !== undefined,
         name: formatShortModelName(model.data.name),
-        variants: getModelVariants(model.data),
+        variants: getModelVariantKeys(model.data.opencode),
+        ...(model.data.retires_on === undefined ? {} : { retires_on: model.data.retires_on }),
         ...(model.data.context_length !== undefined &&
         model.data.context_length !== null &&
         model.data.context_length > 0

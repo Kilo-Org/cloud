@@ -1,3 +1,4 @@
+import { setImmediate as immediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';
 import {
@@ -25,7 +26,13 @@ import {
   type EnkryptGuardrailRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import { scanUnits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { enkryptCallRateLimiter } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
+import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
+import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 import type {
   EnkryptScanPart,
   EnkryptScanReport,
@@ -33,7 +40,11 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.helper';
-import { recordEnkryptUsageRecords, startEnkryptInputGuardrail } from './input-guardrail';
+import {
+  readEnkryptApiKey,
+  recordEnkryptUsageRecords,
+  startEnkryptInputGuardrail,
+} from './input-guardrail';
 
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
@@ -51,23 +62,41 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
   ),
   scanRequest: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
-}));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { mget: jest.fn(), set: jest.fn() },
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const deferredRedisClient = {
+    pipeline: () => ({ incrby: jest.fn(), expire: jest.fn(), exec: jest.fn(async () => []) }),
+    eval: jest.fn(async () => 0),
+  };
+  return {
+    redisClient: { mget: jest.fn(), set: jest.fn() },
+    deferredRedisClient,
+    getRedisClient: jest.fn(),
+    getDeferredRedisClient: async () => deferredRedisClient,
+  };
+});
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => ({
+  getRuntimeEnkryptLimits: jest.fn(async () => ({
+    calls_per_minute: 1_000,
+    timeout_ms: 60_000,
+    max_scan_characters: 100_000,
+  })),
 }));
 
+const { redisClient, deferredRedisClient } = jest.requireMock<{
+  redisClient: RedisClient;
+  deferredRedisClient: { eval: jest.Mock<Promise<unknown>, unknown[]> };
+}>('@kilocode/web-shared/lib/redis');
 const mockedAfter = jest.mocked(after);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
 const mockedScanRequest = jest.mocked(scanRequest);
+const mockedRedisClient = jest.mocked(getRedisClient);
 const mockedRedisMget = jest.mocked(redisClient.mget);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const signal = new AbortController().signal;
 
 const detectors = {
   injection_attack: { enabled: true, need_explanation: false },
-  pii: { enabled: true, entities: ['secrets'] },
+  pii: { enabled: true, entities: ['api_key'] },
 } satisfies EnkryptDetectRequestDetectors;
 
 const config = {
@@ -95,6 +124,9 @@ function required<T>(value: T | undefined): T {
 
 const scan: EnkryptGuardrailRequest = {
   sessionId: 'ses_guardrail',
+  microdollarUsageId: '00000000-0000-4000-8000-000000000004',
+  requestedModel: 'anthropic/claude-sonnet-4.5',
+  projectId: 'https://github.com/Kilo-Org/cloud.git',
   organizationId: '00000000-0000-4000-8000-000000000002',
   kiloUserId: 'oauth/google:123',
   apiKind: 'messages',
@@ -188,6 +220,14 @@ function allowWrites(keys: string[], ttlSeconds = ENKRYPT_VERDICT_CACHE_TTL_SECO
   return keys.map(key => [key, 'allow', { ex: ttlSeconds, nx: true }]);
 }
 
+const noCallOutcomes = { allowed: 0, flagged: 0, blocked: 0, failed: 0, not_sent: 0 };
+
+/** The call breakdown of a part whose one call allowed, and whose verdict is cached. */
+const allowedCall = {
+  calls_cached: 1,
+  call_outcomes: { ...noCallOutcomes, allowed: 1 },
+} satisfies Partial<EnkryptScanReport>;
+
 const scanReport: EnkryptScanReport = {
   scan: 'blocking',
   part: 'conversation',
@@ -243,11 +283,13 @@ function call(overrides: Partial<EnkryptGuardrailCall> = {}): EnkryptGuardrailCa
     organizationId: scan.organizationId,
     kiloUserId: scan.kiloUserId,
     sessionId: scan.sessionId,
-    apiKind: scan.apiKind,
+    microdollarUsageId: scan.microdollarUsageId,
+    requestedModel: scan.requestedModel,
+    projectId: scan.projectId,
     decision: 'allowed',
     creditsCost: 3,
     scannedCharacters: 2_400,
-    totalCharacters: 10_000,
+    addedLatencyMs: 120,
     ...overrides,
   };
 }
@@ -259,15 +301,49 @@ async function runAfterTasks() {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
   mockedScanRequest.mockReset();
+  jest.spyOn(enkryptCallRateLimiter, 'tryAcquire').mockReturnValue(true);
+  mockedRedisClient.mockReset().mockResolvedValue(redisClient);
   mockedRedisMget.mockReset().mockResolvedValue([null]);
   mockedRedisSet.mockReset().mockResolvedValue('OK');
+  deferredRedisClient.eval.mockReset().mockResolvedValue(0);
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
+});
+
+describe('readEnkryptApiKey', () => {
+  it('does not access the legacy environment value when selected by STS', async () => {
+    const readEnv = jest.fn(() => 'legacy-enkrypt-key');
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      get ENKRYPT_API_KEY() {
+        return readEnv();
+      },
+    });
+    const read = jest.fn(async (_name: string, _envValue: string) => 'sts-enkrypt-key');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+    );
+
+    await expect(readEnkryptApiKey(signal)).resolves.toEqual({
+      kind: 'ready',
+      value: 'sts-enkrypt-key',
+    });
+    expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+    expect(readEnv).not.toHaveBeenCalled();
+  });
+
+  it('preserves the exact legacy value', async () => {
+    const key = '  synthetic+key%:/=  ';
+    process.env.ENKRYPT_API_KEY = key;
+    await expect(readEnkryptApiKey(signal)).resolves.toEqual({ kind: 'ready', value: key });
+  });
 });
 
 describe('startEnkryptInputGuardrail', () => {
@@ -288,6 +364,112 @@ describe('startEnkryptInputGuardrail', () => {
       expect(mockedRecordUsage).not.toHaveBeenCalled();
     }
   );
+
+  it('renews cached verdicts through the deferred client without delaying the verdict', async () => {
+    jest.spyOn(console, 'debug').mockImplementation(() => {});
+    mockedScanRequest.mockImplementation(
+      jest.requireActual<{ scanRequest: typeof scanRequest }>(
+        '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect'
+      ).scanRequest
+    );
+    mockedRedisMget.mockResolvedValue(['allow']);
+    const refresh = Promise.withResolvers<unknown>();
+    deferredRedisClient.eval.mockReturnValue(refresh.promise);
+    let afterTasksDone = false;
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'allow' });
+    expect(mockedScanRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ text: '' }),
+      expect.anything()
+    );
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(deferredRedisClient.eval).toHaveBeenCalledTimes(1);
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('EXPIRE', key, ARGV[1])"),
+      partKeys(scan),
+      [ENKRYPT_VERDICT_CACHE_TTL_SECONDS, 5 * 60 * 1_000]
+    );
+    const afterTasks = runAfterTasks().then(() => {
+      afterTasksDone = true;
+    });
+    await immediate();
+    expect(afterTasksDone).toBe(false);
+    refresh.resolve(1);
+    await afterTasks;
+  });
+
+  it('does not start a key or cache read for an already aborted request', async () => {
+    const readKey = jest.fn(async () => 'test-enkrypt-key');
+    installServerSecretRead(readKey);
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(mixedScan), AbortSignal.abort());
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    await runAfterTasks();
+    expect(readKey).not.toHaveBeenCalled();
+    expect(mockedRedisClient).not.toHaveBeenCalled();
+    expect(mockedScanRequest).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
+  });
+
+  it.each(['deadline', 'client'] as const)(
+    'fails closed when the required key read is interrupted by %s, with no send or late rejection',
+    async stop => {
+      const deadline = new AbortController();
+      const client = new AbortController();
+      jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+      const started = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<string>();
+      const readKey = jest.fn<ReturnType<ServerSecretRead>, Parameters<ServerSecretRead>>(() => {
+        if (stop === 'client') client.abort();
+        started.resolve();
+        return read.promise;
+      });
+      installServerSecretRead(readKey);
+
+      const guardrail = startEnkryptInputGuardrail(Promise.resolve(mixedScan), client.signal);
+      await started.promise;
+      if (stop === 'deadline') deadline.abort();
+
+      expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+      expect(await guardrail.report()).toMatchObject({
+        verdict: 'unavailable',
+        unavailable_reason: 'failed',
+        deadline_ms: 60_000,
+        scans: [],
+      });
+      await runAfterTasks();
+      read.reject(new Error('late synthetic reader rejection'));
+      await immediate();
+      expect(readKey).toHaveBeenCalledTimes(1);
+      expect(readKey).toHaveBeenCalledWith('ENKRYPT_API_KEY', 'test-enkrypt-key');
+      expect(mockedRedisClient).not.toHaveBeenCalled();
+      expect(mockedScanRequest).not.toHaveBeenCalled();
+      expect(mockedRecordUsage).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed on a rejected key read and logs only a fixed category', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    installServerSecretRead(async () => {
+      throw new Error('synthetic reader detail');
+    });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    await runAfterTasks();
+    expect(error.mock.calls).toEqual([
+      [
+        '[enkrypt-guardrail] scan failed unexpectedly; request rejected',
+        { error: 'key_read_failed' },
+      ],
+    ]);
+    expect(mockedRedisClient).not.toHaveBeenCalled();
+    expect(mockedScanRequest).not.toHaveBeenCalled();
+  });
 
   it('starts the request scan with a 60-second timeout', async () => {
     mockedScanRequest.mockResolvedValue({
@@ -362,6 +544,98 @@ describe('startEnkryptInputGuardrail', () => {
     ]);
   });
 
+  it("writes each call's verdict once, as soon as the call finishes", async () => {
+    const writesAtCall: number[] = [];
+    const writeStarted = [0, 1, 2].map(() => Promise.withResolvers<void>());
+    mockedRedisSet.mockImplementation(async () => {
+      writeStarted[mockedRedisSet.mock.calls.length - 1]?.resolve();
+      return 'OK';
+    });
+    let scans = 0;
+    mockedScanRequest.mockImplementation(async resolved => {
+      const index = scans++;
+      // A finished call's write reaches Redis only after the store resolves its client, so this
+      // call is held until the previous call's write has started.
+      if (index > 0) await writeStarted[index - 1]?.promise;
+      writesAtCall.push(mockedRedisSet.mock.calls.length);
+      return {
+        verdict: { action: 'allow' },
+        report: { ...scanReport, part: partOf(resolved) },
+        usageRecords: [call()],
+      };
+    });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(partsScan), signal);
+    await guardrail.report();
+    await runAfterTasks();
+
+    expect(writesAtCall).toEqual([0, 1, 2]);
+    expect(mockedRedisSet.mock.calls).toEqual(
+      allowWrites([
+        ...partKeys(partsScan),
+        ...partKeys(partsScan, 'system'),
+        ...partKeys(partsScan, 'tools'),
+      ])
+    );
+    expect((await guardrail.report())?.scans.map(each => each.verdict_cache_write)).toEqual([
+      'written',
+      'written',
+      'written',
+    ]);
+  });
+
+  it('writes and reports both entries of a tool definition sent twice', async () => {
+    mockedScanRequest.mockImplementation(async resolved => ({
+      verdict: { action: 'allow' },
+      report: { ...scanReport, part: partOf(resolved) },
+      usageRecords: [call()],
+    }));
+    const definition = required(partsScan.parts.tools[0]);
+    const request = {
+      ...partsScan,
+      parts: { ...partsScan.parts, system: [], tools: [definition, definition] },
+    };
+    // The second write of the same key is an NX no-op.
+    const written = new Set<string>();
+    mockedRedisSet.mockImplementation(async key => {
+      if (written.has(key)) return null;
+      written.add(key);
+      return 'OK';
+    });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(request), signal);
+    const report = await guardrail.report();
+
+    const key = toolKey(request, definition);
+    expect(mockedRedisSet.mock.calls.filter(([setKey]) => setKey === key)).toHaveLength(2);
+    expect(report?.scans.find(each => each.part === 'tools')?.verdict_cache_write).toBe('written');
+  });
+
+  it('keeps the function alive for the writes started before a scan threw', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockedScanRequest
+      .mockResolvedValueOnce({
+        verdict: { action: 'allow' },
+        report: scanReport,
+        usageRecords: [call()],
+      })
+      .mockRejectedValue(new Error('unexpected'));
+    const write = Promise.withResolvers<'OK'>();
+    mockedRedisSet.mockReturnValue(write.promise);
+    const settled = jest.fn();
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(partsScan), signal);
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+    const afterTasks = runAfterTasks().then(settled);
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(mockedRedisSet.mock.calls).toEqual(allowWrites(partKeys(partsScan)));
+    expect(settled).not.toHaveBeenCalled();
+    write.resolve('OK');
+    await afterTasks;
+    expect(settled).toHaveBeenCalled();
+  });
+
   it('does not delay an allowed request for its cache write', async () => {
     mockedScanRequest.mockResolvedValue({
       verdict: { action: 'allow' },
@@ -412,7 +686,7 @@ describe('startEnkryptInputGuardrail', () => {
       scans: [{ decision: 'error_fail_open', error: 'http_503', verdict_cache_write: 'written' }],
     });
     expect(mockedRecordUsage.mock.calls).toEqual([
-      [{ ...call({ decision: 'error', creditsCost: null }), addedLatencyMs: expect.any(Number) }],
+      [call({ decision: 'error', creditsCost: null })],
     ]);
   });
 
@@ -447,6 +721,33 @@ describe('startEnkryptInputGuardrail', () => {
       decision: 'blocked',
       verdict_cache_write: 'written',
     });
+  });
+
+  it('keeps a detector block when the client disconnects during a stalled cache write read', async () => {
+    mockedScanRequest.mockResolvedValue({
+      verdict: { action: 'block', message: 'blocked' },
+      report: { ...scanReport, decision: 'blocked', detectors_fired: ['injection_attack'] },
+      usageRecords: [call({ decision: 'blocked' })],
+    });
+    const client = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<RedisClient>();
+    mockedRedisClient.mockResolvedValueOnce(redisClient).mockImplementationOnce(() => {
+      started.resolve();
+      return read.promise;
+    });
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), client.signal);
+    await started.promise;
+    client.abort();
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'block', message: 'blocked' });
+    await runAfterTasks();
+    expect((await guardrail.report())?.scans[0]?.verdict_cache_write).toBe('failed');
+    read.resolve(redisClient);
+    await immediate();
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a cached block without another scan, cache write, or usage charge', async () => {
@@ -492,11 +793,14 @@ describe('startEnkryptInputGuardrail', () => {
     }
   );
 
-  it('records the wait for the verdict on the final call of the request only', async () => {
+  it('records every call with its own latency, not the request’s wait for the verdict', async () => {
     const result: EnkryptGuardrailScanResult = {
       verdict: { action: 'allow' },
       report: scanReport,
-      usageRecords: [call({ decision: 'error', creditsCost: null }), call()],
+      usageRecords: [
+        call({ decision: 'error', creditsCost: null, addedLatencyMs: 80 }),
+        call({ addedLatencyMs: 140 }),
+      ],
     };
     mockedScanRequest.mockResolvedValue(result);
     jest.spyOn(performance, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(1_237.4);
@@ -506,8 +810,8 @@ describe('startEnkryptInputGuardrail', () => {
     await runAfterTasks();
 
     expect(mockedRecordUsage.mock.calls).toEqual([
-      [{ ...call({ decision: 'error', creditsCost: null }), addedLatencyMs: null }],
-      [{ ...call(), addedLatencyMs: 237 }],
+      [call({ decision: 'error', creditsCost: null, addedLatencyMs: 80 })],
+      [call({ addedLatencyMs: 140 })],
     ]);
   });
 
@@ -515,7 +819,7 @@ describe('startEnkryptInputGuardrail', () => {
     ['blocking', scan],
     ['log-only', logOnlyScan],
   ])(
-    'records no added latency when the request never awaited the %s verdict',
+    'records the call unchanged when the request never awaited the %s verdict',
     async (_name, request) => {
       mockedScanRequest.mockResolvedValue({
         verdict: { action: 'allow' },
@@ -526,24 +830,9 @@ describe('startEnkryptInputGuardrail', () => {
       startEnkryptInputGuardrail(Promise.resolve(request), signal);
       await runAfterTasks();
 
-      expect(mockedRecordUsage.mock.calls).toEqual([[{ ...call(), addedLatencyMs: null }]]);
+      expect(mockedRecordUsage.mock.calls).toEqual([[call()]]);
     }
   );
-
-  it('records no wait for a log-only scan that finished before the request awaited the verdict', async () => {
-    mockedScanRequest.mockResolvedValue({
-      verdict: { action: 'allow' },
-      report: { ...scanReport, scan: 'log_only' },
-      usageRecords: [call()],
-    });
-
-    const guardrail = startEnkryptInputGuardrail(Promise.resolve(logOnlyScan), signal);
-    await guardrail.requestLogs(false);
-    await guardrail.awaitVerdict();
-    await runAfterTasks();
-
-    expect(mockedRecordUsage.mock.calls).toEqual([[{ ...call(), addedLatencyMs: 0 }]]);
-  });
 
   it('preserves the inference association across a failed blocking scan and a nonblocking log-only scan', async () => {
     const microdollarUsageId = '00000000-0000-4000-8000-000000000003';
@@ -555,7 +844,14 @@ describe('startEnkryptInputGuardrail', () => {
         : {
             verdict: { action: 'fail_open' },
             report: { ...scanReport, decision: 'error_fail_open', error: 'http_503' },
-            usageRecords: [call({ microdollarUsageId, decision: 'error', creditsCost: null })],
+            usageRecords: [
+              call({
+                microdollarUsageId,
+                decision: 'error',
+                creditsCost: null,
+                addedLatencyMs: 90,
+              }),
+            ],
           }
     );
     jest.spyOn(performance, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(1_237.4);
@@ -579,23 +875,22 @@ describe('startEnkryptInputGuardrail', () => {
     logOnlyResult.resolve({
       verdict: { action: 'allow' },
       report: { ...scanReport, scan: 'log_only', decision: 'error_logged', error: 'timeout' },
-      usageRecords: [call({ microdollarUsageId, decision: 'error', creditsCost: 1 })],
+      usageRecords: [
+        call({ microdollarUsageId, decision: 'error', creditsCost: 1, addedLatencyMs: 60 }),
+      ],
     });
     await runAfterTasks();
 
     expect(mockedRecordUsage.mock.calls).toEqual([
       [
-        {
-          ...call({ microdollarUsageId, decision: 'error', creditsCost: null }),
-          addedLatencyMs: 237,
-        },
+        call({
+          microdollarUsageId,
+          decision: 'error',
+          creditsCost: null,
+          addedLatencyMs: 90,
+        }),
       ],
-      [
-        {
-          ...call({ microdollarUsageId, decision: 'error', creditsCost: 1 }),
-          addedLatencyMs: null,
-        },
-      ],
+      [call({ microdollarUsageId, decision: 'error', creditsCost: 1, addedLatencyMs: 60 })],
     ]);
   });
 
@@ -639,10 +934,10 @@ describe('startEnkryptInputGuardrail', () => {
       '[enkrypt-guardrail] log-only scan failed unexpectedly',
       expect.any(Object)
     );
-    expect(mockedRecordUsage.mock.calls).toEqual([[{ ...call(), addedLatencyMs: 0 }]]);
+    expect(mockedRecordUsage.mock.calls).toEqual([[call()]]);
   });
 
-  it('skips the verdict without waiting when every detector only logs, recording the wait it would have added', async () => {
+  it('skips the verdict without waiting when every detector only logs, reporting the wait it would have added', async () => {
     const logOnlyResult = Promise.withResolvers<EnkryptGuardrailScanResult>();
     mockedScanRequest.mockReturnValue(logOnlyResult.promise);
     // The verdict's wait starts and ends at once; the log-only scan finishes 450.6 ms after it started.
@@ -667,12 +962,12 @@ describe('startEnkryptInputGuardrail', () => {
     await runAfterTasks();
 
     expect(mockedRecordUsage.mock.calls).toEqual([
-      [{ ...call({ decision: 'error', creditsCost: null }), addedLatencyMs: 451 }],
+      [call({ decision: 'error', creditsCost: null })],
     ]);
     expect(mockedRedisSet.mock.calls).toEqual(
       allowWrites(partKeys(logOnlyScan), ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS)
     );
-    // The report holds the same wait the usage records.
+    // The report holds the log-only scan time; the usage record holds the call's own latency.
     expect((await guardrail.report())?.added_latency_ms).toBe(451);
   });
 
@@ -702,11 +997,13 @@ describe('startEnkryptInputGuardrail', () => {
       verdict: 'allow',
       unavailable_reason: null,
       added_latency_ms: 237,
+      deadline_ms: 60_000,
       scans: [
         {
           ...scanReport,
           chunks: 1,
           failed_calls_cached: 0,
+          ...allowedCall,
           calls_skipped: 0,
           verdict_cache_write: 'written',
         },
@@ -717,6 +1014,8 @@ describe('startEnkryptInputGuardrail', () => {
           error: 'timeout',
           chunks: 1,
           failed_calls_cached: 1,
+          calls_cached: 0,
+          call_outcomes: { ...noCallOutcomes, failed: 1 },
           calls_skipped: 0,
           verdict_cache_write: 'written',
         },
@@ -744,6 +1043,7 @@ describe('startEnkryptInputGuardrail', () => {
         ...scanReport,
         chunks: 1,
         failed_calls_cached: 0,
+        ...allowedCall,
         calls_skipped: 0,
         verdict_cache_write: 'skipped',
       },
@@ -767,6 +1067,7 @@ describe('startEnkryptInputGuardrail', () => {
         ...scanReport,
         chunks: 1,
         failed_calls_cached: 0,
+        ...allowedCall,
         calls_skipped: 0,
         verdict_cache_write: 'failed',
       },
@@ -787,6 +1088,7 @@ describe('startEnkryptInputGuardrail', () => {
       verdict: 'skip',
       unavailable_reason: null,
       added_latency_ms: null,
+      deadline_ms: 60_000,
       scans: [],
     });
   });
@@ -842,13 +1144,14 @@ describe('startEnkryptInputGuardrail', () => {
         scanOf({ ...request, config: logOnlyScan.config }, 'tools'),
       ]);
       await runAfterTasks();
+      // Each call's verdict is written as soon as it finishes, so in call order.
       expect(mockedRedisSet.mock.calls.map(([key]) => key)).toEqual([
-        ...partKeys({ ...request, config: scan.config }, 'tools'),
-        ...partKeys({ ...request, config: scan.config }, 'system'),
         ...partKeys({ ...request, config: scan.config }, 'conversation'),
-        ...partKeys({ ...request, config: logOnlyScan.config }, 'tools'),
-        ...partKeys({ ...request, config: logOnlyScan.config }, 'system'),
+        ...partKeys({ ...request, config: scan.config }, 'system'),
+        ...partKeys({ ...request, config: scan.config }, 'tools'),
         ...partKeys({ ...request, config: logOnlyScan.config }, 'conversation'),
+        ...partKeys({ ...request, config: logOnlyScan.config }, 'system'),
+        ...partKeys({ ...request, config: logOnlyScan.config }, 'tools'),
       ]);
     });
 
@@ -882,12 +1185,12 @@ describe('startEnkryptInputGuardrail', () => {
         'system',
       ]);
       expect(mockedRedisSet.mock.calls).toEqual([
+        ...allowWrites(partKeys(partsScan, 'conversation')),
         [
           required(partKeys(partsScan, 'system')[0]),
           { action: 'block', detectors: ['injection_attack'] },
           { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS },
         ],
-        ...allowWrites(partKeys(partsScan, 'conversation')),
       ]);
       const report = await guardrail.report();
       expect(report?.verdict).toBe('block');
@@ -899,6 +1202,8 @@ describe('startEnkryptInputGuardrail', () => {
             attempts: 0,
             credits_cost: null,
             latency_ms: 0,
+            calls_cached: 0,
+            call_outcomes: noCallOutcomes,
             calls_skipped: 1,
           }),
           verdict_cache_write: 'skipped',
@@ -909,6 +1214,8 @@ describe('startEnkryptInputGuardrail', () => {
           detectors_fired: ['injection_attack'],
           chunks: 1,
           failed_calls_cached: 0,
+          calls_cached: 1,
+          call_outcomes: { ...noCallOutcomes, blocked: 1 },
           calls_skipped: 0,
           verdict_cache_write: 'written',
         },
@@ -916,6 +1223,7 @@ describe('startEnkryptInputGuardrail', () => {
           ...scanReport,
           chunks: 1,
           failed_calls_cached: 0,
+          ...allowedCall,
           calls_skipped: 0,
           verdict_cache_write: 'written',
         },
@@ -948,8 +1256,8 @@ describe('startEnkryptInputGuardrail', () => {
         ['conversation', 'skipped'],
       ]);
       expect(mockedRedisSet.mock.calls.map(([key]) => key)).toEqual([
-        ...partKeys(partsScan, 'tools'),
         ...partKeys(partsScan, 'system'),
+        ...partKeys(partsScan, 'tools'),
       ]);
     });
 
@@ -979,9 +1287,9 @@ describe('startEnkryptInputGuardrail', () => {
         ['conversation', 'written'],
       ]);
       expect(mockedRedisSet.mock.calls).toEqual([
-        ...allowWrites(partKeys(partsScan, 'tools')),
-        ...allowWrites(partKeys(partsScan, 'system')),
         ...allowWrites(partKeys(partsScan, 'conversation'), ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS),
+        ...allowWrites(partKeys(partsScan, 'system')),
+        ...allowWrites(partKeys(partsScan, 'tools')),
       ]);
     });
 
@@ -1050,13 +1358,15 @@ describe('startEnkryptInputGuardrail', () => {
       ]);
     });
 
-    it('records every part’s calls and the wait on the final blocking call', async () => {
+    it('records every part’s calls with their own latency', async () => {
       mockedScanRequest.mockImplementation(async resolved => ({
         verdict: { action: 'allow' },
         report: { ...scanReport, part: partOf(resolved) },
         usageRecords: [
           call({
             scannedCharacters: ['tools', 'system', 'conversation'].indexOf(partOf(resolved)) + 1,
+            addedLatencyMs:
+              (['tools', 'system', 'conversation'].indexOf(partOf(resolved)) + 1) * 10,
           }),
         ],
       }));
@@ -1067,9 +1377,9 @@ describe('startEnkryptInputGuardrail', () => {
       await runAfterTasks();
 
       expect(mockedRecordUsage.mock.calls).toEqual([
-        [{ ...call({ scannedCharacters: 1 }), addedLatencyMs: null }],
-        [{ ...call({ scannedCharacters: 2 }), addedLatencyMs: null }],
-        [{ ...call({ scannedCharacters: 3 }), addedLatencyMs: 237 }],
+        [call({ scannedCharacters: 1, addedLatencyMs: 10 })],
+        [call({ scannedCharacters: 2, addedLatencyMs: 20 })],
+        [call({ scannedCharacters: 3, addedLatencyMs: 30 })],
       ]);
     });
   });
@@ -1202,9 +1512,132 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     expect(calls.maxInFlight).toBe(1);
   });
 
-  it('fails open every call the shared deadline left no time to start, blocking and log-only alike', async () => {
+  it('uses the configured limits and does not cache or charge a refused call', async () => {
+    jest.mocked(getRuntimeEnkryptLimits).mockResolvedValueOnce({
+      calls_per_minute: 23,
+      timeout_ms: 2_000,
+      max_scan_characters: 30_000,
+    });
+    jest.mocked(enkryptCallRateLimiter.tryAcquire).mockReturnValue(false);
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => detectResponse());
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
+    expect(mockedScanRequest).toHaveBeenCalledWith(
+      scanOf(scan),
+      expect.objectContaining({ timeoutMs: 2_000, maxScanCharacters: 30_000 })
+    );
+    expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledTimes(1);
+    expect(enkryptCallRateLimiter.tryAcquire).toHaveBeenCalledWith(23);
+    const report = await guardrail.report();
+    expect(report?.deadline_ms).toBe(2_000);
+    expect(report?.scans[0]).toMatchObject({
+      error: 'rate_limited',
+      attempts: 0,
+      failed_calls_cached: 0,
+      verdict_cache_write: 'skipped',
+    });
+    await runAfterTasks();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
+  });
+
+  it('fails open when cache lookup acquisition uses the remaining deadline, with no late commands', async () => {
+    const deadline = new AbortController();
+    jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const started = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<RedisClient>();
+    mockedRedisClient.mockImplementation(() => {
+      started.resolve();
+      return read.promise;
+    });
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => detectResponse());
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+    await started.promise;
+    deadline.abort();
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
+    expect((await guardrail.report())?.scans[0]).toMatchObject({
+      verdict_cache: 'error',
+      verdict_cache_write: 'skipped',
+      decision: 'error_fail_open',
+      error: 'timeout',
+      attempts: 0,
+    });
+    await runAfterTasks();
+    read.resolve(redisClient);
+    await settle();
+    expect(mockedRedisClient).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockedRedisMget).not.toHaveBeenCalled();
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
+  });
+
+  it('honors a cached block from a lookup dispatched before the scan deadline', async () => {
+    const deadline = new AbortController();
+    jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const cached = Promise.withResolvers<string[]>();
+    mockedRedisMget.mockReturnValueOnce(cached.promise);
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => detectResponse());
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+    const verdict = guardrail.awaitVerdict();
+    await immediate();
+    expect(mockedRedisMget).toHaveBeenCalledTimes(1);
+    deadline.abort();
+    await immediate();
+    cached.resolve([JSON.stringify({ action: 'block', detectors: ['injection_attack'] })]);
+
+    expect(await verdict).toMatchObject({ action: 'block' });
+    expect((await guardrail.report())?.scans[0]).toMatchObject({
+      verdict_cache: 'hit',
+      verdict_cache_write: 'skipped',
+      decision: 'blocked',
+      attempts: 0,
+    });
+    await runAfterTasks();
+    expect(mockedRedisMget).toHaveBeenCalledTimes(1);
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
+  });
+
+  it('scans in full if cache acquisition fails before the deadline', async () => {
+    mockedRedisClient.mockRejectedValueOnce(new Error('synthetic reader detail'));
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => detectResponse());
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'allow' });
+    expect((await guardrail.report())?.scans[0]).toMatchObject({
+      verdict_cache: 'error',
+      verdict_cache_write: 'written',
+      attempts: 1,
+    });
+    await runAfterTasks();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mockedRedisMget).not.toHaveBeenCalled();
+    expect(mockedRedisSet.mock.calls).toEqual(allowWrites(partKeys(scan)));
+    expect(mockedRecordUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails open when a dispatched scan uses the deadline, including calls with no time left', async () => {
     const deadline = new AbortController();
     const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const readKey = jest.fn(async () => 'test-enkrypt-key');
+    installServerSecretRead(readKey);
     const started: string[] = [];
     // Every call hangs until the deadline.
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
@@ -1220,6 +1653,7 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     const guardrail = startEnkryptInputGuardrail(Promise.resolve(request), signal);
     await settle();
     expect(started).toEqual(['blocking']);
+    const readsBeforeTimeout = mockedRedisClient.mock.calls.length;
     deadline.abort();
 
     expect(await guardrail.awaitVerdict()).toEqual({ action: 'fail_open' });
@@ -1236,10 +1670,13 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
       ['log_only', 'system', 'error_logged', 'timeout', 0],
       ['log_only', 'conversation', 'error_logged', 'timeout', 0],
     ]);
-    expect(report?.scans.map(each => each.failed_calls_cached)).toEqual([12, 1, 1, 12, 1, 1]);
+    expect(report?.scans.map(each => each.failed_calls_cached)).toEqual([0, 0, 1, 0, 0, 0]);
     await runAfterTasks();
-    // Every call failed, so all of the request's content is cached as allowed only briefly.
-    expect(mockedRedisSet).toHaveBeenCalledTimes(2 * callsPerScanKind);
+    expect(mockedRedisClient).toHaveBeenCalledTimes(readsBeforeTimeout);
+    expect(readKey).toHaveBeenCalledTimes(1);
+    // Only the one call that was made failed mid-call, so only its content is cached, as allowed
+    // briefly. The calls with no time left to start are not cached and are tried again next request.
+    expect(mockedRedisSet).toHaveBeenCalledTimes(1);
     for (const [, , options] of mockedRedisSet.mock.calls) {
       expect(options).toEqual({ ex: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS, nx: true });
     }
@@ -1487,10 +1924,11 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
       // The segments of the allowed chunks are cached for the full lifetime, and those of the
       // failed chunk only briefly, so the next request rescans only the failed one once that expires.
       const keys = conversationKeys(scan.config);
+      // Written as each call finishes, newest chunk first.
       expect(mockedRedisSet.mock.calls).toEqual([
-        ...allowWrites(keys.slice(0, 2)),
+        ...allowWrites(keys.slice(3).toReversed()),
         ...allowWrites(keys.slice(2, 3), ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS),
-        ...allowWrites(keys.slice(3)),
+        ...allowWrites(keys.slice(0, 2).toReversed()),
       ]);
     });
 
@@ -1520,18 +1958,18 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
           verdict_cache_write: expected,
         }),
       ]);
-      expect(mockedRedisSet.mock.calls).toEqual(allowWrites(keys));
+      expect(mockedRedisSet.mock.calls).toEqual(allowWrites(keys.toReversed()));
     });
   });
 });
 
 describe('recordEnkryptUsageRecords', () => {
-  const usageRecord = { ...call(), addedLatencyMs: 120 };
+  const usageRecord = call();
   const loggedFields = {
     organization_id: scan.organizationId,
     kilo_user_id: scan.kiloUserId,
     session_id: scan.sessionId,
-    api_kind: scan.apiKind,
+    microdollar_usage_id: scan.microdollarUsageId,
     decision: 'allowed',
     credits_cost: 3,
     charged_microdollars: enkryptCreditsToMicrodollars(3),
@@ -1555,10 +1993,10 @@ describe('recordEnkryptUsageRecords', () => {
     const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockedRecordUsage.mockRejectedValueOnce(new Error('write failed'));
 
-    await recordEnkryptUsageRecords([usageRecord], { guardrail: 'output' });
+    await recordEnkryptUsageRecords([usageRecord], { guardrail: 'input' });
 
     const [[, fields]] = errorLog.mock.calls;
-    expect(fields).toEqual({ guardrail: 'output', ...loggedFields });
+    expect(fields).toEqual({ guardrail: 'input', ...loggedFields });
     expect(Object.keys(fields as object)[0]).toBe('guardrail');
   });
 });

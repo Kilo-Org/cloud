@@ -55,7 +55,7 @@ in_group() {
 lint_dirs=()
 mobile_lint_dirs=()
 if in_group apps/web && affects apps/web; then
-  lint_dirs+=(apps/web/src scripts/web-env)
+  lint_dirs+=(apps/web/src)
 fi
 
 # Resolve workspace directories using pnpm (handles glob expansion)
@@ -80,7 +80,10 @@ while IFS= read -r pkg; do
   affects "$pkg" || continue
   if [ -d "$pkg/src" ]; then
     if [[ "$pkg" == apps/mobile ]]; then
-      mobile_lint_dirs+=("$pkg/src")
+      # Local Expo modules carry app TypeScript too (module test harnesses read
+      # the native sources they ship), so the mobile lint covers both trees and
+      # matches `apps/mobile` package.json's own lint target.
+      mobile_lint_dirs+=("$pkg/src" "$pkg/modules")
     else
       lint_dirs+=("$pkg/src")
     fi

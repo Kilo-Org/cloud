@@ -7,7 +7,11 @@ export type Granularity = 'hour' | 'day' | 'week' | 'month';
 
 export type CostSource = 'cost' | 'market';
 
-export type OrganizationUsageView = 'overview' | 'feature-adoption' | 'ai-usage';
+/**
+ * Tabs of the usage page. `feature-adoption` and `ai-usage` exist only for
+ * enterprise organizations; elsewhere `overview` is the usage tab itself.
+ */
+export type UsageView = 'overview' | 'feature-adoption' | 'ai-usage' | 'compute' | 'spend-alerts';
 
 export type Dimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
 
@@ -42,6 +46,10 @@ export type UsageTimeseries = RouterOutputs['usageAnalytics']['getTimeseries'];
 export type UsageBreakdown = RouterOutputs['usageAnalytics']['getBreakdown'];
 
 export type UsageTable = RouterOutputs['usageAnalytics']['getTable'];
+
+export type BenchmarkChargesOutput = RouterOutputs['usageAnalytics']['getBenchmarkCharges'];
+
+export type BenchmarkPoolCharge = BenchmarkChargesOutput['pools'][number];
 
 export const PERIOD_LABELS: Record<PeriodOption, string> = {
   today: 'Today',

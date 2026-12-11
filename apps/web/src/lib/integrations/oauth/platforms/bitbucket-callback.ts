@@ -23,11 +23,8 @@ import {
 import { scheduleBitbucketRepositoryCachePrime } from '@/lib/integrations/platforms/bitbucket/repository-cache';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  adminActionContextFromHeaders,
-  recordElevatedOrganizationAdminAction,
-} from '@/lib/admin/admin-action-audit';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type { User } from '@kilocode/db/schema';
 
 type CallbackState = { owner: string; returnTo?: string };
 type CallbackPhase =
@@ -36,7 +33,6 @@ type CallbackPhase =
   | 'token_exchange'
   | 'provider_profile'
   | 'store_integration';
-type AuthenticatedOAuthUser = Parameters<typeof ensureOrganizationAccess>[0]['user'];
 
 function redirectWithStatus(
   state: CallbackState | null,
@@ -54,24 +50,43 @@ function redirectWithStatus(
   return NextResponse.redirect(new URL(path, APP_URL));
 }
 
-async function authorizeOwner(owner: Owner, user: AuthenticatedOAuthUser): Promise<void> {
+// Storing an organization credential is membership-only: OAuth state and staff
+// grants never stand in for an owner or billing membership.
+async function authorizeOwner(owner: Owner, user: User): Promise<void> {
   if (owner.type === 'user') {
     if (owner.id !== user.id) throw new Error('OAuth owner mismatch');
     return;
   }
-  await ensureOrganizationAccess({ user }, owner.id, ORGANIZATION_BILLING_ROLES);
+  await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
 }
 
 export async function handleBitbucketOAuthCallback(request: NextRequest): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
-  const verifiedState = verifyOAuthState(searchParams.get('state'));
+  const verifiedState = await verifyOAuthState(searchParams.get('state'));
   let callbackPhase: CallbackPhase = 'authenticate';
 
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, scopedUtsBrowserSession, webSessionId, webSessionPepper } =
+      await getUserFromAuth({ adminOnly: false });
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    // The response runs in this request's `after()`: capture the verified UTS browser authority
+    // (the handle and pepper binding, never a token) so the prime mints its own scope later.
+    // `scopedUtsBrowserSession` is the verified scoped bit; a bare UTS family cookie during the
+    // transition does not carry it and must not schedule a UTS prime.
+    const mint =
+      scopedUtsBrowserSession === true &&
+      webSessionId !== undefined &&
+      webSessionPepper !== undefined
+        ? {
+            userId: user.id,
+            headersList: request.headers,
+            scopedUtsBrowserSession: true,
+            webSessionId,
+            webSessionPepper,
+          }
+        : undefined;
 
     if (!verifiedState) {
       captureMessage('Bitbucket OAuth callback invalid state', {
@@ -130,28 +145,12 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
       availableWorkspaces,
     });
 
-    if (owner.type === 'org') {
-      await recordElevatedOrganizationAdminAction(
-        adminActionContextFromHeaders(user, request.headers),
-        {
-          organizationId: owner.id,
-          requiredRoles: ORGANIZATION_BILLING_ROLES,
-          membershipScope: 'direct',
-          action: 'organization.bitbucket.update',
-          message: 'Bitbucket: OAuth connection created',
-          metadata: {
-            operation: 'oauth_connect',
-            integrationId: storedIntegration.integrationId,
-          },
-        }
-      );
-    }
-
     if (storedIntegration.status === 'connected') {
       scheduleBitbucketRepositoryCachePrime({
         owner,
         kiloUserId: user.id,
         integrationId: storedIntegration.integrationId,
+        ...(mint === undefined ? {} : { mint }),
       });
     }
 

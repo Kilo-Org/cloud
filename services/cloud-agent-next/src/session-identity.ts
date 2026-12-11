@@ -1,10 +1,10 @@
+import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import type { SessionId } from './types.js';
 
-export const CONTROL_PLANE_SESSION_PREFIX = 'workspace_';
-
-export function isControlSession(sessionId: string): sessionId is SessionId {
-  return sessionId.startsWith(CONTROL_PLANE_SESSION_PREFIX);
-}
+export {
+  CONTROL_PLANE_SESSION_PREFIX,
+  isControlPlaneSessionId as isControlSession,
+} from '@kilocode/session-ingest-contracts';
 
 export function generateSessionId(): SessionId {
   return `${CONTROL_PLANE_SESSION_PREFIX}${crypto.randomUUID()}`;
@@ -12,6 +12,23 @@ export function generateSessionId(): SessionId {
 
 /** `billingOrigin` value that identifies a Code Reviewer session. */
 export const CODE_REVIEW_PLATFORM = 'code-review';
+
+/**
+ * The STS workload of `services/code-review-infra`. Only this caller (or a
+ * `code-review` bot work grant) may combine a sandbox allocation with the
+ * code-review origin; a public request keeps the rejection.
+ */
+export const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
+
+export function isTrustedCodeReviewAllocationOrigin(input: {
+  internalServiceWorkload?: string;
+  botGrantPlatform?: string;
+}): boolean {
+  return (
+    input.internalServiceWorkload === CODE_REVIEW_WORKLOAD ||
+    input.botGrantPlatform === CODE_REVIEW_PLATFORM
+  );
+}
 
 /**
  * The one place a Session DO is named (spec §3): `ownerId:sessionId`. The Worker

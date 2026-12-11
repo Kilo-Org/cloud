@@ -1,0 +1,395 @@
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_CLI_CLIENT_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  type UtsOrgRole,
+} from '@kilocode/uts-contracts';
+import { and, eq, sql } from 'drizzle-orm';
+import { auditClientId, writeAuditEvent } from '../audit/write';
+import type { UtsDb } from '../db/client';
+import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import {
+  authorityForBoundRow,
+  cliOrgAuthorityIsCurrent,
+  isCliOrgPermissionPolicy,
+  selectedCliOrgAuthority,
+  selectedOrgAuthorityIsCurrent,
+  storedOrgAuthority,
+} from '../subjects/selected-sso';
+import { claimDeniedAudit } from '../token/denied-audit';
+import { accessTokenLifetimeSeconds } from '../token/mint';
+import {
+  consumeProof,
+  readFirstPartyRefresh,
+  readThirdPartyRefresh,
+  selectTokenScopes,
+} from './refresh-queries';
+import type {
+  FirstPartyRefreshInput,
+  FirstPartyRefreshResult,
+  IntrospectInput,
+  IntrospectResult,
+} from './store';
+import { familyOrgAuthorityIsCurrent, selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
+
+const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
+
+/**
+ * The narrow scopes `kilo-cli` can mint silently for a non-SSO organization using its primary
+ * account-scoped DPoP refresh grant:
+ * - `kilo-api:permission-policy.read`: read-only org policy scope for an authenticated `kilo-cli`
+ *   primary grant (`profile.read` + `gateway:inference`). Cannot be stored on an account-scoped
+ *   grant directly because it is an `org_member` scope.
+ * - `kilo-api:profile.read`: read-only org balance/profile scope, already held by the primary grant
+ *   (no RFC 6749 §6 scope widening).
+ * - `session-sync:grants.exchange`: admitted ONLY when the primary grant already holds
+ *   `session-sync:grants.exchange` (no RFC 6749 §6 scope widening).
+ * Enterprise SSO-enforced organizations always return `interaction_required` so strict
+ * single-connection WorkOS proof is never bypassed.
+ */
+const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
+  KILO_API_UTS_SCOPES.permissionPolicyRead,
+  KILO_API_PROFILE_READ_SCOPE,
+  SESSION_SYNC_EXCHANGE_SCOPE,
+];
+
+/**
+ * Whether a stored org-bound grant's proof still names the organization's live authority. The
+ * mobile organization-pending scope additionally needs the proof at all, which is its own rule,
+ * and a CLI permission-policy grant keeps the strict single-connection predicate it was issued
+ * under.
+ */
+function grantProofIsCurrent(
+  source: {
+    orgId: string | null;
+    connection: string | null;
+    organization: string | null;
+    clientId: string;
+    scopes: readonly string[];
+  },
+  authority: OrgAuthorityAnswer | null
+): boolean {
+  if (source.orgId === null) return false;
+  if (
+    source.clientId === KILO_MOBILE_CLIENT_ID &&
+    source.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+  ) {
+    return selectedOrgAuthorityIsCurrent(authority, {
+      connection: source.connection,
+      organization: source.organization,
+    });
+  }
+  const proof = { connection: source.connection, organization: source.organization };
+  if (isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes))
+    return cliOrgAuthorityIsCurrent(authority, proof);
+  return storedOrgAuthority(authority, proof).allowed;
+}
+
+/**
+ * How the subject's own hold fences a grant right now: `temporary` while a hold transaction holds
+ * the subject's shared lock, or a prepared hold masked an otherwise active account; `held` for any
+ * other prepared hold, which still makes the subject's grants not current; `null` for no hold.
+ * A `temporary` hold clears without the account being blocked, so a caller answers a retryable 503
+ * instead of the terminal refusal that would make a client delete its credentials.
+ */
+async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
+  const { rows } = await tx.execute<{ locked: boolean }>(sql`
+    SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked`);
+  if (!rows[0]?.locked) return 'temporary';
+  const [row] = await tx
+    .select({ savedStatus: authorityHolds.savedStatus })
+    .from(authorityHolds)
+    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
+    .limit(1);
+  if (!row) return null;
+  return row.savedStatus === 'active' ? 'temporary' : 'held';
+}
+
+export async function refreshFirstParty(
+  tx: UtsDb,
+  input: FirstPartyRefreshInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<FirstPartyRefreshResult> {
+  const grant = await readFirstPartyRefresh(
+    tx,
+    input.tokenHash,
+    authority !== null ? 'no_wait' : false
+  );
+  // The proof check runs on the locked grant row before every other refusal: a grant whose
+  // organization authority changed is refused before hold and liveness answers hide it.
+  if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
+  if (
+    grant &&
+    grant.clientId === input.clientId &&
+    grant.orgId !== null &&
+    !grantProofIsCurrent(
+      {
+        orgId: grant.orgId,
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+        clientId: grant.clientId,
+        scopes: grant.scopes,
+      },
+      authority
+    )
+  )
+    return { outcome: 'invalid_grant' };
+  // The grant's own identity and liveness are checked first, from the same snapshot as
+  // `accountHeld`: a revoked or expired grant stays terminal even while a prepared hold masks the
+  // account, and a replayed or stolen proof is refused before any hold answer hides it.
+  if (!grant || grant.id !== input.grantId || grant.clientId !== input.clientId) {
+    return { outcome: 'invalid_grant' };
+  }
+  if (!grant.grantLive) return { outcome: 'invalid_grant' };
+  if (!grant.jkt.equals(input.proof.jkt)) {
+    if (await claimDeniedAudit(tx, 'first_party', grant.id)) {
+      await writeAuditEvent(tx, {
+        environment: input.environment,
+        type: 'ai.kilo.uts.token.denied',
+        classUid: 6003,
+        activityId: 1,
+        outcome: 'denied',
+        outcomeDetail: 'dpop key mismatch',
+        accountId: grant.accountId,
+        attributes: {
+          grantType: 'refresh_token',
+          clientId: await auditClientId(grant.clientId),
+          grantId: grant.id,
+        },
+      });
+    }
+    return { outcome: 'dpop_mismatch' };
+  }
+  // `accountHeld` came from the read's snapshot, so an abort that commits right after cannot turn
+  // this answer into a false terminal refusal. The subject's user-stream fence covers a hold whose
+  // transaction is still open: it takes only the shared subject lock and reads this database, so
+  // no network call waits here. A hold that masks an otherwise active account clears without the
+  // account being blocked, so the client retries instead of deleting its credentials; any other
+  // prepared hold still makes the subject's grants not current.
+  if (grant.accountHeld) return { outcome: 'temporarily_unavailable' };
+  const hold = await subjectHoldState(tx, grant.accountId);
+  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
+  if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
+  const requestedOrgId = input.requestedOrgId ?? null;
+  // An org-bound grant repeating its own org id takes the normal org-bound refresh path; asking
+  // for a different org id on an org-bound grant is refused below.
+  const silentOrgId =
+    requestedOrgId !== null &&
+    (grant.orgId === null || grant.orgId.toLowerCase() !== requestedOrgId.toLowerCase())
+      ? requestedOrgId
+      : null;
+  let mintedOrgId = grant.orgId;
+  let mintedOrgRole: UtsOrgRole | null = null;
+  let chosen:
+    | { outcome: 'ok'; scopes: string[]; audiences: string[] }
+    | { outcome: 'invalid_scope' | 'invalid_target' };
+  if (silentOrgId !== null) {
+    if (grant.clientId !== KILO_CLI_CLIENT_ID || grant.orgId !== null) {
+      return { outcome: 'invalid_request' };
+    }
+    if (
+      !grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE) ||
+      !grant.scopes.includes(KILO_GATEWAY_INFERENCE_SCOPE)
+    ) {
+      return { outcome: 'invalid_scope' };
+    }
+    const allowedSilentScopes = [
+      KILO_API_UTS_SCOPES.permissionPolicyRead,
+      KILO_API_PROFILE_READ_SCOPE,
+      ...(grant.scopes.includes(SESSION_SYNC_EXCHANGE_SCOPE) ? [SESSION_SYNC_EXCHANGE_SCOPE] : []),
+    ];
+    if (
+      input.scopes === null ||
+      input.scopes.length === 0 ||
+      input.scopes.some(scope => !CLI_SILENT_ORG_SCOPES.includes(scope)) ||
+      input.scopes.some(scope => !allowedSilentScopes.includes(scope))
+    ) {
+      return { outcome: 'invalid_scope' };
+    }
+    const cli = selectedCliOrgAuthority(authority);
+    if (cli.kind === 'not_member') return { outcome: 'org_denied' };
+    // Never answer terminal `invalid_grant` for an organization-side SSO misconfiguration; that
+    // would make `kilo-cli` discard its healthy personal refresh grant.
+    if (cli.kind === 'invalid_sso' || cli.kind === 'required') {
+      return { outcome: 'interaction_required' };
+    }
+    if (authority === null || authority.kind !== 'member') return { outcome: 'org_denied' };
+    mintedOrgId = authority.organization.id;
+    mintedOrgRole = authority.organization.role;
+    chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
+    if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
+  } else {
+    const stored = storedOrgAuthority(authority, {
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
+    });
+    if (!stored.allowed) return { outcome: 'invalid_grant' };
+    if (
+      isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
+      !cliOrgAuthorityIsCurrent(authority, {
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+      })
+    )
+      return { outcome: 'invalid_grant' };
+    mintedOrgRole = stored.role;
+    chosen = selectTokenScopes(grant.scopes, input, mintedOrgRole);
+    if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
+  }
+
+  if (grant.due) {
+    await tx
+      .update(refreshGrants)
+      .set({
+        lastUsedAt: sql`now()`,
+        idleExpiresAt: sql`least(${refreshGrants.expiresAt}, now() +
+        CASE ${refreshGrants.clientClass} WHEN 'desktop' THEN interval '30 days' ELSE interval '60 days' END)`,
+      })
+      .where(
+        and(
+          eq(refreshGrants.id, grant.id),
+          sql`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`
+        )
+      );
+    await tx
+      .update(deviceSessions)
+      .set({ lastSeenAt: sql`now()` })
+      .where(eq(deviceSessions.id, grant.deviceSessionId));
+  }
+
+  const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.token.issued',
+    classUid: 6003,
+    activityId: 1,
+    outcome: 'success',
+    accountId: grant.accountId,
+    attributes: {
+      grantType: 'refresh_token',
+      clientId: await auditClientId(grant.clientId),
+      clientKind: 'first_party',
+      grantId: grant.id,
+      tokenRefs: tokenIds,
+      scopes: chosen.scopes,
+      audiences: chosen.audiences,
+      tokenLifetimeSeconds: chosen.scopes.map(scope => String(accessTokenLifetimeSeconds(scope))),
+      org: mintedOrgId,
+      ...(silentOrgId !== null ? { silentOrgMint: true } : {}),
+    },
+  });
+  return {
+    outcome: 'issued',
+    subjectId: grant.accountId,
+    orgId: mintedOrgId,
+    // Silent org mints never assert a different organization's SSO proof.
+    ssoOrganizationId: silentOrgId !== null ? null : grant.ssoOrganizationId,
+    orgRole: mintedOrgRole,
+    authTime: new Date(grant.authTime),
+    amr: grant.amr,
+    scopes: chosen.scopes,
+    tokenIds,
+    grantExpiresAt: new Date(grant.expiresAt),
+    ...(grant.revision === null ? {} : { grantRevision: Number(grant.revision) }),
+  };
+}
+
+export async function introspectRefresh(
+  tx: UtsDb,
+  input: IntrospectInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<IntrospectResult> {
+  if (input.proof === null) {
+    const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
+    if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
+    authorityForBoundRow(grant.orgId, authority);
+    if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
+      return { outcome: 'inactive' };
+    }
+    if (
+      grant.orgId !== null &&
+      grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+      !(await selectedOrgMcpGrantIsCurrent(
+        tx,
+        authority,
+        grant.accountId,
+        grant.id,
+        grant.clientId,
+        grant.orgId
+      ))
+    ) {
+      return { outcome: 'inactive' };
+    }
+    return {
+      outcome: 'active',
+      kind: 'third_party',
+      grantId: grant.id,
+      subjectId: grant.accountId,
+      scopes: grant.scopes,
+      issuedAt: new Date(grant.issuedAt),
+      expiresAt: new Date(grant.deadline),
+    };
+  }
+
+  const grant = await readFirstPartyRefresh(
+    tx,
+    input.tokenHash,
+    authority !== null ? 'share_no_wait' : false,
+    { clientId: input.clientId, jkt: input.proof.jkt }
+  );
+  // The read already filtered by client and DPoP key before locking; check liveness and proof
+  // before the hold answer so an ended grant or mismatched key stays terminal during a hold.
+  if (grant === undefined) return { outcome: 'inactive' };
+  authorityForBoundRow(grant.orgId, authority);
+  if (
+    grant.orgId !== null &&
+    !grantProofIsCurrent(
+      {
+        orgId: grant.orgId,
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+        clientId: grant.clientId,
+        scopes: grant.scopes,
+      },
+      authority
+    )
+  )
+    return { outcome: 'inactive' };
+  if (!grant.grantLive) return { outcome: 'inactive' };
+  // The same prepared-hold fence refreshFirstParty reads, from the same single snapshot, so
+  // introspection and refresh agree during a credential removal hold: a hold that masks an
+  // otherwise active account clears on its own, so the caller retries instead of discarding the
+  // token; any other prepared hold keeps the terminal answer.
+  if (grant.accountHeld) return { outcome: 'temporarily_unavailable' };
+  const hold = await subjectHoldState(tx, grant.accountId);
+  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
+  if (hold === 'held' || !grant.accountActive) return { outcome: 'inactive' };
+  const proof = {
+    connection: grant.selectedSsoConnection,
+    organization: grant.selectedSsoOrganization,
+  };
+  if (
+    !storedOrgAuthority(authority, proof).allowed ||
+    (isCliOrgPermissionPolicy(grant.clientId, grant.orgId, grant.scopes) &&
+      !cliOrgAuthorityIsCurrent(authority, proof))
+  ) {
+    return { outcome: 'inactive' };
+  }
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
+  return {
+    outcome: 'active',
+    kind: 'first_party',
+    grantId: grant.id,
+    subjectId: grant.accountId,
+    scopes: grant.scopes,
+    issuedAt: new Date(grant.createdAt),
+    expiresAt: new Date(grant.deadline),
+  };
+}

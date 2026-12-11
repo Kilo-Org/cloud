@@ -12,7 +12,7 @@ import { createServiceState } from './service-state';
 import { createMemoryStorage } from './storage/memory';
 import { createChatProcessor } from './chat-processor';
 import type { SessionSnapshot, SessionSnapshotPageOutcome } from './types';
-import { kiloId, cloudAgentId, makeSnapshot, stubUserMessage } from './test-helpers';
+import { kiloId, cloudAgentId, makeSnapshot, stubUserMessage, deferred } from './test-helpers';
 
 type MockWebSocket = {
   onopen: ((ev: Event) => void) | null;
@@ -345,7 +345,7 @@ beforeEach(() => {
 describe('CloudAgentTransport event routing', () => {
   it('completes bootstrap after a failed first socket and keeps live interactions and disconnects working', async () => {
     jest.useFakeTimers();
-    const { transport, state, stateNotifications, questionAsked, replayComplete } =
+    const { transport, state, serviceEvents, stateNotifications, questionAsked, replayComplete } =
       createTransportWithSinks();
     const flushMicrotasks = async () => {
       for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -360,7 +360,11 @@ describe('CloudAgentTransport event routing', () => {
       stateNotifications.mockClear();
       sendRaw(createEvent('connected', { bootstrapPending: true, cloudStatus: { type: 'ready' } }));
       sendRaw(
-        kilocode('question.asked', { id: 'restored-question', sessionID: 'ses-1', questions: [] })
+        kilocode('question.asked', {
+          id: 'restored-question',
+          sessionID: 'ses-1',
+          questions: [{ question: 'Continue?', header: 'Approval', options: [] }],
+        })
       );
       expect(stateNotifications).not.toHaveBeenCalled();
       expect(questionAsked).not.toHaveBeenCalled();
@@ -368,11 +372,18 @@ describe('CloudAgentTransport event routing', () => {
       expect(replayComplete).toHaveBeenCalledTimes(1);
       expect(stateNotifications).toHaveBeenCalledTimes(1);
       expect(state.getStatus()).toEqual({ type: 'idle' });
-      expect(questionAsked).toHaveBeenCalledWith('restored-question', []);
+      expect(questionAsked).toHaveBeenCalledWith('restored-question', [
+        { question: 'Continue?', header: 'Approval', options: [] },
+      ]);
       sendRaw(
         kilocode('question.asked', { id: 'live-question', sessionID: 'ses-1', questions: [] })
       );
-      expect(questionAsked).toHaveBeenCalledWith('live-question', []);
+      expect(serviceEvents).toContainEqual({
+        type: 'question.unreadable',
+        requestId: 'live-question',
+      });
+      expect(questionAsked).toHaveBeenCalledTimes(1);
+      expect(state.getUnreadableQuestions()).toEqual([{ requestId: 'live-question' }]);
       mockWs.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
       // A drop the transport retries reads as reconnecting, not as a loss.
       expect(state.getStatus()).toEqual({ type: 'disconnected', reconnecting: true });
@@ -518,11 +529,10 @@ describe('CloudAgentTransport event routing', () => {
     transport.connect();
     await flushPromises();
     stateNotifications.mockClear();
-    sendRaw(kilocode('question.asked', { id: 'old-question', sessionID: 'ses-1', questions: [] }));
+    const questions = [{ question: 'Continue?', header: 'Approval', options: [] }];
+    sendRaw(kilocode('question.asked', { id: 'old-question', sessionID: 'ses-1', questions }));
     sendRaw(createEvent('connected', { bootstrapPending: true }));
-    sendRaw(
-      kilocode('question.asked', { id: 'current-question', sessionID: 'ses-1', questions: [] })
-    );
+    sendRaw(kilocode('question.asked', { id: 'current-question', sessionID: 'ses-1', questions }));
     sendRaw(
       kilocode('permission.asked', {
         id: 'current-permission',
@@ -700,17 +710,26 @@ describe('CloudAgentTransport event routing', () => {
   });
 
   it.each([
-    ['question.asked', { id: 'request-1' }],
-    ['question.replied', { requestID: 'request-1' }],
-    ['question.rejected', { requestID: 'request-1' }],
+    ['question.asked', { id: 'request-1' }, 'question.unreadable'],
+    [
+      'question.asked',
+      {
+        id: 'request-1',
+        questions: [{ question: 'Continue?', header: 'Approval', options: [] }],
+      },
+      'question.asked',
+    ],
+    ['question.replied', { requestID: 'request-1' }, 'question.replied'],
+    ['question.rejected', { requestID: 'request-1' }, 'question.rejected'],
     [
       'permission.asked',
       { id: 'request-1', permission: 'bash', patterns: [], metadata: {}, always: [] },
+      'permission.asked',
     ],
-    ['permission.replied', { requestID: 'request-1' }],
+    ['permission.replied', { requestID: 'request-1' }, 'permission.replied'],
   ])(
     'suppresses historical %s until connected, then delivers current interactions',
-    async (type, properties) => {
+    async (type, properties, emittedType) => {
       const { transport, serviceEvents } = createTransportWithSinks();
       transport.connect();
       await flushPromises();
@@ -722,7 +741,7 @@ describe('CloudAgentTransport event routing', () => {
       sendRaw(createEvent('connected', {}));
       sendRaw(kilocode(type, properties));
       expect(serviceEvents.at(-1)).toEqual(
-        expect.objectContaining({ type, requestId: 'request-1' })
+        expect.objectContaining({ type: emittedType, requestId: 'request-1' })
       );
       transport.destroy();
     }
@@ -1432,16 +1451,18 @@ describe('CloudAgentTransport snapshot refetch on reconnect', () => {
   it('does not resurrect answered questions during reconnect replay', async () => {
     jest.useFakeTimers();
     const { transport, serviceEvents } = createTransportWithSinks();
+    const answeredQuestion = {
+      id: 'answered-question',
+      questions: [{ question: 'Continue?', header: 'Approval', options: [] }],
+    };
     try {
       transport.connect();
       await flushMicrotasks();
       sendRaw(createEvent('connected', {}));
-      sendRaw(kilocode('question.asked', { id: 'answered-question' }));
+      sendRaw(kilocode('question.asked', answeredQuestion));
       sendRaw(kilocode('question.replied', { requestID: 'answered-question' }));
 
-      const reconnectedWs = await simulateReconnect(
-        kilocode('question.asked', { id: 'answered-question' })
-      );
+      const reconnectedWs = await simulateReconnect(kilocode('question.asked', answeredQuestion));
       expect(serviceEvents.filter(event => event.type === 'question.asked')).toHaveLength(1);
       sendRawOn(reconnectedWs, kilocode('question.replied', { requestID: 'answered-question' }));
       expect(serviceEvents.filter(event => event.type === 'question.replied')).toHaveLength(1);
@@ -1449,9 +1470,8 @@ describe('CloudAgentTransport snapshot refetch on reconnect', () => {
       sendRawOn(reconnectedWs, createEvent('connected', {}));
       sendRawOn(reconnectedWs, kilocode('question.asked', { id: 'pending-question' }));
       expect(serviceEvents.at(-1)).toEqual({
-        type: 'question.asked',
+        type: 'question.unreadable',
         requestId: 'pending-question',
-        questions: undefined,
       });
     } finally {
       transport.destroy();
@@ -1855,8 +1875,8 @@ describe('CloudAgentTransport page-seam', () => {
             timestamp: 120,
           },
         },
-        // A settled command and a turn that is only queued carry no event of
-        // their own, exactly as the stream's own snapshot reports them.
+        // A settled turn replays as completed; a pending one replays as the
+        // queued prompt row the stream's own snapshot sends for it.
         { messageId: 'msg-done', content: '', timestamp: 60, completedAt: 70 },
         { messageId: 'msg-pending', content: 'Next prompt', timestamp: 80 },
       ],
@@ -1903,10 +1923,218 @@ describe('CloudAgentTransport page-seam', () => {
       expect.objectContaining({ type: 'text', text: 'Fix the build' }),
     ]);
     expect(state.getPendingMessages().has('msg-done')).toBe(false);
-    expect(state.getPendingMessages().has('msg-pending')).toBe(false);
-    expect(storage.getMessageInfo('msg-pending')).toBeUndefined();
+    expect(state.getPendingMessages().get('msg-pending')).toEqual({ status: 'queued' });
+    expect(storage.getMessageInfo('msg-pending')).toMatchObject({ role: 'user', synthetic: true });
+    expect(storage.getParts('msg-pending')).toEqual([
+      expect.objectContaining({ type: 'text', text: 'Next prompt' }),
+    ]);
 
     transport.destroy();
+  });
+
+  it('replays every pending row of the page as the connected snapshot does', async () => {
+    const storage = createMemoryStorage();
+    const processor = createChatProcessor(storage);
+    const state = createServiceState({ rootSessionId: 'ses-1' });
+    const page = {
+      kind: 'success' as const,
+      ...makeSnapshot({ id: 'ses-1' }),
+      nextCursor: null,
+      omittedItemCount: 0,
+      queuedMessages: [
+        {
+          messageId: 'msg-queued',
+          content: 'Queued prompt',
+          timestamp: 10,
+          delivery: 'queued' as const,
+        },
+        {
+          messageId: 'msg-accepted',
+          content: 'Accepted prompt',
+          timestamp: 20,
+          delivery: 'sent' as const,
+        },
+        {
+          messageId: 'msg-command',
+          content: '/review main',
+          timestamp: 30,
+          delivery: 'sent' as const,
+          turnType: 'command' as const,
+        },
+      ],
+    };
+    const serviceEvents: ServiceEvent[] = [];
+    const factory = createCloudAgentTransport({
+      sessionId: cloudAgentId('ses-1'),
+      kiloSessionId: kiloId('ses-1'),
+      api: createMockApi(),
+      getTicket: () => 'test-ticket',
+      fetchSnapshot: () => Promise.reject(new Error('should not be called')),
+      fetchSnapshotPage: () => Promise.resolve(page),
+      websocketBaseUrl: 'ws://localhost:9999',
+    });
+    const transport = factory({
+      onChatEvent: () => undefined,
+      onServiceEvent: event => {
+        serviceEvents.push(event);
+        state.process(event);
+        if (event.type === 'cloud.message.queued') {
+          processor.synthesizeQueuedUserMessage({
+            messageId: event.messageId,
+            sessionId: 'ses-1',
+            content: event.content,
+            createdAt: event.createdAt,
+          });
+        }
+        // A command is not a prompt: the session removes the synthetic row a
+        // queued event materializes once its sent event arrives, so the
+        // transcript keeps no duplicate for it. Mirror that here.
+        if (event.type === 'cloud.message.sent' && event.turnType === 'command') {
+          storage.deleteMessage(event.messageId);
+        }
+      },
+    });
+
+    transport.connect();
+    await flushPromises();
+
+    // The page alone emits the pending sequence the connected snapshot sends:
+    // queued, then sent for an accepted turn, with the command marker only on
+    // that turn's sent event.
+    expect(serviceEvents.filter(event => event.type.startsWith('cloud.message.'))).toEqual([
+      {
+        type: 'cloud.message.queued',
+        messageId: 'msg-queued',
+        content: 'Queued prompt',
+        createdAt: 10,
+      },
+      {
+        type: 'cloud.message.queued',
+        messageId: 'msg-accepted',
+        content: 'Accepted prompt',
+        createdAt: 20,
+      },
+      { type: 'cloud.message.sent', messageId: 'msg-accepted' },
+      {
+        type: 'cloud.message.queued',
+        messageId: 'msg-command',
+        content: '/review main',
+        createdAt: 30,
+      },
+      { type: 'cloud.message.sent', messageId: 'msg-command', turnType: 'command' },
+    ]);
+    expect(state.getPendingMessages().get('msg-queued')).toEqual({ status: 'queued' });
+    // A sent row is the active turn, so its queued entry gives way to it.
+    expect(state.getPendingMessages().has('msg-accepted')).toBe(false);
+    expect(state.getActiveMessageId()).toBe('msg-command');
+    expect(storage.getMessageInfo('msg-queued')).toMatchObject({ role: 'user', synthetic: true });
+    expect(storage.getParts('msg-queued')).toEqual([
+      expect.objectContaining({ type: 'text', text: 'Queued prompt' }),
+    ]);
+    // The command's synthetic row is gone by the time its sent event settles.
+    expect(storage.getMessageInfo('msg-command')).toBeUndefined();
+
+    transport.destroy();
+  });
+
+  it('does not restate a page turn after the live replay already settled it', async () => {
+    // A page can settle after the socket delivered events: its own turns are a
+    // moment behind them. Restating one would put the queued badge back on a
+    // turn the live replay already finished.
+    const storage = createMemoryStorage();
+    const processor = createChatProcessor(storage);
+    const state = createServiceState({ rootSessionId: 'ses-1' });
+    const serviceEvents: ServiceEvent[] = [];
+    const page = {
+      kind: 'success' as const,
+      ...makeSnapshot({ id: 'ses-1' }),
+      nextCursor: null,
+      omittedItemCount: 0,
+      queuedMessages: [
+        {
+          messageId: 'msg-late',
+          content: 'Late prompt',
+          timestamp: 10,
+          delivery: 'queued' as const,
+        },
+      ],
+    };
+    // The read is held so the socket can speak first: the retry path is what
+    // carries a page into a connection that already has live state.
+    const heldPage = deferred<SessionSnapshotPageOutcome | null>();
+    let reads = 0;
+    const factory = createCloudAgentTransport({
+      sessionId: cloudAgentId('ses-1'),
+      kiloSessionId: kiloId('ses-1'),
+      api: createMockApi(),
+      getTicket: () => 'test-ticket',
+      fetchSnapshot: () => Promise.reject(new Error('should not be called')),
+      fetchSnapshotPage: () => {
+        reads += 1;
+        // The first read fails so the socket opens without a page; the retry
+        // then carries the page that describes the turn the socket settled.
+        return reads === 1 ? Promise.reject(new Error('history read failed')) : heldPage.promise;
+      },
+      websocketBaseUrl: 'ws://localhost:9999',
+    });
+    const transport = factory({
+      onChatEvent: () => undefined,
+      onServiceEvent: event => {
+        serviceEvents.push(event);
+        state.process(event);
+        if (event.type === 'cloud.message.queued') {
+          processor.synthesizeQueuedUserMessage({
+            messageId: event.messageId,
+            sessionId: 'ses-1',
+            content: event.content,
+            createdAt: event.createdAt,
+          });
+        }
+      },
+    });
+
+    // The retry timer is what carries a page into a connection that already has
+    // live state, so time is controlled: only this test needs it.
+    jest.useFakeTimers();
+    try {
+      transport.connect();
+      // Flush the rejected first read and the ticket, which opens the socket.
+      await jest.advanceTimersByTimeAsync(0);
+      // The socket speaks first and settles the turn.
+      mockWs.onmessage?.({
+        data: JSON.stringify({
+          eventId: 1,
+          sessionId: 'ses-1',
+          streamEventType: 'connected',
+          timestamp: '2026-10-23T09:00:00Z',
+          data: { sessionStatus: { type: 'idle' } },
+        }),
+      } as MessageEvent);
+      mockWs.onmessage?.({
+        data: JSON.stringify({
+          eventId: 2,
+          sessionId: 'ses-1',
+          streamEventType: 'cloud.message.completed',
+          timestamp: '2026-10-23T09:00:01Z',
+          data: { messageId: 'msg-late' },
+        }),
+      } as MessageEvent);
+      await jest.advanceTimersByTimeAsync(0);
+
+      // The retry timer fires and asks for the page now that live state exists.
+      const retry = jest.advanceTimersByTimeAsync(500);
+      heldPage.resolve(page);
+      await retry;
+      expect(reads).toBeGreaterThan(1);
+
+      // The page must not put the turn back.
+      expect(serviceEvents.filter(event => event.type === 'cloud.message.queued')).toEqual([]);
+      expect(state.getPendingMessages().has('msg-late')).toBe(false);
+      expect(storage.getMessageInfo('msg-late')).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+      transport.destroy();
+    }
   });
 
   it('falls back to fetchSnapshot when fetchSnapshotPage is not provided', async () => {
@@ -2576,7 +2804,9 @@ describe('CloudAgentTransport snapshot read recovery', () => {
       // (onInitialPageLoaded fires) without replaying rows — no
       // session.created, no message rows over the socket's own replay.
       expect(fetchCloudSnapshotPage).toHaveBeenCalledTimes(3);
-      expect(onInitialPageLoaded).toHaveBeenCalledWith(page);
+      // The manager receives the projected page: the wire `source` is gone and
+      // the version is explicit, so the seed can tell a v1 page from v2.
+      expect(onInitialPageLoaded).toHaveBeenCalledWith({ ...page, sourceVersion: 'v1' });
       expect(serviceEvents.filter(event => event.type === 'session.created')).toHaveLength(0);
       // One sentinel per socket — the pre-close mark and the reconnect's wire
       // event — both delivered to the service sink.
@@ -2684,6 +2914,71 @@ describe('CloudAgentTransport snapshot read recovery', () => {
       expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
       expect(onInitialPageLoaded).toHaveBeenCalledWith(retryPage);
       expect(errors).toEqual(['Connection lost. Please retry in a moment.']);
+
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('records a superseded page whose read belonged to a record-only retry chain', async () => {
+    jest.useFakeTimers();
+    try {
+      const page = {
+        kind: 'success' as const,
+        info: { id: 'ses-1' },
+        messages: [],
+        nextCursor: 'cursor-B',
+        omittedItemCount: 0,
+      };
+      let resolvePending: (read: SessionSnapshotPageOutcome | null) => void = () => undefined;
+      const pendingRead = new Promise<SessionSnapshotPageOutcome | null>(resolve => {
+        resolvePending = resolve;
+      });
+      const fetchSnapshotPage = jest
+        .fn()
+        // The initial read fails and arms the replay chain.
+        .mockRejectedValueOnce(new Error('Connection lost.'))
+        // That chain's retry fires during the reconnect and fails too.
+        .mockRejectedValueOnce(new Error('Connection lost.'))
+        // The reconnect's record-only read fails and arms a record-only chain.
+        .mockRejectedValueOnce(new Error('Connection lost.'))
+        // The record-only chain's timer read stays in flight.
+        .mockReturnValueOnce(pendingRead);
+      const { transport, serviceEvents, onInitialPageLoaded } = createSnapshotTransport({
+        fetchSnapshotPage,
+      });
+
+      transport.connect();
+      await flushMicrotasks();
+      sendRaw({ ...sentinel, eventId: 55 });
+      await reconnectWithoutCursor();
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(3);
+      expect(onInitialPageLoaded).not.toHaveBeenCalled();
+
+      // The record-only chain arms and its timer read hangs.
+      jest.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(4);
+
+      // A newer reconnect supersedes that in-flight read.
+      mockWs.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
+      jest.advanceTimersByTime(2000);
+      await flushMicrotasks();
+      const newerSocket = newestSocket();
+      newerSocket.onopen?.(new Event('open'));
+      newerSocket.onmessage?.({ data: JSON.stringify(sentinel) } as MessageEvent);
+      await flushMicrotasks();
+
+      resolvePending(page);
+      await flushMicrotasks();
+
+      // The superseded page still seeds the manager: its older-pages cursor and
+      // queued turns are the only seed this connection gets, and its rows stay
+      // out of the newer live replay. One rule covers every catch-up path.
+      expect(onInitialPageLoaded).toHaveBeenCalledTimes(1);
+      expect(onInitialPageLoaded).toHaveBeenCalledWith(page);
+      expect(serviceEvents.filter(event => event.type === 'session.created')).toHaveLength(0);
 
       transport.destroy();
     } finally {

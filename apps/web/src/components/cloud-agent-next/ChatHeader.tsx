@@ -93,6 +93,8 @@ type ChatHeaderProps = {
   sessionTitle?: string;
   sessionActive: boolean;
   sandboxStatusEligible?: boolean;
+  /** This chat, to return to after a sign-in that replaces a retired browser session. */
+  signInCallbackPath: string;
   /** Whether the source session is a Cloud Agent session that can be forked. */
   canForkToCloud?: boolean;
   stack?: ChatStackInfo | null;
@@ -127,6 +129,7 @@ export function ChatHeader({
   sessionTitle,
   sessionActive,
   sandboxStatusEligible = false,
+  signInCallbackPath,
   canForkToCloud = false,
   sandboxScopeId,
   stack = null,
@@ -147,6 +150,7 @@ export function ChatHeader({
       source: preflight.source,
       isPending: preflight.isPending && Boolean(stack && menuOpen),
       isError: preflight.isError,
+      ipAllowListMessage: preflight.ipAllowListMessage,
       fallbackCanCreate: stack?.canCreateStackedWorkspace,
       fallbackDisabledReason: stack?.createStackedWorkspaceDisabledReason,
     });
@@ -257,9 +261,9 @@ export function ChatHeader({
           <SandboxStatusIndicator
             key={`sandbox-status:${organizationId ?? 'personal'}:${sandboxScopeId}`}
             scopeId={sandboxScopeId}
-            cloudAgentSessionId={cloudAgentSessionId}
             organizationId={organizationId}
             sessionActive={sessionActive}
+            signInCallbackPath={signInCallbackPath}
           />
         )}
         {(onToggleChanges || onToggleArtifacts || sandboxStatusEligible) && (

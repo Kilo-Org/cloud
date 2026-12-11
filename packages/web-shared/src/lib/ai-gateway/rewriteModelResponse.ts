@@ -1,13 +1,13 @@
 import { api_request_log_2, type User } from '@kilocode/db/schema';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
+import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import type {
   ProviderType,
   ProviderResponseTransforms,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { getDynamicRequestLoggingMode } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { stripNulBytesInPlace } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -20,11 +20,14 @@ import {
 import { after, type NextResponse } from 'next/server';
 import type {
   RequestLogCapture,
+  ResponseIdRewrite,
   ResponseUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import type { UpstreamIdCapture } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
 import { rewriteModelResponse_Messages } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.responses';
+import { rewriteModelResponse_GenerateContent } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.generateContent';
 
 export type RequestLoggingParams = {
   /** The `microdollar_usage` id of the request, which is also the log row id. */
@@ -55,33 +58,15 @@ export type RewriteModelResponseParams = {
   customLlmPricing: CustomPricingTiers | null;
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
+  /** Archives the upstream response id that the response replaces with `logging.usage_id`. */
+  upstreamIdCapture: UpstreamIdCapture | undefined;
+  /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
+  keepAliveUntilFirstByte?: boolean;
 };
 
 type CapturedResponseBody =
   | { text: string; readError?: never }
   | { readError: string; text?: string };
-
-export function redactApiRequestLogRequest(request: GatewayRequest): Record<string, unknown> {
-  const gateway = request.body.providerOptions?.gateway;
-  if (!gateway?.byok) {
-    return { ...request.body };
-  }
-
-  const redactedByok = Object.fromEntries(
-    Object.entries(gateway.byok).map(([provider, credentials]) => [
-      provider,
-      credentials.map(() => ({ apiKey: '[redacted]' })),
-    ])
-  );
-
-  return {
-    ...request.body,
-    providerOptions: {
-      ...request.body.providerOptions,
-      gateway: { ...gateway, byok: redactedByok },
-    },
-  };
-}
 
 async function createRequestLogCapture(
   response: Response,
@@ -219,6 +204,8 @@ export async function rewriteModelResponse({
   customLlmPricing,
   logging,
   responseTransforms,
+  upstreamIdCapture,
+  keepAliveUntilFirstByte,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
   const usageContext: ResponseUsageContext = {
@@ -228,7 +215,10 @@ export async function rewriteModelResponse({
     is_free: isFree,
     user_byok: userByok,
     custom_llm_pricing: customLlmPricing,
-    custom_pricing_config: await getCustomPricingConfig(),
+  };
+  const responseIds: ResponseIdRewrite = {
+    usageId: logging.usage_id,
+    onUpstreamId: id => upstreamIdCapture?.captureUpstreamId(id),
   };
 
   console.debug('[rewriteModelResponse] rewriting response for %s', model);
@@ -238,28 +228,45 @@ export async function rewriteModelResponse({
     return rewriteModelResponse_ChatCompletions({
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
       responseTransforms,
+      keepAliveUntilFirstByte,
     });
   }
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
+      keepAliveUntilFirstByte,
+    });
+  }
+  if (kind === 'generate_content') {
+    return rewriteModelResponse_GenerateContent({
+      response,
+      usageContext,
+      responseIds,
+      capture,
+      reasoningEffort,
+      vercelRequestId,
+      keepAliveUntilFirstByte,
     });
   }
   if (kind === 'messages') {
     return rewriteModelResponse_Messages({
       response,
       usageContext,
+      responseIds,
       capture,
       reasoningEffort,
       vercelRequestId,
+      keepAliveUntilFirstByte,
     });
   }
 

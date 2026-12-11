@@ -1,12 +1,7 @@
 import { withTimeout } from '@kilocode/worker-utils';
-import type {
-  NativeSnapshot,
-  NativeSnapshotCursor,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type { NativeSnapshot, NativeSnapshotCursor } from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
 import type { StreamEvent } from '../websocket/types.js';
 import {
   canRetainNativeEvent,
@@ -102,13 +97,8 @@ function defaultReadPage(
 ): (continuation?: NativeSnapshotCursor) => Promise<NativeTailPage> {
   const stub = getSandboxSessionStub(env, userId, cloudAgentSessionId);
   const read = async (continuation?: NativeSnapshotCursor): Promise<NativeTailPage> => {
-    const snapshot: NativeSnapshot = await withDORetry<
-      DurableObjectStub<SandboxSessionV2>,
-      NativeSnapshot
-    >(
-      () => stub,
-      current => current.nativeSnapshot({ kiloSessionId, continuation }),
-      'nativeSnapshot'
+    const snapshot: NativeSnapshot = await Promise.resolve(
+      stub.nativeSnapshot({ kiloSessionId, continuation })
     );
     if (snapshot.stopped === true) return { kind: 'stopped' };
     if (snapshot.oversized) return { kind: 'resnapshot', reason: 'snapshot_too_large' };

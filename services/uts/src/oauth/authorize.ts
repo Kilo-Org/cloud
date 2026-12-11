@@ -1,0 +1,778 @@
+import {
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
+  UtsOAuthProviderSchema,
+  type OAuthErrorCode,
+  type UtsOAuthProvider,
+  UTS_AUTHORIZE_PATH,
+  UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
+  UTS_MAX_TOKENS_PER_CALL,
+  WorkosConnectionIdSchema,
+  audienceOfScope,
+  firstPartyClient,
+} from '@kilocode/uts-contracts';
+import { z } from 'zod';
+import type { AttestationService } from '../attest/gate';
+import {
+  browserRecoveryCodeChallenge,
+  verifyBrowserRecoveryRequest,
+  type ClientKeys,
+} from '../bff/client-auth';
+import type { WebClientDeps } from '../bff/deps';
+import { webClientUnavailable } from '../bff/responses';
+import type { AUTH_METHODS } from '../db/enums';
+import type { UtsConfig } from '../env';
+import type { GrantsAccess, IssueCodeInput } from '../grants/store';
+import {
+  type ScopeRegistry,
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  needsPerSessionMint,
+  orgScopeRefusal,
+} from '../scopes/policy';
+import { requestNetwork } from '../signin/network';
+import { isMailDomain } from '../signin/email/address';
+import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+  publicUnknownClientDescription,
+} from '../third-party/clients';
+import {
+  type ThirdPartyRedirectKind,
+  isAllowedThirdPartyRedirect,
+  thirdPartyRedirectKind,
+} from '../third-party/metadata';
+import { randomCredential, sha256 } from '../token/credentials';
+import {
+  type FirstPartyClient,
+  type RedirectRule,
+  identifyClient,
+  clientServedIn,
+  isRegisteredRedirect,
+  isRegisteredWebRedirect,
+} from './clients';
+import { jktOfParameter } from './dpop';
+import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
+import {
+  audiencesOfResources,
+  paramsOf,
+  parseScopes,
+  resourceTargetMismatch,
+  targetMismatch,
+} from './params';
+import { CodeChallengeSchema } from './pkce';
+import { prefersHtml } from '../http-negotiation';
+import { appOriginOf, escapeHtml, page } from '../signin/pages';
+
+/**
+ * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
+ * redirect URI are checked first; an error there is shown to the user and never redirected
+ * (RFC 6749 section 4.1.2.1). Every later error, and the code itself, goes back to the redirect
+ * URI with `state` and `iss` (RFC 9207), with one exception: a third-party client registered its
+ * own redirect URIs in a document anyone can publish, so until the user acts in the hand-off (signs
+ * in and consents, or denies), its errors are shown too and never redirected; otherwise any host
+ * with a metadata document would make `/authorize` an open redirector (RFC 9700 section 4.11.2).
+ * The user's sign-in and consent come from the authorization hand-off, which the sign-in and
+ * consent screens implement. A POST carries the same query; only the hand-off's confirm page sends
+ * one, and its parameters stay those of the URL.
+ */
+
+/** `state` round-trips unchanged; a longer value is refused rather than cut. */
+const MAX_STATE_LENGTH = 1024;
+
+export type AuthorizingClient =
+  | {
+      kind: 'first_party';
+      clientId: string;
+      name: string;
+      clientClass: FirstPartyClient['clientClass'];
+      /** How the client receives the code; a private-use scheme needs a fresh sign-in. */
+      redirectKind: RedirectRule['kind'];
+    }
+  | {
+      kind: 'third_party';
+      clientId: string;
+      name: string;
+      /**
+       * How the client receives the code. Another app can claim a private-use scheme, so such a
+       * request completes only from a page the user posts (RFC 8252 section 8.6).
+       */
+      redirectKind: ThirdPartyRedirectKind;
+    }
+  /**
+   * The web BFF `kilo-web` (design 5.1): it receives its code on its exact HTTPS callback, with
+   * PKCE S256 and no DPoP key, and authenticates at the token endpoint with a client assertion.
+   */
+  | { kind: 'confidential_web'; clientId: string; name: string };
+
+/** A sign-in routing hint: context only, never authority. */
+export type AuthorizationSignInHint =
+  /** The SSO hint a Web or mobile sign-in may carry: show the company form first. */
+  | {
+      kind: 'sso';
+      /** A lower-case company domain, or null when the hint named none (or an invalid one). */
+      domain: string | null;
+    }
+  /** A mobile sign-in that names the provider to start at once, skipping the chooser. */
+  | { kind: 'provider'; provider: UtsOAuthProvider };
+
+/** What the hand-off shows and decides on. */
+export type PendingAuthorization = {
+  client: AuthorizingClient;
+  redirectUri: string;
+  /** Canonical: unique and in ascending byte order. */
+  scopes: readonly string[];
+  audiences: string[];
+  /** The organization the client asked for (`org`), which the user may change. */
+  orgHint: string | null;
+  /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
+  freshAfterMs?: number;
+  /** The `kilo-web` sign-in's SSO routing hint, shown first on the sign-in page. */
+  signInHint?: AuthorizationSignInHint;
+  /**
+   * The WorkOS connection an IdP-initiated sign-in names (`connection_id` on the Web sign-in
+   * endpoint). The hand-off may start that connection's SSO flow at once; the callback still
+   * checks the profile's connection, organization and verified domain.
+   */
+  ssoConnectionId?: string;
+};
+
+type ApprovalSubject = {
+  accountId: string;
+  /** The browser session the user approved in, when there is one. */
+  browserSessionId: string | null;
+  authTime: Date;
+  amr: ReadonlyArray<(typeof AUTH_METHODS)[number]>;
+  orgId: string | null;
+};
+
+/** A third-party approval names the consent it was given under (design 5.9). */
+export type AuthorizationApproval = ApprovalSubject &
+  ({ clientKind: 'first_party' } | { clientKind: 'third_party'; consentId: string });
+
+export type HandoffResult =
+  | { status: 'approved'; approval: AuthorizationApproval }
+  | { status: 'denied' }
+  | { status: 'refused'; error: 'access_denied' | 'temporarily_unavailable' | 'server_error' }
+  /** The hand-off needs the user: its response (a sign-in or consent page) goes back as is. */
+  | { status: 'interaction'; response: Response };
+
+/**
+ * The sign-in and consent hand-off: the sign-in pages' session (src/signin/handoff.ts) in a
+ * deployed entry.
+ */
+export type AuthorizationHandoff = (
+  request: Request,
+  pending: PendingAuthorization
+) => Promise<HandoffResult>;
+
+export type AuthorizeDeps = {
+  config: UtsConfig;
+  grants: GrantsAccess;
+  scopes: ScopeRegistry;
+  handoff: AuthorizationHandoff;
+  /** Third-party clients by their Client ID Metadata Document (src/third-party/clients.ts). */
+  clients: ThirdPartyClients;
+  /** `kilo-web`'s key set: the client is served only where it is configured. */
+  web: Pick<WebClientDeps, 'keys'>;
+  /** Whether a client that needs device attestation is served here (src/attest/gate.ts). */
+  attestation: AttestationService;
+};
+
+/** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
+function withVary(response: Response): Response {
+  response.headers.set('Vary', 'Accept, Sec-Fetch-Mode');
+  return response;
+}
+
+const DIRECT_ERROR_COPY: Partial<Record<OAuthErrorCode, string>> = {
+  invalid_request:
+    'This sign-in request is malformed or names a return address Kilo does not trust, so it cannot continue. Return to Kilo and start sign-in again from the app.',
+  invalid_client:
+    'This app is not recognized by Kilo. Return to Kilo, and contact the app developer if you expected it to work.',
+  unauthorized_client:
+    'This app cannot sign in with a browser in this environment. Return to Kilo, and contact the app developer if you expected it to work.',
+  invalid_scope:
+    'This app asked for permissions Kilo cannot grant. Return to Kilo and start sign-in again, or contact the app developer.',
+  unsupported_response_type:
+    'This app asked for a sign-in response Kilo does not grant. Return to Kilo and start sign-in again from the app.',
+  invalid_target:
+    'This app asked to sign in to a service Kilo cannot grant. Return to Kilo and start sign-in again from the app.',
+};
+
+/** An error before the redirect URI is trusted: shown, never redirected. */
+function directError(
+  request: Request,
+  appOrigin: string | null,
+  error: OAuthErrorCode,
+  description: string,
+  status = 400,
+  headers: Record<string, string> = {}
+): Response {
+  if (!prefersHtml(request)) return withVary(oauthError(error, status, description, headers));
+  const explanation =
+    status === 405
+      ? 'This sign-in request uses a method Kilo does not accept. Open it from the app that started sign-in, or return to Kilo and start again.'
+      : (DIRECT_ERROR_COPY[error] ??
+        'This sign-in request cannot continue. Return to Kilo and start sign-in again from the app.');
+  const detail =
+    error === 'invalid_client' && description !== 'unknown client'
+      ? `\n<p>${escapeHtml(description)}</p>`
+      : '';
+  const home =
+    appOrigin === null
+      ? ''
+      : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
+  const response = page(
+    'Sign-in request',
+    'message',
+    `<p>${escapeHtml(explanation)}</p>${detail}${home}`,
+    status
+  );
+  for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
+}
+
+/** A retryable pre-trust failure for a browser navigation: same status and `Retry-After`, a retry. */
+function retryPage(
+  request: Request,
+  status: number,
+  retryAfterSeconds: number,
+  message: string
+): Response {
+  const retryUrl = new URL(request.url);
+  // A POST retry must never replay as a bare GET `/authorize`, which could auto-approve an
+  // existing consent: `prompt=consent` forces the user to review it again (src/third-party/consent.ts).
+  if (request.method === 'POST') retryUrl.searchParams.set('prompt', 'consent');
+  const retryHref = `${UTS_AUTHORIZE_PATH}${retryUrl.search}`;
+  const minutes = Math.floor(retryAfterSeconds / 60);
+  const seconds = retryAfterSeconds % 60;
+  const wait =
+    retryAfterSeconds >= 60
+      ? `Wait ${minutes} minute${minutes === 1 ? '' : 's'}${seconds === 0 ? '' : ` and ${seconds} second${seconds === 1 ? '' : 's'}`}, then try again.`
+      : `Wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'}, then try again.`;
+  const response = page(
+    'Sign-in unavailable',
+    'message',
+    `<p>${escapeHtml(message)} ${escapeHtml(wait)}</p>\n<p><a class="button" href="${escapeHtml(retryHref)}">Try again</a></p>`,
+    status
+  );
+  response.headers.set('Retry-After', String(retryAfterSeconds));
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
+}
+
+/** A fixed deployment fault (the web client's keys are unconfigured): terminal, never a retry promise. */
+function configFaultPage(appOrigin: string | null): Response {
+  const home =
+    appOrigin === null
+      ? ''
+      : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
+  const response = page(
+    'Sign-in unavailable',
+    'message',
+    `<p>Sign-in is not configured on this environment. Contact support or return to Kilo.</p>${home}`,
+    503
+  );
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
+}
+
+function redirect(location: URL): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: location.toString(), 'Cache-Control': 'no-store' },
+  });
+}
+
+export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_request',
+      'use GET',
+      405,
+      { Allow: 'GET, POST' }
+    );
+  }
+  const searchParams = new URL(request.url).searchParams;
+  const params = paramsOf(searchParams);
+
+  const clientIdParam = params.one('client_id');
+  const redirectParam = params.one('redirect_uri');
+  if (clientIdParam.status !== 'present') {
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_request',
+      'client_id is required once'
+    );
+  }
+  if (redirectParam.status !== 'present') {
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_request',
+      'redirect_uri is required once'
+    );
+  }
+  const redirectUri = redirectParam.value;
+  const identity = identifyClient(clientIdParam.value);
+  const webClient = firstPartyClient(clientIdParam.value);
+  let client: AuthorizingClient;
+  let webKeys: ClientKeys | undefined;
+  if (identity.kind === 'first_party') {
+    if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is not registered for this client'
+      );
+    }
+    if (!clientServedIn(identity.client, deps.attestation.kind)) {
+      if (deps.attestation.kind === 'refused' && deps.attestation.problems.length > 0) {
+        console.error(
+          JSON.stringify({
+            event: 'uts.attestation.misconfigured',
+            problems: deps.attestation.problems,
+          })
+        );
+      }
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'unauthorized_client',
+        'this client needs device attestation, which this environment is not configured to verify'
+      );
+    }
+    client = {
+      kind: 'first_party',
+      clientId: identity.client.clientId,
+      name: identity.client.name,
+      clientClass: identity.client.clientClass,
+      redirectKind: identity.client.redirect.kind,
+    };
+  } else if (identity.kind === 'third_party') {
+    const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
+    if (resolved.kind === 'unavailable') {
+      return prefersHtml(request)
+        ? retryPage(request, 503, resolved.retryAfterSeconds, 'Sign-in is not available right now.')
+        : withVary(temporarilyUnavailable(resolved.retryAfterSeconds));
+    }
+    if (resolved.kind === 'rate_limited') {
+      return prefersHtml(request)
+        ? retryPage(request, 429, resolved.retryAfterSeconds, 'Too many requests.')
+        : withVary(
+            oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
+              'Retry-After': String(resolved.retryAfterSeconds),
+            })
+          );
+    }
+    if (resolved.kind === 'refused')
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_client',
+        publicClientRefusalDescription(resolved.reason),
+        401
+      );
+    const record = resolved.client;
+    if (!record.authorizationCode) {
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'unauthorized_client',
+        'this client does not use authorization_code'
+      );
+    }
+    // A copy cached under an earlier rule is checked again, never trusted.
+    if (!record.redirectUris.includes(redirectUri) || !isAllowedThirdPartyRedirect(redirectUri)) {
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is not registered for this client'
+      );
+    }
+    client = {
+      kind: 'third_party',
+      clientId: record.clientId,
+      name: record.name,
+      redirectKind: thirdPartyRedirectKind(redirectUri),
+    };
+  } else if (webClient?.kind === 'confidential_web') {
+    if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
+      return directError(
+        request,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'redirect_uri is not registered for this client'
+      );
+    }
+    const keySet = await deps.web.keys();
+    if (keySet.status !== 'ready')
+      return prefersHtml(request)
+        ? configFaultPage(appOriginOf(deps.config.environment))
+        : withVary(webClientUnavailable());
+    webKeys = keySet.keys;
+    client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
+  } else {
+    return directError(
+      request,
+      appOriginOf(deps.config.environment),
+      'invalid_client',
+      publicUnknownClientDescription(clientIdParam.value),
+      401
+    );
+  }
+
+  // The redirect URI is registered from here on; it is trusted before the hand-off only for a
+  // first-party client, whose redirect URIs UTS itself lists.
+  const stateParam = params.one('state');
+  const state = stateParam.status === 'present' ? stateParam.value : null;
+  const back = (outcome: Record<string, string>): Response => {
+    const location = new URL(redirectUri);
+    for (const [name, value] of Object.entries(outcome)) location.searchParams.set(name, value);
+    if (state !== null) location.searchParams.set('state', state);
+    location.searchParams.set('iss', deps.config.endpoints.issuer);
+    return redirect(location);
+  };
+  const fail = (error: OAuthErrorCode, description: string): Response =>
+    back({ error, error_description: description });
+  /** An error before the hand-off. */
+  const refuse = (error: OAuthErrorCode, description: string): Response =>
+    client.kind === 'third_party'
+      ? directError(request, appOriginOf(deps.config.environment), error, description)
+      : fail(error, description);
+
+  if (stateParam.status === 'repeated' || (state !== null && state.length > MAX_STATE_LENGTH)) {
+    return refuse('invalid_request', 'state must appear once and hold at most 1024 characters');
+  }
+  const responseType = params.one('response_type');
+  if (responseType.status !== 'present' || responseType.value !== 'code') {
+    return refuse('unsupported_response_type', 'response_type must be code');
+  }
+  const challenge = params.one('code_challenge');
+  const method = params.one('code_challenge_method');
+  if (
+    challenge.status !== 'present' ||
+    !CodeChallengeSchema.safeParse(challenge.value).success ||
+    method.status !== 'present' ||
+    method.value !== 'S256'
+  ) {
+    return refuse('invalid_request', 'PKCE with code_challenge_method S256 is required');
+  }
+
+  const scopeParam = params.one('scope');
+  const maxScopes =
+    client.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
+  const requested =
+    scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
+  if (requested === null) {
+    return refuse('invalid_scope', `scope must name at most ${maxScopes} UTS scopes once each`);
+  }
+  const scopes = requested.sort();
+  if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
+    return refuse('invalid_scope', 'a requested scope is not registered for this client');
+  }
+  if (client.kind === 'confidential_web' && needsPerSessionMint(scopes, deps.scopes)) {
+    return refuse('invalid_scope', 'a staff or step-up scope is minted only per browser session');
+  }
+
+  const resources = params.all('resource');
+  // The web BFF's resource, when it names one, is the UTS issuer, whose account API its
+  // bootstrap scope belongs to.
+  if (
+    client.kind === 'confidential_web' &&
+    resources.some(resource => resource !== deps.config.endpoints.issuer)
+  ) {
+    return refuse('invalid_target', 'resource must be the UTS issuer');
+  }
+  let audiences = [...new Set(scopes.map(audienceOfScope))];
+  if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
+    return refuse('invalid_target', 'the authorization names too many audiences');
+  }
+  if (resources.length > 0) {
+    const named = audiencesOfResources(resources, deps.config.environment);
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, resources, deps.config.environment)
+    ) {
+      return refuse(
+        'invalid_target',
+        'each resource must name a Kilo service that a scope belongs to'
+      );
+    }
+    audiences = named;
+  }
+
+  // RFC 9449 section 10: a first-party code is bound to the DPoP key of its later token request.
+  const jktParam = params.one('dpop_jkt');
+  let dpopJkt: Uint8Array | null = null;
+  if (client.kind === 'first_party') {
+    dpopJkt = jktParam.status === 'present' ? jktOfParameter(jktParam.value) : null;
+    if (dpopJkt === null) return refuse('invalid_request', 'dpop_jkt is required for this client');
+  } else if (jktParam.status !== 'absent') {
+    return refuse('invalid_request', 'DPoP binding is available to first-party clients only');
+  }
+
+  const orgParam = params.one('org');
+  const orgHint =
+    orgParam.status === 'present' ? (z.uuid().safeParse(orgParam.value).data ?? null) : null;
+  if (orgParam.status === 'repeated' || (orgParam.status === 'present' && orgHint === null)) {
+    return refuse('invalid_request', 'org must be one organization id');
+  }
+  const isExtension = client.clientId === KILO_EXTENSION_CLIENT_ID;
+  const cliOrgPermissionPolicy = isCliOrgPermissionPolicy(client.clientId, orgHint, scopes);
+  const cannotAuthorize = () =>
+    back({
+      error: 'access_denied',
+      error_description: 'the account cannot authorize',
+      ...(cliOrgPermissionPolicy ? { error_reason: 'account_cannot_authorize' } : {}),
+    });
+  if (isExtension && orgHint !== null && (state === null || state.length === 0)) {
+    return refuse('invalid_request', 'organization authorization requires state');
+  }
+  if (
+    isExtension &&
+    orgHint !== null &&
+    (scopes.length !== KILO_EXTENSION_ORG_AGENT_SCOPES.length ||
+      !KILO_EXTENSION_ORG_AGENT_SCOPES.every(scope => scopes.includes(scope)))
+  ) {
+    return refuse(
+      'invalid_request',
+      'organization authorization requires the extension Cloud Agent scopes'
+    );
+  }
+  if (
+    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    (client.kind !== 'third_party' || scopes.length !== 1 || orgHint === null)
+  ) {
+    return refuse(
+      'invalid_scope',
+      'request organization pending interactions separately for one organization'
+    );
+  }
+  if (
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    orgHint !== null &&
+    scopes.length !== 1
+  ) {
+    return refuse(
+      'invalid_scope',
+      'this scope requires one selected organization and no other scope'
+    );
+  }
+  if (
+    orgHint !== null &&
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    !state?.trim()
+  ) {
+    return refuse('invalid_request', 'state is required for selected organization authorization');
+  }
+
+  let recoveryRequest: string | undefined;
+  let freshAfterMs: number | undefined;
+  if (webKeys !== undefined) {
+    if (
+      searchParams.getAll('max_age').length > 0 ||
+      searchParams.getAll('fresh_after').length > 0
+    ) {
+      return refuse('invalid_request', 'browser recovery requires a signed request');
+    }
+    const requestObject = params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM);
+    if (requestObject.status !== 'absent') {
+      if (
+        requestObject.status !== 'present' ||
+        scopes.length !== 1 ||
+        scopes[0] !== UTS_BROWSER_SESSION_READ_SCOPE ||
+        orgHint !== null
+      ) {
+        return refuse('invalid_request', 'invalid browser recovery request');
+      }
+      const proof = await verifyBrowserRecoveryRequest(
+        requestObject.value,
+        webKeys,
+        `${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`,
+        Date.now()
+      );
+      if (proof === null || proof.state !== state || proof.codeChallenge !== challenge.value) {
+        return refuse('invalid_request', 'invalid browser recovery request');
+      }
+      recoveryRequest = requestObject.value;
+      freshAfterMs = proof.freshAfterMs;
+    }
+  }
+
+  // Routing context only (design §4.3): the sign-in page may ask to show the company form
+  // first, and a mobile app may name the provider it starts at once. A malformed or repeated
+  // hint is dropped; it never changes the issuer, audience, organization, callback or return
+  // host.
+  let signInHint: AuthorizationSignInHint | undefined;
+  let ssoConnectionId: string | undefined;
+  const sso = params.one('sso');
+  const domain = params.one('domain');
+  const ssoHint: AuthorizationSignInHint | undefined =
+    (sso.status === 'present' && sso.value === 'true') || domain.status === 'present'
+      ? {
+          kind: 'sso',
+          domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
+        }
+      : undefined;
+  const mobileClient = client.kind === 'first_party' && client.clientId === KILO_MOBILE_CLIENT_ID;
+  if (client.kind === 'confidential_web' || mobileClient) {
+    // Both clients share the SSO hint; the mobile app also names a provider to start at once.
+    // The SSO hint wins when both arrive, so one request never starts two different sign-ins.
+    signInHint = ssoHint;
+    if (signInHint === undefined && mobileClient) {
+      const provider = params.one('provider');
+      const parsed =
+        provider.status === 'present'
+          ? UtsOAuthProviderSchema.safeParse(provider.value)
+          : undefined;
+      if (parsed?.success) {
+        signInHint = { kind: 'provider', provider: parsed.data };
+      }
+    }
+  }
+  if (client.kind === 'confidential_web') {
+    // The IdP-initiated sign-in (`connection_id`): the shape is checked here, and the store checks
+    // whether the connection is one its synced SSO authority serves. Only this client may name a
+    // connection: a public client cannot prove it, and a repeated or malformed value is dropped.
+    const connection = params.one('connection_id');
+    if (
+      connection.status === 'present' &&
+      WorkosConnectionIdSchema.safeParse(connection.value).success
+    ) {
+      ssoConnectionId = connection.value;
+    }
+  }
+
+  const decision = await deps.handoff(request, {
+    client,
+    redirectUri,
+    scopes,
+    audiences,
+    orgHint,
+    ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
+    ...(signInHint === undefined ? {} : { signInHint }),
+    ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
+  });
+  if (decision.status === 'interaction') return decision.response;
+  if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
+  if (decision.status === 'refused') {
+    return cliOrgPermissionPolicy && decision.error === 'access_denied'
+      ? cannotAuthorize()
+      : refuse(decision.error, 'the authorization could not be completed');
+  }
+  const { approval } = decision;
+  if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
+    return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  // A recovery request restores one personal session; an approval that selected an organization
+  // is a different action and would mint a code the signed request never asked for.
+  if (recoveryRequest !== undefined && approval.orgId !== null) {
+    return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (isExtension && approval.orgId !== orgHint) {
+    return fail('access_denied', 'the approved organization must match the request');
+  }
+  if (
+    cliOrgPermissionPolicy &&
+    (approval.orgId !== orgHint || approval.browserSessionId === null)
+  ) {
+    return cannotAuthorize();
+  }
+  // Without an organization no organization scope can pass, so no code is stored for it.
+  if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
+    return fail('invalid_scope', 'a requested scope needs an organization');
+  }
+  // A scope whose entry forbids an organization claim stays personal: an approval that selected
+  // an organization cannot mint it, so no code is stored for it.
+  if (
+    approval.orgId !== null &&
+    orgScopeRefusal(scopes, approval.orgId, undefined, deps.scopes) !== null
+  ) {
+    return fail('invalid_scope', 'a requested scope is personal only');
+  }
+  // An account-only scope acts for the account alone, so no code is stored for an organization.
+  if (accountOnlyRefusal(scopes, approval.orgId, deps.scopes) !== null) {
+    return fail('invalid_scope', 'an account-only scope cannot be bound to an organization');
+  }
+
+  let codeClient: IssueCodeInput['client'];
+  if (client.kind === 'first_party' && approval.clientKind === 'first_party' && dpopJkt !== null) {
+    codeClient = { kind: 'first_party', clientId: client.clientId, dpopJkt };
+  } else if (client.kind === 'confidential_web' && approval.clientKind === 'first_party') {
+    if (approval.browserSessionId === null) {
+      // The web BFF's session is the browser session the user approved in, so it needs one.
+      return fail('access_denied', 'the authorization needs a signed-in browser session');
+    }
+    codeClient = { kind: 'confidential_web', clientId: client.clientId };
+  } else if (client.kind === 'third_party' && approval.clientKind === 'third_party') {
+    codeClient = { kind: 'third_party', clientId: client.clientId, consentId: approval.consentId };
+  } else {
+    console.error(JSON.stringify({ event: 'uts.authorize.handoff_mismatch', client: client.kind }));
+    return fail('server_error', 'the authorization could not be completed');
+  }
+
+  const code = randomCredential();
+  let outcome;
+  try {
+    outcome = await deps.grants(async grants =>
+      grants.issueCode({
+        environment: deps.config.environment,
+        codeHash: await sha256(code),
+        client: codeClient,
+        accountId: approval.accountId,
+        browserSessionId: approval.browserSessionId,
+        redirectUri,
+        audiences,
+        scopes,
+        orgId: approval.orgId,
+        codeChallenge:
+          recoveryRequest === undefined
+            ? challenge.value
+            : await browserRecoveryCodeChallenge(recoveryRequest),
+        authTime: approval.authTime,
+        amr: approval.amr,
+      })
+    );
+  } catch (error) {
+    const failure = classifyFailure(error, 'authorize');
+    return fail(
+      failure === 'retryable' ? 'temporarily_unavailable' : 'server_error',
+      'the authorization could not be completed'
+    );
+  }
+  if (outcome.outcome === 'rate_limited') {
+    return fail(
+      'temporarily_unavailable',
+      'too many recent authorizations; wait a minute and retry'
+    );
+  }
+  if (outcome.outcome === 'invalid_scope') {
+    // The statement stored nothing: the caller's role in the organization is not one the scope
+    // registry lists for a requested scope (`uts.scope_org_roles`).
+    return fail('invalid_scope', 'a requested scope needs another role in the organization');
+  }
+  if (outcome.outcome === 'grant_limit') {
+    return fail('access_denied', 'too many grants; disconnect an existing sign-in and retry');
+  }
+  if (outcome.outcome !== 'issued') {
+    return outcome.outcome === 'consent_required'
+      ? fail('access_denied', 'consent is required')
+      : cannotAuthorize();
+  }
+  return back({ code });
+}

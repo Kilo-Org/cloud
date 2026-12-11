@@ -47,6 +47,49 @@ cloud-agent-next refactor.
 If a Kilo Cloud sandbox image build fails with a certificate error while
 downloading `glab`, see [Docker build TLS trust](../../../../.kilo/skills/cloud-agent-sandbox/SKILL.md#docker-build-tls-trust).
 
+## Sandbox v1 SDK Factory check
+
+Start the local cloud-agent and UTS stack with `pnpm dev:start cloud-agent uts`.
+Use the per-worktree database and billing fixtures from the setup above. Mint three
+PATs on local UTS for the same funded test user, one for each of
+`sandboxes.v1.read`, `sandboxes.v1.use`, and `sandboxes.v1.config`.
+Pass them in `SANDBOX_E2E_READ_PAT`, `SANDBOX_E2E_USE_PAT`, and
+`SANDBOX_E2E_CONFIG_PAT`. Set `SANDBOX_E2E_URL` to the loopback URL for
+`cloud-agent-next` from `pnpm dev:status --json`.
+
+```bash
+pnpm exec tsx services/cloud-agent-next/test/e2e/sandbox-v1-sdk.ts
+```
+
+The check reads the live OpenAPI document, runs the sandbox workflow using one
+use PAT, and verifies scope selection through profile CRUD. It deletes both
+resources and checks that they are gone. It uses `kilo/fake-deterministic` for
+inference and fails when a required local service or credential is missing.
+
+## Local acceptance check (manual QA)
+
+One command proves the documented local stack can complete a Cloud Agent turn and serve it to a
+browser, using the same rollback-safe credential paths as production:
+
+```bash
+pnpm --filter web exec playwright install chromium   # once per machine
+KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent
+pnpm dev:seed cloud-agent:billing-skus   # once per local database
+pnpm dev:check:cloud-agent
+```
+
+`pnpm install` adds the Playwright package but not its Chromium binary. The check verifies the
+binary before it starts a session and stops with the install command if it is missing.
+
+The check waits for the Worker, the Web app, and the fake model to answer, so it can run
+immediately after `dev:start` returns. It then starts a fake-model session, completes a cold turn
+and a warm follow-up on the same workspace, loads the transcript at `/cloud/chat?sessionId=…`, and
+opens the session in two browsers. It renames the session in the first browser and requires the
+second browser to show the new title through the Session Ingest relay without a reload. It writes
+screenshots and `session.json` to `.e2e-evidence/cloud-agent-check/`, deletes the session and its
+local row, and exits non-zero on the first failed step. Set `CLOUD_AGENT_CHECK_KEEP=1` to keep the
+session for inspection.
+
 ## Kilo v2 drain checks
 
 Drain completion applies only to Kilo v2 (`0.0.0-v2-85` or newer), not the default v1 runtime.
@@ -219,6 +262,69 @@ non-loopback origin each fail before any resource is created (or deleted) with
 the concrete cause; there is no skip or production fallback.
 
 ## Running
+
+### Hosted multi-repository staging proof
+
+This is an opt-in HTTP scenario, not part of the local or deployed matrix. It
+requires an operator-approved staging Cloud Agent Worker with the E2E allocation
+inspector, a staging backend for control tokens and stream tickets, the matching
+staged Git token broker, and a fake LLM running the `file-read-pair` directive.
+The standard deployed E2E stack shares production resources; do not use it or
+any live fixture for this check. The scenario does not provision or deploy
+anything, read project env files, or substitute a default endpoint or repo.
+
+Provide a dedicated funded staging organization member, an authorized profile,
+and one GitHub App workflow installation with a primary and additional repo. Add
+a distinct single-line non-secret marker to each repo's default branch. Markers
+are 8-128 characters from `A-Z`, `a-z`, `0-9`, `_`, `-`; use repos with different
+leaf names. The read tool resolves `markerPath` under each repository's checkout
+directory, relative to the workspace root. A fixture configuration looks like:
+
+```json
+{
+  "target": "staging",
+  "workerUrl": "https://stage-worker.example.invalid",
+  "backendUrl": "https://stage-backend.example.invalid",
+  "organizationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "integrationId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "profileId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  "primary": { "fullName": "fixture-org/primary", "markerPath": "marker.txt", "marker": "fixture-primary" },
+  "additional": { "id": 12345, "fullName": "fixture-org/additional", "markerPath": "marker.txt", "marker": "fixture-additional" },
+  "verifySibling": true,
+  "verifyIdle": true
+}
+```
+
+Use a separate mode-600 auth JSON file with `token` (the fixture member's
+ordinary personal Kilo API token) and `e2eInternalApiSecret` (the staging
+inspector secret, not a production secret). Invoke from the repository root:
+
+```sh
+E2E_HOSTED_MULTI_REPO_FIXTURE=/path/to/staging-fixture.json \
+E2E_HOSTED_MULTI_REPO_AUTH_FILE=/path/to/staging-auth.json \
+pnpm --filter cloud-agent-next exec tsx test/e2e/hosted-multi-repository.ts
+```
+
+The driver probes catalog version `1` and the selected ID/name, replays the
+same promptless create, checks that no turn, physical allocation or billing
+interval appeared, then proves both marker contents in a single first turn.
+`verifySibling` defaults to true and checks the same files and physical
+allocation through a second root. Set it false only if the staged provider does
+not support siblings. `verifyIdle` defaults to false; enable it on a stage with a
+predictable idle deadline to verify passive stop and a new physical allocation
+for the same workspace and session. The runtime inspector reads persisted
+allocation state, not provider liveness. The driver deletes run-created
+workspaces with `deleteWorktree`; if a create response is lost, use the printed
+operation key to correlate and reclaim its staging workspace.
+
+To document the result, retain the run output and record the actual Cloud Agent,
+Git token broker, backend, fake LLM, and runtime revisions. Correlate the
+printed catalog window and workspace IDs with staging traces to confirm there
+were no provider creates or billing starts during catalog lookup and promptless
+registration/replay. For idle evidence, confirm the provider stop was due to
+idleness. Record any explicitly skipped checks as not verified. A local test
+pass, a worker name without isolated staging bindings, or a staged fixture
+description alone is not staged evidence.
 
 ### Saved profiles on Kilo v2
 
@@ -431,8 +537,8 @@ tsx services/cloud-agent-next/test/e2e/run.ts large-stream _
 tsx services/cloud-agent-next/test/e2e/run.ts concurrent-chats _
 
 # Callback delivery — the scenario opens a callback sink and asserts on receipt.
-# `callbackTarget` is accepted by prepareSession only, so these scenarios pin
-# `api: 'legacy'` themselves; `--api=legacy` is not needed. Under local Docker
+# The scenarios use unified `start` and register `callbackTarget` after boot
+# through internal `updateSession`. Under local Docker
 # the sink is a host HTTP server (workerd can POST http://127.0.0.1:<ephemeral>
 # on the same host; no tunnel). Over HTTP the sink is the e2e surface
 # (`POST /__e2e/callbacks`) and the Worker self-fetches the returned URL. Use the
@@ -670,16 +776,28 @@ The deployed profile drives a real deployed Cloudflare stack instead of the
 local Docker harness. See [`deploy/README.md`](./deploy/README.md) for the full
 deploy reference.
 
-Two Workers, in deploy order:
+The deployed profile is paused. The e2e Worker binds no production resource and
+has no public address; it is reachable only through an Access-protected custom
+domain and refuses requests without a valid Access assertion. Running it again
+needs that Access application and its service token, staging replacements for
+the production Hyperdrive, Session Ingest, usage meter and runtime bucket, and a
+backend that signs with `NEXTAUTH_SECRET_DEV` plus a personal token issued by it;
+see
+[Why the deployed profile is paused](./deploy/README.md#why-the-deployed-profile-is-paused)
+and [Closed CI path](./deploy/README.md#closed-ci-path). The stack deploys and
+runs only from `main`.
+
+Two Workers, each reachable only at its Access-protected custom domain, both
+deployed by the `Cloud Agent E2E` workflow from `main` (never with a personal
+Cloudflare login; locally use `render` and `dry-run`):
 
 1. `fake-llm` — Worker + `FakeLlmState` Durable Object running the
-   shared `fake-llm-core.ts`; deploy first with
-   `test/e2e/deploy/deploy-fake-llm.sh deploy`.
+   shared `fake-llm-core.ts`; `test/e2e/deploy/deploy-fake-llm.sh deploy` with
+   `E2E_FAKE_LLM_HOSTNAME` (no default).
 2. `cloud-agent-e2e-test` — private render of this package's Worker;
-   deploy second with
-   `FAKE_LLM_BASE_URL=<base> test/e2e/deploy/deploy-e2e-worker.sh deploy`.
-   Add `E2E_INTERNAL_API_SECRET=<secret>` on the first deploy or to rotate it; a
-   redeploy without it keeps the deployed Worker secret.
+   `test/e2e/deploy/deploy-e2e-worker.sh deploy` with `E2E_WORKER_HOSTNAME`,
+   `E2E_FAKE_LLM_HOSTNAME`, `E2E_ACCESS_AUD` and `E2E_ACCESS_TEAM_DOMAIN`. See
+   [`deploy/README.md`](deploy/README.md#closed-ci-path).
 
 The fake Worker's state model: one Durable Object (`new_sqlite_classes`,
 migration `v1`). Open streams cannot survive Durable Object eviction, so
@@ -690,23 +808,27 @@ tag that is never re-inserted can be evicted and restart its counters at zero.
 
 Two different fake URL bases — do not conflate them:
 
-- The deploy script prints
-  `FAKE_LLM_BASE_URL=https://<fake-host>/api/openrouter`. That value is for the
-  e2e Worker's provider config (`KILO_OPENROUTER_BASE`); pass it to
-  `deploy-e2e-worker.sh`.
+- The e2e Worker's provider config (`KILO_OPENROUTER_BASE`) is
+  `https://<E2E_FAKE_LLM_HOSTNAME>/api/openrouter`; the renderer derives it.
 - The driver's `FAKE_LLM_URL` must be the fake Worker ROOT
-  `https://<fake-host>` with **no** `/api/openrouter`, because the scenarios call
-  `/test/requests` (and the other `/test/*` side channels) on it. Do not reuse
-  the `/api/openrouter` provider base as `FAKE_LLM_URL`.
+  `https://<E2E_FAKE_LLM_HOSTNAME>` with **no** `/api/openrouter`, because the
+  scenarios call `/test/requests` (and the other `/test/*` side channels) on it.
+  The driver sends the Access service token to that origin and to `WORKER_URL`.
 
-Driver env: `E2E_PROFILE=deployed`, `WORKER_URL`,
-`E2E_BACKEND_URL=https://api.kilo.ai`, `FAKE_LLM_URL`, and a user token from
+Driver env: `E2E_PROFILE=deployed`, `WORKER_URL` (the Access-protected
+hostname; the Worker has no `workers.dev` or preview address),
+`E2E_ACCESS_CLIENT_ID` and `E2E_ACCESS_CLIENT_SECRET` (the Access service token,
+sent on every request to the Worker and registered on callback targets; set both
+or neither), `E2E_BACKEND_URL` (a backend
+that signs control tokens and stream tickets with `NEXTAUTH_SECRET_DEV`, not
+`https://api.kilo.ai`), `FAKE_LLM_URL`, and a user token from
 either `E2E_USER_TOKEN` or `E2E_AUTH_FILE`; optional `E2E_MODEL` (default
 `kilo/fake-deterministic`) and `E2E_GIT_URL`. `E2E_USER_TOKEN`, when set and
-non-empty, is an ordinary personal Kilo API token used as the source credential;
-it needs no separate `userId` or `email`. The driver exchanges it for
-short-lived control tokens and uses it directly for backend requests,
-including stream tickets. Otherwise `E2E_AUTH_FILE` must name a mode-600
+non-empty, is an ordinary personal Kilo API token issued by that backend and
+used as the source credential; it needs no separate `userId` or `email`. The
+driver sends it only to the backend: it exchanges it for short-lived control
+tokens and uses it for backend requests, including stream tickets. The Worker
+never receives it. Otherwise `E2E_AUTH_FILE` must name a mode-600
 JSON file carrying the `token` field. When neither supplies a token the run fails
 and names both variables. An empty value counts as unset; a whitespace-padded
 value is present but rejected, never trimmed.
@@ -738,9 +860,13 @@ The auth file, named by the optional `E2E_AUTH_FILE`, is JSON
 identity and the fake-llm admin bearer as one alternative to `E2E_USER_TOKEN` and
 `FAKE_LLM_ADMIN_TOKEN`. The token must be an **ordinary
 personal Kilo API token** (the `generateApiToken` family), obtained from the
-user's personal API key or CLI token flow. The driver exchanges it for
-short-lived Cloud Agent control tokens (`POST /api/cloud-agent-next/token`) and
-presents those to the Worker; stream-ticket requests still use the source token.
+personal API key or CLI token flow of the backend named by `E2E_BACKEND_URL`.
+The driver exchanges it for short-lived Cloud Agent control tokens
+(`POST /api/cloud-agent-next/token`) and presents those to the Worker;
+stream-ticket requests still use the source token. The Worker accepts those
+control tokens and stream tickets only when they are signed with
+`NEXTAUTH_SECRET_DEV`, so a token for `https://api.kilo.ai` cannot drive a
+passing run.
 Session/control tokens, organization tokens, and delegated/runtime tokens are
 refused as the **source** with a diagnostic. Neither token is printed. A
 `503 Service Unavailable` from the exchange means Cloud Agent token issuance is
@@ -750,9 +876,10 @@ Exact run command, from `services/cloud-agent-next`:
 
 ```bash
 E2E_PROFILE=deployed \
-WORKER_URL=https://cloud-agent-e2e-test.engineering-e11.workers.dev \
-FAKE_LLM_URL=https://fake-llm.engineering-e11.workers.dev \
-E2E_BACKEND_URL=https://api.kilo.ai \
+WORKER_URL=https://<access-protected-e2e-hostname> \
+E2E_ACCESS_CLIENT_ID=<client-id> E2E_ACCESS_CLIENT_SECRET=<client-secret> \
+FAKE_LLM_URL=https://<CLOUD_AGENT_E2E_FAKE_LLM_HOSTNAME> \
+E2E_BACKEND_URL=https://<backend-signing-with-NEXTAUTH_SECRET_DEV> \
 pnpm exec tsx test/e2e/run.ts cold-hot echo:hi
 ```
 
@@ -897,6 +1024,7 @@ exactly `auth-reject`. The end-of-run output is a machine-readable contract:
 
 ```
 unsupported: <name>
+retried: <name>
 Summary: <pass> passed, <fail> failed, <unsupported> unsupported
 Wall time: <seconds>s
 ```
@@ -908,14 +1036,19 @@ if any scenario failed, else `0`. A child that exceeds its watchdog deadline (it
 scenario budget plus ten minutes) is killed and reported as a failure. When
 `GITHUB_STEP_SUMMARY` is set the runner appends its `Summary:` line to that file.
 
-The `cloud-agent-e2e-tests` GitHub workflow
-(`.github/workflows/cloud-agent-e2e-tests.yml`) supports `workflow_dispatch`
-and `workflow_call`. The `cloud-agent-e2e-nightly` workflow calls it after
-deploying the e2e stack at 03:37 UTC each day. It runs `e2e:parallel` as one
-job and uploads `e2e.log`. Its `parallel` input defaults to `4` and sets
-`E2E_PARALLEL`; `only` selects scenarios. Job failure is the runner's exit code.
-The workflow keeps its workflow-level `concurrency` only. Use `run.ts <name> _`
-for a focused single scenario.
+The matrix retries a scenario once if its failure result line names a known
+transient infrastructure fault, such as `Failed query:`, `fetch failed`,
+`Stream did not connect`, or a tRPC 502/503/504 response. Earlier logs and
+event summaries do not affect retry eligibility. The runner does not retry
+children killed by a signal or the watchdog. The retry starts after 60 s in a
+fresh child and fake-LLM scope and appears on a `retried:` line. If the second
+attempt fails, the matrix reports a failure.
+
+The deployed stack is driven from an operator machine with `run.ts` and
+`matrix.ts`; the repository deploys and tests it through the scripts in
+`test/e2e/deploy/`. The `parallel` input of `matrix.ts` defaults to `4` and sets
+`E2E_PARALLEL`; `only` selects scenarios. The process exit code is the failure.
+Use `run.ts <name> _` for a focused single scenario.
 
 The gate's session release is bounded: `interruptSession` (15 s) then
 `deleteSession` (45 s), newest first. The 45 s delete bound is a CLIENT budget,
@@ -938,12 +1071,12 @@ prompt carries that shard's marker; a request the harness dials without the
 scenario's prompt (for example a buggy lazy create) is not attributed and stays a
 documented limit.
 
-Accepted production-coupling risk (repeated from `deploy/README.md`): dedicated
-Worker names keep the stack addressable separately from production; they do
-**not** isolate its resources. The e2e Worker render clones the production
-bindings — the production Hyperdrive/Postgres database, the `kilocode-sessions`
-R2 bucket, and production service bindings — and its endpoints are public with
-valid-token admission only, with no per-user isolation.
+Isolation (repeated from `deploy/README.md`): the e2e Worker render binds none
+of production's resources — no Hyperdrive, R2 bucket, service binding,
+production queue or production secret — and the fence rejects any. It is
+reachable only through the Access-protected custom domain and refuses requests
+without a valid Access assertion. There is still no per-user isolation inside
+the e2e Worker.
 
 Docker scope boundary: deploying the fake Worker needs no Docker (it is a Worker
 and a Durable Object, not a container image); deploying the Cloud Agent e2e
@@ -1001,8 +1134,8 @@ Troubleshooting:
   deployed profile refuses plain HTTP.
 - **Container cold-start timeout** — `cold-hot` defaults to 240s per
   turn; a first real container boot can exceed two minutes.
-- **Fake Worker `/health`** — `curl https://fake-llm.engineering-e11.workers.dev/health`
-  confirms the container Worker is up.
+- **Fake Worker `/health`** — through Access only: the `Prove the closed path`
+  step of the `Cloud Agent E2E` workflow checks it with the service token.
 
 ## Gateway contract
 
@@ -1120,9 +1253,9 @@ reusable catalog of planned and existing scenarios, see
 | `interrupt-mid-stream` | Interrupt an actively paced fake request and assert the active message is interrupted, not a queued message. |
 | `unknown-model` | Use a model rejected by the fake validation route and require synchronous rejection before sandbox creation or fake chat dispatch. |
 | `auth-reject` | Probes the deployed fake Worker's public auth boundary (model routes and `/test/*`) with/without valid bearers; declares `deployedHttpAuthBoundary`, so it is unsupported locally. |
-| `callback-completion` | Open the profile's callback sink, register `callbackTarget.url`, run `echo:done`, assert the sink received `status: 'completed'`. |
+| `callback-completion` | Run a cold `echo:warmup` turn, then register the callback sink and run `echo:done`. After the completed callback, verify the boot result still has its own stream-correlated assistant ID and `warmup` text, completed preparation with no failed step, and no failure. Verify the follow-up result has a different assistant ID and matches the callback text. Both results must match the callback's non-empty branch. |
 | `callback-batch-followup` | Queue two turns behind a paced callback session, assert one callback for the final queued turn, then assert a later hot turn emits a fresh callback and no extra one after the batch settles. |
-| `callback-interrupt` | Paced active turn + `interruptSession`, assert callback fires with `status: 'interrupted'`. |
+| `callback-interrupt` | Interrupt an active paced turn. Require the callback and message result to report `interrupted` with failure stage `interruption` and code `user_interrupt`. Verify the result's retryability and branch match the callback. |
 | `worktree-multi-chat-parallel` | New-plane only (`controlPlaneV2` + `controlPlaneRuntime`). See the new-plane table above: proves two chats stream at the same instant. |
 | `control-plane-callbacks` | New-plane only. See the new-plane table above: new-plane callback + persisted `cloud_agent_session_runs` report row. |
 | `command` | New-plane only. See the new-plane table above: `/compact` command and a required increase in the Kilo summary count. |
@@ -1134,7 +1267,9 @@ reusable catalog of planned and existing scenarios, see
 | `drain-linked-child` | Control-plane `unified` start: a foreground `task` whose child parks on a gate. The completion callback must not arrive during an 8s hold, then must arrive after release. This checks the task lifecycle; the foreground tool already blocks the parent reply. The callback sink is registered through `updateSession` because `start` does not accept `callbackTarget`. Runs in the default matrix selected by `matrix.ts`. |
 | `drain-background-child` | Control-plane background `task`. Requires the parent completion text while the child gate remains held, then checks that no completion callback arrives during an 8s hold. This tests drain after the parent replies. Runs in the default matrix. |
 | `drain-scheduled-cron` | Control-plane `cron_create` with a 20s delay. The scheduling callback must complete well before the resume text, and the resume must still appear. Disabled in the default matrix because the control-plane permission map denies `cron_create`; `--only` still runs it. |
-| `drain-scheduled-wakeup` | Same contract for `schedule_wakeup`. Disabled in the default matrix because the control-plane permission map denies `schedule_wakeup`; `--only` still runs it. |
+| `drain-scheduled-wakeup` | The scheduling callback completes before the wakeup turn. Use a registered workspace with an eligible Kilo v2 organization and set `E2E_WAKEUP_PROFILE_ID` to its shared profile. For local short wakeups, run `node scripts/prepare-kilo2-local.mjs <organization-uuid> --wakeups` from the service directory before starting the Worker. |
+
+The `--wakeups` option sets `CLOUD_WAKEUP_ORG_IDS` to the supplied local organization UUID in the generated dev config. Use that config to start or restart the local Cloud Agent Worker. Without this opt-in, wakeups are off.
 
 The three callback scenarios are shared definitions. Their `callbacks` capability
 is provided by the profile: a host HTTP sink under local Docker, and the e2e

@@ -1,4 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import type * as Sentry from '@sentry/nextjs';
+import { eq } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import type * as UtilsServer from '@kilocode/web-shared/lib/utils.server';
 import {
   buildAutoModelCatalogEntry,
   formatName,
@@ -6,6 +14,7 @@ import {
   getOpenRouterTranscriptionModels,
   getRawOpenRouterModels,
   OPENROUTER_CATALOGUE_MINIMUM_COUNTS,
+  openRouterModelsMetadataSource,
   resetOpenRouterModelsCaches,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import type {
@@ -18,13 +27,18 @@ import {
   mockOpenRouterModels,
   withoutFillerModels,
 } from '@kilocode/web-shared/tests/helpers/openrouter-models.helper';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   AUTO_MODELS,
   AUTO_SMALL_TARGET_MODELS,
   KILO_AUTO_EFFICIENT_MODEL,
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  modelNameWithRetirement,
+  retirementDate,
+  retirementNoteSuffix,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import {
   getDataCollectionRequiredModelIds,
   getProviderSlugsForModels,
@@ -40,23 +54,33 @@ import type * as UnavailableModelsModule from '@kilocode/web-shared/lib/ai-gatew
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import type * as CustomPricingConfigModule from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
-import {
-  getCustomPricingConfig,
-  resolveCustomPricingAliases,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import type * as PreferredProviderOrderConfigModule from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
-import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
-import type { CustomPricing } from '@kilocode/db/schema-types';
 import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<typeof UtilsServer>('@kilocode/web-shared/lib/utils.server'),
+  errorExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   ...jest.requireActual<typeof CustomPricingConfigModule>(
     '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'
   ),
-  getCustomPricingConfig: jest.fn(() => Promise.resolve({ models: [] })),
+  getCustomPricingConfig: jest.fn(() =>
+    Promise.resolve({ free_models: [] as string[], expensive_models: [] as string[] })
+  ),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
@@ -112,7 +136,7 @@ beforeEach(() => {
   resetOpenRouterModelsCaches();
 });
 
-function buildModel(overrides: Partial<OpenRouterModel> = {}): OpenRouterModel {
+function buildModel(overrides: Partial<OpenRouterCatalogModel> = {}): OpenRouterCatalogModel {
   return {
     id: 'vendor/model',
     name: 'Test Model',
@@ -146,80 +170,135 @@ describe('formatName', () => {
     jest.useRealTimers();
   });
 
-  it('does not add a price marker to expensive models', () => {
-    const model = buildModel({ pricing: { prompt: '0.00001', completion: '0' } });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+  it('does not derive a price marker from the catalog price', () => {
+    const model = buildModel({ pricing: { prompt: '0.00003', completion: '0' } });
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
-  it('leaves names that already end with a parenthesis untouched', () => {
+  it('appends ($$$$) to configured expensive models', () => {
+    expect(formatName(buildModel(), NOT_PREFERRED, true)).toBe('Test Model ($$$$)');
+  });
+
+  it('prefers the ($$$$) marker over (new) and parenthesized names', () => {
+    const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
+    expect(formatName(buildModel({ created: recentlyCreated }), 0, true)).toBe('Test Model ($$$$)');
+    expect(formatName(buildModel({ name: 'Test Model (preview)' }), NOT_PREFERRED, true)).toBe(
+      'Test Model (preview) ($$$$)'
+    );
+  });
+
+  it('prefixes the name before appending the ($$$$) marker', () => {
+    const model = buildModel({ id: 'openrouter/auto' });
+    expect(formatName(model, NOT_PREFERRED, true)).toBe('OpenRouter Test Model ($$$$)');
+  });
+
+  it('gives names that already end with a parenthesis no retirement date', () => {
     const model = buildModel({
       name: 'Test Model (free)',
       expiration_date: '2099-01-15',
     });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model (free)');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model (free)');
+    expect(retirementDate(model, NOT_PREFERRED)).toBeUndefined();
   });
 
   it('appends (new) for recently created preferred models', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated });
-    expect(formatName(model, 0)).toBe('Test Model (new)');
+    expect(formatName(model, 0, false)).toBe('Test Model (new)');
   });
 
   it('does not mark recent models as new when they are not preferred', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('does not mark older preferred models as new', () => {
     const createdLongAgo = Math.floor(Date.now() / 1000) - 30 * 24 * 3600;
     const model = buildModel({ created: createdLongAgo });
-    expect(formatName(model, 0)).toBe('Test Model');
+    expect(formatName(model, 0, false)).toBe('Test Model');
   });
 
-  it('appends the retirement date in UTC when it is within one month', () => {
-    const model = buildModel({
-      pricing: { prompt: '0.00002', completion: '0' },
-      expiration_date: '2026-07-01',
-    });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model (retires Jul 1)');
+  it('reports the retirement date when it is within one month', () => {
+    const model = buildModel({ expiration_date: '2026-07-01' });
+    expect(retirementDate(model, NOT_PREFERRED)).toBe('2026-07-01');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
-  it('does not append the retirement date when it is more than one month away', () => {
+  it('reports no retirement date when it is more than one month away', () => {
     const model = buildModel({ expiration_date: '2026-07-18' });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(retirementDate(model, NOT_PREFERRED)).toBeUndefined();
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
-  it('prefers the (new) marker over the retirement marker', () => {
+  it('prefers the (new) marker over the retirement date', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated, expiration_date: '2026-07-01' });
-    expect(formatName(model, 0)).toBe('Test Model (new)');
+    expect(formatName(model, 0, false)).toBe('Test Model (new)');
+    expect(retirementDate(model, 0)).toBeUndefined();
   });
 
   it('returns the name unchanged when no markers apply', () => {
     const model = buildModel({ created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('prefixes the name with OpenRouter for openrouter/ models without it', () => {
     const model = buildModel({ id: 'openrouter/auto', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('OpenRouter Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('OpenRouter Test Model');
   });
 
   it('does not prefix the name when it already contains OpenRouter', () => {
     const model = buildModel({ id: 'openrouter/auto', name: 'OpenRouter Test Model', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('OpenRouter Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('OpenRouter Test Model');
   });
 
   it('does not prefix the name for non-openrouter/ models', () => {
     const model = buildModel({ id: 'vendor/model', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('prefixes the name before appending markers', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ id: 'openrouter/auto', created: recentlyCreated });
-    expect(formatName(model, 0)).toBe('OpenRouter Test Model (new)');
+    expect(formatName(model, 0, false)).toBe('OpenRouter Test Model (new)');
+  });
+});
+
+describe('retirement note', () => {
+  const NOT_PREFERRED = -1;
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-17T00:00:00Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('builds the English note the web shows', () => {
+    expect(retirementNoteSuffix('2026-07-01')).toBe(' (retires Jul 1)');
+  });
+
+  it('builds no note without a date', () => {
+    expect(retirementNoteSuffix(undefined)).toBe('');
+    expect(retirementNoteSuffix('')).toBe('');
+  });
+
+  it('appends the web note to the name', () => {
+    expect(modelNameWithRetirement({ name: 'Test Model', retires_on: '2026-07-01' })).toBe(
+      'Test Model (retires Jul 1)'
+    );
+  });
+
+  it('leaves the name alone without a date', () => {
+    expect(modelNameWithRetirement({ name: 'Test Model' })).toBe('Test Model');
+  });
+
+  it('normalizes a timestamp-shaped expiration date to its UTC day', () => {
+    expect(
+      retirementDate(buildModel({ expiration_date: '2026-07-01T12:00:00Z' }), NOT_PREFERRED)
+    ).toBe('2026-07-01');
   });
 });
 
@@ -618,29 +697,7 @@ describe('alias pricing', () => {
   const firstRoutePricing = { prompt: '0.000002', completion: '0.000004' };
   const preferredRoutePricing = { prompt: '0.0000005', completion: '0.0000015' };
 
-  function customPricing(
-    model: string,
-    prompt_per_million: number,
-    overrides: Partial<CustomPricing> = {}
-  ): CustomPricing {
-    return {
-      model,
-      pricing: [
-        {
-          start_context_length: 0,
-          pricing: {
-            prompt_per_million,
-            completion_per_million: prompt_per_million * 2,
-            input_cache_read_per_million: null,
-            input_cache_write_per_million: null,
-          },
-        },
-      ],
-      ...overrides,
-    };
-  }
-
-  async function getCatalog(catalog: OpenRouterModel[] = [alias, target]) {
+  async function getCatalog(catalog: OpenRouterCatalogModel[] = [alias, target]) {
     global.fetch = jest.fn(() =>
       Promise.resolve(createMockResponse({ jsonData: cataloguePayload(catalog) }))
     ) as unknown as typeof fetch;
@@ -665,13 +722,6 @@ describe('alias pricing', () => {
     },
   };
 
-  /** Serves the stored entries as getCustomPricingConfig does, with aliases resolved. */
-  function mockStoredCustomPricing(...models: CustomPricing[]) {
-    jest
-      .mocked(getCustomPricingConfig)
-      .mockResolvedValue(resolveCustomPricingAliases({ models }, aliasMetadata));
-  }
-
   beforeEach(() => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(aliasMetadata);
     // The rule matches the target id but not the alias id.
@@ -686,7 +736,6 @@ describe('alias pricing', () => {
     jest
       .mocked(getPreferredProviderOrderConfig)
       .mockResolvedValue(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG);
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
   });
 
   it("shows the target's preferred route price on the alias and keeps the alias identity", async () => {
@@ -727,40 +776,6 @@ describe('alias pricing', () => {
     );
   });
 
-  it("shows the target's custom price on the alias without the target's discount label", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.25, { discountPercentage: 50 }));
-
-    const model = await getCatalog();
-
-    expect(model(target.id)?.name).toBe(`${target.name} (50% off)`);
-    expect(model(alias.id)?.name).toBe(alias.name);
-    expect(model(alias.id)?.pricing).toEqual(model(target.id)?.pricing);
-    expect(model(alias.id)?.pricing).toMatchObject({
-      prompt: '0.000000250000',
-      completion: '0.000000500000',
-    });
-  });
-
-  it("applies the target's custom price to an alias whose target is not listed", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.25, { discountPercentage: 50 }));
-
-    const model = await getCatalog([alias]);
-
-    expect(model(alias.id)?.name).toBe(alias.name);
-    expect(model(alias.id)?.pricing).toMatchObject({
-      prompt: '0.000000250000',
-      completion: '0.000000500000',
-    });
-  });
-
-  it("shows the target's route price when the target's custom price is fallback-only", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.75, { fallbackOnly: true }));
-
-    const model = await getCatalog();
-
-    expect(model(alias.id)?.pricing).toEqual(preferredRoutePricing);
-  });
-
   it('keeps the alias price when the target is not in the upstream catalog', async () => {
     const model = await getCatalog([alias]);
 
@@ -778,6 +793,111 @@ describe('alias pricing', () => {
 
     expect(model(target.id)).toBeUndefined();
     expect(model(alias.id)?.pricing).toEqual(firstRoutePricing);
+  });
+});
+
+describe('alias free class', () => {
+  const freeTarget = buildModel({
+    id: 'vendor/model:free',
+    pricing: { prompt: '0', completion: '0' },
+  });
+  const paidTarget = buildModel({ id: 'vendor/paid-model' });
+  const freeAlias = buildModel({
+    id: '~vendor/free-latest',
+    pricing: { prompt: '0', completion: '0' },
+  });
+  const paidAlias = buildModel({ id: '~vendor/paid-latest' });
+
+  beforeEach(() => {
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
+      [freeAlias.id]: {
+        id: freeAlias.id,
+        name: freeAlias.name,
+        endpoints: [],
+        alias_target: { slug: freeTarget.id },
+      },
+      [freeTarget.id]: { id: freeTarget.id, name: freeTarget.name, endpoints: [] },
+      [paidAlias.id]: {
+        id: paidAlias.id,
+        name: paidAlias.name,
+        endpoints: [],
+        alias_target: { slug: paidTarget.id },
+      },
+      [paidTarget.id]: { id: paidTarget.id, name: paidTarget.name, endpoints: [] },
+    });
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
+  });
+
+  it('classifies an alias row by the model it serves', async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        createMockResponse({
+          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+        })
+      )
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null });
+
+    expect(models.data.find(model => model.id === freeAlias.id)).toMatchObject({
+      isFree: true,
+      mayTrainOnYourPrompts: true,
+    });
+    expect(models.data.find(model => model.id === paidAlias.id)).toMatchObject({
+      isFree: false,
+      mayTrainOnYourPrompts: false,
+    });
+  });
+
+  it('reports the training flag of the model an alias serves', async () => {
+    jest.mocked(getDataCollectionRequiredModelIds).mockResolvedValueOnce(new Set([paidTarget.id]));
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        createMockResponse({
+          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+        })
+      )
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null });
+
+    // The listing reports one training flag per served model, whatever id the row carries.
+    expect(models.data.find(model => model.id === paidAlias.id)).toMatchObject({
+      isFree: false,
+      mayTrainOnYourPrompts: true,
+    });
+    expect(models.data.find(model => model.id === paidTarget.id)).toMatchObject({
+      isFree: false,
+      mayTrainOnYourPrompts: true,
+    });
+  });
+
+  it('marks configured expensive models and aliases that serve them, unless they are free', async () => {
+    jest.mocked(getCustomPricingConfig).mockResolvedValue({
+      free_models: [],
+      expensive_models: [paidTarget.id, freeTarget.id],
+    });
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        createMockResponse({
+          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+        })
+      )
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null }).finally(() =>
+      jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG)
+    );
+    const nameOf = (id: string) => models.data.find(model => model.id === id)?.name;
+
+    expect(nameOf(paidTarget.id)).toBe('Test Model ($$$$)');
+    expect(nameOf(paidAlias.id)).toBe('Test Model ($$$$)');
+    expect(nameOf(freeTarget.id)).toBe('Test Model');
+    expect(nameOf(freeAlias.id)).toBe('Test Model');
   });
 });
 
@@ -1042,6 +1162,43 @@ describe('OpenRouter transcription model fetcher', () => {
 });
 
 describe('live catalogue validation', () => {
+  it('rejects a multiline credential on a cache miss without fetching or disclosing it', async () => {
+    const { url } = openRouterModelsMetadataSource;
+    await db.delete(ai_gateway_metadata_cache).where(eq(ai_gateway_metadata_cache.url, url));
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn<Promise<string>, [string, string]>(
+      async () => 'catalogue-fixture-first\r\ncatalogue-fixture-second'
+    );
+    installServerSecretRead(read);
+    global.fetch = jest.fn(async () => new Response('{}'));
+    const warn = jest.mocked(warnExceptInTest);
+    warn.mockClear();
+    jest.mocked(errorExceptInTest).mockClear();
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+
+    try {
+      await expect(getRawOpenRouterModels()).rejects.toThrow(
+        /^Invalid provider credential header$/
+      );
+      expect(read).toHaveBeenCalledWith('OPENROUTER_API_KEY', expect.any(String));
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(warn.mock.calls).toEqual([
+        [
+          expect.stringContaining(
+            `[cached-fetch] metadata-cache ${url} refresh failed: Invalid provider credential header;`
+          ),
+        ],
+      ]);
+      expect(warn.mock.calls.flat().join(' ')).not.toContain('catalogue-fixture-');
+      expect(errorExceptInTest).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+      expect(captureMessage).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
+  });
+
   afterEach(() => {
     global.fetch = originalFetch;
   });

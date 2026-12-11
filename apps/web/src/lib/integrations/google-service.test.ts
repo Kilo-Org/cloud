@@ -18,7 +18,7 @@ describe('google OAuth config hardening', () => {
   test('smoke: generated OAuth URL uses the configured redirect URI', async () => {
     const { buildGoogleOAuthUrl } = await import('@/lib/integrations/google-service');
 
-    const oauthUrl = buildGoogleOAuthUrl('state-123', [GOOGLE_CAPABILITY.CALENDAR_READ]);
+    const oauthUrl = await buildGoogleOAuthUrl('state-123', [GOOGLE_CAPABILITY.CALENDAR_READ]);
     const redirectUri = new URL(oauthUrl).searchParams.get('redirect_uri');
 
     expect(redirectUri).toBe(VALID_REDIRECT_URI);

@@ -1,0 +1,306 @@
+import { z } from 'zod';
+import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
+import {
+  AUTO_ROUTING_UTS_AUDIENCE,
+  KILO_API_AUDIENCE,
+  INTERNAL_READ_PROXY_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+  KILO_MCP_AUDIENCE,
+  UTS_ACCOUNT_AUDIENCE,
+} from './scopes';
+import { UTS_MAX_TOKENS_PER_CALL, UtsAudienceSchema, UtsScopeSchema } from './token';
+
+/** Paths of the mint Worker's OAuth endpoints on the issuer origin (design 5.4). */
+export const UTS_AUTHORIZE_PATH = '/authorize';
+export const UTS_TOKEN_PATH = '/token';
+export const UTS_REVOKE_PATH = '/revoke';
+export const UTS_INTROSPECT_PATH = '/introspect';
+
+/** Maximum scopes a registered public first-party client can authorize in one grant. */
+export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
+
+export const UTS_GRANT_TYPES = {
+  authorizationCode: 'authorization_code',
+  refreshToken: 'refresh_token',
+  deviceCode: 'urn:ietf:params:oauth:grant-type:device_code',
+  /** RFC 8693: the broker exchange of design 5.9 (`src/exchange/` in `services/uts`). */
+  tokenExchange: 'urn:ietf:params:oauth:grant-type:token-exchange',
+} as const;
+
+/** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
+export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256'] as const;
+
+/**
+ * RFC 8707 resource indicator of a Kilo service: `urn:kilo:service:<audience>`. A client names
+ * the services it needs at the authorization endpoint; each becomes one token audience.
+ */
+export const UTS_RESOURCE_PREFIX = 'urn:kilo:service:';
+
+export function resourceOfAudience(audience: string): string {
+  return `${UTS_RESOURCE_PREFIX}${UtsAudienceSchema.parse(audience)}`;
+}
+
+/**
+ * The HTTPS resource origins each environment accepts as RFC 8707 resource indicators, and the
+ * audience each names; RFC 9728 metadata names the same origin (`protectedResourceMetadataFor`).
+ * A table per environment, so an origin of another environment names nothing.
+ *
+ * - Production: the web app (`kilo-api`; the origin `resolveAppUrl` in
+ *   `packages/web-shared/src/lib/constants.ts` uses), the UTS issuer (`uts`, the account API), and
+ *   the Workers that accept UTS tokens on their own origins, from their route configs. An entry
+ *   here does not activate a service: the service proves its caller before it accepts the tokens.
+ *   Kilo MCP is the one path-bearing entry: its resource is the exact URL
+ *   `https://mcp.kiloapps.io/mcp` (RFC 9728 resource of the MCP endpoint), matched exactly like
+ *   every other entry, so no other path, prefix or trailing slash of that origin names it.
+ *   `pages-dev` is the Pages deployment that authenticates against the production web app.
+ * - Development: loopback only: the local web app on its default port (`PORT` unset), the local
+ *   AI gateway on its `dev:start` port (`KILO_PORT_OFFSET` unset), the local issuer, each Worker on
+ *   its local development port (Session Ingest uses 8821),
+ *   and the local Kilo MCP endpoint `http://localhost:8815/mcp`.
+ *
+ * The AI gateway (`kilo-gateway`) has one canonical origin per deployed environment, the one its
+ * deploy targets and `apps/web/ai-gateway-rewrites.mjs` name: `https://ai-gateway.kilo.ai`. A
+ * request that reaches the gateway through a web app
+ * rewrite (`/api/gateway`, `/api/openrouter`) or under another host still names this origin: the
+ * table is fixed here and never read from a request's `Host`. Its public inference endpoints are
+ * resources of their own on that origin, at the fixed paths in `KILO_GATEWAY_ENDPOINT_PATHS`; they
+ * are not listed here, and `audienceOfResource` accepts only their exact URLs.
+ */
+export const UTS_RESOURCE_ORIGINS: Readonly<
+  Record<UtsEnvironment, Readonly<Record<string, string>>>
+> = {
+  production: {
+    'https://app.kilo.ai': KILO_API_AUDIENCE,
+    [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
+    'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
+    'https://ai-attribution.kiloapps.io': 'ai-attribution',
+    'https://session-sync.kiloapps.io': 'session-sync',
+    'https://notifications.kiloapps.io': 'notifications',
+    'https://events.kiloapps.io': 'event-service',
+    'https://latency.kiloapps.io': 'latency-ingest',
+    'https://chat.kiloapps.io': 'kilo-chat',
+    'https://ingest.kilosessions.ai': 'session-ingest',
+    'https://user-data-export.kilosessions.ai': 'user-data-export',
+    'https://git-token-service.kilosessions.ai': 'git-token-service',
+    'https://cloud-agent-next.kilosessions.ai': 'cloud-agent-next',
+    'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
+    'https://pages-dev.kiloapps.io': 'pages-dev',
+    'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
+    'https://sts.kiloapps.io': 'sts',
+    'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
+  },
+  development: {
+    'http://localhost:3000': KILO_API_AUDIENCE,
+    'http://localhost:3010': KILO_GATEWAY_AUDIENCE,
+    [UTS_ENDPOINTS.development.issuer]: UTS_ACCOUNT_AUDIENCE,
+    'http://localhost:8810': AUTO_ROUTING_UTS_AUDIENCE,
+    'http://localhost:8787': 'ai-attribution',
+    'http://localhost:8817': 'session-sync',
+    'http://localhost:8804': 'notifications',
+    'http://localhost:8809': 'event-service',
+    'http://localhost:8816': 'latency-ingest',
+    'http://localhost:8808': 'kilo-chat',
+    'http://localhost:8821': 'session-ingest',
+    'http://localhost:8818': 'user-data-export',
+    'http://localhost:8802': 'git-token-service',
+    'http://localhost:8794': 'cloud-agent-next',
+    'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
+    'http://localhost:8825': 'sts',
+    'http://localhost:8828': INTERNAL_READ_PROXY_AUDIENCE,
+  },
+};
+
+/**
+ * The AI gateway's public inference endpoints. Each one is an RFC 9728 protected resource of its
+ * own: the gateway serves the endpoint's metadata at
+ * `/.well-known/oauth-protected-resource<path>`, names that exact endpoint URL there, and a client
+ * sends it back as its RFC 8707 resource indicator. The list is canonical, so the gateway never
+ * derives a resource path from a request; an endpoint that is not listed has no metadata.
+ */
+export const KILO_GATEWAY_ENDPOINT_PATHS = [
+  '/api/v1/chat/completions',
+  '/api/v1/responses',
+  '/api/v1/messages',
+  '/api/v1/embeddings',
+  '/api/v1/audio/transcriptions',
+  '/api/v1/fim/completions',
+  '/api/v1/systemone',
+] as const;
+
+/** The AI gateway's read-only profile and balance endpoint for consented callers. */
+export const KILO_GATEWAY_PROFILE_PATH = '/api/v1/profile';
+
+/**
+ * The scopes advertised for an AI gateway protected-resource path, or null when the path is not a
+ * registered gateway protected resource.
+ */
+export function gatewayProtectedResourceScopes(path: string): readonly string[] | null {
+  if ((KILO_GATEWAY_ENDPOINT_PATHS as readonly string[]).includes(path)) {
+    return [KILO_GATEWAY_INFERENCE_SCOPE];
+  }
+  if (path === KILO_GATEWAY_PROFILE_PATH) {
+    return [KILO_GATEWAY_PROFILE_READ_SCOPE];
+  }
+  return null;
+}
+
+/**
+ * The exact scopes permitted by a registered gateway endpoint resource URL in `environment`, or
+ * null when `resource` is not a path-specific gateway endpoint resource.
+ */
+export function endpointScopesOfResource(
+  resource: string,
+  environment: UtsEnvironment
+): readonly string[] | null {
+  const gatewayOrigin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  if (gatewayOrigin === null || !resource.startsWith(gatewayOrigin)) return null;
+  const path = resource.slice(gatewayOrigin.length);
+  return gatewayProtectedResourceScopes(path);
+}
+
+/** The resource origin of `audience` in `environment`, or null when the table names none. */
+export function resourceOriginOf(environment: UtsEnvironment, audience: string): string | null {
+  const found = Object.entries(UTS_RESOURCE_ORIGINS[environment]).find(
+    ([, named]) => named === audience
+  );
+  return found === undefined ? null : found[0];
+}
+
+/**
+ * The exact resource identifier an AI gateway endpoint path names in `environment`, or null when
+ * the path is not a registered gateway protected resource.
+ */
+export function gatewayEndpointResource(environment: UtsEnvironment, path: string): string | null {
+  if (gatewayProtectedResourceScopes(path) === null) return null;
+  const origin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  return origin === null ? null : `${origin}${path}`;
+}
+
+/**
+ * The audience a resource indicator names in `environment`, or null when it names no Kilo service
+ * there. Three forms, each an exact string: `urn:kilo:service:<audience>`, an origin of the
+ * environment's `UTS_RESOURCE_ORIGINS` table, and an AI gateway endpoint URL
+ * (`gatewayEndpointResource`). Another environment's origin, an unlisted path, a trailing slash or
+ * a query names nothing.
+ */
+export function audienceOfResource(resource: string, environment: UtsEnvironment): string | null {
+  const origins = UTS_RESOURCE_ORIGINS[environment];
+  if (Object.hasOwn(origins, resource)) return origins[resource] ?? null;
+  const gatewayOrigin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  if (
+    gatewayOrigin !== null &&
+    gatewayEndpointResource(environment, resource.slice(gatewayOrigin.length)) === resource
+  ) {
+    return KILO_GATEWAY_AUDIENCE;
+  }
+  if (!resource.startsWith(UTS_RESOURCE_PREFIX)) return null;
+  const audience = UtsAudienceSchema.safeParse(resource.slice(UTS_RESOURCE_PREFIX.length));
+  return audience.success ? audience.data : null;
+}
+
+/**
+ * Error codes of RFC 6749 sections 4.1.2.1 and 5.2, RFC 7009, RFC 8628 section 3.5, RFC 8707 and
+ * RFC 9449.
+ */
+export const OAUTH_ERROR_CODES = [
+  'invalid_request',
+  'invalid_client',
+  'invalid_grant',
+  'unauthorized_client',
+  'unsupported_grant_type',
+  'unsupported_response_type',
+  'unsupported_token_type',
+  'invalid_scope',
+  'invalid_target',
+  'invalid_dpop_proof',
+  'access_denied',
+  'server_error',
+  'temporarily_unavailable',
+  'authorization_pending',
+  'slow_down',
+  'expired_token',
+  /** The browser-session API (`browser-sessions.ts`): the handle names no live session. */
+  'invalid_session',
+  /** RFC 9470: the scope needs a fresher sign-in; `WWW-Authenticate` carries `max_age`. */
+  'insufficient_user_authentication',
+  /**
+   * The `kilo-mobile` code exchange (`attestation.ts`) carried no device attestation, or an App
+   * Attest assertion whose key UTS does not hold: attest a new key and send the exchange again
+   * while the code lasts.
+   */
+  'attestation_required',
+  /**
+   * Silent organization token minting (`POST /token` with `org`) requires interactive SSO for the
+   * selected organization because the organization enforces enterprise SSO.
+   */
+  'interaction_required',
+] as const;
+export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
+
+export const OAuthErrorSchema = z.strictObject({
+  error: z.enum(OAUTH_ERROR_CODES),
+  error_description: z.string().optional(),
+});
+
+/** One access token of a token response: one audience and one scope. */
+export const IssuedTokenSchema = z.strictObject({
+  access_token: z.string().min(1),
+  token_type: z.literal('Bearer'),
+  expires_in: z.number().int().positive(),
+  audience: UtsAudienceSchema,
+  scope: UtsScopeSchema,
+});
+export type IssuedToken = z.infer<typeof IssuedTokenSchema>;
+
+/**
+ * A token response (RFC 6749, section 5.1). One call mints one token per scope, up to 8:
+ * `issued_tokens` lists every token, and the RFC 6749 members describe the first one, so a client
+ * that asked for one scope reads the standard members only. Access tokens are bearer tokens; the
+ * first-party refresh grant is the DPoP-bound credential. `refresh_token` is present when the call
+ * created a grant or rotated a third-party token; a first-party refresh keeps its grant.
+ */
+export const TokenResponseSchema = z
+  .strictObject({
+    access_token: z.string().min(1),
+    token_type: z.literal('Bearer'),
+    expires_in: z.number().int().positive(),
+    scope: UtsScopeSchema,
+    issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
+    refresh_token: z.string().min(1).optional(),
+    refresh_token_expires_in: z.number().int().positive().optional(),
+  })
+  .refine(
+    response =>
+      response.issued_tokens[0]?.access_token === response.access_token &&
+      response.issued_tokens[0].scope === response.scope,
+    'the standard members describe the first issued token'
+  )
+  .refine(
+    response =>
+      (response.refresh_token === undefined) === (response.refresh_token_expires_in === undefined),
+    'refresh_token and refresh_token_expires_in come together'
+  );
+export type TokenResponse = z.infer<typeof TokenResponseSchema>;
+
+/**
+ * An introspection response (RFC 7662, section 2.2). UTS introspects the refresh credentials it
+ * issues; an access token is a JWT that every service verifies locally (design 5.4), so it, like
+ * any unknown, expired, revoked or foreign token, answers `{ active: false }`.
+ */
+export const IntrospectionResponseSchema = z.discriminatedUnion('active', [
+  z.strictObject({ active: z.literal(false) }),
+  z.strictObject({
+    active: z.literal(true),
+    token_type: z.literal('refresh_token'),
+    client_id: z.string().min(1),
+    sub: z.string().min(1),
+    scope: z.string().min(1),
+    iat: z.number().int().positive(),
+    exp: z.number().int().positive(),
+    iss: z.url(),
+    sid: z.uuid(),
+  }),
+]);
+export type IntrospectionResponse = z.infer<typeof IntrospectionResponseSchema>;

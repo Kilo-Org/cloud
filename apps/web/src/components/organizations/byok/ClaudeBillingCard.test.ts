@@ -166,7 +166,7 @@ describe('ClaudeBillingCardView', () => {
       expect(details[0].querySelector('summary')?.textContent).toBe(
         'How Linked billing with Claude Platform works'
       );
-      expect(details[0].textContent).toContain('Kilo does not fall back to Kilo credits.');
+      expect(details[0].textContent).toContain('unless "Fall back to Kilo credits" is turned on.');
       expect(details[0].textContent).toContain('owner, admin, or billing admin');
       expect(details[0].textContent).toContain('Claude API organizations only');
       expect(details[0].textContent).toContain(

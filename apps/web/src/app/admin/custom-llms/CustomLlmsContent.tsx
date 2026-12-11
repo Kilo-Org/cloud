@@ -36,6 +36,7 @@ import {
   useCopyCustomLlm,
   useUpsertCustomLlm,
   useDeleteCustomLlm,
+  useSetCustomLlmEnabled,
 } from '@/app/admin/api/custom-llms/hooks';
 import {
   CustomLlmCredentialsSchema,
@@ -48,6 +49,7 @@ import { formatZodError } from '@/lib/zod/format-zod-error';
 import { toast } from 'sonner';
 import { ChevronRight, Copy as CopyIcon, Globe, Handshake, Lock, Plus, Pencil } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Switch } from '@/components/ui/switch';
 import Editor, { type EditorProps } from '@monaco-editor/react';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
@@ -88,7 +90,6 @@ const CREDENTIAL_FORMATS: { title: string; description: ReactNode; example: stri
     ),
     example: `{
   "type": "secure_proxy",
-  "proxy_secret": "KILO_AI_GATEWAY_SECURE_PROXY_SECRET value",
   "config": {
     "url": "https://upstream.example.com/v1",
     "extra_headers": { "Authorization": "Bearer YOUR_API_KEY" }
@@ -203,6 +204,7 @@ export function CustomLlmsContent() {
   const upsertMutation = useUpsertCustomLlm();
   const copyMutation = useCopyCustomLlm();
   const deleteMutation = useDeleteCustomLlm();
+  const setEnabledMutation = useSetCustomLlmEnabled();
   const [editor, setEditor] = useState<EditorState>(initialEditorState);
   const [copy, setCopy] = useState<CopyState | null>(null);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
@@ -428,6 +430,18 @@ export function CustomLlmsContent() {
     if (change?.kind === 'copy') await submitCopy(change.input);
   }, [pendingChange, submitUpsert, submitCopy]);
 
+  const handleSetEnabled = useCallback(
+    async (publicId: string, isEnabled: boolean) => {
+      try {
+        await setEnabledMutation.mutateAsync({ public_id: publicId, is_enabled: isEnabled });
+        toast.success(isEnabled ? 'Custom LLM enabled' : 'Custom LLM disabled');
+      } catch (error) {
+        toast.error(formatZodError(error));
+      }
+    },
+    [setEnabledMutation]
+  );
+
   const handleDelete = useCallback(
     async (publicId: string) => {
       try {
@@ -458,6 +472,7 @@ export function CustomLlmsContent() {
         <Table>
           <TableHeader>
             <TableRow>
+              <TableHead>Enabled</TableHead>
               <TableHead>Public ID</TableHead>
               <TableHead>Display Name</TableHead>
               <TableHead>Access</TableHead>
@@ -468,13 +483,29 @@ export function CustomLlmsContent() {
           <TableBody>
             {data?.items.length === 0 && (
               <TableRow>
-                <TableCell colSpan={5} className="text-muted-foreground text-center">
+                <TableCell colSpan={6} className="text-muted-foreground text-center">
                   No custom LLMs defined yet.
                 </TableCell>
               </TableRow>
             )}
             {data?.items.map(item => (
               <TableRow key={item.public_id}>
+                <TableCell>
+                  <Switch
+                    checked={item.definition.is_enabled !== false}
+                    onCheckedChange={checked => handleSetEnabled(item.public_id, checked)}
+                    disabled={
+                      setEnabledMutation.isPending &&
+                      setEnabledMutation.variables?.public_id === item.public_id
+                    }
+                    aria-label={`${item.definition.is_enabled !== false ? 'Disable' : 'Enable'} ${item.public_id}`}
+                    title={
+                      item.definition.is_enabled !== false
+                        ? 'Disable custom LLM'
+                        : 'Enable custom LLM'
+                    }
+                  />
+                </TableCell>
                 <TableCell className="font-mono text-sm">{item.public_id}</TableCell>
                 <TableCell>{item.definition.display_name}</TableCell>
                 <TableCell>
@@ -659,11 +690,19 @@ export function CustomLlmsContent() {
                     rejected.
                   </li>
                   <li>
+                    <code>reasoning_effort_map</code> replaces requested reasoning efforts before
+                    they are sent upstream, such as{' '}
+                    <code>{'{ "xhigh": "high", "max": "high" }'}</code>. Partners check the replaced
+                    effort against <code>opencode_settings.reasoning_options</code>.
+                  </li>
+                  <li>
                     <code>api_kinds</code> lists the served APIs (<code>chat_completions</code>,{' '}
-                    <code>messages</code>, <code>responses</code>). It must include the one{' '}
-                    <code>opencode_settings.ai_sdk_provider</code> picks: Messages for{' '}
-                    <code>anthropic</code>, Responses for <code>openai</code>, otherwise Chat
-                    Completions, which is also the only API served without it.
+                    <code>messages</code>, <code>responses</code>, <code>generate_content</code>).
+                    It must include the one <code>opencode_settings.ai_sdk_provider</code> picks:
+                    Messages for <code>anthropic</code>, Responses for <code>openai</code>,
+                    otherwise Chat Completions, which is also the only API served without it.{' '}
+                    <code>generate_content</code> needs <code>internal_id</code> and no{' '}
+                    <code>disable_url_suffix</code>.
                   </li>
                   <li>
                     IDs ending in <code>-free</code> or starting with <code>stealth/</code> are free
@@ -697,6 +736,24 @@ export function CustomLlmsContent() {
                     </code>{' '}
                     to offer it to everyone, subject to organization provider allow lists. Without
                     any of these, nobody can use the model.
+                  </li>
+                  <li>
+                    A free public model also serves anonymous callers; add{' '}
+                    <code>&quot;require_authentication&quot;: true</code> to <code>public</code> to
+                    require sign-in. This also keeps it out of <code>kilo-auto/free</code>.
+                  </li>
+                  <li>
+                    Add <code>&quot;require_data_consent&quot;: true</code> to <code>public</code>{' '}
+                    to serve only signed-in users who accepted its data terms at{' '}
+                    <code>/consent/&lt;public_id&gt;</code>. Other users get an error that links
+                    there. The terms promise a free model, so this needs a free public ID and no{' '}
+                    <code>pricing</code>. It also keeps the model out of <code>kilo-auto/free</code>
+                    .
+                  </li>
+                  <li>
+                    <code>&quot;is_enabled&quot;: false</code> treats the custom LLM as deleted
+                    until it is enabled again; a disabled partner falls back to the gateway. Unset
+                    means enabled.
                   </li>
                   <li>
                     Routing picks up changes within about a minute; public models and new providers

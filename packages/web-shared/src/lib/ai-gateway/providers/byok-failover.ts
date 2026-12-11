@@ -7,11 +7,10 @@ import {
   type SendUpstreamAttemptInput,
   type SendUpstreamAttemptResult,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
 const MIN_FAILOVER_BUDGET_MS = 30_000;
-const ERROR_BODY_READ_TIMEOUT_MS = 1_000;
-const MAX_ERROR_BODY_CHARS = 16 * 1024;
 const ERROR_CODE_PATTERN = /^[\w.:-]{1,64}$/;
 
 type ByokFailoverResult = {
@@ -37,30 +36,14 @@ function byokProviderIds(route: ProviderRoute) {
   return route.userByok?.map(byok => byok.providerId) ?? [];
 }
 
-/** Reads a bounded error body, giving up on a slow or oversized one. Consumes the response. */
-async function readErrorBody(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) return null;
-  const timeout = setTimeout(
-    () => void reader.cancel().catch(() => {}),
-    ERROR_BODY_READ_TIMEOUT_MS
-  );
-  const decoder = new TextDecoder();
-  let text = '';
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-      if (text.length > MAX_ERROR_BODY_CHARS) return null;
-    }
-    return JSON.parse(text + decoder.decode());
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
-    void reader.cancel().catch(() => {});
-  }
+function attemptRoute(
+  route: ProviderRoute
+): Pick<ByokFailoverAttempt, 'provider_type' | 'byok_provider_ids' | 'kilo_credits_fallback'> {
+  return {
+    provider_type: route.provider.type,
+    byok_provider_ids: byokProviderIds(route),
+    ...(route.kiloCreditsFallback ? { kilo_credits_fallback: true } : {}),
+  };
 }
 
 function codeOf(value: unknown): string | undefined {
@@ -74,7 +57,7 @@ function codeOf(value: unknown): string | undefined {
  */
 async function readErrorCode(response: Response): Promise<string | undefined> {
   try {
-    const body = await readErrorBody(response);
+    const body = await readBoundedErrorBody(response);
     if (!isRecord(body)) return undefined;
     const error = isRecord(body.error) ? body.error : {};
     return codeOf(body.error_type) ?? codeOf(error.code) ?? codeOf(error.type) ?? codeOf(body.code);
@@ -107,8 +90,9 @@ type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
 /**
  * Sends the request through its first route and, while a route's upstream fails with an
  * unsuccessful status, through the next of `failoverRoutes`. When every route fails, the last
- * failure is returned. `getProvider` lists only the owner's BYOK keys after a BYOK key, so
- * failover never reaches Kilo's route or another payer's connection from one. A partner route
+ * failure is returned. `getProvider` lists only the owner's BYOK routes after a BYOK route, so
+ * failover never reaches another payer's connection from one, and reaches Kilo's route only as
+ * the last route, when the owner's setting allows falling back to Kilo credits. A partner route
  * fails over to Kilo's gateway route, which Kilo pays for as well.
  */
 export async function sendUpstreamAttemptWithByokFailover(
@@ -154,6 +138,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'client-disconnected';
       break;
     }
+    providerContext.onUpstreamFailure?.();
     // All attempts share one upstream budget, so the invocation still ends within the route's
     // maxDuration with time left for usage accounting.
     if (remainingBudgetMs(startedAt) < MIN_FAILOVER_BUDGET_MS) {
@@ -178,8 +163,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       nextProviderIds: byokProviderIds(next),
     });
     pending.push({
-      provider_type: providerContext.provider.type,
-      byok_provider_ids: byokProviderIds(providerContext),
+      ...attemptRoute(providerContext),
       status: failed.status,
       errorCode: readErrorCode(failed),
       duration_ms: attemptDurationMs,
@@ -202,8 +186,7 @@ export async function sendUpstreamAttemptWithByokFailover(
   }
   const failed = failedResponse(attempt);
   pending.push({
-    provider_type: providerContext.provider.type,
-    byok_provider_ids: byokProviderIds(providerContext),
+    ...attemptRoute(providerContext),
     status: attemptStatus(attempt),
     // The client still reads the failure, so the code comes from a copy.
     errorCode: failed ? readErrorCode(failed.clone()) : Promise.resolve(undefined),

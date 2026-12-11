@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
 import { fetchBatchedReviewDecisions } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { parseGitHubOwnerRepo } from '@/lib/integrations/platforms/github/repository-coordinates';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -290,6 +291,31 @@ export async function executeBatchReviewDecisionFetch(owner: TenantOwner): Promi
       appType,
     });
   } catch (error) {
+    if (isGitHubIpAllowListDenial(error)) {
+      logExceptInTest(
+        JSON.stringify({
+          event: 'github.batch_review_decision_denied',
+          reason: 'github_ip_allow_list',
+          claimedCount: batchEntries.length,
+        })
+      );
+      try {
+        await abandonClaimedRows(abandonRowsFromClaimed(batchEntries.map(({ row }) => row)));
+      } catch (abandonError) {
+        logExceptInTest(
+          JSON.stringify({ event: 'github.batch_review_decision_abandon_ip_allow_list_failed' })
+        );
+        captureException(abandonError, {
+          tags: { source: 'batch_review_decision_abandon_ip_allow_list' },
+        });
+      }
+      return;
+    }
+    // A failed read leaves every row claimed for this batch pending, so the next
+    // claim window retries instead of storing a decision no read produced. The
+    // blast radius is the whole batch: one repository GitHub can no longer
+    // resolve keeps the tenant's other claimed rows waiting and retrying while a
+    // client polls their pending flag. That wait is preferred to a wrong badge.
     captureException(error, { tags: { source: 'batch_review_decision_graphql' } });
     return;
   }
@@ -318,10 +344,10 @@ export async function executeBatchReviewDecisionFetch(owner: TenantOwner): Promi
   }
 }
 
-export function triggerBatchReviewDecisionFetchIfNeeded(
+export async function triggerBatchReviewDecisionFetchIfNeeded(
   hasPendingRows: boolean,
   owner: TenantOwner
-): void {
+): Promise<void> {
   if (!hasPendingRows) return;
-  executeBatchReviewDecisionFetch(owner).catch(captureException);
+  await executeBatchReviewDecisionFetch(owner).catch(captureException);
 }

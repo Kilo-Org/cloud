@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { User } from '@kilocode/db/schema';
+import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { TRPCClientError } from '@trpc/client';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -14,6 +16,7 @@ const SOURCE_WORKSPACE_ID = `workspace_${UUID}` as const;
 const WORKTREE_ID = `worktree_${UUID}` as const;
 
 type SourceSession = {
+  kiloSessionId: string;
   cloudAgentSessionId: string | null;
   worktreeId: string | null;
 };
@@ -25,14 +28,38 @@ const mockLeftJoin = jest.fn((_table: unknown, condition: SQL | undefined) => ({
   where: mockWhere,
   condition,
 }));
-const mockFrom = jest.fn(() => ({ leftJoin: mockLeftJoin }));
-const mockSelect = jest.fn(() => ({ from: mockFrom }));
+/** The workspace-manifest reads answer no workspace by default, so the legacy source query runs. */
+const mockManifestLimit = jest.fn(async (_limit: number) => [] as SourceSession[]);
+const mockSelect = jest.fn(() => ({
+  from: (table?: unknown) => {
+    const workspaceRead = table === cloud_agent_worktrees;
+    return {
+      leftJoin: mockLeftJoin,
+      where: (condition: SQL | undefined) => {
+        if (workspaceRead) return { limit: mockManifestLimit };
+        return mockWhere(condition);
+      },
+    };
+  },
+}));
 const mockWorkerCreateWorktreeChat =
   jest.fn<(input: CreateWorktreeChatInput) => Promise<CreateWorktreeChatOutput>>();
-const mockCreateCloudAgentNextClient = jest.fn(() => ({
-  createWorktreeChat: mockWorkerCreateWorktreeChat,
-}));
-const mockCreateControlTokenForRequest = jest.fn(async () => ({ token: 'cloud-agent-token' }));
+const mockCreateCloudAgentNextClient = jest.fn(
+  (_token: string, _options?: Record<string, unknown>) => ({
+    createWorktreeChat: mockWorkerCreateWorktreeChat,
+  })
+);
+const mockCreateControlTokenForRequest = jest.fn(
+  async (_user: unknown, _resource: string, _options?: Record<string, unknown>) => ({
+    token: 'cloud-agent-token',
+  })
+);
+const mockMintWorkspaceBrowserAdmission = jest.fn(
+  async (_ctx: unknown, _scope: string, _organizationId?: string) => ({
+    origin: 'https://worker.test',
+    token: 'uts-browser-admission',
+  })
+);
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: mockSelect },
@@ -44,6 +71,10 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
 
 jest.mock('./cloud-agent-client', () => ({
   createCloudAgentNextClient: mockCreateCloudAgentNextClient,
+}));
+
+jest.mock('./workspace-browser-admission', () => ({
+  mintWorkspaceBrowserAdmission: mockMintWorkspaceBrowserAdmission,
 }));
 
 let createWorktreeChat: typeof CreateWorktreeChat;
@@ -72,7 +103,11 @@ describe('createWorktreeChat', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockLimit.mockResolvedValue([
-      { cloudAgentSessionId: SOURCE_WORKSPACE_ID, worktreeId: WORKTREE_ID },
+      {
+        kiloSessionId: SOURCE_KILO_SESSION_ID,
+        cloudAgentSessionId: SOURCE_WORKSPACE_ID,
+        worktreeId: WORKTREE_ID,
+      },
     ]);
     mockWorkerCreateWorktreeChat.mockResolvedValue(result);
   });
@@ -86,7 +121,7 @@ describe('createWorktreeChat', () => {
       })
     ).resolves.toEqual(result);
 
-    const where = compileCondition(mockWhere.mock.calls[0]?.[0]);
+    const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(where.sql).toContain('"organization_id" is null');
     expect(where.params).toEqual([SOURCE_KILO_SESSION_ID, user.id]);
     expect(mockWorkerCreateWorktreeChat).toHaveBeenCalledWith({
@@ -109,7 +144,7 @@ describe('createWorktreeChat', () => {
 
     const membership = compileCondition(mockLeftJoin.mock.calls[0]?.[1]);
     const organization = compileCondition(mockLeftJoin.mock.calls[1]?.[1]);
-    const where = compileCondition(mockWhere.mock.calls[0]?.[0]);
+    const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(mockLeftJoin).toHaveBeenCalledTimes(2);
     expect(membership.sql).toContain('"organization_memberships"."organization_id"');
     expect(membership.params).toEqual([user.id]);
@@ -236,7 +271,7 @@ describe('createWorktreeChat', () => {
     { cloudAgentSessionId: SOURCE_WORKSPACE_ID, worktreeId: null },
     { cloudAgentSessionId: SOURCE_WORKSPACE_ID, worktreeId: 'worktree_invalid' },
   ])('rejects an ineligible source %j before contacting the Worker', async source => {
-    mockLimit.mockResolvedValueOnce([source]);
+    mockLimit.mockResolvedValueOnce([{ kiloSessionId: SOURCE_KILO_SESSION_ID, ...source }]);
 
     await expect(
       createWorktreeChat({
@@ -336,5 +371,128 @@ describe('createWorktreeChat', () => {
       code: 'SERVICE_UNAVAILABLE',
       message: 'Worktree chat service is unavailable',
     });
+  });
+});
+
+describe('createWorktreeChat UTS browser admission', () => {
+  const user = { id: 'oauth/github|owner', is_admin: false } as User;
+  const result = {
+    kiloSessionId: 'ses_abcdefghijklmnopqrstuvwxyz',
+    cloudAgentSessionId: SOURCE_WORKSPACE_ID,
+    worktreeId: WORKTREE_ID,
+    replayed: false,
+  } satisfies CreateWorktreeChatOutput;
+  const browser: {
+    scopedUtsBrowserSession: true;
+    webSessionId: string;
+    webSessionPepper: string;
+  } = {
+    scopedUtsBrowserSession: true,
+    webSessionId: '8f6b2f2e-8a9a-4c60-9c05-1f6f7a1e6b11',
+    webSessionPepper: 'browser-session-pepper',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockLimit.mockResolvedValue([
+      {
+        kiloSessionId: SOURCE_KILO_SESSION_ID,
+        cloudAgentSessionId: SOURCE_WORKSPACE_ID,
+        worktreeId: WORKTREE_ID,
+      },
+    ]);
+    mockWorkerCreateWorktreeChat.mockResolvedValue(result);
+    mockCreateControlTokenForRequest.mockResolvedValue({ token: 'cloud-agent-token' });
+    mockMintWorkspaceBrowserAdmission.mockResolvedValue({
+      origin: 'https://worker.test',
+      token: 'uts-browser-admission',
+    });
+  });
+
+  it('mints the exact personal worktree-chat scope and no legacy control token', async () => {
+    await expect(
+      createWorktreeChat({
+        user,
+        browser,
+        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+        operationKey: UUID,
+      })
+    ).resolves.toEqual(result);
+
+    expect(mockMintWorkspaceBrowserAdmission).toHaveBeenCalledWith(
+      {
+        user,
+        headersList: expect.any(Headers),
+        webSessionId: browser.webSessionId,
+        webSessionPepper: browser.webSessionPepper,
+      },
+      WORKTREE_CHAT_SCOPE,
+      undefined
+    );
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('uts-browser-admission', {
+      forwardedUtsBearer: true,
+    });
+  });
+
+  it('binds the organization on the admission and the Worker request', async () => {
+    await expect(
+      createWorktreeChat({
+        user,
+        browser,
+        organizationId: ORGANIZATION_ID,
+        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+        operationKey: UUID,
+      })
+    ).resolves.toEqual(result);
+
+    expect(mockMintWorkspaceBrowserAdmission).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      WORKTREE_CHAT_SCOPE,
+      ORGANIZATION_ID
+    );
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('uts-browser-admission', {
+      forwardedUtsBearer: true,
+      worktreeChatOrganizationId: ORGANIZATION_ID,
+    });
+  });
+
+  it('keeps the previous issuer for a caller that is not a current browser session', async () => {
+    await expect(
+      createWorktreeChat({
+        user,
+        browser: {},
+        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+        operationKey: UUID,
+      })
+    ).resolves.toEqual(result);
+
+    expect(mockMintWorkspaceBrowserAdmission).not.toHaveBeenCalled();
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ organizationId: undefined, tokenSource: 'cloud-agent' })
+    );
+    expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('cloud-agent-token', undefined);
+  });
+
+  it('never falls back to the legacy mint when the browser admission is refused', async () => {
+    const stale = Object.assign(new Error('Browser session is no longer current'), {
+      code: 'UNAUTHORIZED',
+    });
+    mockMintWorkspaceBrowserAdmission.mockRejectedValueOnce(stale);
+
+    await expect(
+      createWorktreeChat({
+        user,
+        browser,
+        sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
+        operationKey: UUID,
+      })
+    ).rejects.toBe(stale);
+
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockWorkerCreateWorktreeChat).not.toHaveBeenCalled();
   });
 });

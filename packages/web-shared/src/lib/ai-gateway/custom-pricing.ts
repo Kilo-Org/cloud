@@ -1,11 +1,8 @@
 import { captureMessage } from '@sentry/nextjs';
-import type { CustomPricingConfig, CustomPricingTiers } from '@kilocode/db/schema-types';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { JustTheCostsUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import {
-  formatPricePerToken,
-  getCustomPricing,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
+import { formatPricePerToken } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 
 type Pricing = CustomPricingTiers[number]['pricing'];
@@ -45,7 +42,7 @@ function calculateCost_mUsd(usage: Usage, pricingTiers: CustomPricingTiers): num
   );
 }
 
-function applyPricing(pricing: OpenRouterModel['pricing'], customPricing: Pricing) {
+function applyPricing(pricing: OpenRouterCatalogModel['pricing'], customPricing: Pricing) {
   return {
     ...pricing,
     prompt: formatPricePerToken(customPricing.prompt_per_million),
@@ -63,50 +60,10 @@ function applyPricing(pricing: OpenRouterModel['pricing'], customPricing: Pricin
 
 /** Model lists show the first tier, the price of a short request. */
 export function applyPricingTiers(
-  pricing: OpenRouterModel['pricing'],
+  pricing: OpenRouterCatalogModel['pricing'],
   pricingTiers: CustomPricingTiers
-): OpenRouterModel['pricing'] {
+): OpenRouterCatalogModel['pricing'] {
   return applyPricing(pricing, pricingTiers[0].pricing);
-}
-
-export function applyCustomPricingToPricing(
-  config: CustomPricingConfig,
-  modelId: string,
-  pricing: OpenRouterModel['pricing']
-): OpenRouterModel['pricing'] {
-  const customPricing = getCustomPricing(config, modelId);
-  return customPricing && !customPricing.fallbackOnly
-    ? applyPricingTiers(pricing, customPricing.pricing)
-    : pricing;
-}
-
-export function applyCustomPricingToModel(
-  config: CustomPricingConfig,
-  model: OpenRouterModel
-): OpenRouterModel {
-  const customPricing = getCustomPricing(config, model.id);
-  if (!customPricing || customPricing.fallbackOnly) return model;
-
-  const discountSuffix =
-    customPricing.discountPercentage === undefined
-      ? ''
-      : ` (${customPricing.discountPercentage}% off)`;
-
-  return {
-    ...model,
-    name: model.name + discountSuffix,
-    pricing: applyPricingTiers(model.pricing, customPricing.pricing),
-  };
-}
-
-export function calculateCustomCost_mUsd(
-  config: CustomPricingConfig,
-  modelId: string,
-  usage: JustTheCostsUsageStats
-): number | undefined {
-  const customPricing = getCustomPricing(config, modelId);
-  if (!customPricing || (customPricing.fallbackOnly && usage.cost_mUsd > 0)) return undefined;
-  return calculateTieredCost_mUsd(customPricing.pricing, modelId, usage);
 }
 
 export function calculateTieredCost_mUsd(

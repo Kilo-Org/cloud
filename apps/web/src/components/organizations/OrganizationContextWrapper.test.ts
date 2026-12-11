@@ -21,8 +21,8 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
   useRoleTesting: () => ({ assumedRole: mockAssumedRole }),
 }));
 
-jest.mock('next-auth/react', () => ({
-  useSession: () => ({ data: { isAdmin: mockIsKiloAdmin, user: { email: 'parent@example.com' } } }),
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ isAdmin: mockIsKiloAdmin, email: 'parent@example.com' }),
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
@@ -55,7 +55,7 @@ const mockOrganization = {
   require_seats: false,
   created_by_kilo_user_id: null,
   deleted_at: null,
-  sso_domain: null,
+  sso_domains: [],
   parent_organization_id: 'parent',
   plan: 'teams',
   free_trial_end_at: '2099-01-01T00:00:00.000Z',
@@ -63,7 +63,7 @@ const mockOrganization = {
   callerRole: 'owner',
   members: [],
   childOrganizations: [],
-  effectiveSsoPolicy: { required: false, source: null, domain: null, configurationError: false },
+  effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
 } satisfies OrganizationWithMembersResponse;
 
 const previousReact = Reflect.get(globalThis, 'React');

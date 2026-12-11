@@ -33,6 +33,18 @@ describe('isTransientDurableObjectFailure', () => {
     }
   });
 
+  it('accepts a Durable Object storage startup reset with its reference suffix', () => {
+    // The platform does not mark this storage startup failure retryable, and it
+    // appends an instance reference, so only the class text identifies it.
+    for (const message of [
+      'Internal error while starting up Durable Object storage caused object to be reset',
+      'Internal error while starting up Durable Object storage caused object to be reset.',
+      'Internal error while starting up Durable Object storage caused object to be reset; reference = abc123',
+    ]) {
+      expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
+    }
+  });
+
   it('accepts an infrastructure overload marked only with the overloaded flag', () => {
     // Cloudflare sets `overloaded` on infrastructure overloads and does not set
     // `retryable`; the message wording is undocumented and may change.
@@ -100,7 +112,7 @@ describe('isNetworkConnectionLost', () => {
 });
 
 describe('isDurableObjectRetryDeadline', () => {
-  it('recognizes the retry scope deadline', () => {
+  it('recognizes the call scope deadline', () => {
     expect(
       isDurableObjectRetryDeadline(
         new DOMException('Durable Object retry deadline exceeded', 'TimeoutError')

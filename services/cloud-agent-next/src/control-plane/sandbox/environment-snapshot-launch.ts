@@ -1,18 +1,19 @@
 import { withTimeout } from '@kilocode/worker-utils';
 import { workspaceFailureUserMessage } from '@kilocode/worker-utils/cloud-agent-failure';
+import type { WorkspaceSpecRecord } from './workspace-spec.js';
 import type { EnvironmentBuild } from '../../environment-build/environment-build-do.js';
 import type { SnapshotResolution } from '../../environment-build/coordinator.js';
-import {
-  SNAPSHOT_LOOKUP_BUDGET_MS,
-  type PublishedSnapshot,
-} from '../../environment-build/policy.js';
+import { SNAPSHOT_LOOKUP_BUDGET_MS } from '../../environment-build/policy.js';
 import {
   sameEnvironmentScope,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
 import type { BuildState } from '../../environment-build/sqlite-schema.js';
-import type { ProviderSnapshotStart } from '../../sandbox-control/provider.js';
-import type { SnapshotStartFailureReason } from '../../sandbox-containers/snapshot-start-failures.js';
+import type {
+  SnapshotProvider,
+  SnapshotRestoreRequest,
+  SnapshotStartFailureReason,
+} from '../../sandbox-control/snapshots.js';
 import {
   environmentWorkspaceDirectory,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
@@ -80,7 +81,25 @@ export function environmentLaunchCandidate(
   return { candidate: { reference, actorUserId, buildCommands } };
 }
 
-export type SnapshotProvider = PublishedSnapshot['provider'];
+/**
+ * The environment candidate a workspace owns before its first chat. A routed
+ * candidate reads the route's admitted environment; a workspace-first one reads
+ * the persisted environment pin, so the requested build is never replaced by a
+ * plain image.
+ */
+export function workspaceEnvironmentLaunchCandidate(
+  workspace: WorkspaceSpecRecord | null
+): EnvironmentCandidateResult {
+  const reference = workspace?.spec.environment ?? null;
+  if (reference === null) return { reason: 'no_environment' };
+  return {
+    candidate: {
+      reference,
+      actorUserId: workspace?.spec.owner.userId ?? '',
+      buildCommands: workspace?.spec.environmentSetupCommandCount ?? 0,
+    },
+  };
+}
 
 export type EnvironmentLookup =
   | { kind: 'resolved'; resolution: SnapshotResolution }
@@ -129,22 +148,18 @@ export async function lookupEnvironmentSnapshot(input: {
   return { kind: 'unavailable' };
 }
 
-/**
- * The snapshot a session starts from. The coordinator may publish a snapshot
- * from an earlier base image as compatible; the container
- * restore does not use that image, and startup installs the current runtime
- * over the restored disk, so the provider receives the current image identity.
- */
-export function snapshotStart(resolution: SnapshotResolution): ProviderSnapshotStart | undefined {
-  if (resolution.snapshot === null) return undefined;
-  const baseImage =
-    resolution.snapshot.stale === 'image'
-      ? (resolution.currentBaseImage ?? resolution.snapshot.baseImage)
-      : resolution.snapshot.baseImage;
+export function snapshotStart(resolution: SnapshotResolution): SnapshotRestoreRequest | undefined {
+  const snapshot = resolution.snapshot;
+  if (snapshot === null) return undefined;
   return {
-    snapshotId: resolution.snapshot.snapshotId,
-    baseImage,
-    ...(resolution.snapshot.provider === 'vercel' ? { provider: 'vercel' as const } : {}),
+    kind: 'environment',
+    buildId: snapshot.buildId,
+    snapshotId: snapshot.snapshotId,
+    provider: snapshot.provider,
+    baseImage: snapshot.baseImage,
+    ...(snapshot.stale === 'image' && resolution.currentBaseImage != null
+      ? { currentBaseImage: resolution.currentBaseImage }
+      : {}),
   };
 }
 
@@ -175,7 +190,7 @@ export type EnvironmentSnapshotBlock = {
 };
 
 export type EnvironmentSnapshotDecision =
-  | { kind: 'start'; snapshot: ProviderSnapshotStart | undefined }
+  | { kind: 'start'; snapshot: SnapshotRestoreRequest | undefined }
   | { kind: 'blocked'; block: EnvironmentSnapshotBlock };
 
 // Keep user-facing recovery instructions consistent while retaining precise
@@ -184,6 +199,8 @@ export const ENVIRONMENT_SNAPSHOT_MESSAGES = {
   rebuild: 'Environment snapshot is unavailable. Rebuild the environment.',
   startFailed: `${workspaceFailureUserMessage('environment_snapshot_required')}. Send the message again to retry. Rebuild the environment only if this failure repeats.`,
   retry: 'Environment snapshot is temporarily unavailable. Try again.',
+  networkSecretConfiguration:
+    'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
   unsupported: 'Environment snapshots are not supported for this session.',
   newSession: 'This session cannot use the environment snapshot. Start a new session.',
   providerMismatch:
@@ -272,6 +289,13 @@ function blockedEnvironment(
       };
     case 'skipped':
       switch (resolution.admission.reason) {
+        case 'network_secret_configuration_invalid':
+          return {
+            reason: 'environment_build_failed',
+            detail: ENVIRONMENT_SNAPSHOT_MESSAGES.networkSecretConfiguration,
+            environmentId,
+            buildId,
+          };
         case 'backoff':
           if (buildIsActive(resolution)) {
             return {

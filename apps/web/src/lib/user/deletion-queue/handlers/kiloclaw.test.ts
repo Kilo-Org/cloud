@@ -1,5 +1,4 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-test-secret',
   KILOCLAW_API_URL: 'https://claw.test',
 }));
 
@@ -7,6 +6,17 @@ import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client'
 import { classifyKiloclawMarkError } from '@/lib/user/deletion-queue/handlers/kiloclaw';
 
 const HMAC = 'resource-hmac';
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'internal-test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('classifyKiloclawMarkError', () => {
   it('treats an ownership/active-set mismatch as needs_attention', () => {

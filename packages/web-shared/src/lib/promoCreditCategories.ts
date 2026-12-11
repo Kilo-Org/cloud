@@ -21,7 +21,11 @@ import {
   has_used1usd_andHoldOrPayment,
 } from './promoCustomerRequirement';
 import { team_topup_bonus_requirement } from './organizations/organizationRequirement';
-import { decryptPromoCode } from './promoCreditEncryption';
+import {
+  decryptPromoCode,
+  PromoCreditKeyUnavailableError,
+  readPromoCodeKey,
+} from './promoCreditEncryption';
 
 /**
  * Type for encrypted self-service promo configuration.
@@ -343,7 +347,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
 /**
  * Encrypted self-service promo configurations.
  * The `encrypted_credit_category` field contains an AES-256-GCM encrypted promo code.
- * These are decrypted at runtime to build the actual selfServicePromos array.
+ * These are decrypted when a caller needs the self-service catalogue.
  *
  * To add a new promo code:
  * 1. Run: vercel env run -e production -- pnpm promo encrypt PROMO_CODE
@@ -746,46 +750,94 @@ const encryptedSelfServicePromos: readonly EncryptedSelfServicePromoCreditCatego
   },
 ];
 
-/**
- * Decrypts each stored promo code into its runtime `credit_category`.
- *
- * Decrypting the whole catalogue happens at module scope, so a ciphertext that
- * does not decrypt with the configured key (a rotated or missing
- * `CREDIT_CATEGORIES_ENCRYPTION_KEY_V2`) must not stop this module from
- * loading. Sign-in and cloud-agent session creation import it transitively, and
- * a throw at module scope takes those routes down with a 500 for every user.
- * Skip only the entries that fail and log them, so a key misconfiguration
- * degrades to "that promo is unavailable" instead of "nobody can sign in".
- */
+/** Skip individual invalid entries; a failure resolving the key aborts the catalogue load. */
 export function buildSelfServicePromos(
   entries: readonly EncryptedSelfServicePromoCreditCategoryConfig[],
-  decrypt: (encrypted: string) => string = decryptPromoCode
+  decrypt: (encrypted: string) => string
 ): SelfServicePromoCreditCategoryConfig[] {
   const promos: SelfServicePromoCreditCategoryConfig[] = [];
   for (const { encrypted_credit_category, ...rest } of entries) {
     try {
       promos.push({ ...rest, credit_category: decrypt(encrypted_credit_category) });
-    } catch (error) {
+    } catch {
       console.error(
-        'Failed to decrypt a self-service promo credit category; skipping it. Check CREDIT_CATEGORIES_ENCRYPTION_KEY_V2 / CREDIT_CATEGORIES_ENCRYPTION_KEY.',
-        error
+        'Failed to decrypt a self-service promo credit category; skipping it. Check CREDIT_CATEGORIES_ENCRYPTION_KEY_V2 / CREDIT_CATEGORIES_ENCRYPTION_KEY.'
       );
     }
   }
   return promos;
 }
 
-const selfServicePromos: readonly SelfServicePromoCreditCategoryConfig[] = buildSelfServicePromos(
-  encryptedSelfServicePromos
+type SelfServicePromoCatalogue = {
+  key: string;
+  allowPlaceholder: boolean;
+  entries: readonly SelfServicePromoCreditCategoryConfig[];
+  byKey: ReadonlyMap<string, PromoCreditCategoryConfig>;
+};
+
+let cachedCatalogue: SelfServicePromoCatalogue | undefined;
+
+async function getSelfServicePromos(): Promise<SelfServicePromoCatalogue> {
+  // A fresh key read must succeed before any cached codes can be used.
+  const decryption = await readPromoCodeKey();
+  if (
+    cachedCatalogue?.key === decryption.key &&
+    cachedCatalogue.allowPlaceholder === decryption.allowPlaceholder
+  ) {
+    return cachedCatalogue;
+  }
+
+  const entries = buildSelfServicePromos(encryptedSelfServicePromos, encrypted =>
+    decryptPromoCode(encrypted, decryption)
+  );
+  const byKey = new Map(staticPromoCategoriesByKey);
+  for (const category of entries) {
+    if (!staticPromoCategoriesByKey.has(category.credit_category)) {
+      byKey.set(category.credit_category, category);
+    }
+  }
+  cachedCatalogue = { ...decryption, entries, byKey };
+  return cachedCatalogue;
+}
+
+export async function getPromoCreditCategories(): Promise<readonly PromoCreditCategoryConfig[]> {
+  return [
+    ...promoCategoriesOld,
+    ...adminUI_goodwill_promoCodes,
+    ...(await getSelfServicePromos()).entries,
+    ...nonSelfServicePromos,
+  ];
+}
+
+const staticPromoCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(
+  [...promoCategoriesOld, ...adminUI_goodwill_promoCodes, ...nonSelfServicePromos].map(category => [
+    category.credit_category,
+    category,
+  ])
 );
 
-export const promoCreditCategories: readonly PromoCreditCategoryConfig[] = [
-  ...promoCategoriesOld,
-  ...adminUI_goodwill_promoCodes,
-  ...selfServicePromos,
-  ...nonSelfServicePromos,
-] as const;
+export async function getPromoCreditCategoriesByKey() {
+  return (await getSelfServicePromos()).byKey;
+}
 
-export const promoCreditCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(
-  promoCreditCategories.map(category => [category.credit_category, category])
-);
+export async function getPromoCreditCategory(key: string) {
+  return (await getPromoCreditCategoriesByKey()).get(key);
+}
+
+export type PromoCreditCategoryLookup = (
+  key: string
+) => Promise<PromoCreditCategoryConfig | undefined>;
+
+/** Share a lazy lookup across one display request; an unavailable key leaves unknown categories unclassified. */
+export function createPromoCreditCategoryDisplayLookup(): PromoCreditCategoryLookup {
+  let catalogue: Promise<SelfServicePromoCatalogue | undefined> | undefined;
+  return async key => {
+    const staticCategory = staticPromoCategoriesByKey.get(key);
+    if (staticCategory) return staticCategory;
+    catalogue ??= getSelfServicePromos().catch((error: unknown) => {
+      if (error instanceof PromoCreditKeyUnavailableError) return undefined;
+      throw error;
+    });
+    return (await catalogue)?.byKey.get(key);
+  };
+}

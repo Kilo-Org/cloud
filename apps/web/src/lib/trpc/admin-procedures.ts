@@ -40,3 +40,14 @@ export const apiRequestLogExporterProcedure = adminProcedure.use(
     return next();
   }, 'api_request_log_exporter')
 );
+
+export const internalReadProxyProcedure = adminProcedure.use(
+  markPrivilegedGuard(async ({ ctx, path, type, next }) => {
+    const { actionClass, inventoryId } = actionClassForAdminProcedure(path, type);
+    await requirePrivilegedActor(
+      { permission: 'internal_read_proxy_user', actionClass, inventoryId },
+      ctx
+    );
+    return next();
+  }, 'internal_read_proxy_user')
+);

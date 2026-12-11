@@ -9,10 +9,9 @@ type JetBrainsRedirectProps = {
   url: string;
   ideName: string;
   logoSrc: string | undefined;
-  kiloToken: string;
 };
 
-export function OpenIdeAutomatically({ url, ideName, logoSrc, kiloToken }: JetBrainsRedirectProps) {
+export function OpenIdeAutomatically({ url, ideName, logoSrc }: JetBrainsRedirectProps) {
   const [showManualSetup, setShowManualSetup] = useState(false);
 
   return (
@@ -34,7 +33,7 @@ export function OpenIdeAutomatically({ url, ideName, logoSrc, kiloToken }: JetBr
 
           <div className="flex flex-col items-center gap-4">
             <Loader2 className="text-muted-foreground h-8 w-8 animate-spin" />
-            <p className="text-muted-foreground">Opening {ideName} with your authentication...</p>
+            <p className="text-muted-foreground">Opening {ideName} to finish signing in...</p>
           </div>
 
           <p className="text-muted-foreground text-sm">
@@ -58,7 +57,7 @@ export function OpenIdeAutomatically({ url, ideName, logoSrc, kiloToken }: JetBr
         <>
           <h1 className="text-2xl font-bold">Manual Setup for {ideName}</h1>
           <div className="w-full max-w-2xl space-y-6 text-left">
-            <ManualSetupSteps kiloToken={kiloToken} ideDescription={ideName} />
+            <ManualSetupSteps ideDescription={ideName} />
           </div>
           <button
             onClick={() => setShowManualSetup(false)}

@@ -25,6 +25,82 @@ export type CloudAgentErrorFields = {
   answeredByServer: boolean;
 };
 
+export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
+  'Session registration could not be confirmed.';
+
+/**
+ * The organization subscription gate's sentence for a trial that passed its
+ * enforcement window without a replacing entitlement. The mobile app maps this
+ * exact text to the plan-refusal copy, and Cloud Agent automation returns it
+ * when it refuses to start a run for the access-blocked organization.
+ */
+export const ORGANIZATION_TRIAL_EXPIRED_MESSAGE = 'Organization trial has expired.';
+
+/**
+ * The Worker's answer for a Cloud Agent session it could not authorize because the
+ * secret that seals the runtime authorization could not be read from the secret store.
+ * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may
+ * send the prepare again. The message names no secret.
+ */
+export const SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE = 'Authentication unavailable';
+
+/** Whether a Worker answer is the retryable authorization-unavailable prepare failure. */
+export function isRetryableSessionAuthorizationUnavailable(
+  code: string | undefined,
+  message: string
+): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE;
+}
+
+/**
+ * The worker's client error code for an Agent board or background activity read
+ * whose wrapper socket stayed lost after the single replay. The read answers a
+ * retryable 503, both readers retry with backoff, and the worker logs the loss
+ * in Axiom. The web Sentry initializer drops that expected outcome; every other
+ * worker failure keeps its report.
+ */
+export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
+
+/**
+ * The Worker's client error code for a management call whose target is the
+ * invoking workspace session. A workspace manages its direct children only, so
+ * the Worker refuses its own session by design. The code separates that
+ * expected refusal from a genuine cross-session target.
+ */
+export const CLOUD_AGENT_SELF_TARGET_ERROR_CODE = 'CLOUD_AGENT_SELF_TARGET';
+
+export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
+  'Initial session admission could not be confirmed';
+
+export function isUnconfirmedInitialAdmission(code: string | undefined, message: string): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_INITIAL_ADMISSION_MESSAGE;
+}
+
+export const SESSION_READ_UNAVAILABLE_MESSAGES = {
+  getMetadata: 'Session metadata is temporarily unavailable',
+  getSessionMetadataSummary: 'Session summary is temporarily unavailable',
+  getSession: 'Session state is temporarily unavailable',
+  getMessageResult: 'Message result is temporarily unavailable',
+  getTurnResult: 'Turn result is temporarily unavailable',
+  getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
+  getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
+  /**
+   * The artifacts list is a procedure, not a Session DO read: it reads session
+   * metadata but answers its own retryable copy. A session that exists in the
+   * database and is not registered in its DO yet is not missing, so the read
+   * answers this copy and the panel retries it.
+   */
+  listWorkspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
+} as const;
+
+export function sessionReadUnavailableMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error) || readCloudAgentErrorFields(error).code !== 'SERVICE_UNAVAILABLE')
+    return undefined;
+  const message = error.message;
+  const messages: readonly string[] = Object.values(SESSION_READ_UNAVAILABLE_MESSAGES);
+  return messages.includes(message) ? message : undefined;
+}
+
 type ErrorField = 'data' | 'shape' | 'code' | 'httpStatus';
 
 /** One field of a value that may be any error shape; `unknown` when absent. */
@@ -61,13 +137,12 @@ export function readCloudAgentErrorFields(error: unknown): CloudAgentErrorFields
   const code = firstString([dataCode, shapeDataCode, shapeCode]);
   const httpStatus = firstFiniteNumber([dataHttpStatus, shapeDataHttpStatus]);
 
-  // A JSON-RPC error envelope can carry only the numeric `shape.code` and no
-  // `data` bag, so that number still proves the server answered even though it
-  // is never returned as a code.
+  // `code` already folds the three string candidates, so the string half is that
+  // one check. The numeric tests stay explicit: they accept the numeric JSON-RPC
+  // `shape.code`, which is never returned as a code, and any numeric
+  // `httpStatus`, including a non-finite one that `firstFiniteNumber` rejects.
   const answeredByServer =
-    typeof dataCode === 'string' ||
-    typeof shapeDataCode === 'string' ||
-    typeof shapeCode === 'string' ||
+    code !== undefined ||
     typeof shapeCode === 'number' ||
     typeof dataHttpStatus === 'number' ||
     typeof shapeDataHttpStatus === 'number';
@@ -76,4 +151,17 @@ export function readCloudAgentErrorFields(error: unknown): CloudAgentErrorFields
   if (code !== undefined) fields.code = code;
   if (httpStatus !== undefined) fields.httpStatus = httpStatus;
   return fields;
+}
+
+export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
+
+export function workspaceStopRetryMessage(error: unknown): string | undefined {
+  if (
+    error instanceof Error &&
+    error.message === WORKSPACE_STOP_RETRY_MESSAGE &&
+    readCloudAgentErrorFields(error).code === 'CONFLICT'
+  ) {
+    return error.message;
+  }
+  return undefined;
 }

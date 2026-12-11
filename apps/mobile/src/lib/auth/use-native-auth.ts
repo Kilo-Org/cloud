@@ -1,93 +1,69 @@
 /* eslint-disable max-lines -- the hook owns the Apple, Google, passkey, and email-OTP paths in one place so they share the busy guard and the error mapping */
 import * as AppleAuthentication from 'expo-apple-authentication';
-import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytesAsync } from 'expo-crypto';
 import { useCallback, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { toast } from 'sonner-native';
-
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
-import { GOOGLE_IOS_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from '@/lib/config';
-import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useAuth } from '@/lib/auth/auth-context';
 import {
   type AuthErrorMessageKey,
-  defaultErrorMessage,
-  mapError,
   mapErrorKey,
+  nativeRefusalKey,
   signupStepUpMessage,
 } from '@/lib/auth/auth-error-messages';
-import { hasStringCode, postAuth, type PostAuthFailure } from '@/lib/auth/auth-fetch';
-import {
-  buildChallengeEntry,
-  parseEmailCodeResponse,
-  parseTokenPair,
-  type PendingLinkOffer,
-  type PendingLinkResult,
-  selectChallengeId,
-} from '@/lib/auth/native-auth-contract';
-import {
-  passkeyFailureKey,
-  signInWithPasskey as runPasskeySignIn,
-} from '@/lib/auth/passkey-client';
-import {
-  announcePendingLinkOutcome,
-  type PendingLinkFailure,
-  pendingLinkFailure,
-  pendingLinkOutcome,
-  pendingLinkTokenBody,
-} from '@/lib/auth/pending-link';
-import { resolveAdmission } from '@/lib/auth/resolve-admission';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
+import { authenticateWithPasskey } from '@/lib/auth/passkey-client';
 import { type SsoRecovery, useSsoRecovery } from '@/lib/auth/use-sso-recovery';
+import {
+  completeNativeSignIn,
+  requestNativeChallenge,
+  startNativeEmailSignIn,
+} from '@/lib/auth/uts-native-signin';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { GOOGLE_IOS_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from '@/lib/config';
 
 // Match the OTP route's syntax check and bound the mobile address length
 // before delivery, keeping validation beside the email field.
 const emailAddressSchema = z.email().max(254);
 
-// Module-level guard — GoogleSignin.configure() is cheap but re-calling it
-// on every button press is pointless; upgrade to a re-configure path if client IDs
-// ever need to change at runtime.
-let googleSignInConfigured = false;
+// The native sign-in a browser sign-in supersedes: one screen starts it, so the screen cancels it
+// when the person switches to the browser instead.
+let activeNativeController: AbortController | undefined = undefined;
 
-function ensureGoogleConfigured() {
-  if (googleSignInConfigured) {
-    return;
-  }
-  GoogleSignin.configure({
-    webClientId: GOOGLE_WEB_CLIENT_ID,
-    iosClientId: GOOGLE_IOS_CLIENT_ID,
-    offlineAccess: true,
-  });
-  googleSignInConfigured = true;
-}
-
-/**
- * A token-route refusal in the active language. A signup step-up names an allowed Apple or
- * Google button only when this screen shows it; the Apple check is the one the screen makes.
- */
-async function tokenRefusalMessage(
-  result: PostAuthFailure,
-  googleConfigured: boolean
-): Promise<string> {
-  if (result.errorCode !== 'SIGNUP-STEP-UP') {
-    return mapError(result.errorCode);
-  }
-  const apple =
-    Platform.OS === 'ios' && (await AppleAuthentication.isAvailableAsync().catch(() => false));
-  return signupStepUpMessage(result.signupMethods, { apple, google: googleConfigured });
+/** Aborts the native sign-in in progress, if any (the browser handoff owns sign-in from then on). */
+export function abortPendingNativeSignIn(): void {
+  activeNativeController?.abort();
+  activeNativeController = undefined;
 }
 
 export type BusyAction = 'apple' | 'google' | 'passkey' | 'otp-send' | 'otp-verify' | undefined;
 
-/** Outcome of an email-code verification attempt: a token, or an inline refusal message. */
-type EmailCodeVerifyResult = { ok: true } | { ok: false; message: string };
+/**
+ * An inline refusal on the code step. `recovery: 'options'` marks a refusal whose copy names the
+ * other sign-in methods, so the step offers that control beside the message.
+ */
+export type EmailCodeRefusal = {
+  ok: false;
+  message: string;
+  /** The copy names the other sign-in methods, so the step offers that control. */
+  recovery?: 'options';
+  /**
+   * Nothing a new code can do clears this refusal (an address the OTP route silently refused, or
+   * codes stopped for it), so it outlives an edit and a resend. A wrong code clears on an edit.
+   */
+  deadEnd?: true;
+};
 
-/** The email-field error keys the inline slot can carry; translated at render. */
+/** Outcome of an email-code verification attempt: a token, or an inline refusal. */
+export type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
+
 type EmailErrorKey = 'login.pleaseEnterEmail' | AuthErrorMessageKey;
 
-type NativeAuthResult = {
+type PendingLinkFailure = { message: string; retryable: boolean };
+
+export type NativeAuthResult = {
   busy: BusyAction;
   emailErrorKey: EmailErrorKey | undefined;
   clearEmailError: () => void;
@@ -100,42 +76,53 @@ type NativeAuthResult = {
   ssoRecovery: SsoRecovery | null;
   clearSsoRecovery: () => void;
   handleSsoError: (email: string, ssoOrganizationId: string | undefined) => void;
-  /** The last refusal while a pending link is being resolved; that screen shows it inline. */
   pendingLinkFailure: PendingLinkFailure | undefined;
   clearPendingLinkFailure: () => void;
 };
 
 type PendingLinkBinding = {
-  /** The pending link the screen is resolving; every sign-in request carries its token. */
   pendingLink: PendingLinkOffer | null;
-  /** Receives the pending link a `DIFFERENT-OAUTH` refusal offers. */
   onPendingLinkOffer: (offer: PendingLinkOffer) => void;
-  /** Told when a completed sign-in resolved the link, so the screen drops it. */
   onPendingLinkResolved: () => void;
 };
 
+/** The platform's cancellation code, parsed from an unknown rejection at the boundary. */
+const platformErrorSchema = z.looseObject({ code: z.string() });
+
+function platformErrorCode(error: unknown): string | undefined {
+  const parsed = platformErrorSchema.safeParse(error);
+  return parsed.success ? parsed.data.code : undefined;
+}
+
+/** The message for a UTS native refusal, in the active language. */
+function refusalMessage(error?: unknown): string {
+  const key = error instanceof MobileUtsError ? nativeRefusalKey(error.code) : undefined;
+  return i18n.t(key ?? 'login.couldNotCompleteSignIn');
+}
+
+/** No UTS account holds this identity: the browser sign-in page is where sign-up/link lives. */
+function isLinkRequired(error: unknown): boolean {
+  return error instanceof MobileUtsError && error.code === 'link_required';
+}
+
 /**
- * Without a binding the hook keeps the plain sign-in behavior: a `DIFFERENT-OAUTH` refusal is a
- * toast even when the server offered a pending link.
+ * Apple, Google, email-code and passkey sign-in, all settled by the issuer's native endpoints
+ * (`/signin/native/challenge`, `/signin/native/email/start`, `/signin/native/token`) so the app
+ * receives a standard, attestable UTS grant. The browser sheet stays available for SSO.
  */
 export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
-  const { signIn } = useAuth();
-  const pendingLink = binding?.pendingLink ?? null;
-  const onPendingLinkOffer = binding?.onPendingLinkOffer;
-  const onPendingLinkResolved = binding?.onPendingLinkResolved;
+  const { signInWithUts, signInWithUtsSession } = useAuth();
   const [busy, setBusy] = useState<BusyAction>(undefined);
   const [emailErrorKey, setEmailErrorKey] = useState<EmailErrorKey | undefined>(undefined);
   const [linkFailure, setLinkFailure] = useState<PendingLinkFailure | undefined>(undefined);
   const busyRef = useRef<BusyAction>(undefined);
-  const challengeRef = useRef<{ email: string; challengeId: string } | null>(null);
   const { ssoRecovery, clearSsoRecovery, handleSsoError } = useSsoRecovery();
+  const pendingLink = binding?.pendingLink ?? null;
 
   const clearEmailError = useCallback(() => {
     setEmailErrorKey(undefined);
   }, []);
 
-  // The two surfaces that show a pending-link refusal — the options and the code step — retire
-  // it on the same user steps, so the message never outlives the attempt it belongs to.
   const clearPendingLinkFailure = useCallback(() => {
     setLinkFailure(undefined);
   }, []);
@@ -165,11 +152,10 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
   const googleConfigured =
     Boolean(GOOGLE_WEB_CLIENT_ID) && (Platform.OS !== 'ios' || Boolean(GOOGLE_IOS_CLIENT_ID));
 
-  // The landing toasts a refusal; the pending-link screen keeps it inline beside its options.
   const reportFailure = useCallback(
-    (message: string, errorCode?: string) => {
+    (message: string) => {
       if (pendingLink) {
-        setLinkFailure(pendingLinkFailure(message, errorCode));
+        setLinkFailure({ message, retryable: true });
         return;
       }
       toast.error(message);
@@ -177,231 +163,150 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
     [pendingLink]
   );
 
-  const takePendingLinkOffer = useCallback(
-    (result: PostAuthFailure) => {
-      if (result.errorCode !== 'DIFFERENT-OAUTH' || !result.pendingLink || !onPendingLinkOffer) {
-        return false;
-      }
-      onPendingLinkOffer(result.pendingLink);
-      return true;
-    },
-    [onPendingLinkOffer]
-  );
-
-  const announceSignedIn = useCallback(
-    (outcome: { created?: boolean; pendingLink?: PendingLinkResult }) => {
-      if (outcome.created === true) {
-        announcingToast.success(i18n.t('login.accountCreated'));
-      }
-      announcePendingLinkOutcome(pendingLinkOutcome(outcome.pendingLink), pendingLink);
-      // The sign-in settled, so the link screen is spent: a later login in the
-      // same process must not restore it or its token.
-      if (pendingLink) {
-        onPendingLinkResolved?.();
-      }
-    },
-    [pendingLink, onPendingLinkResolved]
-  );
+  const announceSignedIn = useCallback(() => {
+    // A native sign-in only settles an existing account, and the browser return carries no
+    // created flag: an ordinary returning sign-in must not be announced as a new account.
+    if (pendingLink) {
+      binding?.onPendingLinkResolved();
+    }
+  }, [binding, pendingLink]);
 
   const signInWithApple = useCallback(async () => {
     if (!startAction('apple')) {
       return;
     }
+    const controller = new AbortController();
+    activeNativeController = controller;
     try {
-      // Generate a raw nonce and its SHA-256 digest.  The digest is passed to
-      // AppleAuthentication.signInAsync.  Apple embeds the digest in the identity
-      // token payload as-is.  The server must compute SHA-256 of the raw nonce
-      // and compare against payload.nonce.
-      const rawNonceBytes = await getRandomBytesAsync(32);
-      const rawNonce = [...rawNonceBytes].map(b => b.toString(16).padStart(2, '0')).join('');
-      const nonceDigest = await digestStringAsync(CryptoDigestAlgorithm.SHA256, rawNonce);
-
+      const challenge = await requestNativeChallenge('apple');
+      if (challenge.method !== 'apple') {
+        throw new MobileUtsError('invalid_response');
+      }
+      const available = await AppleAuthentication.isAvailableAsync().catch(() => false);
+      if (!available) {
+        reportFailure(i18n.t('login.couldNotCompleteSignIn'));
+        return;
+      }
       const credential = await AppleAuthentication.signInAsync({
         requestedScopes: [
           AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
           AppleAuthentication.AppleAuthenticationScope.EMAIL,
         ],
-        nonce: nonceDigest,
+        nonce: challenge.nonce,
       });
-
       if (!credential.identityToken) {
-        reportFailure(defaultErrorMessage());
+        reportFailure(i18n.t('login.couldNotCompleteSignIn'));
         return;
       }
-
-      // fullName is only populated on the user's FIRST authorization ever.
-      const fullName = credential.fullName
-        ? AppleAuthentication.formatFullName(credential.fullName) || undefined
-        : undefined;
-
-      let admissionBody: Record<string, unknown> = {};
-      try {
-        admissionBody = await resolveAdmission();
-      } catch {
+      const session = await completeNativeSignIn(
+        { method: 'apple', idToken: credential.identityToken },
+        challenge,
+        controller.signal
+      );
+      if (!session) {
         return;
       }
-
-      const result = await postAuth('/api/auth/native/token', {
-        provider: 'apple',
-        ...admissionBody,
-        idToken: credential.identityToken,
-        nonce: rawNonce,
-        supportsRefresh: true,
-        ...(fullName ? { fullName } : {}),
-        ...pendingLinkTokenBody(pendingLink),
-      });
-
-      if (result.ok) {
-        const parsed = parseTokenPair(result.data);
-        if (!parsed) {
-          reportFailure(defaultErrorMessage());
-          return;
-        }
-        await signIn(
-          parsed.token,
-          'refreshToken' in parsed ? parsed.refreshToken : undefined,
-          'expiresIn' in parsed ? parsed.expiresIn : undefined
-        );
-        announceSignedIn(parsed);
-      } else if (result.errorCode === 'SSO_ERROR') {
-        handleSsoError(credential.email ?? '', result.ssoOrganizationId);
-      } else if (!takePendingLinkOffer(result)) {
-        reportFailure(mapError(result.errorCode), result.errorCode);
-      }
+      await signInWithUtsSession(session, controller.signal);
+      announceSignedIn();
     } catch (error) {
-      if (hasStringCode(error) && error.code === 'ERR_REQUEST_CANCELED') {
+      if (platformErrorCode(error) === 'ERR_REQUEST_CANCELED') {
         return;
       }
-      reportFailure(defaultErrorMessage());
+      if (error instanceof MobileUtsError && error.code === 'sso_required') {
+        handleSsoError('', undefined);
+        return;
+      }
+      if (isLinkRequired(error)) {
+        reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
+        return;
+      }
+      reportFailure(refusalMessage(error));
     } finally {
+      if (activeNativeController === controller) {
+        activeNativeController = undefined;
+      }
       finishAction('apple');
     }
   }, [
     announceSignedIn,
     finishAction,
     handleSsoError,
-    pendingLink,
     reportFailure,
-    signIn,
+    signInWithUtsSession,
     startAction,
-    takePendingLinkOffer,
   ]);
 
   const signInWithGoogle = useCallback(async () => {
     if (!startAction('google')) {
       return;
     }
+    const controller = new AbortController();
+    activeNativeController = controller;
     try {
-      ensureGoogleConfigured();
-      // Android: surfaces the "update Play Services" prompt instead of a cryptic failure; no-op on iOS.
-      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-      const response = await GoogleSignin.signIn();
-
-      if (response.type === 'cancelled') {
-        return;
-      }
-
-      const serverAuthCode = response.data.serverAuthCode;
-      const idToken = response.data.idToken;
-
-      if (!serverAuthCode && !idToken) {
-        reportFailure(defaultErrorMessage());
-        return;
-      }
-
-      let admissionBody: Record<string, unknown> = {};
-      try {
-        admissionBody = await resolveAdmission();
-      } catch {
-        return;
-      }
-
-      const result = await postAuth('/api/auth/native/token', {
-        provider: 'google',
-        supportsRefresh: true,
-        ...(serverAuthCode
-          ? { serverAuthCode, googleClientId: GOOGLE_WEB_CLIENT_ID }
-          : { idToken }),
-        ...admissionBody,
-        ...pendingLinkTokenBody(pendingLink),
-      });
-
-      if (result.ok) {
-        const parsed = parseTokenPair(result.data);
-        if (!parsed) {
-          reportFailure(defaultErrorMessage());
-          return;
-        }
-        await signIn(
-          parsed.token,
-          'refreshToken' in parsed ? parsed.refreshToken : undefined,
-          'expiresIn' in parsed ? parsed.expiresIn : undefined
-        );
-        announceSignedIn(parsed);
-      } else if (result.errorCode === 'SSO_ERROR') {
-        handleSsoError(response.data.user.email, result.ssoOrganizationId);
-      } else if (!takePendingLinkOffer(result)) {
-        reportFailure(await tokenRefusalMessage(result, googleConfigured), result.errorCode);
-      }
+      /* The issuer requires the OpenID Connect nonce on Google's ID token, and the pinned native
+         Google SDK cannot inject one. The browser sign-in page runs the authorization-code flow
+         (PKCE, nonce, related-origin passkeys) for this provider instead. */
+      await signInWithUts(controller.signal, { kind: 'provider', provider: 'google' });
     } catch {
-      reportFailure(defaultErrorMessage());
+      // A sheet the person closed aborts the attempt; only a real failure is reported.
+      if (!controller.signal.aborted) {
+        reportFailure(refusalMessage());
+      }
     } finally {
+      if (activeNativeController === controller) {
+        activeNativeController = undefined;
+      }
       finishAction('google');
     }
-  }, [
-    announceSignedIn,
-    finishAction,
-    googleConfigured,
-    handleSsoError,
-    pendingLink,
-    reportFailure,
-    signIn,
-    startAction,
-    takePendingLinkOffer,
-  ]);
+  }, [finishAction, reportFailure, signInWithUts, startAction]);
 
   const signInWithPasskey = useCallback(async () => {
     if (!startAction('passkey')) {
       return;
     }
+    const controller = new AbortController();
+    activeNativeController = controller;
     try {
-      const result = await runPasskeySignIn(undefined, pendingLink?.token);
-      if (result.status === 'ok') {
-        await signIn(result.token, result.refreshToken, result.expiresIn);
-        announceSignedIn(result);
+      const challenge = await requestNativeChallenge('passkey');
+      if (challenge.method !== 'passkey') {
+        throw new MobileUtsError('invalid_response');
+      }
+      const response = await authenticateWithPasskey(challenge.options);
+      if (!response) {
         return;
       }
-      if (result.reported) {
-        // The failure already showed its own message; a second toast would only
-        // repeat it.
-        return;
-      }
-      if (result.errorCode === 'SSO_ERROR') {
-        // A forced-SSO refusal is the same gate Apple, Google, and the email
-        // code take: offer the SSO recovery block instead of a toast. The
-        // usernameless ceremony names no address, so the block is seeded with
-        // the empty email Apple's credential omits on a later sign-in.
-        handleSsoError('', result.ssoOrganizationId);
-        return;
-      }
-      reportFailure(
-        result.errorCode ? mapError(result.errorCode) : i18n.t(passkeyFailureKey(result.failure)),
-        result.errorCode
+      const session = await completeNativeSignIn(
+        { method: 'passkey', response },
+        challenge,
+        controller.signal
       );
+      if (!session) {
+        return;
+      }
+      await signInWithUtsSession(session, controller.signal);
+      announceSignedIn();
     } catch (error) {
-      // eslint-disable-next-line no-console -- surface swallowed auth errors to Sentry
-      console.error('[native-auth] signInWithPasskey failed:', error);
-      reportFailure(defaultErrorMessage());
+      if (error instanceof MobileUtsError && error.code === 'sso_required') {
+        handleSsoError('', undefined);
+        return;
+      }
+      if (isLinkRequired(error)) {
+        reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
+        return;
+      }
+      reportFailure(refusalMessage(error));
     } finally {
+      if (activeNativeController === controller) {
+        activeNativeController = undefined;
+      }
       finishAction('passkey');
     }
   }, [
     announceSignedIn,
     finishAction,
     handleSsoError,
-    pendingLink,
     reportFailure,
-    signIn,
+    signInWithUtsSession,
     startAction,
   ]);
 
@@ -416,39 +321,26 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
         setEmailErrorKey(mapErrorKey('INVALID_REQUEST'));
         return false;
       }
-
       if (!startAction('otp-send')) {
-        // Refused because another auth action is in flight. Tell the user why
-        // instead of returning a silent false that leaves the button dead.
         toast.error(i18n.t('login.couldNotCompleteSignIn'));
         return false;
       }
       try {
-        const result = await postAuth('/api/auth/native/otp', { email });
-        if (!result.ok) {
-          if (result.errorCode === 'SSO_ERROR') {
-            handleSsoError(email, result.ssoOrganizationId);
-          } else if (
-            result.errorCode === 'INVALID_REQUEST' ||
-            result.errorCode === 'INVALID_EMAIL'
-          ) {
-            setEmailErrorKey(mapErrorKey(result.errorCode));
-          } else {
-            reportFailure(mapError(result.errorCode), result.errorCode);
-          }
+        const started = await startNativeEmailSignIn(email);
+        if (!started.withCode) {
+          // Sign-in codes are stopped for this address: only the emailed link carries the
+          // sign-in, and that link completes on the browser sign-in page, not in the app.
+          setEmailErrorKey('authErrors.emailLinkSent');
           return false;
         }
-        const parsed = parseEmailCodeResponse(result.data);
-        if (!parsed) {
-          reportFailure(defaultErrorMessage());
-          return false;
-        }
-        // Hold the challenge for the current email so verifyEmailCode can
-        // send it back. Discard a stale challenge when the email changes:
-        // a code requested for one address must never be verified against
-        // another's challenge.
-        challengeRef.current = buildChallengeEntry(parsed, email);
         return true;
+      } catch (error) {
+        if (error instanceof MobileUtsError && error.code === 'sso_required') {
+          handleSsoError(email, undefined);
+        } else {
+          reportFailure(refusalMessage(error));
+        }
+        return false;
       } finally {
         finishAction('otp-send');
       }
@@ -462,69 +354,56 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       if (!startAction('otp-verify')) {
         return { ok: false, message: i18n.t('login.couldNotCompleteSignIn') };
       }
+      const controller = new AbortController();
+      activeNativeController = controller;
       try {
-        // Only send a challengeId when the email matches. A mismatched
-        // email means the challenge was generated for a different address.
-        const challengeId = selectChallengeId(challengeRef.current, email);
-
-        let admissionBody: Record<string, unknown> = {};
-        try {
-          admissionBody = await resolveAdmission();
-        } catch {
-          return { ok: false, message: i18n.t('authErrors.retryableAdmission') };
-        }
-
-        const result = await postAuth('/api/auth/native/token', {
-          provider: 'email',
-          ...admissionBody,
-          email,
-          code,
-          supportsRefresh: true,
-          ...(challengeId ? { challengeId } : {}),
-          ...pendingLinkTokenBody(pendingLink),
-        });
-        if (!result.ok) {
-          if (result.errorCode === 'SSO_ERROR') {
-            handleSsoError(email, result.ssoOrganizationId);
-          }
-          // An offered pending link replaces the code step with its own screen.
-          takePendingLinkOffer(result);
-          // Every other refusal surfaces inline on the code step: the form owns
-          // the message slot, so a wrong, spent, or contested code reads in the
-          // active language right where the input is. A toast here was the
-          // reported dead end — the screen kept its silence while the toast
-          // could land behind the keyboard or expire unnoticed.
-          return { ok: false, message: await tokenRefusalMessage(result, googleConfigured) };
-        }
-        const parsed = parseTokenPair(result.data);
-        if (!parsed) {
-          return { ok: false, message: defaultErrorMessage() };
-        }
-        await signIn(
-          parsed.token,
-          'refreshToken' in parsed ? parsed.refreshToken : undefined,
-          'expiresIn' in parsed ? parsed.expiresIn : undefined
+        const session = await completeNativeSignIn(
+          { method: 'email_otp', email, code },
+          undefined,
+          controller.signal
         );
-        announceSignedIn(parsed);
+        if (!session) {
+          return { ok: false, message: i18n.t('login.couldNotCompleteSignIn') };
+        }
+        await signInWithUtsSession(session, controller.signal);
+        announceSignedIn();
         return { ok: true };
       } catch (error) {
-        // eslint-disable-next-line no-console -- surface swallowed auth errors to Sentry
-        console.error('[native-auth] verifyEmailCode signIn failed:', error);
-        return { ok: false, message: defaultErrorMessage() };
+        if (error instanceof MobileUtsError && error.code === 'sso_required') {
+          handleSsoError(email, undefined);
+        }
+        if (isLinkRequired(error)) {
+          return {
+            ok: false,
+            message: signupStepUpMessage(undefined, { apple: false, google: false }, 'code'),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
+        if (error instanceof MobileUtsError && error.code === 'codes_stopped') {
+          // Codes are stopped for the address: no new code arrives, so the options control (the
+          // emailed link and the browser sign-in) is the way on; the copy names the link.
+          return {
+            ok: false,
+            message: i18n.t('authErrors.emailCodesStopped'),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
+        const refusal = { ok: false as const, message: refusalMessage(error) };
+        // `authErrors.invalidCode` names the resend and the other sign-in methods, so the step
+        // offers the methods control that copy promises.
+        return error instanceof MobileUtsError && error.code === 'invalid_code'
+          ? { ...refusal, recovery: 'options' }
+          : refusal;
       } finally {
+        if (activeNativeController === controller) {
+          activeNativeController = undefined;
+        }
         finishAction('otp-verify');
       }
     },
-    [
-      announceSignedIn,
-      finishAction,
-      googleConfigured,
-      handleSsoError,
-      pendingLink,
-      signIn,
-      startAction,
-      takePendingLinkOffer,
-    ]
+    [announceSignedIn, finishAction, handleSsoError, signInWithUtsSession, startAction]
   );
 
   return {

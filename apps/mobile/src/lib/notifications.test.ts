@@ -65,6 +65,7 @@ const mocks = vi.hoisted(() => ({
   startTokenListeners: new Set<(event: { activityPushToStartToken: string }) => void>(),
   registerActivityToken: vi.fn(),
   unregisterActivityToken: vi.fn(),
+  lookupDeliveryRegistrations: vi.fn(),
   refreshActiveSessionsFromPush: vi.fn(),
   activeSessionsList: vi.fn(),
   defineTask: vi.fn(),
@@ -201,11 +202,16 @@ vi.mock('@/glanceable-ios/session-live-activity', () => ({
 vi.mock('@/glanceable-ios/active-agents-widget', () => ({
   ActiveAgentsWidget: { updateSnapshot: vi.fn(), updateTimeline: vi.fn() },
 }));
+// A delete mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('access-token'),
+}));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     user: {
       registerActivityToken: { mutate: mocks.registerActivityToken },
       unregisterActivityToken: { mutate: mocks.unregisterActivityToken },
+      lookupDeliveryRegistrations: { query: mocks.lookupDeliveryRegistrations },
     },
     activeSessions: { list: { query: mocks.activeSessionsList } },
   },
@@ -279,12 +285,13 @@ async function loadNotifications() {
     deleteItemAsync: vi.fn().mockResolvedValue(undefined),
     getItemAsync: vi.fn().mockResolvedValue(null),
   });
-  const [notifications, registry, persist] = await Promise.all([
+  const [notifications, registry, persist, replyDraft] = await Promise.all([
     import('./notifications'),
     import('@/lib/glanceable/sink-registry'),
     import('@/lib/glanceable/persist'),
+    import('@/lib/needs-input-reply-draft'),
   ]);
-  return { ...notifications, pending, persist, registry };
+  return { ...notifications, pending, persist, registry, replyDraft };
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -854,6 +861,37 @@ describe('cold-start body tap carries the session organization', () => {
       href: '/(app)/agent-chat/cli1?via=push',
       organizationId: 'org-2',
     });
+  });
+
+  // A launcher tap on a failed reply's result is the one tap that arrives
+  // before the app has a response listener, so it builds its destination here.
+  // The answer that reply could not deliver has to be handed over on this path
+  // too, or the card it opens starts empty.
+  it('hands over the answer a failed reply carried', async () => {
+    const { checkInitialNotification, pending, replyDraft } = await loadNotifications();
+    mocks.lastResponse = {
+      notification: {
+        request: {
+          content: {
+            data: {
+              type: 'cloud_agent_session',
+              cliSessionId: 'cli1',
+              category: 'attention',
+              attentionKind: 'question',
+              answerDraft: 'ship to shadow',
+            },
+          },
+        },
+      },
+    };
+
+    checkInitialNotification();
+
+    expect(pending.consumePendingDeepLink()).toEqual({
+      href: '/(app)/agent-chat/cli1?via=push',
+      organizationId: null,
+    });
+    expect(replyDraft.takeNeedsInputReplyDraft('cli1')).toBe('ship to shadow');
   });
 
   it('stashes no organization for a Personal session push', async () => {
@@ -2694,6 +2732,17 @@ describe('warm needs-input answer', () => {
 
 describe('cold iOS background delivery', () => {
   const rows = new Map<string, { kind: string; organizationId: string | null }>();
+
+  /** The tokens one unregister mock call names, in either wire form. */
+  function unregisteredMockTokens(input: {
+    token?: string;
+    registrations?: { id: string }[];
+  }): string[] {
+    if (input.token !== undefined) {
+      return [input.token];
+    }
+    return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
+  }
   const native = {
     id: 'remote-activity',
     exists: true,
@@ -2810,11 +2859,26 @@ describe('cold iOS background delivery', () => {
         return { success: true };
       }
     );
-    mocks.unregisterActivityToken.mockImplementation(async ({ token }: { token: string }) => {
-      await Promise.resolve();
-      rows.delete(token);
-      return { success: true };
-    });
+    mocks.unregisterActivityToken.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await Promise.resolve();
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
+        return { success: true };
+      }
+    );
+    mocks.lookupDeliveryRegistrations.mockImplementation(
+      async ({ activityTokens }: { activityTokens: string[] }) => {
+        await Promise.resolve();
+        return {
+          expo: null,
+          activity: activityTokens
+            .filter(token => rows.has(token))
+            .map(token => ({ id: `reg:${token}:`, updatedAt: '1', token, sessionId: null })),
+        };
+      }
+    );
     native.id = 'remote-activity';
     native.exists = true;
     native.token = null;
@@ -3036,11 +3100,15 @@ describe('cold iOS background delivery', () => {
     const read = deferred();
     const deletion = deferred();
     native.tokenRead = read.promise;
-    mocks.unregisterActivityToken.mockImplementation(async ({ token }: { token: string }) => {
-      await deletion.promise;
-      rows.delete(token);
-      return { success: true };
-    });
+    mocks.unregisterActivityToken.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await deletion.promise;
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
+        return { success: true };
+      }
+    );
     const background = await loadColdBackground();
     const applying = background.deliver({ status: 'empty', running: 0, needsInputSince: null });
     await vi.advanceTimersByTimeAsync(0);
@@ -3274,11 +3342,24 @@ describe('cold iOS background delivery', () => {
       },
     ]);
     const { attemptLogoutReconciliation } = await import('@/lib/auth/logout-reconciliation');
+    // The record has no owner, and the activity lookup is owner-scoped to the
+    // signed-in account: a retry could retire that account's freshly
+    // registered rows for the same tokens. The record stays untouched until
+    // the 30-day expiry.
+    mocks.lookupDeliveryRegistrations.mockClear();
+    mocks.unregisterActivityToken.mockClear();
     await attemptLogoutReconciliation('u1');
-    expect(rows).toEqual(
-      new Map([['scope-token', { kind: 'ios_push_to_start', organizationId: 'org-9' }]])
-    );
-    expect(await background.cleanup.readLogoutCleanupRecords()).toEqual([]);
+    expect(mocks.lookupDeliveryRegistrations).not.toHaveBeenCalled();
+    expect(mocks.unregisterActivityToken).not.toHaveBeenCalled();
+    expect(rows.has('scope-token')).toBe(true);
+    expect(rows.has('failed-activity-token')).toBe(true);
+    expect(await background.cleanup.readLogoutCleanupRecords()).toMatchObject([
+      {
+        userId: null,
+        needsActivityUnregister: true,
+        activityTokens: ['failed-activity-token'],
+      },
+    ]);
   });
 });
 

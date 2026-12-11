@@ -1,6 +1,21 @@
 import 'server-only';
 import { headers } from 'next/headers';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { NextResponse } from 'next/server';
+import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
+import {
+  freshStaffSessionRefusal,
+  getUserFromAuth,
+  refreshUtsPasskeyVerifiedAt,
+} from '@kilocode/web-shared/lib/user/server';
+import type {
+  KiloApiUtsPolicy,
+  KiloApiUtsScope,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  SessionCheckUnavailableError,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
@@ -20,6 +35,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   deriveCredentialKind,
+  isBrowserSessionCredential,
   type AdminStepUpDecision,
   type AdminStepUpState,
   type PrivilegedActionClass,
@@ -29,17 +45,42 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   actionClassForAdminProcedure,
+  derivedTargetForAdminProcedure,
   markPrivilegedGuard,
   resolvesOwnStepUp,
   targetIdFieldForAdminProcedure,
   targetIdFromInput,
   targetKindForInputField,
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
-import { runStepUpGuard } from '@kilocode/web-shared/lib/admin/step-up-guard';
+import {
+  admitStaff,
+  differentOperationError,
+  staffRefusalTrpcError,
+  type StaffAdmission,
+  type StaffAuthorization,
+  type StaffProof,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  isAdminAuditInputRejection,
+  noteAdminAuditInputParsing,
+  reportAdminAuditGap,
+  runAdminAuditScope,
+  type AdminAuditSpec,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
+import {
+  freshUtsSessionStepUpState,
+  stepUpDecisionCovers,
+} from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
-import { AuthContextError, trpcErrorFormatter } from '@kilocode/web-shared/lib/trpc/transport';
+import {
+  AccountBlockedError,
+  AuthContextError,
+  KiloApiUtsRefusal,
+  trpcErrorFormatter,
+} from '@kilocode/web-shared/lib/trpc/transport';
+import { cloudAgentSelfTargetMiddleware } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import {
   appUpdateRequiredError,
   enforceMinimumVersion,
@@ -57,11 +98,31 @@ import {
   controlPlanePathFromInfo,
   controlPlaneTypeFromInfo,
   withControlPlaneBudget,
+  type ControlPlaneProgress,
   type ControlPlaneRequestInfo,
 } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 
 export { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-// Define the context type
+
+// The admission is keyed on the whole request, never on the first call: a
+// batch that mixes a cleanup with any other call is refused as before, so the
+// exemption cannot carry another procedure through the gate. Which procedures
+// count as a cleanup, and why, is the shared list the mobile client also reads
+// (`@kilocode/app-shared/auth`): it keeps those calls out of its batch, so the
+// two sides cannot drift.
+//
+// The exemption covers self-scoped writes only. The request must itself be a
+// mutation, and each call must be a listed cleanup declared as one, so a query
+// never enters the exemption even if its path were added to the shared list: a
+// refused account cannot gain a read this way.
+function admitsRefusedAccount(info: ControlPlaneRequestInfo | null | undefined): boolean {
+  const type = info?.type;
+  const calls = info?.calls;
+  if (type !== 'mutation') return false;
+  if (!calls || calls.length === 0) return false;
+  return calls.every(call => isSelfCleanupProcedureCall({ path: call.path, type }));
+}
+
 export type TRPCContext = {
   user: User;
   deviceSessionId?: string;
@@ -87,9 +148,77 @@ export type TRPCContext = {
    */
   webSessionId?: string;
   webSessionPepper?: string | null;
+  /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
+  browserSessionFamily?: 'uts';
+  /** UTS-verified passkey `auth_time` when the live UTS browser session `amr` includes `'passkey'`. */
+  utsPasskeyVerifiedAt?: Date;
+  scopedUtsBrowserSession?: true;
   /**
-   * Step-up state measured by `adminProcedure` so a specialized guard chained
-   * on it can reuse the result instead of evaluating twice.
+   * The scoped UTS browser session this request authenticated with, resolved once at the
+   * boundary: a procedure mints from it without re-reading the authority or the issuer.
+   */
+  utsBrowserSession?: RequestSessionMintSession;
+  /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
+  interactiveUtsBrowser?: true;
+  /**
+   * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
+   * telemetry (the Sentry `userId` tag and the timing line) then carries no raw account id;
+   * procedures, rate limits and business records still act for `user`.
+   */
+  userBearerFamily?: 'uts';
+  orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
+  /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
+  utsGrant?: {
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    authenticatedAt?: number;
+    kid?: string;
+  };
+  utsVerifiedScope?: KiloApiUtsScope;
+  /**
+   * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
+   * procedure. Its input target must equal it before any membership check.
+   */
+  utsSignedOrganizationId?: string;
+  /**
+   * A verified interactive UTS user bearer's `amr`. A personal bearer names no organization, so
+   * the organization procedure that resolves its input applies that organization's SSO policy.
+   * `ssoOrganizationId` is the WorkOS organization the token signed through (`sso_org`), absent
+   * on a token minted before that provenance was recorded.
+   */
+  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+  /**
+   * The organization the credential itself signs, in canonical spelling: a target-bound UTS
+   * bearer's route organization or a legacy API token's signed claim. Absent for a personal
+   * credential and for an organization selected only by a mutable header.
+   */
+  signedOrganizationId?: string;
+  /**
+   * A delegated MCP call token whose signed tenant is personal (`org: null`). The grant covers
+   * only the caller's personal namespace: organization access checks fail closed for every
+   * organization, however the procedure derives its tenant.
+   */
+  utsPersonalScopeOnly?: true;
+  /**
+   * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
+   * `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerSid?: string;
+  /**
+   * The verified UTS user bearer's OAuth `client_id`: the same token the gate verified. Set only
+   * with `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerClientId?: string;
+  /**
+   * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
+   * route's own organization. Absent for a personal UTS token and every legacy credential.
+   */
+  organizationId?: string;
+  /**
+   * Step-up state measured by `adminProcedure` for a request proof, so a
+   * specialized guard chained on it can reuse the result instead of
+   * evaluating twice.
    */
   adminStepUpState?: AdminStepUpState;
   /**
@@ -100,11 +229,21 @@ export type TRPCContext = {
    */
   adminStepUpDecision?: AdminStepUpDecision;
   /**
+   * The admin network allowlist verdict the admission reached. Set with the
+   * admitted audit context; a refused request records nothing.
+   */
+  networkDecision?: 'allowed' | 'denied';
+  /**
    * Credential and privileged-inventory entry resolved once by the admin guard,
-   * so the step-up enforcement chained after it and specialized guards cannot
-   * name a different credential or action for the same request.
+   * so specialized guards chained after it cannot name a different credential
+   * or action for the same request.
    */
   adminAttribution?: AdminAttribution;
+  /**
+   * The staff admission `adminProcedure` made for this call. Its `user` is the
+   * primary row, which also replaces `user` for the rest of the procedure.
+   */
+  adminAdmission?: StaffAdmission;
   ip?: string | null;
   // Procedure path and type, injected into the context by `baseProcedure` so
   // that `is_admin` elevation sites *inside* a resolver (which only receive
@@ -118,7 +257,11 @@ export type TRPCContext = {
    * `support` apart without re-querying.
    */
   organizationAccess?: OrganizationAccess;
-  /** Per-request step-up state. Each request gets its own set. */
+  /**
+   * Step-up claims of one procedure call. `auditContextMiddleware` creates it
+   * only for an admin caller, so batch calls never share it and ordinary calls
+   * allocate nothing.
+   */
   stepUpClaims?: Set<string>;
   // Populated by `createTRPCContext` and read by the min-version middleware.
   headersList?: Headers;
@@ -126,6 +269,8 @@ export type TRPCContext = {
   // `createTRPCContext` so the procedure middleware shares the same 10s window
   // as the shared auth read. Absent for web/CLI callers and test constructors.
   controlPlaneStartedAt?: number;
+  /** Diagnostic state installed for each mobile query, never shared across a batch. */
+  controlPlaneProgress?: ControlPlaneProgress;
   /**
    * Read client for model-stats snapshot loads and the organization member gate's
    * membership read. The gateway's REST facet sets `readDb` because its handlers
@@ -145,7 +290,153 @@ export type CreateTRPCContextOpts = {
   info?: ControlPlaneRequestInfo;
   /** Sets `TRPCContext.fromDb`; the gateway's REST facet passes `readDb`. */
   fromDb?: ModelStatsLoadClient;
+  /** Derived from the parsed calls or an explicit REST scope, never a request header. */
+  uts?: KiloApiUtsPolicy;
 };
+
+function utsRefusalCode(status: number): TRPCError['code'] {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST';
+    case 401:
+      return 'UNAUTHORIZED';
+    case 403:
+      return 'FORBIDDEN';
+    case 429:
+      return 'TOO_MANY_REQUESTS';
+    case 503:
+      return 'SERVICE_UNAVAILABLE';
+    default:
+      return 'INTERNAL_SERVER_ERROR';
+  }
+}
+
+/**
+ * The context's refusal of a selected UTS browser session's final answer (`utsBrowserRefusal`).
+ * It keeps the code, message and cause of the refusal it is built from: an ended cookie still asks
+ * to sign in, a blocked mobile account stays typed, an unchecked session never signs out. It also
+ * carries the shared answer, whose status, body and `no-store`/`Retry-After` headers the route
+ * adapters send unchanged (`/api/trpc` in both of its formats, and `handleTRPCRequest`).
+ */
+export class UtsBrowserSessionRefusal extends TRPCError {
+  constructor(
+    refusal: Pick<TRPCError, 'code' | 'message' | 'cause'>,
+    readonly response: NextResponse<{ error: string }>
+  ) {
+    super({ code: refusal.code, message: refusal.message, cause: refusal.cause });
+  }
+}
+
+/**
+ * The selected browser session's refusal, typed by its shared answer. Only a 401 is a missing
+ * session (`AuthContextError`, the sign-out hint): an authorization denial (403) is never turned
+ * into one, so its code and `httpStatus` follow the answer and it carries no `authRequired`.
+ */
+function utsBrowserSessionRefusal(
+  refusal: TRPCError,
+  response: NextResponse<{ error: string }>
+): UtsBrowserSessionRefusal {
+  if (!(refusal.cause instanceof AuthContextError) || response.status === 401) {
+    return new UtsBrowserSessionRefusal(refusal, response);
+  }
+  return new UtsBrowserSessionRefusal(
+    { code: utsRefusalCode(response.status), message: 'Browser session refused', cause: undefined },
+    response
+  );
+}
+
+/**
+ * The context's refusal for an authentication result without a usable user,
+ * or `null` when `auth.user` is set. A REST handler that builds its own REST
+ * context from `getUserFromAuth` uses it to keep the tRPC context's answers.
+ */
+export function contextAuthRefusal(
+  auth: {
+    user: unknown;
+    refusalReason?: unknown;
+    sessionCheckUnavailable?: { retryAfterSeconds: number | null };
+    /** The Bearer challenge of an anonymous request to an opted-in UTS route; see AuthContextError. */
+    discoveryChallenge?: string | null;
+  },
+  headersList: Pick<Headers, 'get'> | null | undefined
+): TRPCError | null {
+  // A UTS browser session that could not be checked is neither signed in nor signed out: a
+  // retryable 503, never the AuthContextError that makes a client sign out.
+  if (auth.sessionCheckUnavailable) {
+    return new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'The browser session could not be checked; retry later',
+      cause: new SessionCheckUnavailableError(auth.sessionCheckUnavailable.retryAfterSeconds),
+    });
+  }
+  // Authorization refused the account itself (R0 domain blacklist / R1 blocked
+  // account) while the session is intact. That is a different answer from a
+  // missing session: the mobile app must show why the account cannot be used
+  // and keep the user signed in, so this refuses with its own cause instead of
+  // reaching the AuthContextError branch below.
+  //
+  // Both refusals keep the same HTTP/tRPC shape (FORBIDDEN, `data.accountBlocked`)
+  // and differ only in the reason published beside it. The reason is what lets
+  // the app drop a retry: R1 (`account_blocked`) is one account's property,
+  // which support can lift, while R0 (`email_domain_blocked`) is the email
+  // domain's, so no retry, sign-out or sign-in can satisfy it.
+  //
+  // Only the first-party mobile client gets that answer. The web app already
+  // routes a blocked account to /account-blocked from its UNAUTHORIZED path
+  // (sign-in -> after-sign-in -> /account-blocked), and no web consumer reads
+  // `data.accountBlocked`, so every other client falls through to the
+  // merge-base UNAUTHORIZED answer unchanged.
+  const accountBlockedReason = accountBlockedRefusalReason(auth.refusalReason);
+  if (accountBlockedReason !== null && isMobileClient(headersList?.get(APP_CLIENT_HEADER))) {
+    return new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Account access is blocked',
+      cause: new AccountBlockedError(accountBlockedReason),
+    });
+  }
+  if (auth.user) return null;
+  return new TRPCError({
+    code: 'UNAUTHORIZED',
+    message: 'User not authenticated - no user to set on context',
+    // Marks this as a genuine session failure (vs a procedure-level
+    // UNAUTHORIZED like org-access denial) so the mobile client signs out
+    // only here — see AuthContextError / data.authRequired.
+    cause: new AuthContextError(auth.discoveryChallenge ?? undefined),
+  });
+}
+
+/**
+ * The context's authentication read, inside the control-plane budget. A REST
+ * handler that builds its own REST context reads through it so its auth read
+ * keeps the budget the tRPC route adapter gave it.
+ */
+export function readContextAuth(opts: {
+  headersList: Headers;
+  requestPathname: string | undefined;
+  info?: ControlPlaneRequestInfo;
+  startedAt?: number;
+  uts?: KiloApiUtsPolicy;
+}) {
+  return withControlPlaneBudget({
+    path: controlPlanePathFromInfo(opts.info),
+    type: controlPlaneTypeFromInfo(opts.info),
+    headersList: opts.headersList,
+    next: () =>
+      getUserFromAuth({
+        adminOnly: false,
+        requestHeaders: opts.headersList,
+        requestPathname: opts.requestPathname,
+        // A refused account still owns the session it is signing out of. The
+        // admission covers only the cleanup procedures (see
+        // admitsRefusedAccount), so every other call keeps the block refusal
+        // in contextAuthRefusal.
+        allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
+        ...(opts.uts !== undefined && { uts: opts.uts }),
+      }),
+    startedAt: opts.startedAt,
+    surface: 'context',
+  });
+}
 
 /**
  * @see: https://trpc.io/docs/server/context
@@ -167,49 +458,96 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     internalApiUse,
     webSessionId,
     webSessionPepper,
-  } = await withControlPlaneBudget({
-    path: controlPlanePathFromInfo(opts?.info),
-    type: controlPlaneTypeFromInfo(opts?.info),
+    refusalReason,
+    sessionCheckUnavailable,
+    browserSessionFamily,
+    utsPasskeyVerifiedAt,
+    scopedUtsBrowserSession,
+    utsBrowserSession,
+    userBearerFamily,
+    orgPendingInteractionsGrant,
+    organizationId,
+    signedOrganizationId,
+    utsPersonalScopeOnly,
+    utsInteractiveSso,
+    userBearerSid,
+    userBearerClientId,
+    utsGrant,
+    authFailedResponse,
+    utsRefusal,
+    utsBrowserRefusal,
+  } = await readContextAuth({
     headersList,
-    next: () =>
-      getUserFromAuth({
-        adminOnly: false,
-        requestHeaders: headersList,
-        requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
-      }),
+    requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
+    info: opts?.info,
     startedAt,
-    surface: 'context',
+    uts: opts?.uts,
   });
-  if (!user) {
+  if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
-      code: 'UNAUTHORIZED',
-      message: 'User not authenticated - no user to set on context',
-      // Marks this as a genuine session failure (vs a procedure-level
-      // UNAUTHORIZED like org-access denial) so the mobile client signs out
-      // only here — see AuthContextError / data.authRequired.
-      cause: new AuthContextError(),
+      code: utsRefusalCode(authFailedResponse.status),
+      message: 'Bearer credential refused',
+      cause: new KiloApiUtsRefusal(authFailedResponse, utsRefusal),
     });
   }
-  setTag('userId', user.id);
+  // Non-null whenever `user` is null, so the second test only narrows `user`.
+  const refusal = contextAuthRefusal(
+    {
+      user,
+      refusalReason,
+      sessionCheckUnavailable,
+      discoveryChallenge:
+        opts?.uts === undefined
+          ? null
+          : (authFailedResponse?.headers.get('www-authenticate') ?? null),
+    },
+    headersList
+  );
+  if (refusal !== null && utsBrowserRefusal === true && authFailedResponse !== null) {
+    throw utsBrowserSessionRefusal(refusal, authFailedResponse);
+  }
+  if (refusal !== null || !user) throw refusal;
+  if (userBearerFamily !== 'uts') setTag('userId', user.id);
   const authViaToken = authViaTokenFromHeaders(headersList);
   return {
     user,
     deviceSessionId,
     cloudAgentAuthority,
     authViaToken,
-    credential: deriveCredentialKind({
+    credential: deriveContextCredential({
       authViaToken,
-      tokenSource: tokenSource ?? null,
+      tokenSource,
       internalApiUse,
-      delegatedWorkload: cloudAgentAuthority !== undefined,
+      cloudAgentAuthority,
+      browserSessionFamily,
     }),
     internalApiUse,
     tokenSource: tokenSource ?? null,
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
+    browserSessionFamily,
+    ...(utsPasskeyVerifiedAt !== undefined && { utsPasskeyVerifiedAt }),
+    ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
+    ...(utsBrowserSession !== undefined && { utsBrowserSession }),
+    userBearerFamily,
+    ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
+    ...(organizationId !== undefined && { organizationId }),
+    ...(signedOrganizationId !== undefined && { signedOrganizationId }),
+    ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
+    ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
+    ...(userBearerSid !== undefined && { userBearerSid }),
+    ...(userBearerClientId !== undefined && { userBearerClientId }),
+    ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
+    ...(userBearerFamily === 'uts' &&
+      opts?.uts &&
+      'scope' in opts.uts && { utsVerifiedScope: opts.uts.scope }),
+    ...(opts?.uts !== undefined &&
+      'scope' in opts.uts &&
+      opts.uts.organizationId !== undefined && {
+        utsSignedOrganizationId: opts.uts.organizationId,
+      }),
     ip: clientIpFromHeaders(headersList),
     headersList,
-    stepUpClaims: new Set<string>(),
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))
       ? startedAt
       : undefined,
@@ -217,11 +555,23 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
   };
 };
 
+/**
+ * Procedure meta. `adminAudit` declares how an admin mutation is audited; the
+ * admin audit middleware on `adminProcedure` enforces it.
+ */
+export type TRPCMeta = {
+  adminAudit?: AdminAuditSpec;
+  uts?: KiloApiUtsScope;
+  utsAlternate?: KiloApiUtsScope;
+  /** The procedure compares its input organization with the verified token before access. */
+  utsOrganizationBound?: true;
+};
+
 // Avoid exporting the entire t-object
 // since it's not very descriptive.
 // For instance, the use of a t variable
 // is common in i18n libraries.
-const t = initTRPC.context<TRPCContext>().create({
+const t = initTRPC.context<TRPCContext>().meta<TRPCMeta>().create({
   errorFormatter: trpcErrorFormatter,
 });
 
@@ -264,7 +614,7 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
         procedureType: type, // 'query' | 'mutation' | 'subscription'
         durationMs: Math.round(durationMs),
         ok: result.ok,
-        userId: ctx.user?.id ?? null,
+        userId: ctx.userBearerFamily === 'uts' ? null : (ctx.user?.id ?? null),
         dimensions,
       })
     )
@@ -272,24 +622,34 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
   return result;
 };
 
-// Bounds a mobile query's procedure pipeline to whatever remains of the
-// control-plane budget started in `createTRPCContext`. Web/CLI callers and
-// mutations pass through untouched; see `control-plane-budget.ts`.
-const controlPlaneBudgetMiddleware = t.middleware(({ path, type, ctx, next }) =>
-  withControlPlaneBudget({
+const controlPlaneBudgetMiddleware = t.middleware(({ path, type, ctx, next }) => {
+  if (type !== 'query' || !isMobileClient(ctx.headersList?.get(APP_CLIENT_HEADER))) return next();
+
+  const progress: ControlPlaneProgress = { pendingPhase: undefined };
+  return withControlPlaneBudget({
     path,
     type,
     headersList: ctx.headersList,
-    next,
+    next: () => next({ ctx: { controlPlaneProgress: progress } }),
+    progress,
     startedAt: ctx.controlPlaneStartedAt,
-  })
-);
+  });
+});
 
 // Publishes the procedure path/type onto the context so audit emitters reachable
 // only from a resolver (see `recordKiloAdminElevation`) can name the procedure.
 // `next({ ctx })` merges into the existing context, so nothing is dropped.
-const auditContextMiddleware = t.middleware(({ path, type, next }) =>
-  next({ ctx: { trpcPath: path, trpcType: type } })
+// An admin caller also gets the step-up claim set of this one procedure call:
+// two calls in one HTTP batch never share a single-use proof, and an ordinary
+// caller allocates nothing. `user` is read optionally: every procedure runs
+// this before its own auth check, so an anonymous caller must reach that
+// check and its UNAUTHORIZED refusal rather than fail here.
+const auditContextMiddleware = t.middleware(({ ctx, path, type, next }) =>
+  next({
+    ctx: ctx.user?.is_admin
+      ? { trpcPath: path, trpcType: type, stepUpClaims: new Set<string>() }
+      : { trpcPath: path, trpcType: type },
+  })
 );
 
 // Refuses a mobile client whose app version is below the configured minimum.
@@ -306,8 +666,14 @@ const auditContextMiddleware = t.middleware(({ path, type, next }) =>
 // the tRPC Sentry middleware must not capture one event per request during an
 // outage (its capture reaches `beforeSend`, which only drops tRPC 4xx errors).
 let lastNoRowReportAt = 0;
-const minimumVersionMiddleware = t.middleware(async ({ ctx, next }) => {
-  if (!isMobileClient(ctx.headersList?.get(APP_CLIENT_HEADER))) return next();
+/**
+ * The minimum-version gate itself. A REST handler that calls a router's domain
+ * helper directly (not through a caller) runs it so that path keeps the gate.
+ */
+export async function assertMinimumAppVersion(
+  headersList: TRPCContext['headersList'] | null | undefined
+): Promise<void> {
+  if (!isMobileClient(headersList?.get(APP_CLIENT_HEADER))) return;
   const minimums = await getMinimumVersions();
   if (minimums === null) {
     // The gate's configuration is absent. Serve — an update cannot fix a
@@ -323,11 +689,14 @@ const minimumVersionMiddleware = t.middleware(async ({ ctx, next }) => {
         }
       );
     }
-    return next();
+    return;
   }
-  if (!enforceMinimumVersion(ctx.headersList, minimums).pass) {
+  if (!enforceMinimumVersion(headersList, minimums).pass) {
     throw appUpdateRequiredError();
   }
+}
+const minimumVersionMiddleware = t.middleware(async ({ ctx, next }) => {
+  await assertMinimumAppVersion(ctx.headersList);
   return next();
 });
 
@@ -360,6 +729,9 @@ export const baseProcedure = t.procedure
   .use(controlPlaneBudgetMiddleware)
   .use(minimumVersionMiddleware)
   .use(sentryMiddleware)
+  // Inside the Sentry middleware: a mapped refusal reaches Sentry as a 4xx, so
+  // the deliberate self-target answer is not filed as a defect.
+  .use(cloudAgentSelfTargetMiddleware)
   .use(auditContextMiddleware);
 
 export type AdminAttribution = {
@@ -369,131 +741,423 @@ export type AdminAttribution = {
   targetKind: PrivilegedTargetKind;
 };
 
-// Derives the credential and the privileged-inventory entry once per admin
-// request. The guard publishes the result on the context, so the step-up
-// enforcement that runs after it reuses it instead of deriving the same two
-// values from the same inputs.
+/**
+ * The one credential-provenance derivation for a tRPC context, from the same
+ * four inputs at the request boundary and at the admin guard's fallback so a
+ * delegated caller is classified identically wherever the context was built
+ * or re-read.
+ */
+function deriveContextCredential(ctx: {
+  authViaToken?: boolean;
+  tokenSource?: string | null;
+  internalApiUse?: boolean;
+  cloudAgentAuthority?: CloudAgentAuthority;
+  browserSessionFamily?: 'uts';
+}): PrivilegedCredentialKind {
+  return deriveCredentialKind({
+    authViaToken: ctx.authViaToken ?? false,
+    tokenSource: ctx.tokenSource ?? null,
+    internalApiUse: ctx.internalApiUse,
+    delegatedWorkload: ctx.cloudAgentAuthority !== undefined,
+    utsBrowserSession: ctx.browserSessionFamily === 'uts',
+  });
+}
+
 function resolveAdminAttribution(ctx: TRPCContext, path: string, type: string): AdminAttribution {
   if (ctx.adminAttribution) return ctx.adminAttribution;
-  const credential =
-    ctx.credential ??
-    deriveCredentialKind({
-      authViaToken: ctx.authViaToken ?? false,
-      tokenSource: ctx.tokenSource ?? null,
-      internalApiUse: ctx.internalApiUse,
-    });
+  const credential = ctx.credential ?? deriveContextCredential(ctx);
   return { credential, ...actionClassForAdminProcedure(path, type) };
+}
+
+/** The context fields a staff admission reads. */
+export type StaffAuthorityContext = Pick<
+  TRPCContext,
+  | 'user'
+  | 'credential'
+  | 'webSessionId'
+  | 'webSessionPepper'
+  | 'browserSessionFamily'
+  | 'utsPasskeyVerifiedAt'
+  | 'headersList'
+  | 'trpcPath'
+  | 'trpcType'
+  | 'stepUpClaims'
+  | 'adminAdmission'
+>;
+
+// Staff state of one procedure call, keyed by that call's claim set: the
+// admissions already made, so a middleware and its resolver that ask for the
+// same thing share one admission and never spend a second proof, and the
+// primary row the first admission read, so a later one does not read it again.
+type StaffCallState = { admissions: Map<string, Promise<StaffAdmission>>; primaryUser?: User };
+const staffStateByCall = new WeakMap<Set<string>, StaffCallState>();
+
+/**
+ * Staff authority for a procedure outside `adminProcedure`, such as an
+ * organization helper that lets staff act without a membership. Call it only
+ * on the staff branch, never for an ordinary caller.
+ *
+ * It admits a request proof for exactly `actionClass` and `target`. An
+ * optional `authorize` callback runs inside the admission, after the current
+ * role, network and browser-session checks and before the proof: it receives
+ * the primary row and throws to refuse, so a path that must first validate an
+ * organization or a support grant never spends or asks for a proof when that
+ * validation fails. It runs on every call, also when the admission is reused.
+ *
+ * It throws the `adminProcedure` refusals and writes no audit event: the
+ * caller records its own elevation after this returns. Use the returned
+ * `user`, the primary row, for every later decision.
+ *
+ * Inside `adminProcedure` it reuses that admission only when its measured
+ * decision covers exactly this action class, target and operation; any other
+ * measured decision refuses the request instead of asking for a second proof.
+ */
+export async function requireStaffAuthority(
+  ctx: StaffAuthorityContext,
+  params: {
+    actionClass: PrivilegedActionClass;
+    target: PrivilegedTarget;
+    authorize?: StaffAuthorization;
+    /** Defaults to the procedure path; a REST handler passes its pathname. */
+    route?: string;
+    /** Defaults to the procedure type; a REST handler passes its HTTP method. */
+    method?: string;
+    surface?: 'trpc' | 'rest';
+  }
+): Promise<StaffAdmission> {
+  const surface = params.surface ?? 'trpc';
+  const route = params.route ?? ctx.trpcPath ?? null;
+  const method = params.method ?? ctx.trpcType ?? null;
+  const reuse = async (admission: StaffAdmission) => {
+    await params.authorize?.(admission.user);
+    return admission;
+  };
+
+  const upstream = ctx.adminAdmission;
+  if (upstream?.decision) {
+    const sameOperation = surface === 'trpc' && route === ctx.trpcPath && method === ctx.trpcType;
+    if (
+      sameOperation &&
+      stepUpDecisionCovers(upstream.decision, params.actionClass, params.target)
+    ) {
+      return reuse(upstream);
+    }
+    // A request is evaluated once. A measured decision that does not cover
+    // this action, target and operation refuses it instead of asking for a
+    // second proof; with the switch off nothing was measured.
+    if (upstream.stepUp.status !== 'absent') throw differentOperationError();
+  }
+
+  const call = ctx.stepUpClaims;
+  let state = call ? staffStateByCall.get(call) : undefined;
+  if (call && !state) {
+    state = { admissions: new Map() };
+    staffStateByCall.set(call, state);
+  }
+
+  const admit = async () => {
+    const headersList = ctx.headersList ?? new Headers();
+    const run = (passkeyAt: Date | undefined) =>
+      admitStaff({
+        user: ctx.user,
+        primaryUser: upstream?.user ?? state?.primaryUser,
+        credential: ctx.credential,
+        webSessionId: ctx.webSessionId,
+        webSessionPepper: ctx.webSessionPepper,
+        utsPasskeyVerifiedAt: passkeyAt,
+        headers: headersList,
+        surface,
+        route,
+        method,
+        actionClass: params.actionClass,
+        proof: { kind: 'request', target: params.target, authorize: params.authorize },
+        freshSession: readOnly =>
+          freshStaffSessionRefusal({
+            userId: ctx.user.id,
+            credential: ctx.credential,
+            headers: headersList,
+            readOnly,
+          }),
+      });
+    let result = await run(ctx.utsPasskeyVerifiedAt);
+    if (
+      !result.ok &&
+      result.refusal.kind === 'step_up' &&
+      ctx.browserSessionFamily === 'uts' &&
+      ctx.webSessionId &&
+      ctx.headersList &&
+      !isOperationStepUpClass(params.actionClass) &&
+      freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, params.actionClass) === null
+    ) {
+      const refreshed = await refreshUtsPasskeyVerifiedAt(
+        ctx.headersList,
+        ctx.user.id,
+        ctx.webSessionId
+      );
+      if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+        ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
+        result = await run(ctx.utsPasskeyVerifiedAt);
+      }
+    }
+    if (!result.ok) throw staffRefusalTrpcError(result.refusal);
+    if (state) state.primaryUser = result.admission.user;
+    return result.admission;
+  };
+
+  if (!state) return admit();
+  const key = [
+    surface,
+    route,
+    method,
+    params.actionClass,
+    params.target.kind,
+    params.target.id,
+  ].join('|');
+  const existing = state.admissions.get(key);
+  if (existing) return reuse(await existing);
+  const admission = admit();
+  state.admissions.set(key, admission);
+  // Only an admitted result is reused; a refusal or a failed check is not
+  // remembered, so a later call runs the whole admission again.
+  const admissions = state.admissions;
+  void admission.catch(() => {
+    if (admissions.get(key) === admission) admissions.delete(key);
+  });
+  return admission;
+}
+
+/** The only admin procedure that answers without a proof: the dialog's status read. */
+const STEP_UP_STATUS_PROCEDURE = 'stepUp.getStatus';
+
+function adminProcedureProof(params: {
+  path: string;
+  actionClass: PrivilegedActionClass;
+  targetKind: PrivilegedTargetKind;
+  getRawInput: () => Promise<unknown>;
+  /** Runs once the caller is a current staff session, before the proof. */
+  authorize: StaffAuthorization;
+}): StaffProof {
+  if (params.path === STEP_UP_STATUS_PROCEDURE) return { kind: 'bootstrap' };
+  // Each listed resolver binds the proof to the organization it resolves; the
+  // inventory test keeps that list and those resolvers in step.
+  if (resolvesOwnStepUp(params.path)) return { kind: 'resolver' };
+
+  // An operation proof is bound to the account or organization the request
+  // input names. A session-class decision ignores the target, so it stays
+  // unbound. The admission resolves the target only after the role, network
+  // and session checks, so the input is never read for a refused caller.
+  return {
+    kind: 'request',
+    authorize: params.authorize,
+    target: async () => {
+      const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
+      if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+      const derived = derivedTargetForAdminProcedure(params.path);
+      if (derived !== null) {
+        const id = derived.id(await params.getRawInput());
+        return id === null ? unbound : { kind: derived.kind, id };
+      }
+      const field = targetIdFieldForAdminProcedure(params.path);
+      if (field === null) return unbound;
+      const id = targetIdFromInput(field, await params.getRawInput());
+      return id === null ? unbound : { kind: targetKindForInputField(field), id };
+    },
+  };
 }
 
 // Admin-only procedure. The creditManager/superadmin/sessionViewer procedures in
 // lib/trpc/admin-procedures chain on this, so emitting here covers the whole
-// admin.* tRPC surface with a single event.
+// admin.* tRPC surface with a single event. Specialized guards chained on it
+// reuse `adminAdmission` and check `adminStepUpDecision` before trusting it
+// for their own request.
+//
+// It also audits every admin mutation, including those of the specialized
+// procedures chained on it, from its `adminAudit` meta. The audit scope wraps
+// the one staff admission, but it names an admin only once the admission found
+// a current staff session: the transport row is an admin, the network is
+// allowed, the credential is a browser session, the primary row is still an
+// unblocked admin and the session pepper is current. Before that point a
+// refusal records nothing, so an untrusted credential or a revoked session is
+// never named as an acting admin. From that point the recorded actor is the
+// primary row, and every refusal is a failure row: a missing or spent proof,
+// a narrower guard chained later, and the resolver's own failure. The proof is
+// checked once, inside the admission. A success row is written only after the
+// resolver returned. A failure keeps its spec target only when the input
+// parsed (see `adminAuditInputParsingMiddleware`).
 type AdminGuardFn = Parameters<typeof t.middleware>[0];
-const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(async ({ ctx, path, type, next }) => {
-  const attribution = resolveAdminAttribution(ctx, path, type);
-  const isBearer = attribution.credential !== 'session';
-  const emitPrivileged = (outcome: 'succeeded' | 'denied' | 'failed') =>
-    emitPrivilegedAccessEvent({
-      surface: 'trpc',
-      user: ctx.user,
-      credential: attribution.credential,
-      outcome,
-      actionClass: attribution.actionClass,
-      actionId: attribution.inventoryId,
-      target: null,
-      wouldBlock: true,
-      userAgentProduct: userAgentProductFromHeaders(ctx.headersList ?? new Headers()),
-      tokenSource: ctx.tokenSource ?? null,
-      route: path,
-      method: type,
-      ip: ctx.ip ?? null,
-    });
+const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
+  async ({ ctx, meta, path, type, getRawInput, next }) => {
+    const attribution = resolveAdminAttribution(ctx, path, type);
+    const isBearer = !isBrowserSessionCredential(attribution.credential);
+    const emitDenied = (ip: string | null = ctx.ip ?? null) =>
+      emitPrivilegedAccessEvent({
+        surface: 'trpc',
+        user: ctx.user,
+        credential: attribution.credential,
+        outcome: 'denied',
+        actionClass: attribution.actionClass,
+        actionId: attribution.inventoryId,
+        target: null,
+        wouldBlock: true,
+        userAgentProduct: userAgentProductFromHeaders(ctx.headersList ?? new Headers()),
+        tokenSource: ctx.tokenSource ?? null,
+        route: path,
+        method: type,
+        ip,
+      });
 
-  if (!ctx.user.is_admin) {
-    if (isBearer) emitPrivileged('denied');
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Admin access required',
-    });
-  }
-  emitAdminAccessEvent({
-    surface: 'trpc',
-    kind: 'admin_guard',
-    user: ctx.user,
-    authViaToken: ctx.authViaToken ?? false,
-    tokenSource: ctx.tokenSource ?? null,
-    credential: attribution.credential,
-    wouldBlock: isBearer,
-    userAgentProduct: userAgentProductFromHeaders(ctx.headersList ?? new Headers()),
-    route: path,
-    method: type,
-    ip: ctx.ip ?? null,
-  });
-  try {
-    const result = await next({ ctx: { adminAttribution: attribution } });
-    if (isBearer) {
-      if (result.ok) {
-        emitPrivileged('succeeded');
-      } else if (result.error.code === 'FORBIDDEN' || result.error.code === 'UNAUTHORIZED') {
-        emitPrivileged('denied');
-      } else {
-        emitPrivileged('failed');
+    // The admin the audit scope records: null until the admission found a
+    // current staff session, then that session's primary row.
+    let auditContext: TRPCContext | null = null;
+
+    const admitAndContinue = async (onStaffSession?: () => void) => {
+      const markStaffSession = (current: User) => {
+        if (auditContext !== null) return;
+        // The network check ran before this point, so the recorded request is a
+        // network-admitted one. The feed reports the verdict, never the address.
+        auditContext = { ...ctx, user: current, networkDecision: 'allowed' };
+        onStaffSession?.();
+      };
+      const proof = adminProcedureProof({
+        path,
+        actionClass: attribution.actionClass,
+        targetKind: attribution.targetKind,
+        getRawInput,
+        authorize: async current => markStaffSession(current),
+      });
+      const headersList = ctx.headersList ?? new Headers();
+      const run = (passkeyAt: Date | undefined) =>
+        admitStaff({
+          user: ctx.user,
+          credential: ctx.credential,
+          webSessionId: ctx.webSessionId,
+          webSessionPepper: ctx.webSessionPepper,
+          utsPasskeyVerifiedAt: passkeyAt,
+          headers: headersList,
+          surface: 'trpc',
+          route: path,
+          // The procedure type: a mutation needs origin proof whatever HTTP method was stamped.
+          method: type,
+          actionClass: attribution.actionClass,
+          proof,
+          // The context reused the shared UTS session read, which can trail the issuer by its
+          // cache window; every admission of this HTTP request shares one fresh issuer read.
+          freshSession: readOnly =>
+            freshStaffSessionRefusal({
+              userId: ctx.user.id,
+              credential: ctx.credential,
+              headers: headersList,
+              readOnly,
+            }),
+        });
+      let result = await run(ctx.utsPasskeyVerifiedAt);
+      if (
+        !result.ok &&
+        result.refusal.kind === 'step_up' &&
+        ctx.browserSessionFamily === 'uts' &&
+        ctx.webSessionId &&
+        ctx.headersList &&
+        !isOperationStepUpClass(attribution.actionClass) &&
+        freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, attribution.actionClass) === null
+      ) {
+        const refreshed = await refreshUtsPasskeyVerifiedAt(
+          ctx.headersList,
+          ctx.user.id,
+          ctx.webSessionId
+        );
+        if (freshUtsSessionStepUpState(refreshed, attribution.actionClass) !== null) {
+          ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
+          result = await run(ctx.utsPasskeyVerifiedAt);
+        }
       }
-    }
-    return result;
-  } catch (error) {
-    if (isBearer) emitPrivileged('failed');
-    throw error;
-  }
-}, 'admin');
-
-const adminGuardMiddleware = t.middleware(adminGuardFn);
-
-// Enforcement for every admin procedure when the switch is on. When it is off
-// this performs no reads. `stepUp.*` is exempt so the dialog can read status and
-// the user can lock a session; both still require an admin browser session.
-// A procedure listed in `ADMIN_STEP_UP_SELF_GUARDED_ROUTES` is exempt because
-// its resolver binds the proof to the organization it acts on; the inventory
-// test keeps that list and those resolvers in step.
-// Specialized guards chained on adminProcedure reuse `adminStepUpState` and
-// check `adminStepUpDecision` before trusting it for their own request.
-const adminStepUpEnforcementMiddleware = t.middleware(
-  async ({ ctx, path, type, getRawInput, next }) => {
-    const enabled = isAdminStepUpEnabled();
-    if (!enabled || path.startsWith('stepUp.') || resolvesOwnStepUp(path)) return next();
-
-    // The attribution lookup already resolved the inventory entry, which names
-    // the target kind; re-deriving it would be a second lookup for the same
-    // value.
-    const { credential, actionClass, targetKind } = resolveAdminAttribution(ctx, path, type);
-    // An operation proof is bound to the account or organization the request
-    // input names. A session-class decision ignores the target, so it stays
-    // unbound.
-    let target: PrivilegedTarget = { kind: targetKind, id: null };
-    if (isOperationStepUpClass(actionClass)) {
-      const field = targetIdFieldForAdminProcedure(path);
-      if (field !== null) {
-        const id = targetIdFromInput(field, await getRawInput());
-        if (id !== null) target = { kind: targetKindForInputField(field), id };
+      if (!result.ok && result.refusal.kind === 'not_staff') {
+        if (isBearer) emitDenied();
+        throw staffRefusalTrpcError(result.refusal);
       }
+      if (!result.ok && result.refusal.kind === 'network') {
+        // The network decision's address, never `ctx.ip`: that falls back to the
+        // client-settable `x-forwarded-for` when the trusted header is missing.
+        if (isBearer) emitDenied(result.refusal.denial.clientAddress);
+        throw staffRefusalTrpcError(result.refusal);
+      }
+      emitAdminAccessEvent({
+        surface: 'trpc',
+        kind: 'admin_guard',
+        user: ctx.user,
+        authViaToken: ctx.authViaToken ?? false,
+        tokenSource: ctx.tokenSource ?? null,
+        credential: attribution.credential,
+        wouldBlock: isBearer,
+        userAgentProduct: userAgentProductFromHeaders(ctx.headersList ?? new Headers()),
+        route: path,
+        method: type,
+        ip: ctx.ip ?? null,
+      });
+      if (!result.ok) {
+        if (isBearer) emitDenied();
+        throw staffRefusalTrpcError(result.refusal);
+      }
+
+      const { admission } = result;
+      // A `bootstrap` or `resolver` proof runs no `authorize`; its admission
+      // passed the same session checks.
+      markStaffSession(admission.user);
+      const admitted = {
+        user: admission.user,
+        adminAttribution: attribution,
+        adminAdmission: admission,
+        // The network allowlist admitted this request; the audit context and the
+        // admin-actions feed report that verdict without the raw address.
+        networkDecision: 'allowed' as const,
+        ...(admission.decision && {
+          adminStepUpState: admission.stepUp,
+          adminStepUpDecision: admission.decision,
+        }),
+      };
+      auditContext = { ...ctx, ...admitted };
+      return next({ ctx: admitted });
+    };
+
+    if (type !== 'mutation') return admitAndContinue();
+    const spec = meta?.adminAudit;
+    if (spec === undefined) {
+      return admitAndContinue(() => reportAdminAuditGap(`${path} declares no adminAudit meta`));
     }
-
-    const adminStepUpState = await runStepUpGuard({
-      userId: ctx.user.id,
-      credential,
-      webSessionId: ctx.webSessionId,
-      actionClass,
-      target,
-      enabled,
+    return runAdminAuditScope({
+      spec,
       route: path,
-      method: type,
-      surface: 'trpc',
+      context: () => auditContext,
+      input: getRawInput,
+      reportsInputParsing: true,
+      run: () => admitAndContinue(),
+      outcomeOf: result =>
+        result.ok
+          ? { outcome: 'success' }
+          : {
+              outcome: 'failure',
+              errorCode: result.error.code,
+              inputRejected: isAdminAuditInputRejection(result.error),
+            },
     });
+  },
+  'admin'
+);
 
-    return next({ ctx: { adminStepUpState, adminStepUpDecision: { actionClass, target } } });
-  }
+// tRPC runs a procedure's `.input()` parser as a middleware after every `.use()`
+// chained before it, so the guards a refusal can come from (the admission
+// above, and the narrower guards chained on `adminProcedure`) run before it,
+// and none of them reads the raw input after this point. The first read of the
+// reader handed on here is therefore the parser's: it tells the audit scope
+// that a later failure came after parsing began.
+const adminAuditInputParsingMiddleware = t.middleware(({ getRawInput, next }) =>
+  next({
+    getRawInput: () => {
+      noteAdminAuditInputParsing();
+      return getRawInput();
+    },
+  })
 );
 
 export const adminProcedure = baseProcedure
-  .use(adminGuardMiddleware)
-  .use(adminStepUpEnforcementMiddleware);
+  .use(t.middleware(adminGuardFn))
+  .use(adminAuditInputParsingMiddleware);

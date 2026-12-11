@@ -1,0 +1,594 @@
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_ENDPOINT_PATHS,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_PATH,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+  UTS_RESOURCE_ORIGINS,
+  UTS_SCOPE_REGISTRY,
+  audienceOfResource,
+  gatewayEndpointResource,
+  isKiloExtensionRedirect,
+  isKiloExtensionReleaseRedirect,
+  protectedResourceMetadataFor,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
+import { describe, expect, it } from 'vitest';
+import { clientServedIn, identifyClient, isRegisteredRedirect } from '../../src/oauth/clients';
+import {
+  audiencesOfResources,
+  paramsOf,
+  parseScopes,
+  readForm,
+  resourceTargetMismatch,
+  targetMismatch,
+} from '../../src/oauth/params';
+import { s256Challenge } from '../../src/oauth/pkce';
+import {
+  firstPartyRefreshToken,
+  firstPartyRefreshTokenOfExchange,
+  grantIdOfCode,
+  grantIdOfFirstPartyRefreshToken,
+  isRandomCredential,
+  randomCredential,
+} from '../../src/token/credentials';
+
+describe('request parameters', () => {
+  it('treat an empty value as absent and refuse a repeated parameter', () => {
+    const params = paramsOf(new URLSearchParams('a=1&b=&c=1&c=2&r=x&r=y&r='));
+    expect(params.one('a')).toEqual({ status: 'present', value: '1' });
+    expect(params.one('b')).toEqual({ status: 'absent' });
+    expect(params.one('missing')).toEqual({ status: 'absent' });
+    expect(params.one('c')).toEqual({ status: 'repeated' });
+    expect(params.all('r')).toEqual(['x', 'y']);
+  });
+
+  it('read only a form body of at most 16 KiB', async () => {
+    const form = (body: string, contentType = 'application/x-www-form-urlencoded') =>
+      readForm(
+        new Request('http://localhost/token', {
+          method: 'POST',
+          body,
+          headers: { 'Content-Type': contentType },
+        })
+      );
+    expect(await form('grant_type=refresh_token')).toMatchObject({ status: 'ok' });
+    expect(
+      await form('grant_type=refresh_token', 'application/x-www-form-urlencoded; charset=UTF-8')
+    ).toMatchObject({ status: 'ok' });
+    expect(await form('{}', 'application/json')).toMatchObject({ status: 'invalid' });
+    expect(await form(`a=${'x'.repeat(16 * 1024)}`)).toMatchObject({ status: 'invalid' });
+  });
+
+  it('cancel a body without a Content-Length once it passes 16 KiB, without reading the rest', async () => {
+    const chunk = new TextEncoder().encode(`a=${'x'.repeat(4094)}`);
+    let pulled = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const request = new Request('http://localhost/token', {
+      method: 'POST',
+      body: endless,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    expect(request.headers.get('Content-Length')).toBeNull();
+    expect(await readForm(request)).toEqual({
+      status: 'invalid',
+      description: 'the body is too large',
+    });
+    expect(cancelled).toBe(true);
+    // Four 4 KiB chunks fit; the fifth passes the limit, and the stream is cancelled there.
+    expect(pulled).toBeLessThanOrEqual(6);
+  });
+
+  it('count UTF-8 bytes, not characters, against the 16 KiB limit', async () => {
+    // 6,000 characters of 3 UTF-8 bytes each: under 16 Ki characters, over 16 KiB.
+    const body = new TextEncoder().encode(`a=${'€'.repeat(6000)}`);
+    const request = new Request('http://localhost/token', {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(body);
+          controller.close();
+        },
+      }),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    expect(await readForm(request)).toMatchObject({ status: 'invalid' });
+  });
+
+  it('parse a scope list of UTS scopes, each once, up to the limit', () => {
+    expect(parseScopes('gateway:models.read mcp:tools.call', 8)).toEqual([
+      'gateway:models.read',
+      'mcp:tools.call',
+    ]);
+    expect(parseScopes('gateway:models.read gateway:models.read', 8)).toBeNull();
+    expect(parseScopes('gateway:models.read  mcp:tools.call', 8)).toBeNull();
+    expect(parseScopes('Gateway:models', 8)).toBeNull();
+    expect(parseScopes('a:b c:d', 1)).toBeNull();
+  });
+
+  it('map resource indicators to audiences and find a mismatch with the scopes', () => {
+    expect(
+      audiencesOfResources(['urn:kilo:service:gateway', 'urn:kilo:service:gateway'], 'development')
+    ).toEqual(['gateway']);
+    expect(audiencesOfResources(['https://gateway.example.com'], 'development')).toBeNull();
+    expect(
+      audiencesOfResources(
+        Array.from({ length: 9 }, (_, index) => `urn:kilo:service:s${index}`),
+        'development'
+      )
+    ).toBeNull();
+    expect(targetMismatch(['gateway:models.read'], ['gateway'])).toBe(false);
+    expect(targetMismatch(['gateway:models.read'], ['gateway', 'mcp'])).toBe(true);
+    expect(targetMismatch(['gateway:models.read', 'mcp:tools.call'], ['gateway'])).toBe(true);
+  });
+
+  it.each([
+    ['production', 'https://app.kilo.ai', 'https://uts.kiloapps.io'],
+    ['development', 'http://localhost:3000', 'http://localhost:8800'],
+  ] as const)(
+    'accept in %s only its own Kilo API origin and issuer, exactly',
+    (environment, apiOrigin, issuer) => {
+      expect(audienceOfResource(apiOrigin, environment)).toBe('kilo-api');
+      expect(audienceOfResource(issuer, environment)).toBe('uts');
+      expect(audienceOfResource('urn:kilo:service:kilo-api', environment)).toBe('kilo-api');
+      for (const changed of [
+        `${apiOrigin}/`,
+        `${apiOrigin}/api/profile`,
+        `${apiOrigin}?a=b`,
+        `${apiOrigin}#x`,
+        apiOrigin.toUpperCase(),
+        `${issuer}/`,
+        `${apiOrigin}.example.com`,
+      ]) {
+        expect(audienceOfResource(changed, environment)).toBeNull();
+      }
+      for (const [other, origins] of Object.entries(UTS_RESOURCE_ORIGINS)) {
+        if (other === environment) continue;
+        for (const origin of Object.keys(origins)) {
+          if (!Object.hasOwn(UTS_RESOURCE_ORIGINS[environment], origin)) {
+            expect(audienceOfResource(origin, environment)).toBeNull();
+          }
+        }
+      }
+    }
+  );
+
+  it.each([
+    ['https://auto-routing.kiloapps.io', 'auto-routing'],
+    ['https://ai-attribution.kiloapps.io', 'ai-attribution'],
+    ['https://session-sync.kiloapps.io', 'session-sync'],
+    ['https://notifications.kiloapps.io', 'notifications'],
+    ['https://events.kiloapps.io', 'event-service'],
+    ['https://chat.kiloapps.io', 'kilo-chat'],
+    ['https://ingest.kilosessions.ai', 'session-ingest'],
+    ['https://user-data-export.kilosessions.ai', 'user-data-export'],
+    ['https://git-token-service.kilosessions.ai', 'git-token-service'],
+    ['https://cloud-agent-next.kilosessions.ai', 'cloud-agent-next'],
+  ] as const)('map the production origin %s to %s and refuse it elsewhere', (origin, audience) => {
+    expect(audienceOfResource(origin, 'production')).toBe(audience);
+    expect(audienceOfResource(origin, 'development')).toBeNull();
+  });
+
+  it.each([
+    ['http://localhost:3000', 'kilo-api'],
+    ['http://localhost:8800', 'uts'],
+    ['http://localhost:8810', 'auto-routing'],
+    ['http://localhost:8787', 'ai-attribution'],
+    ['http://localhost:8817', 'session-sync'],
+    ['http://localhost:8804', 'notifications'],
+    ['http://localhost:8809', 'event-service'],
+    ['http://localhost:8808', 'kilo-chat'],
+    ['http://localhost:8821', 'session-ingest'],
+    ['http://localhost:8818', 'user-data-export'],
+    ['http://localhost:8802', 'git-token-service'],
+    ['http://localhost:8794', 'cloud-agent-next'],
+  ] as const)('map the loopback origin %s to %s in development only', (origin, audience) => {
+    expect(audienceOfResource(origin, 'development')).toBe(audience);
+    expect(audienceOfResource(origin, 'production')).toBeNull();
+  });
+
+  it.each([
+    ['production', 'https://ai-gateway.kilo.ai'],
+    ['development', 'http://localhost:3010'],
+  ] as const)(
+    'map the one AI gateway origin of %s to kilo-gateway, and refuse every other gateway host',
+    (environment, origin) => {
+      expect(audienceOfResource(origin, environment)).toBe('kilo-gateway');
+      expect(resourceOriginOf(environment, 'kilo-gateway')).toBe(origin);
+      expect(
+        Object.entries(UTS_RESOURCE_ORIGINS[environment]).filter(
+          ([, audience]) => audience === 'kilo-gateway'
+        )
+      ).toEqual([[origin, 'kilo-gateway']]);
+      for (const other of [
+        // The web app's rewrites and the client's legacy base reach the gateway, but they are
+        // not its resource: a token names the gateway's own origin whatever host relayed it.
+        'https://app.kilo.ai/api/gateway',
+        'https://api.kilo.ai',
+        'https://api.kilo.ai/api/gateway/v1',
+        `${origin}/api/v1`,
+        `${origin}/`,
+        origin.toUpperCase(),
+      ]) {
+        expect(audienceOfResource(other, environment)).toBeNull();
+      }
+      for (const [elsewhere, origins] of Object.entries(UTS_RESOURCE_ORIGINS)) {
+        if (elsewhere !== environment) expect(Object.hasOwn(origins, origin)).toBe(false);
+      }
+    }
+  );
+
+  it('accept an AI gateway endpoint URL as the resource of its inference scope, exactly', () => {
+    for (const [environment, origin] of [
+      ['production', 'https://ai-gateway.kilo.ai'],
+      ['development', 'http://localhost:3010'],
+    ] as const) {
+      for (const path of KILO_GATEWAY_ENDPOINT_PATHS) {
+        const resource = `${origin}${path}`;
+        expect(gatewayEndpointResource(environment, path)).toBe(resource);
+        expect(audiencesOfResources([resource], environment)).toEqual([KILO_GATEWAY_AUDIENCE]);
+        expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], [KILO_GATEWAY_AUDIENCE])).toBe(false);
+      }
+      for (const unregistered of [
+        `${origin}/api/v1/chat`,
+        `${origin}/api/v1/chat/completions/`,
+        `${origin}${KILO_GATEWAY_ENDPOINT_PATHS[0]}?stream=true`,
+      ]) {
+        expect(audiencesOfResources([unregistered], environment)).toBeNull();
+      }
+    }
+  });
+
+  it('hold exactly the agreed origins, loopback in development only', () => {
+    expect(UTS_RESOURCE_ORIGINS).toEqual({
+      production: {
+        'https://app.kilo.ai': 'kilo-api',
+        'https://uts.kiloapps.io': 'uts',
+        'https://auto-routing.kiloapps.io': 'auto-routing',
+        'https://ai-attribution.kiloapps.io': 'ai-attribution',
+        'https://session-sync.kiloapps.io': 'session-sync',
+        'https://notifications.kiloapps.io': 'notifications',
+        'https://events.kiloapps.io': 'event-service',
+        'https://latency.kiloapps.io': 'latency-ingest',
+        'https://chat.kiloapps.io': 'kilo-chat',
+        'https://ingest.kilosessions.ai': 'session-ingest',
+        'https://user-data-export.kilosessions.ai': 'user-data-export',
+        'https://git-token-service.kilosessions.ai': 'git-token-service',
+        'https://cloud-agent-next.kilosessions.ai': 'cloud-agent-next',
+        'https://mcp.kiloapps.io/mcp': 'kilo-mcp',
+        'https://pages-dev.kiloapps.io': 'pages-dev',
+        'https://ai-gateway.kilo.ai': 'kilo-gateway',
+        'https://sts.kiloapps.io': 'sts',
+        'https://internal-read-proxy.kiloapps.io': 'internal-read-proxy',
+      },
+      development: {
+        'http://localhost:3000': 'kilo-api',
+        'http://localhost:3010': 'kilo-gateway',
+        'http://localhost:8800': 'uts',
+        'http://localhost:8810': 'auto-routing',
+        'http://localhost:8787': 'ai-attribution',
+        'http://localhost:8817': 'session-sync',
+        'http://localhost:8804': 'notifications',
+        'http://localhost:8809': 'event-service',
+        'http://localhost:8816': 'latency-ingest',
+        'http://localhost:8808': 'kilo-chat',
+        'http://localhost:8821': 'session-ingest',
+        'http://localhost:8818': 'user-data-export',
+        'http://localhost:8802': 'git-token-service',
+        'http://localhost:8794': 'cloud-agent-next',
+        'http://localhost:8815/mcp': 'kilo-mcp',
+        'http://localhost:8825': 'sts',
+        'http://localhost:8828': 'internal-read-proxy',
+      },
+    });
+    // Kilo MCP's resource is the one entry with a path: its MCP endpoint, matched exactly.
+    for (const origin of Object.keys(UTS_RESOURCE_ORIGINS.production)) {
+      expect(origin).toMatch(/^https:\/\/[a-z0-9.-]+(\/mcp)?$/);
+    }
+    for (const origin of Object.keys(UTS_RESOURCE_ORIGINS.development)) {
+      expect(origin).toMatch(/^http:\/\/localhost:\d+(\/mcp)?$/);
+    }
+  });
+
+  it('refuse prototype keys and other loopback forms', () => {
+    for (const environment of ['production', 'development'] as const) {
+      for (const key of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+        expect(audienceOfResource(key, environment)).toBeNull();
+      }
+    }
+    for (const loopback of [
+      'http://localhost:3001',
+      'http://127.0.0.1:3000',
+      'https://localhost:3000',
+      'http://127.0.0.1:8787',
+    ]) {
+      expect(audienceOfResource(loopback, 'development')).toBeNull();
+    }
+  });
+
+  it('name the resource origin in its RFC 9728 metadata, from the origin table only', () => {
+    expect(protectedResourceMetadataFor('development', 'kilo-api', 'Kilo API')).toEqual({
+      resource: 'http://localhost:3000',
+      authorization_servers: ['http://localhost:8800'],
+      scopes_supported: Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(([scope, entry]) => scope.startsWith('kilo-api:') && entry.issuance === 'grant')
+        .map(([scope]) => scope),
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo API',
+    });
+    expect(protectedResourceMetadataFor('production', 'kilo-api', 'Kilo API')?.resource).toBe(
+      'https://app.kilo.ai'
+    );
+    expect(protectedResourceMetadataFor('production', 'event-service', 'Kilo events')).toEqual({
+      resource: 'https://events.kiloapps.io',
+      authorization_servers: ['https://uts.kiloapps.io'],
+      scopes_supported: ['event-service:events.subscribe'],
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo events',
+    });
+    expect(protectedResourceMetadataFor('production', 'gateway', 'Kilo gateway')).toBeNull();
+    expect(protectedResourceMetadataFor('development', 'kilo-gateway', 'Kilo AI gateway')).toEqual({
+      resource: 'http://localhost:3010',
+      authorization_servers: ['http://localhost:8800'],
+      scopes_supported: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo AI gateway',
+    });
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE],
+        [`https://ai-gateway.kilo.ai${KILO_GATEWAY_PROFILE_PATH}`],
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['https://ai-gateway.kilo.ai/api/v1/chat/completions'],
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        [`https://ai-gateway.kilo.ai${KILO_GATEWAY_PROFILE_PATH}`],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['https://ai-gateway.kilo.ai'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['urn:kilo:service:kilo-gateway'],
+        'production'
+      )
+    ).toBe(false);
+    expect(protectedResourceMetadataFor('production', 'kilo-mcp', 'Kilo MCP')).toEqual({
+      resource: 'https://mcp.kiloapps.io/mcp',
+      authorization_servers: ['https://uts.kiloapps.io'],
+      scopes_supported: [
+        'kilo-mcp:catalog.read',
+        'kilo-mcp:catalog.invoke',
+        'kilo-mcp:cloud-agent.pending-interactions.read',
+      ],
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo MCP',
+    });
+    for (const near of [
+      'https://mcp.kiloapps.io',
+      'https://mcp.kiloapps.io/mcp/',
+      'https://mcp.kiloapps.io/mcp/tools',
+      'https://mcp.kiloapps.io/mcpx',
+    ]) {
+      expect(audienceOfResource(near, 'production')).toBeNull();
+    }
+  });
+});
+
+describe('clients', () => {
+  it('know the CLI as a desktop client, the mobile app as a mobile client and a metadata URL as a third-party client', () => {
+    expect(identifyClient('kilo-cli')).toMatchObject({
+      kind: 'first_party',
+      client: { clientClass: 'desktop', deviceGrant: true },
+    });
+    expect(identifyClient('kilo-mobile')).toMatchObject({
+      kind: 'first_party',
+      client: { clientClass: 'mobile', deviceGrant: false },
+    });
+    expect(identifyClient('https://client.example.com/oauth/metadata.json')).toEqual({
+      kind: 'third_party',
+      clientId: 'https://client.example.com/oauth/metadata.json',
+    });
+    expect(identifyClient('https://client.example.com')).toEqual({ kind: 'unknown' });
+    expect(identifyClient('http://client.example.com/metadata')).toEqual({ kind: 'unknown' });
+    expect(identifyClient('__proto__')).toEqual({ kind: 'unknown' });
+  });
+
+  it('register kilo-pi as a desktop device-grant client on the CLI loopback callback', () => {
+    const identity = identifyClient('kilo-pi');
+    if (identity.kind !== 'first_party') throw new Error('kilo-pi is first-party');
+    expect(identity.client).toMatchObject({
+      clientClass: 'desktop',
+      deviceGrant: true,
+      attestation: 'none',
+    });
+    expect(isRegisteredRedirect(identity.client, 'http://127.0.0.1:4200/callback')).toBe(true);
+    expect(isRegisteredRedirect(identity.client, 'http://127.0.0.1:4200/other')).toBe(false);
+  });
+
+  it('allow the CLI any loopback port on its callback path, and nothing else', () => {
+    const identity = identifyClient('kilo-cli');
+    if (identity.kind !== 'first_party') throw new Error('kilo-cli is first-party');
+    const allowed = (uri: string) => isRegisteredRedirect(identity.client, uri);
+    expect(allowed('http://127.0.0.1:4100/callback')).toBe(true);
+    // The confirm page's `form-action` cannot name an IPv6 literal, so `[::1]` is refused.
+    expect(allowed('http://[::1]:61000/callback')).toBe(false);
+    expect(allowed('http://localhost:4100/callback')).toBe(false);
+    expect(allowed('http://127.0.0.1/callback')).toBe(false);
+    expect(allowed('https://127.0.0.1:4100/callback')).toBe(false);
+    expect(allowed('http://127.0.0.1:4100/other')).toBe(false);
+    expect(allowed('http://127.0.0.1:4100/callback?next=x')).toBe(false);
+    expect(allowed('http://user@127.0.0.1:4100/callback')).toBe(false);
+    expect(allowed('http://127.0.0.1:4100/a/../callback')).toBe(false);
+    expect(allowed('not a url')).toBe(false);
+  });
+
+  it('allow the mobile app exactly its private-use-scheme redirect', () => {
+    const identity = identifyClient('kilo-mobile');
+    if (identity.kind !== 'first_party') throw new Error('kilo-mobile is first-party');
+    const allowed = (uri: string) => isRegisteredRedirect(identity.client, uri);
+    expect(allowed('com.kilocode.kiloapp:/oauth/callback')).toBe(true);
+    expect(allowed('com.kilocode.kiloapp://oauth/callback')).toBe(false);
+    expect(allowed('com.kilocode.kiloapp:/oauth/callback?x=1')).toBe(false);
+    expect(allowed('com.kilocode.kiloapp:/oauth/other')).toBe(false);
+    expect(allowed('kiloapp:/oauth/callback')).toBe(false);
+    expect(allowed('http://127.0.0.1:4100/callback')).toBe(false);
+  });
+
+  it('admits only enrolled extension callbacks and only in development', () => {
+    const identity = identifyClient('kilo-extension');
+    if (identity.kind !== 'first_party') throw new Error('kilo-extension is first-party');
+    const chrome = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const firefox =
+      'https://0123456789abcdef0123456789abcdef01234567.extensions.allizom.org/kilo-account';
+    const extensionRedirectUris = [chrome, firefox];
+    const config = {
+      environment: 'development' as const,
+      extensionRedirectUris,
+    };
+    expect(identity.client).toMatchObject({ clientClass: 'desktop', deviceGrant: false });
+    for (const redirect of extensionRedirectUris) {
+      expect(isRegisteredRedirect(identity.client, redirect, config)).toBe(true);
+      expect(isRegisteredRedirect(identity.client, redirect)).toBe(false);
+      expect(
+        isRegisteredRedirect(identity.client, redirect, { ...config, environment: 'production' })
+      ).toBe(false);
+      expect(isRegisteredRedirect(identity.client, `${redirect}/`, config)).toBe(false);
+      expect(isRegisteredRedirect(identity.client, `${redirect}?x=1`, config)).toBe(false);
+    }
+    expect(isRegisteredRedirect(identity.client, chrome.replace('abcd', 'bbbb'), config)).toBe(
+      false
+    );
+  });
+
+  it('registers the released extension builds in production without a switch', () => {
+    const identity = identifyClient('kilo-extension');
+    if (identity.kind !== 'first_party') throw new Error('kilo-extension is first-party');
+    expect(KILO_EXTENSION_RELEASE_REDIRECT_URIS).toHaveLength(2);
+    for (const redirect of KILO_EXTENSION_RELEASE_REDIRECT_URIS) {
+      expect(isKiloExtensionRedirect(redirect)).toBe(true);
+      expect(isKiloExtensionReleaseRedirect(redirect)).toBe(true);
+      expect(isRegisteredRedirect(identity.client, redirect)).toBe(false);
+      for (const environment of ['production', 'development'] as const) {
+        expect(
+          isRegisteredRedirect(identity.client, redirect, {
+            environment,
+          })
+        ).toBe(environment === 'production');
+        // The local list never adds a released callback, and production admits it regardless.
+        expect(
+          isRegisteredRedirect(identity.client, redirect, {
+            environment,
+            extensionRedirectUris: KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+          })
+        ).toBe(environment === 'production');
+      }
+    }
+    const [release] = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
+    if (release === undefined) throw new Error('a released Chrome callback is pinned');
+    expect(isKiloExtensionRedirect(`${release}/`)).toBe(false);
+    for (const near of [`${release}/`, `${release}?x=1`, release.replace('kilo-account', 'x')]) {
+      expect(
+        isRegisteredRedirect(identity.client, near, {
+          environment: 'production',
+        })
+      ).toBe(false);
+    }
+  });
+
+  it('serve the mobile app, which needs device attestation, only where the policy allows it', () => {
+    const mobile = identifyClient('kilo-mobile');
+    const cli = identifyClient('kilo-cli');
+    if (mobile.kind !== 'first_party' || cli.kind !== 'first_party') throw new Error('first-party');
+    expect(clientServedIn(mobile.client, 'verified')).toBe(true);
+    expect(clientServedIn(mobile.client, 'unattested_development')).toBe(true);
+    expect(clientServedIn(mobile.client, 'refused')).toBe(false);
+    expect(clientServedIn(cli.client, 'refused')).toBe(true);
+  });
+});
+
+describe('credentials', () => {
+  it('name the grant in a first-party refresh token and nowhere else', () => {
+    const grantId = crypto.randomUUID();
+    const token = firstPartyRefreshToken(grantId, randomCredential());
+    expect(token).toMatch(/^kilo_rt_[A-Za-z0-9_-]{65}$/);
+    expect(grantIdOfFirstPartyRefreshToken(token)).toBe(grantId);
+    expect(grantIdOfFirstPartyRefreshToken(randomCredential())).toBeNull();
+    expect(grantIdOfFirstPartyRefreshToken(`${token}x`)).toBeNull();
+    // 22 base64url characters that are not the canonical encoding of 16 bytes.
+    const noncanonical = `kilo_rt_${'_'.repeat(22)}${'A'.repeat(43)}`;
+    expect(grantIdOfFirstPartyRefreshToken(noncanonical)).toBeNull();
+    const noncanonicalSecret = `${token.slice(0, -1)}B`;
+    expect(grantIdOfFirstPartyRefreshToken(noncanonicalSecret)).toBeNull();
+    expect(() => firstPartyRefreshToken(grantId, 'B'.repeat(43))).toThrow();
+  });
+
+  it('make 32-byte random values that do not repeat', () => {
+    const first = randomCredential();
+    expect(isRandomCredential(first)).toBe(true);
+    expect(first).not.toBe(randomCredential());
+    expect(isRandomCredential(`${first}A`)).toBe(false);
+  });
+
+  it('derive one version 8 grant id per code', async () => {
+    const code = randomCredential();
+    const grantId = await grantIdOfCode(code);
+    expect(grantId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    expect(await grantIdOfCode(code)).toBe(grantId);
+    expect(await grantIdOfCode(randomCredential())).not.toBe(grantId);
+    expect(
+      grantIdOfFirstPartyRefreshToken(firstPartyRefreshToken(grantId, randomCredential()))
+    ).toBe(grantId);
+  });
+
+  it('derive one first-party refresh token per code and verifier, naming the code grant', async () => {
+    const code = randomCredential();
+    const verifier = randomCredential();
+    const grantId = await grantIdOfCode(code);
+    const token = await firstPartyRefreshTokenOfExchange(grantId, code, verifier);
+    expect(token).toMatch(/^kilo_rt_[A-Za-z0-9_-]{65}$/);
+    expect(grantIdOfFirstPartyRefreshToken(token)).toBe(grantId);
+    expect(await firstPartyRefreshTokenOfExchange(grantId, code, verifier)).toBe(token);
+    expect(await firstPartyRefreshTokenOfExchange(grantId, code, randomCredential())).not.toBe(
+      token
+    );
+    const otherCode = randomCredential();
+    expect(
+      (await firstPartyRefreshTokenOfExchange(grantId, otherCode, verifier)).slice(-43)
+    ).not.toBe(token.slice(-43));
+  });
+
+  it('compute the RFC 7636 S256 challenge (appendix B)', async () => {
+    expect(await s256Challenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe(
+      'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+    );
+  });
+});

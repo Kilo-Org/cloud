@@ -4,11 +4,15 @@ import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import {
   createAnonymousContext,
+  getAnonymousUserId,
   type AnonymousUserContext,
 } from '@kilocode/web-shared/lib/anonymous';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { readKiloBearerSecret } from '@kilocode/web-shared/lib/tokens';
+import { gatewayBalanceRead } from '@kilocode/web-shared/lib/ai-gateway/benchmark-balance-policy';
 import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   getBalanceAndOrgSettings,
   type BalanceAndOrgSettings,
@@ -17,6 +21,7 @@ import {
   isDeniedByProviderPrivacy,
   isFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type {
   OrganizationPlan,
@@ -30,31 +35,49 @@ import {
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
-  accountFreeModelLimitResponse,
-  anonymousFreeModelLimitResponse,
-  creditsBlockedResponse,
+  invalidTokenResponse,
+  paidModelAuthRequiredResponse,
+  temporarilyUnavailableResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { creditsBlockedResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
+import {
   dataCollectionRequiredResponse,
   zeroDataRetentionUnavailableResponse,
-  extractFraudAndProjectHeaders,
-  extractHeaderAndLimitLength,
-  gatewayAccountRateLimitResponse,
-  getOrganizationProviderPrivacy,
   inferenceRegionRefusedResponse,
-  invalidTokenResponse,
   managedGatewayDisabledResponse,
   modelNotAllowedResponse,
-  paidModelAuthRequiredResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  accountFreeModelLimitResponse,
+  anonymousFreeModelLimitResponse,
+  gatewayAccountRateLimitResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/access-limit-responses';
+import {
+  extractFraudAndProjectHeaders,
+  extractHeaderAndLimitLength,
+  extractParentSessionId,
+} from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import type { GatewayBearer } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import {
   freeModelRateLimitKey,
   isFreeModelRateLimited,
   type FreeModelRateLimitSubject,
 } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
 import { DEFAULT_BENCHMARK_USER_ID } from '@kilocode/auto-routing-contracts';
+import type { BenchmarkGatewayAssignment } from '@kilocode/auto-routing-contracts';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { benchmarkRefusalResponse } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getGatewaySettingsRefusal,
   getOrganizationGatewaySettings,
@@ -62,7 +85,13 @@ import {
   type GatewayPolicyRoute,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import {
+  OrganizationFeaturesUnavailableError,
+  getRuntimeOrganizationFeatures,
+  isOrganizationFeatureEnabled,
+  organizationFeaturesRefreshFailed,
+  organizationFeaturesServedColdDefault,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 type GatewayAuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
 
@@ -71,6 +100,8 @@ export type SignedInGatewayCaller = {
   user: User;
   organizationId: string | undefined;
   botId?: string;
+  /** The request came through the Cloud Agent runtime credential proxy (verified attestation). */
+  cloudAgentRuntimeProxied: boolean;
 };
 export type AnonymousGatewayCaller = { kind: 'anonymous'; user: AnonymousUserContext };
 export type RejectedGatewayCaller = { kind: 'rejected'; response: NextResponse };
@@ -78,17 +109,66 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
 
 /**
  * Caps one account's inference request rate across every source address. Routes
- * call this before authentication: the key comes from the signed token, so a
- * flooded request costs no database query. See `isGatewayAccountRateLimited`.
+ * call this before reading the account. The key comes from the signed legacy
+ * token or the verified UTS subject, so a flooded request costs no database query.
  * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
+ *
+ * A bot grant or bot runtime lease counts against the source address here, not
+ * the linked account: its live link is only rechecked during authorization, so
+ * until that passes a revoked grant must not spend the account's allowance.
+ * `gatewayValidatedBotRateLimitRejection` charges the account afterwards.
  */
 export async function gatewayAccountRateLimitRejection(
-  request: NextRequest,
-  ipAddress: string | undefined
+  request: Pick<Request, 'headers' | 'url'>,
+  ipAddress: string | undefined,
+  gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
-  const accountKey = gatewayRateLimitKey(request.headers, ipAddress);
+  let accountKey: string;
+  try {
+    if (gatewayBearer?.kind === 'uts-org-bot') {
+      accountKey = gatewayBearer.organizationId;
+    } else if (
+      gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-cimd' ||
+      gatewayBearer?.kind === 'uts-watch' ||
+      gatewayBearer?.kind === 'uts-ci-bot' ||
+      gatewayBearer?.kind === 'uts-benchmark' ||
+      gatewayBearer?.kind === 'uts-internal-bot'
+    ) {
+      accountKey = gatewayBearer.subject;
+    } else if (
+      gatewayBearer?.kind === 'refused' ||
+      gatewayBearer?.kind === 'uts-bot' ||
+      gatewayBearer?.kind === 'uts-bot-runtime'
+    )
+      accountKey = getAnonymousUserId(ipAddress ?? '');
+    else {
+      const bearer = extractBearerToken(request.headers.get('authorization'));
+      accountKey = await (bearer === null
+        ? gatewayRateLimitKey(request.headers, ipAddress)
+        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer)));
+    }
+  } catch {
+    return temporarilyUnavailableResponse();
+  }
   if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
+  return gatewayAccountRateLimitResponse();
+}
+
+/**
+ * The account charge for a bot bearer whose authorization already passed (live
+ * link rechecked, or a runtime lease's account resolved). Bot bearers were
+ * IP-capped by `gatewayAccountRateLimitRejection` before that check, so this
+ * is the only subject charge they take. Null for every other bearer.
+ */
+export async function gatewayValidatedBotRateLimitRejection(
+  request: NextRequest,
+  gatewayBearer?: GatewayBearer
+): Promise<NextResponse | null> {
+  if (gatewayBearer?.kind !== 'uts-bot' && gatewayBearer?.kind !== 'uts-bot-runtime') return null;
+  if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
+  console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
   return gatewayAccountRateLimitResponse();
 }
 
@@ -104,9 +184,16 @@ export async function freeModelRateLimitRejection(params: {
   feature: string | null;
 }): Promise<NextResponse | null> {
   const { caller } = params;
+  // An organization bot key counts against the organization's bot bucket, never a member's.
+  const accountId =
+    caller.kind === 'signed-in'
+      ? isOrganizationBot(caller.botId) && caller.organizationId
+        ? organizationBotUsageUserId(caller.organizationId)
+        : caller.user.id
+      : undefined;
   const subject: FreeModelRateLimitSubject =
     caller.kind === 'signed-in'
-      ? { kind: 'account', kiloUserId: caller.user.id }
+      ? { kind: 'account', kiloUserId: accountId ?? caller.user.id }
       : { kind: 'ip', ipAddress: caller.user.ipAddress };
 
   // The default internal benchmark user is exempt: a run sends every case of
@@ -148,7 +235,18 @@ export async function resolveOrganizationGatewaySettings(params: {
 }): Promise<OrganizationGatewaySettings> {
   const { organizationId, plan, settings } = params;
   if (!organizationId || !settings) return NO_ORGANIZATION_GATEWAY_SETTINGS;
-  return getOrganizationGatewaySettings(await getRuntimeOrganizationFeatures(), {
+  const features = await getRuntimeOrganizationFeatures();
+  const restricted =
+    plan === 'enterprise' && Boolean(settings.disable_openrouter || settings.data_region);
+  if (
+    restricted &&
+    (organizationFeaturesServedColdDefault() ||
+      (organizationFeaturesRefreshFailed() &&
+        !isOrganizationFeatureEnabled(features, 'gateway_settings', organizationId)))
+  ) {
+    throw new OrganizationFeaturesUnavailableError();
+  }
+  return getOrganizationGatewaySettings(features, {
     id: organizationId,
     plan,
     settings,
@@ -159,9 +257,8 @@ export async function resolveOrganizationGatewaySettings(params: {
  * Who an inference request runs as. A presented credential that failed
  * verification is never downgraded to anonymous; see `invalidTokenResponse`.
  *
- * This rule covers inference requests only. The public model catalog routes
- * return the catalog to every caller, and a verified organization member
- * receives it filtered to that member's own model access.
+ * Flag-off public catalogs keep their legacy fallback to public data. Opted-in
+ * catalogs use `getGatewayCatalogAuth` to refuse a presented bearer explicitly.
  *
  * A refused authorization always returns the authentication layer's response,
  * whether or not `passThroughAuthFailure` is set. That covers a blocked
@@ -187,8 +284,10 @@ export function resolveGatewayCaller(
       user: auth.user,
       organizationId: auth.organizationId,
       botId: auth.botId,
+      cloudAgentRuntimeProxied: auth.cloudAgentRuntimeProxied === true,
     };
   }
+  if (auth.utsRefusal) return { kind: 'rejected', response: auth.authFailedResponse };
   if (auth.rejectionReason === 'empty_organization_context') {
     return { kind: 'rejected', response: auth.authFailedResponse };
   }
@@ -202,17 +301,77 @@ export function resolveGatewayCaller(
 }
 
 /** Free models are not usage-funded, so reading their balance skips auto top-up. */
-export function readGatewayBalance(
+export async function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
-  model: string
+  model: string,
+  /**
+   * `noAutoTopUp`: a benchmark case never initiates a purchase for its payer.
+   * `fresh`: read the primary. A benchmark payer was just debited by another case request in
+   * the same run, and a replica lag would admit the next request on a stale balance.
+   */
+  options: { noAutoTopUp?: boolean; fresh?: boolean; organizationBot?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
+  const read = gatewayBalanceRead({
+    isFreeModel: await isFreeModel(model),
+    benchmark: Boolean(options.fresh || options.noAutoTopUp),
+  });
   return getBalanceAndOrgSettings(
     organizationId,
     user,
-    readDb,
-    isFreeModel(model) ? undefined : 'usage'
+    read.fresh ? db : readDb,
+    read.fundUsage ? 'usage' : undefined,
+    options.organizationBot === true
   );
+}
+
+/**
+ * The account a benchmark case request runs as. The Worker signed the payer and the actor;
+ * this loads the actor row and, for an organization payer, the actor's membership is what
+ * `readGatewayBalance` needs. A payer that does not resolve fails closed: a case request is
+ * never served unbilled.
+ *
+ * This is not a user credential. It cannot be produced by a caller of the public proxy,
+ * because the assignment HMAC is verified before this runs.
+ */
+export async function resolveBenchmarkCaller(
+  assignment: BenchmarkGatewayAssignment
+): Promise<GatewayCaller> {
+  const subjectId =
+    assignment.payer?.type === 'user' ? assignment.payer.id : assignment.actorUserId;
+  const user = await findUserById(subjectId);
+  // An unresolvable payer is an identity refusal, never a payment one: the Worker keeps the
+  // account and pauses rather than rotating to someone the run never signed.
+  if (!user)
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  // Ordinary user/server auth refuses a blocked account and an audit-flagged blacklisted domain
+  // before serving a request; a balance read does not, so a personal payer would otherwise
+  // spend while blocked. Fail closed for both.
+  if (isBlockedAccount(user)) {
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  }
+  if (await isUserBlacklistedByDomain(user, readDb)) {
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  }
+  // A platform-covered call bills the signed benchmark organization; a paid call bills its
+  // signed payer (the organization, or nobody for a personal payer).
+  const organizationId =
+    assignment.payer?.type === 'organization'
+      ? assignment.payer.id
+      : assignment.payer === null
+        ? (assignment.platformOrganizationId ?? undefined)
+        : undefined;
+  if (assignment.payer === null && !organizationId) {
+    // The schema already refuses this; failing closed here keeps a future caller safe.
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  }
+  return {
+    kind: 'signed-in',
+    user,
+    organizationId,
+    botId: undefined,
+    cloudAgentRuntimeProxied: false,
+  };
 }
 
 /**
@@ -225,8 +384,9 @@ export function paidUsageRejection(params: {
   organizationId: string | undefined;
   account: Pick<BalanceAndOrgSettings, 'balance' | 'balanceLimitedByUserAllowance'>;
   exempt: boolean;
+  organizationBot?: boolean;
 }): (() => Promise<NextResponse>) | null {
-  const { user, organizationId, account, exempt } = params;
+  const { user, organizationId, account, exempt, organizationBot } = params;
   if (exempt || canSpendPaidUsage(account.balance)) return null;
   return () =>
     creditsBlockedResponse({
@@ -234,6 +394,7 @@ export function paidUsageRejection(params: {
       balance: account.balance,
       organizationId,
       balanceLimitedByUserAllowance: account.balanceLimitedByUserAllowance,
+      ...(organizationBot === true && { organizationBot: true }),
     });
 }
 
@@ -274,10 +435,14 @@ export async function dataCollectionPolicyRejection(
   model: string,
   effectiveProviderPolicy: OpenRouterProviderConfig | undefined
 ): Promise<NextResponse | null> {
+  const customLlm = await isCustomLlm(model);
   // Kilo does not vouch for zero data retention on any custom LLM.
-  if (effectiveProviderPolicy?.zdr === true && (await isCustomLlm(model))) {
+  if (effectiveProviderPolicy?.zdr === true && customLlm) {
     return zeroDataRetentionUnavailableResponse();
   }
+  // An organization's own upstream is not a free model whatever its id ends with, and Kilo has no
+  // data-collection knowledge of it.
+  if (!customLlm && (await isOwnerByokModelId(model))) return null;
   if (await isDeniedByProviderPrivacy(model, effectiveProviderPolicy)) {
     return dataCollectionRequiredResponse();
   }
@@ -297,8 +462,14 @@ export function gatewayUsageContextBase(
   opts: { requestStartedAt: number }
 ) {
   const { fraudHeaders, projectId, xKiloCodeVersion } = extractFraudAndProjectHeaders(request);
+  // An organization bot key is not a person: publish under the organization's own bot usage id so
+  // the member-allowance upsert finds no membership. The organization row still pays.
+  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
   const context = {
-    kiloUserId: caller.user.id,
+    kiloUserId:
+      organizationBot && caller.kind === 'signed-in' && caller.organizationId
+        ? organizationBotUsageUserId(caller.organizationId)
+        : caller.user.id,
     organizationId: caller.kind === 'signed-in' ? caller.organizationId : undefined,
     fraudHeaders,
     project_id: projectId,
@@ -308,12 +479,13 @@ export function gatewayUsageContextBase(
     session_id:
       extractHeaderAndLimitLength(request, 'x-kilocode-taskid') ??
       extractHeaderAndLimitLength(request, 'x-kilo-session'),
-    posthog_distinct_id: caller.kind === 'signed-in' ? caller.user.google_user_email : undefined,
-    prior_microdollar_usage: caller.user.microdollars_used,
+    parent_session_id: extractParentSessionId(request),
+    posthog_distinct_id:
+      caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,
+    prior_microdollar_usage: organizationBot ? 0 : caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
     custom_llm_pricing: null,
     max_tokens: null,
-    has_middle_out_transform: null,
     reasoning_setting: null,
     inference_region: null,
     status_code: null,

@@ -5,6 +5,7 @@ import {
 } from '@kilocode/notifications';
 import { z } from 'zod';
 
+import { toDiagnosticError } from './diagnostic-error';
 import {
   aggregateCardWork,
   deliverGlanceableSnapshot,
@@ -559,7 +560,7 @@ export async function flushDueGlanceableRefreshes(
     } catch (error) {
       console.warn('Glanceable trailing refresh failed', {
         scope: [record.userId, record.organizationId],
-        error: error instanceof Error ? error.message : String(error),
+        error: toDiagnosticError('glanceable_refresh', error).message,
       });
       // The refresh threw before it could deliver or re-arm itself: the build
       // rejected (a network/DNS failure on the snapshot route) or the transport
@@ -609,7 +610,7 @@ export async function flushDueGlanceableRefreshesSafely(
     return await flushDueGlanceableRefreshes(storage, deps, nowMs);
   } catch (error) {
     console.warn('Glanceable trailing refresh sweep failed', {
-      error: error instanceof Error ? error.message : String(error),
+      error: toDiagnosticError('glanceable_refresh', error).message,
     });
     return null;
   }

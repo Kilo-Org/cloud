@@ -6,6 +6,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   repairChatCompletionsTools,
+  normalizeToolCallIds,
   repairMessagesTools,
   sanitizeBinaryToolResults,
 } from './tool-calling';
@@ -954,6 +955,73 @@ describe('sanitizeBinaryToolResults', () => {
     });
   });
 
+  describe('generate_content format', () => {
+    function createGenerateContentRequest(
+      response: Record<string, unknown>,
+      name = 'read'
+    ): Extract<GatewayRequest, { kind: 'generate_content' }> {
+      return {
+        kind: 'generate_content',
+        body: {
+          model: 'test-model',
+          contents: [
+            { role: 'model', parts: [{ functionCall: { name, args: {} } }] },
+            { role: 'user', parts: [{ functionResponse: { name, response } }] },
+          ],
+        },
+      };
+    }
+
+    function responseOf(request: ReturnType<typeof createGenerateContentRequest>) {
+      return request.body.contents?.[1].parts?.[0].functionResponse?.response;
+    }
+
+    it.each(['output', 'content'])(
+      'should replace a read functionResponse %s containing NUL characters',
+      key => {
+        const request = createGenerateContentRequest({ [key]: 'binary\0data', other: 'kept' });
+
+        sanitizeBinaryToolResults(request);
+
+        expect(responseOf(request)).toEqual({ [key]: EXPECTED_REPLACEMENT, other: 'kept' });
+      }
+    );
+
+    it('should replace NUL strings at any depth', () => {
+      const request = createGenerateContentRequest({ result: { lines: ['ok', 'bin\0ary'] } });
+
+      sanitizeBinaryToolResults(request);
+
+      expect(responseOf(request)).toEqual({ result: { lines: ['ok', EXPECTED_REPLACEMENT] } });
+    });
+
+    it('should keep clean read results and results of other functions', () => {
+      const clean = createGenerateContentRequest({ output: 'clean output' });
+      const other = createGenerateContentRequest({ output: 'binary\0data' }, 'execute_command');
+
+      sanitizeBinaryToolResults(clean);
+      sanitizeBinaryToolResults(other);
+
+      expect(responseOf(clean)).toEqual({ output: 'clean output' });
+      expect(responseOf(other)).toEqual({ output: 'binary\0data' });
+    });
+
+    it('should tolerate requests without contents, parts or a response', () => {
+      const request: GatewayRequest = {
+        kind: 'generate_content',
+        body: {
+          model: 'm',
+          contents: [{ role: 'user' }, { parts: [{ functionResponse: { name: 'read' } }] }],
+        },
+      };
+
+      expect(() => sanitizeBinaryToolResults(request)).not.toThrow();
+      expect(() =>
+        sanitizeBinaryToolResults({ kind: 'generate_content', body: { model: 'm' } })
+      ).not.toThrow();
+    });
+  });
+
   describe('messages format (Anthropic)', () => {
     it('should replace tool_result string content containing NUL characters', () => {
       const request: GatewayRequest = {
@@ -1379,5 +1447,49 @@ describe('sanitizeBinaryToolResults', () => {
 
       expect(() => repairMessagesTools(request.body)).not.toThrow();
     });
+  });
+});
+
+describe('normalizeToolCallIds for generate_content', () => {
+  beforeEach(() => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('rewrites the ids of function calls and responses the filter selects', () => {
+    const request: GatewayRequest = {
+      kind: 'generate_content',
+      body: {
+        model: 'm',
+        contents: [
+          {
+            role: 'model',
+            parts: [
+              { text: 'hi' },
+              { functionCall: { id: 'call|1', name: 'f' } },
+              { functionCall: { name: 'g' } },
+              { functionCall: { id: 'ok_2', name: 'h' } },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'call|1', name: 'f', response: {} } }],
+          },
+          { role: 'user' },
+        ],
+      },
+    };
+
+    normalizeToolCallIds(request, id => id.includes('|'));
+
+    const [model, user] = request.body.contents ?? [];
+    const normalized = model.parts?.[1].functionCall?.id;
+    expect(normalized).toMatch(/^[0-9a-f]{64}$/);
+    expect(model.parts?.[2].functionCall).toEqual({ name: 'g' });
+    expect(model.parts?.[3].functionCall?.id).toBe('ok_2');
+    expect(user.parts?.[0].functionResponse?.id).toBe(normalized);
   });
 });

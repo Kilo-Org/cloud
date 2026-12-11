@@ -1,11 +1,15 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import type { CanGenerateTitleForCloudAgentParams } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { logger } from '../logger.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
+import {
+  updateHostedSessionMetadata,
+  type HostedLifecycleEnv,
+} from '../session-sync-hosted-lifecycle.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { Env } from '../types.js';
-
 const TITLE_MODEL = '@cf/zai-org/glm-4.7-flash';
 const titleResponseSchema = z.union([
   z.object({ response: z.string() }),
@@ -46,9 +50,10 @@ function readTitleResponse(output: unknown): string {
 }
 
 export async function generateSessionTitle(
-  env: Pick<Env, 'AI' | 'SESSION_INGEST'>,
+  env: Pick<Env, 'AI' | 'SESSION_INGEST'> & HostedLifecycleEnv,
   metadata: Pick<SessionMetadata, 'identity' | 'auth'>,
-  turn: ControlPlanePromptPayload['turn']
+  turn: ControlPlanePromptPayload['turn'],
+  ctx?: SecretsExecutionContext
 ): Promise<void> {
   const sessionId = metadata.auth.kiloSessionId;
   if (!env.AI || !sessionId) return;
@@ -89,6 +94,9 @@ export async function generateSessionTitle(
   let title: string | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
+    const startedAt = performance.now();
+    let durationMs: number | undefined;
+    let outcome: 'success' | 'provider_error' | 'invalid_output' = 'provider_error';
     try {
       const output = await withTimeout(
         env.AI.run(
@@ -111,15 +119,19 @@ export async function generateSessionTitle(
             temperature: 0,
             chat_template_kwargs: { enable_thinking: false },
           },
-          { signal: controller.signal }
+          { signal: controller.signal, tags: ['cloud-agent-session-title'] }
         ),
         6000,
         'Session title inference timed out',
         () => controller.abort()
       );
+      durationMs = performance.now() - startedAt;
+      outcome = 'invalid_output';
       title = titleSchema.parse(normalizeSessionTitle(readTitleResponse(output)));
+      outcome = 'success';
       break;
     } catch (error) {
+      durationMs ??= performance.now() - startedAt;
       if (error instanceof z.ZodError) {
         log
           .withFields({ issues: error.issues.map(issue => issue.code) })
@@ -134,9 +146,45 @@ export async function generateSessionTitle(
           })
           .warn('Session title generation failed');
       }
+    } finally {
+      console.info(
+        JSON.stringify({
+          event: 'session_title_inference_attempt',
+          model: TITLE_MODEL,
+          attempt: attempt + 1,
+          durationMs,
+          outcome: controller.signal.aborted ? 'timeout' : outcome,
+        })
+      );
     }
   }
   if (title === undefined) return;
+
+  // Write to Session Sync first so the hosted summary index already has the generated title when
+  // `setGeneratedTitleForCloudAgent` triggers the sidebar's live workspace refresh below.
+  if (env.SESSION_SYNC !== undefined && env.STS !== undefined) {
+    try {
+      await withTimeout(
+        updateHostedSessionMetadata(env, ctx, {
+          kiloSessionId: sessionId,
+          cloudAgentSessionId: metadata.identity.sessionId,
+          userId: metadata.identity.userId,
+          organizationId: metadata.identity.orgId ?? null,
+          generatedTitle: title,
+          timeoutMs: 5000,
+        }),
+        5000,
+        'Session Sync title persistence timed out'
+      );
+    } catch (error) {
+      log
+        .withFields({
+          timedOut:
+            error instanceof Error && error.message === 'Session Sync title persistence timed out',
+        })
+        .warn('Session Sync title persistence failed');
+    }
+  }
 
   try {
     await withTimeout(

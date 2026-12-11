@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { EMBEDDING_DIMENSIONS, EMBEDDING_METRIC, EMBEDDING_MODEL } from '../src/embedding';
 import type { Catalog } from '../src/types';
 import {
+  AUTH_RETRY_DELAY_MS,
+  AUTH_RETRY_TIMEOUT_MS,
   CfApiError,
   EMBED_BATCH_SIZE,
   PRUNE_BATCH_SIZE,
@@ -102,6 +104,60 @@ function hasIds(value: unknown): value is { ids: string[] } {
   return Array.isArray(ids) && ids.every(id => typeof id === 'string');
 }
 
+/** One scripted HTTP reply: an error envelope or a success envelope. */
+type HttpReply = { status: number; body: unknown };
+
+type FakeFetch = (
+  url: string,
+  init?: Record<string, unknown>
+) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
+/** A fetch fake whose status and body, HTTP errors included, come from `reply`. */
+function httpFake(reply: (call: RecordedCall) => HttpReply): {
+  fetchImpl: FakeFetch;
+  calls: RecordedCall[];
+} {
+  const calls: RecordedCall[] = [];
+  const fetchImpl: FakeFetch = async (url, init) => {
+    const call: RecordedCall = {
+      url,
+      method: init?.['method'] as string | undefined,
+      headers: init?.['headers'] as Record<string, string> | undefined,
+      body: init?.['body'] as string | undefined,
+    };
+    calls.push(call);
+    const { status, body } = reply(call);
+    return { ok: status >= 200 && status < 300, status, json: async () => body };
+  };
+  return { fetchImpl, calls };
+}
+
+/** A fake clock: `sleep` advances the clock instead of waiting and records each wait. */
+type FakeClock = {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  sleeps: number[];
+};
+
+function fakeClock(): FakeClock {
+  const sleeps: number[] = [];
+  let time = 0;
+  return {
+    now: () => time,
+    sleep: async ms => {
+      sleeps.push(ms);
+      time += ms;
+    },
+    sleeps,
+  };
+}
+
+/** The 401 envelope a Cloudflare node returns before it has the new token. */
+const AUTH_PROPAGATION_ERROR: HttpReply = {
+  status: 401,
+  body: { success: false, errors: [{ code: 10000, message: 'Authentication error' }] },
+};
+
 describe('ensureIndex', () => {
   it('creates the index with the pinned dimensions and metric when it does not exist', async () => {
     const { fetchImpl, calls } = fetchFake([
@@ -141,7 +197,7 @@ describe('ensureIndex', () => {
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0);
   });
 
-  it('surfaces API errors with their HTTP status', async () => {
+  it('surfaces the HTTP status, numeric code and message for an API error', async () => {
     const fetchImpl = async () => ({
       ok: false,
       status: 403,
@@ -152,7 +208,7 @@ describe('ensureIndex', () => {
     });
     await expect(ensureIndex({ ...ENV, catalog: {}, fetchImpl })).rejects.toThrow(CfApiError);
     await expect(ensureIndex({ ...ENV, catalog: {}, fetchImpl })).rejects.toThrow(
-      'authentication error'
+      'failed (HTTP 403): code 10000: authentication error'
     );
   });
 });
@@ -363,5 +419,279 @@ describe('parseCatalog', () => {
   it('rejects an unknown kind (subscription)', () => {
     const subscription = rowOf('agentProfiles.onChanged', 'subscription');
     expect(() => parseCatalog({ 'agentProfiles.onChanged': subscription })).toThrow(/not a valid/);
+  });
+});
+
+describe('auth retry (401 code 10000)', () => {
+  const retryOf = (clock: FakeClock, timeoutMs = 30_000) => ({
+    timeoutMs,
+    delayMs: 1_000,
+    now: clock.now,
+    sleep: clock.sleep,
+  });
+
+  it('retries a propagating 401 on the embed endpoint, then upserts', async () => {
+    const vector = Array.from({ length: EMBEDDING_DIMENSIONS }, () => 0.5);
+    const clock = fakeClock();
+    const log = vi.fn();
+    let attempts = 0;
+    const { fetchImpl, calls } = httpFake(call => {
+      if (!call.url.includes('/ai/run/')) {
+        return { status: 200, body: { success: true, result: { count: 1 } } };
+      }
+      attempts += 1;
+      return attempts === 1
+        ? AUTH_PROPAGATION_ERROR
+        : { status: 200, body: { success: true, result: { data: [vector] } } };
+    });
+    const outcome = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      log,
+      // Only the clock and sleep are injected: the production timeout and
+      // delay defaults must drive this retry.
+      authRetry: { now: clock.now, sleep: clock.sleep },
+    });
+    expect(outcome).toEqual({ vectors: 1 });
+    expect(calls.filter(call => call.url.includes('/ai/run/'))).toHaveLength(2);
+    expect(AUTH_RETRY_TIMEOUT_MS).toBeGreaterThan(AUTH_RETRY_DELAY_MS);
+    expect(clock.sleeps).toEqual([AUTH_RETRY_DELAY_MS]);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(`retrying in ${AUTH_RETRY_DELAY_MS}ms`)
+    );
+  });
+
+  it('retries a propagating 401 on the upsert endpoint', async () => {
+    const vector = Array.from({ length: EMBEDDING_DIMENSIONS }, () => 0.5);
+    const clock = fakeClock();
+    let attempts = 0;
+    const { fetchImpl, calls } = httpFake(call => {
+      if (call.url.includes('/ai/run/')) {
+        return { status: 200, body: { success: true, result: { data: [vector] } } };
+      }
+      attempts += 1;
+      return attempts === 1
+        ? AUTH_PROPAGATION_ERROR
+        : { status: 200, body: { success: true, result: { count: 1 } } };
+    });
+    const outcome = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    });
+    expect(outcome).toEqual({ vectors: 1 });
+    expect(calls.filter(call => call.url.includes('/upsert'))).toHaveLength(2);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it('retries a propagating 401 on delete_by_ids', async () => {
+    const clock = fakeClock();
+    let attempts = 0;
+    const { fetchImpl, calls } = httpFake(() => {
+      attempts += 1;
+      return attempts === 1
+        ? AUTH_PROPAGATION_ERROR
+        : { status: 200, body: { success: true, result: { mutationId: 'm1' } } };
+    });
+    const outcome = await pruneRemovedPaths(
+      { ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: retryOf(clock) },
+      ['gone.lastRelease']
+    );
+    expect(outcome).toEqual({ deleted: ['gone.lastRelease'] });
+    expect(calls).toHaveLength(2);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it('retries a propagating 401 on the index lookup, then creates the missing index', async () => {
+    const clock = fakeClock();
+    let lookups = 0;
+    const { fetchImpl } = httpFake(call => {
+      if (call.method === 'POST') {
+        return { status: 200, body: { success: true, result: {} } };
+      }
+      lookups += 1;
+      if (lookups === 1) return AUTH_PROPAGATION_ERROR;
+      return {
+        status: 404,
+        body: { success: false, errors: [{ code: 7000, message: 'index not found' }] },
+      };
+    });
+    const outcome = await ensureIndex({
+      ...ENV,
+      catalog: {},
+      fetchImpl,
+      authRetry: retryOf(clock),
+    });
+    expect(outcome).toEqual({ created: true, indexName: ENV.VECTORIZE_INDEX_NAME });
+    expect(lookups).toBe(2);
+    expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it('stops retrying once the timeout budget is spent and reports the 401', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock, 3_000),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('code 10000');
+    // Attempts at 0ms, 1000ms, 2000ms and 3000ms: the last one has no budget left.
+    expect(calls).toHaveLength(4);
+    expect(clock.sleeps).toEqual([1_000, 1_000, 1_000]);
+  });
+
+  it('fails a 401 with another error code on the first attempt', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => ({
+      status: 401,
+      body: { success: false, errors: [{ code: 9109, message: 'Invalid access token' }] },
+    }));
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('code 9109');
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('fails a 401 with no error detail on the first attempt', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => ({
+      status: 401,
+      body: { success: false, errors: [] },
+    }));
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('no error detail');
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('never retries a 403 even when it carries code 10000', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => ({
+      status: 403,
+      body: { success: false, errors: [{ code: 10000, message: 'Authentication error' }] },
+    }));
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: retryOf(clock),
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(403);
+    expect(error.message).toContain('code 10000');
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it('sends no second request when the sleep wakes past the deadline', async () => {
+    let time = 0;
+    let first = true;
+    const sleeps: number[] = [];
+    const { fetchImpl, calls } = httpFake(() => {
+      if (first) {
+        first = false;
+        // The 401 arrives 29.9 s into the 30 s budget.
+        time = 29_900;
+      }
+      return AUTH_PROPAGATION_ERROR;
+    });
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: {
+        timeoutMs: 30_000,
+        delayMs: 1_000,
+        now: () => time,
+        sleep: async ms => {
+          sleeps.push(ms);
+          // The wake overshoots the deadline by 50 ms.
+          time = 30_050;
+        },
+      },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(error.message).toContain('code 10000');
+    expect(calls).toHaveLength(1);
+    expect(sleeps).toEqual([100]);
+  });
+
+  it.each([
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-1', -1],
+    ['NaN', Number.NaN],
+  ])('rejects timeoutMs %s before sending a request', async (_label, timeoutMs) => {
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    await expect(
+      embedAndUpsert({ ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: { timeoutMs } })
+    ).rejects.toThrow(RangeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['0', 0],
+    ['-1', -1],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['NaN', Number.NaN],
+  ])('rejects delayMs %s before sending a request', async (_label, delayMs) => {
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    await expect(
+      embedAndUpsert({ ...ENV, catalog: catalogOf(1), fetchImpl, authRetry: { delayMs } })
+    ).rejects.toThrow(RangeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('disables retries with an explicit timeoutMs of 0', async () => {
+    const clock = fakeClock();
+    const { fetchImpl, calls } = httpFake(() => AUTH_PROPAGATION_ERROR);
+    const error = await embedAndUpsert({
+      ...ENV,
+      catalog: catalogOf(1),
+      fetchImpl,
+      authRetry: { timeoutMs: 0, now: clock.now, sleep: clock.sleep },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown
+    );
+    if (!(error instanceof CfApiError)) throw new Error('expected a CfApiError');
+    expect(error.status).toBe(401);
+    expect(calls).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
   });
 });

@@ -6,12 +6,14 @@ import type {
   AzureCredentials,
   BedrockCredentials,
   VertexCredentials,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+} from '@kilocode/app-shared/byok-credentials';
 import type Anthropic from '@anthropic-ai/sdk';
+import type * as GoogleGenAI from '@google/genai';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 
-// Base types for OpenRouter API that don't depend on other lib files
-// This breaks circular dependencies with mistral.ts, minimax.ts, etc.
+// Imports here must be type-only, and this file never imports the provider modules that import it
+// (for example mistral.ts, openai.ts and reflection.ts), which is what keeps the cycle broken. Its
+// own `reasoning-details` and `byok-credentials` imports are the permitted kind: types only.
 
 export type OpenRouterProviderConfig = {
   order?: string[];
@@ -20,10 +22,14 @@ export type OpenRouterProviderConfig = {
   ignore?: string[];
   /**
    * `deny` excludes providers that store prompts for feedback or training. Providers may still
-   * store prompts for compliance; only `zdr` excludes all retention.
+   * store prompts for compliance; `zdr` also excludes that.
    */
   data_collection?: 'allow' | 'deny';
-  /** `true` excludes providers that store prompts at all, so it also excludes training. */
+  /**
+   * `true` excludes providers that routinely store prompts, so it also excludes training. Providers
+   * may still retain prompts for abuse prevention or legal obligations. Sent to Vercel as
+   * `zeroDataRetention`.
+   */
   zdr?: boolean;
   /**
    * Best-effort preference for providers that support every requested parameter. Support varies
@@ -94,7 +100,9 @@ export type SharedGatewayRequestProperties = {
   provider?: OpenRouterProviderConfig;
   providerOptions?: VercelProviderConfig;
 
-  // Forwarded as providerOptions.gateway.models on the Vercel path
+  // Fallback models. Not supported on any route: `removeModelsFallback` drops
+  // `models` and `fallbacks` before a provider setting is built, so a fallback
+  // can never be served unpaid.
   // https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request#request.body.models
   models?: string[];
 
@@ -155,10 +163,44 @@ export type MessageWithReasoning = {
   reasoning_details?: ReasoningDetailUnion[];
 };
 
+export type GeminiPart = GoogleGenAI.Part;
+export type GeminiContent = GoogleGenAI.Content;
+export type GeminiTool = GoogleGenAI.Tool;
+
+/** The thinking levels as the request JSON spells them; the SDK types them as a runtime enum. */
+export type GeminiThinkingLevel = `${GoogleGenAI.ThinkingLevel}`;
+
+export type GeminiGenerationConfig = Omit<GoogleGenAI.GenerationConfig, 'thinkingConfig'> & {
+  thinkingConfig?: Omit<GoogleGenAI.ThinkingConfig, 'thinkingLevel'> & {
+    thinkingLevel?: GeminiThinkingLevel;
+  };
+};
+
+/**
+ * Gemini's `generateContent` request body
+ * (https://ai.google.dev/api/generate-content#request-body). The API names the model and the
+ * streaming mode in the URL (`models/<model>:generateContent` or `:streamGenerateContent`); the
+ * gateway carries them as `model` and `stream` like on its other APIs, and moves them back into the
+ * URL when it sends the request upstream (`getChatApiPath`).
+ */
+export type GatewayGenerateContentRequest = SharedGatewayRequestProperties & {
+  model: string;
+  stream?: boolean;
+  contents?: GoogleGenAI.Content[];
+  systemInstruction?: GoogleGenAI.Content;
+  tools?: GoogleGenAI.Tool[];
+  toolConfig?: GoogleGenAI.ToolConfig;
+  safetySettings?: GoogleGenAI.SafetySetting[];
+  generationConfig?: GeminiGenerationConfig;
+  cachedContent?: string;
+  labels?: Record<string, string>;
+};
+
 export type GatewayRequest =
   | { kind: 'chat_completions'; body: OpenRouterChatCompletionRequest }
   | { kind: 'responses'; body: GatewayResponsesRequest }
-  | { kind: 'messages'; body: GatewayMessagesRequest };
+  | { kind: 'messages'; body: GatewayMessagesRequest }
+  | { kind: 'generate_content'; body: GatewayGenerateContentRequest };
 
 export type OpenRouterGeneration = {
   data: {

@@ -94,6 +94,8 @@ export function FilterGeneratorPopover({
       organizationIds: scopeOrganizationIds,
       personalScope,
       viewAs,
+      // The dashboard flags missing history itself (UsageHistoryNotice).
+      allowPartialHistory: true,
       dimension,
       metric,
       limit: 100,

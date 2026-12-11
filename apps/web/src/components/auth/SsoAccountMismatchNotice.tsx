@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
-import { signOut } from 'next-auth/react';
+import { useEffect, useRef, useState } from 'react';
+import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { buildSsoAccountSwitchHref } from '@/lib/auth/sign-in-navigation';
@@ -10,6 +11,8 @@ import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 type SsoAccountMismatchNoticeProps = {
   mismatch: SsoAccountMismatch;
   searchParams: Record<string, string>;
+  /** The account the page rendered, when its server read knows it. */
+  expectedUserId?: string;
 };
 
 /**
@@ -22,27 +25,42 @@ type SsoAccountMismatchNoticeProps = {
 export function SsoAccountMismatchNotice({
   mismatch,
   searchParams,
+  expectedUserId,
 }: SsoAccountMismatchNoticeProps) {
+  const mode = useBrowserSessionMode();
+  const viewer = useBrowserViewer();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
+  // The account this card rendered, pinned at its first identity: an explicit prop wins, otherwise
+  // the canonical Kilo account the provider resolved for this page. A later sign-in as another
+  // account never rebinds it, so the revocation refuses the newer one instead of ending it.
+  const pinnedUserId = useRef<string | undefined>(expectedUserId);
+  useEffect(() => {
+    if (pinnedUserId.current === undefined) pinnedUserId.current = viewer.kiloUserId;
+  }, [viewer.kiloUserId]);
+  // An action started before the provider resolved the account would be unbound, and a newer
+  // sign-in since could then be revoked. Keep the action closed until it knows one: `status`
+  // loading is the session check, `identityPending` the viewer read that follows it.
+  const identityPending =
+    pinnedUserId.current === undefined && (viewer.status === 'loading' || viewer.identityPending);
 
   const handleSignOutAndContinue = async () => {
+    if (isSigningOut || identityPending) return;
     setIsSigningOut(true);
     setSignOutFailed(false);
 
     try {
-      // Signing out and continuing is the action that fixes the mismatch, so it
-      // runs in `finally` even if revoking the web session fails. A failure of
-      // either call (a transient network error) must not strand the visitor on
-      // a disabled "Signing out…" button, so the catch below clears the loading
+      // Signing out and continuing is the action that fixes the mismatch. With NextAuth sessions
+      // it runs even if revoking the web session fails; with UTS sessions an unconfirmed step
+      // keeps the session. A failure of either call (a transient network error) must not strand
+      // the visitor on a disabled "Signing out…" button, so the catch below clears the loading
       // state and shows the retryable inline error instead.
-      try {
-        await fetch('/api/auth/revoke-web-session', { method: 'POST' });
-      } finally {
-        await signOut({
-          callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
-        });
-      }
+      const renderedUserId = pinnedUserId.current;
+      await signOutBrowser(mode, {
+        callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
+        revokeAllBrowsers: mode === 'nextauth',
+        ...(renderedUserId === undefined ? {} : { expectedUserId: renderedUserId }),
+      });
     } catch {
       setIsSigningOut(false);
       setSignOutFailed(true);
@@ -83,7 +101,7 @@ export function SsoAccountMismatchNotice({
           size={null}
           className="relative mt-4 w-full px-3.5 py-2 text-center leading-snug whitespace-normal wrap-anywhere pointer-coarse:min-h-11"
           onClick={handleSignOutAndContinue}
-          disabled={isSigningOut}
+          disabled={isSigningOut || identityPending}
           aria-busy={isSigningOut || undefined}
         >
           <span className={isSigningOut ? 'invisible' : undefined}>

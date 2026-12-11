@@ -10,7 +10,12 @@ import {
 import { useAuth } from '@/lib/auth/auth-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganization } from '@/lib/organization-context';
-import { useSessionAttentionRevision } from '@/lib/session-attention';
+import { subscribeToProtectedDataAvailable } from '@/lib/protected-data';
+import {
+  getHydrationSnapshot,
+  useSessionAttentionHydration,
+  useSessionAttentionRevision,
+} from '@/lib/session-attention';
 import { useTRPC } from '@/lib/trpc';
 
 import { resolveAnsweredRaises } from './attention-rows';
@@ -18,11 +23,8 @@ import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
 import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import {
-  clearHomeWidgetRefresh,
-  restoreNativeHomeWidgetData,
-  syncHomeWidgetRefresh,
-} from './home-widget-refresh';
+import { restoreNativeHomeWidgetData } from './home-widget-native-response';
+import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
 import { registerGlanceableSink } from './sink-registry';
@@ -42,7 +44,7 @@ export function GlanceablePublisherMount(): null {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading: authLoading, restoreFailed } = useAuth();
+  const { hasSession, isLoading: authLoading, restoreFailed } = useAuth();
   const { userId } = useCurrentUserId();
 
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
@@ -51,10 +53,13 @@ export function GlanceablePublisherMount(): null {
 
   // Answering a raise from the needs-input notification writes an ack that the
   // in-app list reads; the counts below must drop it too, so re-derive on every
-  // ack revision instead of only on tray events.
+  // ack revision instead of only on tray events. The store's hydration phase is
+  // read beside it: while it loads every raise reads as unanswered, so the
+  // ack-derived publish is held until it settles.
   const attentionRevision = useSessionAttentionRevision();
+  const attentionHydration = useSessionAttentionHydration();
 
-  const signedIn = token != null;
+  const signedIn = hasSession;
 
   // Dev-only: a released fixture hold rebuilds the publisher below, seeded from
   // the persisted fixture snapshot, so its first live write supersedes the
@@ -110,6 +115,13 @@ export function GlanceablePublisherMount(): null {
       // answered raise counts as idle until its status syncs, but the session
       // has not finished.
       syncFollowedSessionCards(sessions, checkedAt);
+      // Hold the ack-derived publish while the store is still loading: it
+      // answers "not acked" for every raise, so a derive now would put back a
+      // badge and a count the person already answered. The effect below
+      // re-derives from the cache when the phase settles.
+      if (getHydrationSnapshot() === 'loading') {
+        return;
+      }
       publisher.handleSessions(resolveAnsweredRaises(sessions), ctx, checkedAt);
     };
 
@@ -160,6 +172,12 @@ export function GlanceablePublisherMount(): null {
   ]);
 
   useEffect(() => {
+    // A held store publishes nothing: it answers "not acked" for every raise,
+    // so this republish would restore a count the person already answered.
+    // Settling re-runs the effect, which is what re-derives after the hold.
+    if (attentionHydration === 'loading') {
+      return;
+    }
     const current = live.current;
     if (current === null) {
       return;
@@ -172,7 +190,7 @@ export function GlanceablePublisherMount(): null {
         queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0
       );
     }
-  }, [attentionRevision, queryClient, queryKey]);
+  }, [attentionRevision, attentionHydration, queryClient, queryKey]);
 
   useEffect(() => {
     if (!restored || !isLoaded || authLoading || restoreFailed) {
@@ -194,10 +212,14 @@ export function GlanceablePublisherMount(): null {
       }
     };
     const unsubscribe = subscribeHomeWidgetData(sync);
+    // The foreground fetch may leave the snapshot unchanged, so a locked
+    // configure needs the existing protected-data wakeup too.
+    const unsubscribeUnlock = subscribeToProtectedDataAvailable(sync);
     i18n.on('languageChanged', sync);
     sync();
     return () => {
       unsubscribe();
+      unsubscribeUnlock();
       i18n.off('languageChanged', sync);
     };
   }, [
@@ -206,7 +228,6 @@ export function GlanceablePublisherMount(): null {
     authLoading,
     restoreFailed,
     signedIn,
-    token,
     userId,
     organizationId,
     fixtureReleases,

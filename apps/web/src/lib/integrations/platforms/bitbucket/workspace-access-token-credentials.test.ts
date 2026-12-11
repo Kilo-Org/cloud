@@ -10,6 +10,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  bitbucket_grant_retirement_intents,
   kilocode_users,
   organization_audit_logs,
   organization_memberships,
@@ -17,16 +18,18 @@ import {
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 
 import {
   connectBitbucketWorkspaceAccessToken,
+  enrollUnenrolledBitbucketWorkspaceAccessTokenGrant,
   disconnectBitbucketWorkspaceAccessToken,
   rotateBitbucketWorkspaceAccessToken,
 } from './workspace-access-token-credentials';
 import {
+  getBitbucketCodeReviewerReadiness,
   getBitbucketWorkspaceAccessTokenStatus,
   readCachedBitbucketWorkspaceAccessTokenRepositories,
 } from './workspace-access-token-repository-cache';
@@ -161,8 +164,47 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     await db.delete(organization_audit_logs);
     await db.delete(platform_access_token_credentials);
     await db.delete(platform_integrations);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(isNotNull(organizations.parent_organization_id));
     await db.delete(organizations);
     await db.delete(kilocode_users);
+  });
+
+  it('refuses a rotation and a new grant bind while disconnect cleanup is running', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Acme Organization', actor.id, 0);
+    const fetchSpy = mockSuccessfulProviderValidation();
+    const input = {
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+    };
+    const { integrationId } = await connectBitbucketWorkspaceAccessToken(input);
+    fetchSpy.mockClear();
+    const createWorkflowGrant = jest.fn();
+    await disconnectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId,
+      authority: 'member',
+      beforeDisconnect: async () => {
+        await expect(
+          rotateBitbucketWorkspaceAccessToken({ ...input, integrationId, createWorkflowGrant })
+        ).rejects.toMatchObject({ code: 'credential_conflict' });
+        await expect(
+          enrollUnenrolledBitbucketWorkspaceAccessTokenGrant({
+            organizationId: organization.id,
+            userId: actor.id,
+            integrationId,
+            grantId: crypto.randomUUID(),
+          })
+        ).resolves.toBe('skipped');
+      },
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(createWorkflowGrant).not.toHaveBeenCalled();
   });
 
   it('atomically connects an organization workspace with encrypted credentials, initialized cache, and audit', async () => {
@@ -415,6 +457,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
         organizationId: uppercaseOrganizationId,
         actorUserId: actor.id,
         integrationId: connected.integrationId,
+        authority: 'member',
       })
     ).resolves.toEqual({ integrationId: connected.integrationId });
     await expect(
@@ -544,14 +587,31 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     ).resolves.toEqual([{ id: oauthIntegration.id, type: 'oauth' }]);
   });
 
-  it('rotates the fenced credential generation and atomically replaces cache and invalidation state', async () => {
+  it('rotates the credential generation, replaces the cache, and drops prior consent', async () => {
     const actor = await insertTestUser();
     const organization = await createTestOrganization('Rotation Organization', actor.id, 0);
     mockSuccessfulProviderValidation();
+    const grantId = 'c3e1599e-4917-4290-8545-53eb8599f17f';
     const connected = await connectBitbucketWorkspaceAccessToken({
       organizationId: organization.id,
       actorUserId: actor.id,
       accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => grantId,
+    });
+    const [bound] = await db
+      .select({
+        connector: platform_integrations.created_by_user_id,
+        metadata: platform_integrations.metadata,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    expect(bound).toEqual({
+      connector: actor.id,
+      metadata: {
+        displayName: 'Acme Workspace',
+        workflowGrantId: grantId,
+        workflowGrantSubjectId: expect.any(String),
+      },
     });
     const [oldCredential] = await db
       .select()
@@ -688,6 +748,332 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     expect(JSON.stringify({ rotated, integration, credential, audits })).not.toContain(
       replacementToken
     );
+  });
+
+  it('binds reconnect consent to the reconnecting connector, with no orphan grant or rows', async () => {
+    const manager = await insertTestUser();
+    const connector = await insertTestUser();
+    const organization = await createTestOrganization('Reconnect Organization', manager.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: connector.id,
+      role: 'billing_manager',
+    });
+    const grants = ['d4e1599e-4917-4290-8545-53eb8599f17f', 'e5e1599e-4917-4290-8545-53eb8599f17f'];
+    const createWorkflowGrant = jest.fn(async () => {
+      const grant = grants.shift();
+      if (!grant) throw new Error('Unexpected extra grant creation');
+      return grant;
+    });
+    const rows = async () => {
+      const integrations = await db
+        .select({
+          id: platform_integrations.id,
+          connector: platform_integrations.created_by_user_id,
+          metadata: platform_integrations.metadata,
+        })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+      const credentials = await db
+        .select({ id: platform_access_token_credentials.id })
+        .from(platform_access_token_credentials)
+        .innerJoin(
+          platform_integrations,
+          eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
+        )
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+      return { integrations, credentials };
+    };
+
+    mockSuccessfulProviderValidation();
+    const first = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: connector.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant,
+    });
+    expect(createWorkflowGrant).toHaveBeenCalledTimes(1);
+    await expect(rows()).resolves.toMatchObject({
+      integrations: [
+        {
+          id: first.integrationId,
+          connector: connector.id,
+          metadata: {
+            displayName: 'Acme Workspace',
+            workflowGrantId: 'd4e1599e-4917-4290-8545-53eb8599f17f',
+          },
+        },
+      ],
+      credentials: [{ id: expect.any(String) }],
+    });
+
+    // A refused second connect creates no grant and no row.
+    mockSuccessfulProviderValidation();
+    await expect(
+      connectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: connector.id,
+        accessToken: ACCESS_TOKEN,
+        createWorkflowGrant,
+      })
+    ).rejects.toMatchObject({ code: 'credential_conflict' });
+    expect(createWorkflowGrant).toHaveBeenCalledTimes(1);
+    await expect(rows()).resolves.toMatchObject({
+      integrations: [{ id: first.integrationId }],
+      credentials: [{ id: expect.any(String) }],
+    });
+
+    // The manager who disables the connection is not its next grant subject: the
+    // reconnecting connector is, and exactly one new grant binds the one new row.
+    const retireWorkflowGrant = jest.fn(async () => {});
+    await disconnectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: manager.id,
+      integrationId: first.integrationId,
+      authority: 'member',
+      retireWorkflowGrant,
+    });
+    expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
+    expect(retireWorkflowGrant).toHaveBeenCalledWith('d4e1599e-4917-4290-8545-53eb8599f17f');
+    await expect(rows()).resolves.toEqual({ integrations: [], credentials: [] });
+    await expect(
+      db
+        .select({ id: platform_access_token_credentials.id })
+        .from(platform_access_token_credentials)
+        .where(eq(platform_access_token_credentials.platform_integration_id, first.integrationId))
+    ).resolves.toEqual([]);
+
+    mockSuccessfulProviderValidation();
+    const second = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: connector.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant,
+    });
+    expect(second.integrationId).not.toBe(first.integrationId);
+    expect(createWorkflowGrant).toHaveBeenCalledTimes(2);
+    await expect(rows()).resolves.toMatchObject({
+      integrations: [
+        {
+          id: second.integrationId,
+          connector: connector.id,
+          metadata: {
+            displayName: 'Acme Workspace',
+            workflowGrantId: 'e5e1599e-4917-4290-8545-53eb8599f17f',
+            workflowGrantSubjectId: connector.id,
+          },
+        },
+      ],
+      credentials: [{ id: expect.any(String) }],
+    });
+  });
+
+  it('retires the enrolled grant before the disconnect delete, and keeps both on a failure', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Grant Retirement Organization', actor.id, 0);
+    const grantId = 'a6e1599e-4917-4290-8545-53eb8599f17f';
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => grantId,
+    });
+    const integrationRows = () =>
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, connected.integrationId));
+    const unavailable = new Error('retirement unavailable');
+    const failing = jest.fn(async () => {
+      throw unavailable;
+    });
+
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        integrationId: connected.integrationId,
+        authority: 'member',
+        retireWorkflowGrant: failing,
+      })
+    ).rejects.toBe(unavailable);
+    expect(failing).toHaveBeenCalledWith(grantId);
+    // The row and the grant id it binds survive for the retry.
+    await expect(integrationRows()).resolves.toEqual([{ id: connected.integrationId }]);
+    await expect(
+      db
+        .select({ metadata: platform_integrations.metadata })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, connected.integrationId))
+    ).resolves.toEqual([
+      {
+        metadata: {
+          displayName: 'Acme Workspace',
+          workflowGrantId: grantId,
+          workflowGrantSubjectId: expect.any(String),
+        },
+      },
+    ]);
+
+    const retired = jest.fn(async () => {});
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        integrationId: connected.integrationId,
+        authority: 'member',
+        retireWorkflowGrant: retired,
+      })
+    ).resolves.toEqual({ integrationId: connected.integrationId });
+    expect(retired).toHaveBeenCalledWith(grantId);
+    expect(retired).toHaveBeenCalledTimes(1);
+    await expect(integrationRows()).resolves.toEqual([]);
+  });
+
+  it('reports incomplete disconnect as unusable without invalidating the credential needed to retry cleanup', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Disconnect Recovery', actor.id, 0);
+    mockSuccessfulProviderValidation();
+    const grantId = crypto.randomUUID();
+    const { integrationId } = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => grantId,
+    });
+    await expect(getBitbucketCodeReviewerReadiness(organization.id)).resolves.toMatchObject({
+      ready: true,
+    });
+    const retireWorkflowGrant = jest.fn(async () => {});
+    const cleanup = jest
+      .fn(async () => {
+        const [row] = await db
+          .select({ invalidated: platform_integrations.auth_invalid_at })
+          .from(platform_integrations)
+          .where(eq(platform_integrations.id, integrationId));
+        expect(row?.invalidated).toBeNull();
+      })
+      .mockRejectedValueOnce(new Error('cleanup unavailable'));
+    const input = {
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId,
+      authority: 'member' as const,
+      beforeDisconnect: cleanup,
+      retireWorkflowGrant,
+    };
+    await expect(disconnectBitbucketWorkspaceAccessToken(input)).rejects.toThrow(
+      'cleanup unavailable'
+    );
+    await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+      status: 'reconnect_required',
+      recoveryAction: 'disconnect_and_connect',
+      invalidatedAt: null,
+    });
+    await expect(
+      readCachedBitbucketWorkspaceAccessTokenRepositories({ organizationId: organization.id })
+    ).resolves.toEqual({ status: 'reconnect_required' });
+    await expect(getBitbucketCodeReviewerReadiness(organization.id)).resolves.toMatchObject({
+      ready: false,
+    });
+    await expect(disconnectBitbucketWorkspaceAccessToken(input)).resolves.toEqual({
+      integrationId,
+    });
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(retireWorkflowGrant).toHaveBeenCalledTimes(1);
+    await expect(getBitbucketWorkspaceAccessTokenStatus(organization.id)).resolves.toMatchObject({
+      status: 'not_connected',
+    });
+  });
+
+  it('settles a grant whose connect transaction then fails, without hiding the failure', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Failed Connect Organization', actor.id, 0);
+    const grantId = 'b6e1599e-4917-4290-8545-53eb8599f17f';
+    mockSuccessfulProviderValidation();
+    mockCreateAuditLog.mockRejectedValueOnce(new Error('audit write failed'));
+
+    await expect(
+      connectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        accessToken: ACCESS_TOKEN,
+        createWorkflowGrant: async () => grantId,
+      })
+    ).rejects.toThrow('audit write failed');
+    await expect(
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id))
+    ).resolves.toEqual([]);
+    // The unbound grant is not blindly retired: a durable retirement intent stands for it, so
+    // the drain retires it once UTS confirms and an ambiguous commit can never lose it.
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, grantId),
+      })
+    ).resolves.toMatchObject({ grant_id: grantId, organization_id: organization.id });
+
+    // A second ambiguous failure settles the same way and never replaces the connect failure.
+    mockSuccessfulProviderValidation();
+    mockCreateAuditLog.mockRejectedValueOnce(new Error('audit write failed again'));
+    await expect(
+      connectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        accessToken: ACCESS_TOKEN,
+        createWorkflowGrant: async () => grantId,
+      })
+    ).rejects.toThrow('audit write failed again');
+  });
+
+  it('never blindly retires on an ambiguous rotation: the bound grant stays, the new one settles by intent', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Ambiguous Rotation Organization',
+      actor.id,
+      0
+    );
+    const previousGrantId = 'c6e1599e-4917-4290-8545-53eb8599f17f';
+    const createdGrantId = 'd6e1599e-4917-4290-8545-53eb8599f17f';
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => previousGrantId,
+    });
+    mockSuccessfulProviderValidation();
+    mockCreateAuditLog.mockRejectedValueOnce(new Error('audit write failed'));
+    await expect(
+      rotateBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        integrationId: connected.integrationId,
+        accessToken: 'ATCT-ambiguous-rotation-secret',
+        createWorkflowGrant: async () => createdGrantId,
+      })
+    ).rejects.toThrow('audit write failed');
+    // The transaction error does not prove rollback, so nothing is retired blindly: the row
+    // still binds the previous grant, no retirement intent names it, and the unbound new grant
+    // stands as a durable intent for binding-aware settlement.
+    const [integration] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    expect(integration?.metadata).toMatchObject({ workflowGrantId: previousGrantId });
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, previousGrantId),
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, createdGrantId),
+      })
+    ).resolves.toMatchObject({ grant_id: createdGrantId });
   });
 
   it('rolls back credential, cache, invalidation, and audit when rotation audit writing fails', async () => {
@@ -995,6 +1381,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
         organizationId: organization.id,
         actorUserId: actor.id,
         integrationId: connected.integrationId,
+        authority: 'member',
       })
     ).resolves.toEqual({ integrationId: connected.integrationId });
 
@@ -1086,44 +1473,172 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     ).resolves.toHaveLength(1);
   });
 
-  it.each(['billing_manager', 'platform_admin'] as const)(
-    'allows a current unblocked %s to connect and records that actor',
-    async actorKind => {
-      const organizationOwner = await insertTestUser();
-      const actor = await insertTestUser();
-      const organization = await createTestOrganization(
-        `${actorKind} Organization`,
-        organizationOwner.id,
-        0
-      );
-      if (actorKind === 'billing_manager') {
-        await db.insert(organization_memberships).values({
-          organization_id: organization.id,
-          kilo_user_id: actor.id,
-          role: 'billing_manager',
-        });
-      } else {
-        await db
-          .update(kilocode_users)
-          .set({ is_admin: true })
-          .where(eq(kilocode_users.id, actor.id));
-      }
-      mockSuccessfulProviderValidation();
+  it('allows a current unblocked billing manager to connect and records that actor', async () => {
+    const organizationOwner = await insertTestUser();
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Billing Manager Organization',
+      organizationOwner.id,
+      0
+    );
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: actor.id,
+      role: 'billing_manager',
+    });
+    mockSuccessfulProviderValidation();
 
-      const connected = await connectBitbucketWorkspaceAccessToken({
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+    });
+
+    const [audit] = await db
+      .select()
+      .from(organization_audit_logs)
+      .where(eq(organization_audit_logs.organization_id, organization.id));
+    expect(connected.workspace.uuid).toBe(WORKSPACE_UUID);
+    expect(audit).toEqual(expect.objectContaining({ actor_id: actor.id }));
+  });
+
+  it('refuses to issue a credential to a platform admin without a membership', async () => {
+    const organizationOwner = await insertTestUser();
+    const actor = await insertTestUser({ is_admin: true });
+    const organization = await createTestOrganization(
+      'Platform Admin Organization',
+      organizationOwner.id,
+      0
+    );
+    const fetchMock = jest.spyOn(global, 'fetch');
+
+    await expect(
+      connectBitbucketWorkspaceAccessToken({
         organizationId: organization.id,
         actorUserId: actor.id,
         accessToken: ACCESS_TOKEN,
-      });
-
-      const [audit] = await db
+      })
+    ).rejects.toMatchObject({ code: 'unauthorized' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(
+      db
         .select()
-        .from(organization_audit_logs)
-        .where(eq(organization_audit_logs.organization_id, organization.id));
-      expect(connected.workspace.uuid).toBe(WORKSPACE_UUID);
-      expect(audit).toEqual(expect.objectContaining({ actor_id: actor.id }));
-    }
-  );
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id))
+    ).resolves.toEqual([]);
+  });
+
+  it('runs pre-disconnect effects only after a direct manager role is confirmed', async () => {
+    const parentOwner = await insertTestUser();
+    const inheritedManager = await insertTestUser();
+    const directManager = await insertTestUser();
+    const parent = await createTestOrganization('Inherited Parent', parentOwner.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: inheritedManager.id,
+      role: 'billing_manager',
+    });
+    const organization = await createTestOrganization(
+      'Inherited Child Organization',
+      directManager.id,
+      0
+    );
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, organization.id));
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: directManager.id,
+      accessToken: ACCESS_TOKEN,
+    });
+    const integrationRows = () =>
+      db
+        .select({ id: platform_integrations.id })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, connected.integrationId));
+    const beforeDisconnect = jest.fn(async (): Promise<void> => {
+      await expect(integrationRows()).resolves.toEqual([{ id: connected.integrationId }]);
+    });
+
+    // A parent-organization billing role passes the procedure boundary but is
+    // not a direct membership, so nothing may run before the refusal.
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: inheritedManager.id,
+        integrationId: connected.integrationId,
+        authority: 'member',
+        beforeDisconnect,
+      })
+    ).rejects.toMatchObject({ code: 'unauthorized' });
+    expect(beforeDisconnect).not.toHaveBeenCalled();
+    await expect(integrationRows()).resolves.toEqual([{ id: connected.integrationId }]);
+
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: directManager.id,
+        integrationId: connected.integrationId,
+        authority: 'member',
+        beforeDisconnect,
+      })
+    ).resolves.toEqual({ integrationId: connected.integrationId });
+    expect(beforeDisconnect).toHaveBeenCalledTimes(1);
+    await expect(integrationRows()).resolves.toEqual([]);
+  });
+
+  it('rechecks the staff role, not a membership, for a staff-admitted disconnect', async () => {
+    const organizationOwner = await insertTestUser();
+    const staff = await insertTestUser({ is_admin: true });
+    const organization = await createTestOrganization(
+      'Staff Disconnect Organization',
+      organizationOwner.id,
+      0
+    );
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: organizationOwner.id,
+      accessToken: ACCESS_TOKEN,
+    });
+    const beforeDisconnect = jest.fn(async (): Promise<void> => {});
+
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: staff.id,
+        integrationId: connected.integrationId,
+        authority: 'member',
+        beforeDisconnect,
+      })
+    ).rejects.toMatchObject({ code: 'unauthorized' });
+
+    await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, staff.id));
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: staff.id,
+        integrationId: connected.integrationId,
+        authority: 'staff',
+        beforeDisconnect,
+      })
+    ).rejects.toMatchObject({ code: 'unauthorized' });
+    expect(beforeDisconnect).not.toHaveBeenCalled();
+
+    await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, staff.id));
+    await expect(
+      disconnectBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: staff.id,
+        integrationId: connected.integrationId,
+        authority: 'staff',
+        beforeDisconnect,
+      })
+    ).resolves.toEqual({ integrationId: connected.integrationId });
+    expect(beforeDisconnect).toHaveBeenCalledTimes(1);
+  });
 
   it('rejects an invalid organization ID before authority or provider access', async () => {
     const fetchMock = jest.spyOn(global, 'fetch');

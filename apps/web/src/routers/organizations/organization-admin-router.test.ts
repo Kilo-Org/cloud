@@ -1,7 +1,8 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
+  organization_audit_logs,
   organizations,
   credit_transactions,
   organization_seats_purchases,
@@ -14,6 +15,7 @@ import {
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_term_versions,
   cli_sessions_v2,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -39,6 +41,16 @@ jest.mock('@/lib/after-response', () => ({
   runAfterResponse: (work: () => void | Promise<void>) => mockAfterResponse(work),
 }));
 
+jest.mock('@/lib/workos', () => {
+  const getGroup = jest.fn();
+  return {
+    getWorkOsClient: jest.fn(async () => ({ directorySync: { getGroup } })),
+    __getGroup: getGroup,
+  };
+});
+
+const { __getGroup: getWorkOsGroup } = jest.requireMock<{ __getGroup: jest.Mock }>('@/lib/workos');
+
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassOrgBonusMode } from '@kilocode/db/schema-types';
 import { fetchExpiringTransactionsForOrganization } from '@kilocode/web-shared/lib/creditExpiration';
@@ -47,7 +59,10 @@ import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants'
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_admin_org'),
+  syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
+
+import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
@@ -65,6 +80,8 @@ describe('organization admin router', () => {
     mockAfterResponse.mockClear();
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
+    getWorkOsGroup.mockReset();
+    jest.mocked(syncOrganizationStripeRootMetadata).mockClear();
   });
 
   beforeAll(async () => {
@@ -96,7 +113,7 @@ describe('organization admin router', () => {
 
   describe('admin action audit logging', () => {
     it('records create, trial override, and delete against the organization', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const { organization } = await caller.organizations.admin.create({ name: 'Audited Org' });
       await caller.organizations.admin.updateFreeTrialEndAt({
         organizationId: organization.id,
@@ -180,7 +197,7 @@ describe('organization admin router', () => {
           },
         ]);
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await caller.organizations.admin.delete({ organizationId: organization.id });
         await runScheduledAfterResponse();
 
@@ -270,7 +287,7 @@ describe('organization admin router', () => {
           },
         ]);
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await expect(
           caller.organizations.admin.delete({ organizationId: organization.id })
         ).resolves.toBeDefined();
@@ -389,7 +406,7 @@ describe('organization admin router', () => {
         },
       ]);
 
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const result = await caller.organizations.admin.getDetails({
         organizationId: testOrganization.id,
       });
@@ -406,7 +423,7 @@ describe('organization admin router', () => {
         .set({ stripe_customer_id: 'cus_admin_details_test' })
         .where(eq(organizations.id, testOrganization.id));
 
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const result = await caller.organizations.admin.getDetails({
         organizationId: testOrganization.id,
       });
@@ -431,7 +448,7 @@ describe('organization admin router', () => {
     });
 
     it('should successfully nullify credits with valid organization and balance', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       const result = await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -454,7 +471,7 @@ describe('organization admin router', () => {
     });
 
     it('should throw NOT_FOUND error when organization does not exist', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const nonExistentOrgId = '550e8400-e29b-41d4-a716-446655440099';
 
       await expect(
@@ -470,7 +487,7 @@ describe('organization admin router', () => {
         .set({ total_microdollars_acquired: 0 })
         .where(eq(organizations.id, testOrganization.id));
 
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await expect(
         caller.organizations.admin.nullifyCredits({
@@ -488,7 +505,7 @@ describe('organization admin router', () => {
         })
         .where(eq(organizations.id, testOrganization.id));
 
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await expect(
         caller.organizations.admin.nullifyCredits({
@@ -498,7 +515,7 @@ describe('organization admin router', () => {
     });
 
     it('should create correct credit transaction with negative amount', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -524,7 +541,7 @@ describe('organization admin router', () => {
 
     it('should use custom description when provided', async () => {
       const customDescription = 'Fraud detected - nullifying credits';
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -541,7 +558,7 @@ describe('organization admin router', () => {
 
     it('should trim whitespace from description', async () => {
       const descriptionWithWhitespace = '  Trimmed description  ';
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -557,7 +574,7 @@ describe('organization admin router', () => {
     });
 
     it('should use default description when empty string is provided', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -573,7 +590,7 @@ describe('organization admin router', () => {
     });
 
     it('should reject admins without credit management access', async () => {
-      const caller = await createCallerForUser(adminWithoutCreditAccess.id);
+      const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
 
       await expect(
         caller.organizations.admin.nullifyCredits({
@@ -583,7 +600,7 @@ describe('organization admin router', () => {
     });
 
     it('should reject non-admin users', async () => {
-      const caller = await createCallerForUser(nonAdminUser.id);
+      const caller = await createSessionCallerForUser(nonAdminUser.id);
 
       await expect(
         caller.organizations.admin.nullifyCredits({
@@ -593,7 +610,7 @@ describe('organization admin router', () => {
     });
 
     it('should validate organizationId format', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await expect(
         caller.organizations.admin.nullifyCredits({
@@ -608,7 +625,7 @@ describe('organization admin router', () => {
         .set({ total_microdollars_acquired: 1 })
         .where(eq(organizations.id, testOrganization.id));
 
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       const result = await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -638,7 +655,7 @@ describe('organization admin router', () => {
     });
 
     it('marks explicitly paid grants as principal and ignores promotional expiry overrides', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       await caller.organizations.admin.grantCredit({
         organizationId: testOrganization.id,
         amount_usd: 10,
@@ -658,7 +675,7 @@ describe('organization admin router', () => {
     });
 
     it('should successfully grant positive credits', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const amount = 10;
 
       const result = await caller.organizations.admin.grantCredit({
@@ -691,7 +708,7 @@ describe('organization admin router', () => {
     });
 
     it('should successfully grant negative credits with description', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const amount = -5;
       const description = 'Correction';
 
@@ -721,7 +738,7 @@ describe('organization admin router', () => {
     });
 
     it('records repeated negative grants under the stable organization_custom category', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       for (const description of ['First correction', 'Second correction']) {
         await caller.organizations.admin.grantCredit({
@@ -747,7 +764,7 @@ describe('organization admin router', () => {
     });
 
     it('should fail to grant negative credits without description', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const amount = -5;
 
       await expect(
@@ -759,7 +776,7 @@ describe('organization admin router', () => {
     });
 
     it('should reject admins without credit management access', async () => {
-      const caller = await createCallerForUser(adminWithoutCreditAccess.id);
+      const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
 
       await expect(
         caller.organizations.admin.grantCredit({
@@ -770,7 +787,7 @@ describe('organization admin router', () => {
     });
 
     it('should fail to grant zero credits', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await expect(
         caller.organizations.admin.grantCredit({
@@ -781,7 +798,7 @@ describe('organization admin router', () => {
     });
 
     it('should store expiry_date on credit transaction', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const expiryDate = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
 
       await caller.organizations.admin.grantCredit({
@@ -801,7 +818,7 @@ describe('organization admin router', () => {
     });
 
     it('should refuse an expiry_date that is not in the future', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await expect(
         caller.organizations.admin.grantCredit({
@@ -822,7 +839,7 @@ describe('organization admin router', () => {
     });
 
     it('should allow a past expiry_date on paid credits and negative grants', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const pastDate = '2024-06-01T00:00:00.000Z';
 
       // Paid credits store the purchase policy expiry, not the supplied one.
@@ -850,7 +867,7 @@ describe('organization admin router', () => {
     });
 
     it('should store expiry from expiry_hours', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const beforeMs = Date.now();
 
       await caller.organizations.admin.grantCredit({
@@ -873,7 +890,7 @@ describe('organization admin router', () => {
     });
 
     it('should pick the earlier of expiry_date and expiry_hours', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       // Set expiry_date far in the future and expiry_hours to 1 hour from now
       const farFuture = '2030-01-01T00:00:00.000Z';
@@ -896,7 +913,7 @@ describe('organization admin router', () => {
     });
 
     it('should update next_credit_expiration_at on org', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const expiryDate = new Date(Date.now() + 45 * 24 * 3600 * 1000).toISOString();
 
       await caller.organizations.admin.grantCredit({
@@ -914,7 +931,7 @@ describe('organization admin router', () => {
     });
 
     it('should keep earlier next_credit_expiration_at when granting later expiry', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       // First grant with earlier expiry
       await caller.organizations.admin.grantCredit({
@@ -942,7 +959,7 @@ describe('organization admin router', () => {
     });
 
     it('should ignore expiry params for negative grants', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.grantCredit({
         organizationId: testOrganization.id,
@@ -968,7 +985,7 @@ describe('organization admin router', () => {
         .set({ microdollars_used: 2_000_000, total_microdollars_acquired: 5_000_000 })
         .where(eq(organizations.id, testOrganization.id));
 
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       await caller.organizations.admin.grantCredit({
         organizationId: testOrganization.id,
         amount_usd: 10,
@@ -998,7 +1015,7 @@ describe('organization admin router', () => {
         is_free: true,
       });
 
-      const caller = await createCallerForUser(adminWithoutCreditAccess.id);
+      const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
       const [transaction] = await caller.organizations.admin.creditTransactions({
         organizationId: testOrganization.id,
       });
@@ -1041,7 +1058,7 @@ describe('organization admin router', () => {
         original_baseline_microdollars_used: 0,
       });
 
-      const caller = await createCallerForUser(adminWithoutCreditAccess.id);
+      const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
       const result = await caller.organizations.admin.nextCreditExpiration({
         organizationId: testOrganization.id,
       });
@@ -1080,8 +1097,8 @@ describe('organization admin router', () => {
         },
       ]);
 
-      const firstCaller = await createCallerForUser(adminWithoutCreditAccess.id);
-      const secondCaller = await createCallerForUser(adminWithoutCreditAccess.id);
+      const firstCaller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
+      const secondCaller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
       const results = await Promise.all([
         firstCaller.organizations.admin.nextCreditExpiration({
           organizationId: testOrganization.id,
@@ -1133,7 +1150,7 @@ describe('organization admin router', () => {
     });
 
     it('should clear next_credit_expiration_at on nullification', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -1150,7 +1167,7 @@ describe('organization admin router', () => {
     });
 
     it('should set microdollars_balance to 0 on nullification', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.nullifyCredits({
         organizationId: testOrganization.id,
@@ -1189,7 +1206,7 @@ describe('organization admin router', () => {
     });
 
     it('does not double-count a nullified grant after re-granting with a new expiry', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       // 1. Grant $100 expiring in the future.
       await caller.organizations.admin.grantCredit({
@@ -1225,7 +1242,7 @@ describe('organization admin router', () => {
     });
 
     it('retires multiple still-open grants on nullification', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.grantCredit({
         organizationId: testOrganization.id,
@@ -1284,7 +1301,7 @@ describe('organization admin router', () => {
         .returning();
 
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const result = await caller.organizations.admin.list({
           page: 1,
           limit: 25,
@@ -1309,7 +1326,7 @@ describe('organization admin router', () => {
     });
 
     it('returns a total when no stripe_status filter is set', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const result = await caller.organizations.admin.list({
         page: 1,
         limit: 25,
@@ -1335,7 +1352,7 @@ describe('organization admin router', () => {
       try {
         await addUserToOrganization(org.id, member.id, 'member');
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const result = await caller.organizations.admin.list({
           page: 1,
           limit: 25,
@@ -1372,7 +1389,7 @@ describe('organization admin router', () => {
         await addUserToOrganization(org.id, billingManager.id, 'billing_manager');
         await addUserToOrganization(org.id, bot.id, 'member');
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const resultBeforeRegularMember = await caller.organizations.admin.list({
           page: 1,
           limit: 25,
@@ -1444,7 +1461,7 @@ describe('organization admin router', () => {
           .set({ parent_organization_id: parentOrganization.id })
           .where(inArray(organizations.id, [childOrganization.id, siblingOrganization.id]));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const childHierarchy = await caller.organizations.admin.getHierarchy({
           organizationId: childOrganization.id,
         });
@@ -1452,25 +1469,41 @@ describe('organization admin router', () => {
           organizationId: parentOrganization.id,
         });
 
+        const noDirectoryBinding = {
+          directory_id: null,
+          directory_group_id: null,
+          directory_idp_id: null,
+        };
         expect(childHierarchy.parent).toEqual({
           id: parentOrganization.id,
           name: parentOrganization.name,
+          ...noDirectoryBinding,
         });
         expect(childHierarchy.ancestors).toEqual([
-          { id: parentOrganization.id, name: parentOrganization.name },
-          { id: grandparentOrganization.id, name: grandparentOrganization.name },
+          { id: parentOrganization.id, name: parentOrganization.name, ...noDirectoryBinding },
+          {
+            id: grandparentOrganization.id,
+            name: grandparentOrganization.name,
+            ...noDirectoryBinding,
+          },
         ]);
         expect(childHierarchy.children).toEqual([]);
+        expect(childHierarchy.directory_id).toBeNull();
         expect(parentHierarchy.parent).toEqual({
           id: grandparentOrganization.id,
           name: grandparentOrganization.name,
+          ...noDirectoryBinding,
         });
         expect(parentHierarchy.ancestors).toEqual([
-          { id: grandparentOrganization.id, name: grandparentOrganization.name },
+          {
+            id: grandparentOrganization.id,
+            name: grandparentOrganization.name,
+            ...noDirectoryBinding,
+          },
         ]);
         expect(parentHierarchy.children).toEqual([
-          { id: childOrganization.id, name: childOrganization.name },
-          { id: siblingOrganization.id, name: siblingOrganization.name },
+          { id: childOrganization.id, name: childOrganization.name, ...noDirectoryBinding },
+          { id: siblingOrganization.id, name: siblingOrganization.name, ...noDirectoryBinding },
         ]);
       } finally {
         await db
@@ -1505,7 +1538,7 @@ describe('organization admin router', () => {
         adminUser.id,
         0
       );
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       let childOrganizationId: string | null = null;
 
       try {
@@ -1565,11 +1598,13 @@ describe('organization admin router', () => {
       );
 
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await caller.organizations.admin.setParent({
           organizationId: childOrganization.id,
           parentOrganizationId: parentOrganization.id,
         });
+
+        expect(syncOrganizationStripeRootMetadata).toHaveBeenCalledWith(childOrganization.id);
 
         const hierarchy = await caller.organizations.admin.getHierarchy({
           organizationId: parentOrganization.id,
@@ -1586,10 +1621,126 @@ describe('organization admin router', () => {
         expect(hierarchy.children).toContainEqual({
           id: childOrganization.id,
           name: childOrganization.name,
+          directory_id: null,
+          directory_group_id: null,
+          directory_idp_id: null,
         });
         expect(updatedChildOrganization.require_seats).toBe(false);
         expect(updatedChildOrganization.free_trial_end_at).toBeNull();
         expect(updatedChildOrganization.settings.suppress_trial_messaging).toBe(true);
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childOrganization.id, parentOrganization.id]));
+      }
+    });
+
+    it('attaches a child to an enrolled root owning an SSO domain', async () => {
+      const parent = await createTestOrganization('Enrolled SSO root', adminUser.id, 0);
+      const child = await createTestOrganization('Standalone organization', adminUser.id, 0);
+      const previous = process.env;
+      try {
+        await db
+          .update(organizations)
+          .set({ sso_domain: `${parent.id}.example.test` })
+          .where(eq(organizations.id, parent.id));
+        // A version row a previous release wrote for the retired organization stream. Nothing
+        // reads it now, so it must not refuse the hierarchy write.
+        await db.insert(uts_web_authority_versions).values({
+          stream: 'organization',
+          subject: parent.id,
+          hold_required: true,
+          source_version: 1,
+        });
+        process.env = {
+          ...previous,
+          UTS_WEB_AUTHORITY_SCRUB: 'on',
+          UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        };
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: parent.id,
+          })
+        ).resolves.toBeDefined();
+        const [row] = await db.select().from(organizations).where(eq(organizations.id, child.id));
+        expect(row.parent_organization_id).toBe(parent.id);
+      } finally {
+        process.env = previous;
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, parent.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, parent.id));
+      }
+    });
+
+    it('moves the Anthropic user profile id with the parent organization', async () => {
+      const searchPrefix = `Admin Profile Hierarchy ${crypto.randomUUID()}`;
+      const parentOrganization = await createTestOrganization(
+        `${searchPrefix} parent`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `${searchPrefix} child`,
+        adminUser.id,
+        0
+      );
+      const readProfileId = async (organizationId: string) => {
+        const [row] = await db
+          .select({ id: organizations.anthropic_user_profile_id })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId));
+        return row.id;
+      };
+
+      try {
+        await db
+          .update(organizations)
+          .set({ anthropic_user_profile_id: 'uprof_parent' })
+          .where(eq(organizations.id, parentOrganization.id));
+        await db
+          .update(organizations)
+          .set({ anthropic_user_profile_id: 'uprof_child_own' })
+          .where(eq(organizations.id, childOrganization.id));
+        const caller = await createSessionCallerForUser(adminUser.id);
+
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: parentOrganization.id,
+        });
+        expect(await readProfileId(childOrganization.id)).toBe('uprof_parent');
+
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: null,
+        });
+        expect(await readProfileId(childOrganization.id)).toBeNull();
+        expect(await readProfileId(parentOrganization.id)).toBe('uprof_parent');
+
+        await db
+          .update(organizations)
+          .set({ anthropic_user_profile_id: null })
+          .where(eq(organizations.id, parentOrganization.id));
+        await db
+          .update(organizations)
+          .set({ anthropic_user_profile_id: 'uprof_child_own' })
+          .where(eq(organizations.id, childOrganization.id));
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: parentOrganization.id,
+        });
+        expect(await readProfileId(childOrganization.id)).toBeNull();
       } finally {
         await db
           .update(organizations)
@@ -1639,7 +1790,7 @@ describe('organization admin router', () => {
           .set({ parent_organization_id: parentCandidate.id })
           .where(eq(organizations.id, childOfCandidate.id));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const results = await caller.organizations.admin.search({
           search: searchPrefix,
           limit: 20,
@@ -1690,7 +1841,7 @@ describe('organization admin router', () => {
           .set({ parent_organization_id: rootOrganization.id })
           .where(eq(organizations.id, childOrganization.id));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const results = await caller.organizations.admin.search({
           search: searchPrefix,
           limit: 20,
@@ -1734,7 +1885,7 @@ describe('organization admin router', () => {
           .set({ parent_organization_id: parentOrganization.id })
           .where(eq(organizations.id, childOrganization.id));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await expect(
           caller.organizations.admin.setParent({
             organizationId: parentOrganization.id,
@@ -1778,7 +1929,7 @@ describe('organization admin router', () => {
           .set({ parent_organization_id: rootOrganization.id })
           .where(eq(organizations.id, childOrganization.id));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await expect(
           caller.organizations.admin.setParent({
             organizationId: newChildOrganization.id,
@@ -1837,7 +1988,7 @@ describe('organization admin router', () => {
           .set({ parent_organization_id: existingParentOrganization.id })
           .where(eq(organizations.id, existingChildOrganization.id));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await expect(
           caller.organizations.admin.setParent({
             organizationId: existingParentOrganization.id,
@@ -1871,7 +2022,7 @@ describe('organization admin router', () => {
       );
 
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await expect(
           caller.organizations.admin.setParent({
             organizationId: organization.id,
@@ -2008,7 +2159,7 @@ describe('organization admin router', () => {
 
       it('blocks detaching a child with a nonzero initial allocation', async () => {
         const { child } = await createAllocatedChild({ initialCapacity: 1 });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await expect(
           caller.organizations.admin.setParent({
@@ -2025,7 +2176,7 @@ describe('organization admin router', () => {
           initialCapacity: 0,
           issuedCreditsOnly: true,
         });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await caller.organizations.admin.setParent({
           organizationId: child.id,
@@ -2044,7 +2195,7 @@ describe('organization admin router', () => {
           initialCapacity: 0,
           futureCapacity: 1,
         });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await expect(
           caller.organizations.admin.setParent({
@@ -2062,7 +2213,7 @@ describe('organization admin router', () => {
           futureCapacity: 0,
           futureIsEffective: true,
         });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await caller.organizations.admin.setParent({
           organizationId: child.id,
@@ -2081,7 +2232,7 @@ describe('organization admin router', () => {
           initialCapacity: 1,
           futureCapacity: 0,
         });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await expect(
           caller.organizations.admin.setParent({
@@ -2098,7 +2249,7 @@ describe('organization admin router', () => {
           initialCapacity: 0,
           futureCapacity: 0,
         });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await caller.organizations.admin.setParent({
           organizationId: child.id,
@@ -2114,7 +2265,7 @@ describe('organization admin router', () => {
 
       it('blocks archiving a child with a nonzero allocation', async () => {
         const { child } = await createAllocatedChild({ initialCapacity: 1 });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await expect(
           caller.organizations.admin.delete({ organizationId: child.id })
@@ -2125,7 +2276,7 @@ describe('organization admin router', () => {
 
       it('allows archiving a child with only zero allocations', async () => {
         const { child } = await createAllocatedChild({ initialCapacity: 0 });
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await caller.organizations.admin.delete({ organizationId: child.id });
 
@@ -2178,7 +2329,7 @@ describe('organization admin router', () => {
           })
           .where(eq(organizations.id, endingSoonOrg.id));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const result = await caller.organizations.admin.list({
           page: 1,
           limit: 25,
@@ -2204,6 +2355,53 @@ describe('organization admin router', () => {
               endingSoonOrg.id,
             ])
           );
+      }
+    });
+  });
+
+  describe('list — search ignores page mode', () => {
+    it('finds organizations outside the page mode by name', async () => {
+      const searchPrefix = `Admin Search Mode ${crypto.randomUUID()}`;
+      const unpaidOrg = await createTestOrganization(`${searchPrefix} unpaid`, adminUser.id, 0);
+      const paidOrg = await createTestOrganization(`${searchPrefix} paid`, adminUser.id, 0);
+      const [purchase] = await db
+        .insert(organization_seats_purchases)
+        .values({
+          organization_id: paidOrg.id,
+          subscription_stripe_id: `sub_test_admin_search_mode_${crypto.randomUUID()}`,
+          subscription_status: 'active',
+          seat_count: 2,
+          amount_usd: 42,
+          starts_at: '2026-04-01T00:00:00.000Z',
+          expires_at: '2027-04-01T00:00:00.000Z',
+          billing_cycle: 'yearly',
+        })
+        .returning();
+
+      try {
+        const caller = await createSessionCallerForUser(adminUser.id);
+        const listIds = async (mode: 'paying' | 'trial', search: string) =>
+          (
+            await caller.organizations.admin.list({
+              page: 1,
+              limit: 25,
+              sortBy: 'name',
+              sortOrder: 'asc',
+              search,
+              mode,
+              include_deleted: false,
+            })
+          ).organizations.map(organization => organization.id);
+
+        expect(await listIds('paying', unpaidOrg.name)).toEqual([unpaidOrg.id]);
+        expect(await listIds('trial', paidOrg.name)).toEqual([paidOrg.id]);
+      } finally {
+        if (purchase) {
+          await db
+            .delete(organization_seats_purchases)
+            .where(eq(organization_seats_purchases.id, purchase.id));
+        }
+        await db.delete(organizations).where(inArray(organizations.id, [unpaidOrg.id, paidOrg.id]));
       }
     });
   });
@@ -2271,7 +2469,7 @@ describe('organization admin router', () => {
           .returning({ id: kilo_pass_org_agreements.id });
         agreementIds.push(...agreements.map(agreement => agreement.id));
 
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const result = await caller.organizations.admin.list({
           page: 1,
           limit: 1,
@@ -2322,7 +2520,7 @@ describe('organization admin router', () => {
     it('grants an exemption with a trimmed reason, actor, and history row', async () => {
       const org = await createExemptionTestOrganization();
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const result = await caller.organizations.admin.setServiceFeeExemption({
           organizationId: org.id,
           isExempt: true,
@@ -2335,8 +2533,8 @@ describe('organization admin router', () => {
           reason: 'nonprofit partner',
           changedByKiloUserId: adminUser.id,
         });
-        expect(result.current.id).toBe(result.history.id);
-        expect(result.history).toMatchObject({
+        expect(result.current.id).toBe(result.created.id);
+        expect(result.created).toMatchObject({
           organizationId: org.id,
           isExempt: true,
           reason: 'nonprofit partner',
@@ -2344,7 +2542,7 @@ describe('organization admin router', () => {
         });
         // Timestamps are normalized to UTC ISO at the API boundary.
         expect(new Date(result.current.createdAt).toISOString()).toBe(result.current.createdAt);
-        expect(new Date(result.history.createdAt).toISOString()).toBe(result.history.createdAt);
+        expect(new Date(result.created.createdAt).toISOString()).toBe(result.created.createdAt);
 
         const view = await caller.organizations.admin.getServiceFeeExemption({
           organizationId: org.id,
@@ -2352,7 +2550,7 @@ describe('organization admin router', () => {
         expect(view.current?.isExempt).toBe(true);
         expect(view.current?.reason).toBe('nonprofit partner');
         expect(view.history).toHaveLength(1);
-        expect(view.history[0].id).toBe(result.history.id);
+        expect(view.history[0].id).toBe(result.created.id);
       } finally {
         await cleanupExemptionTestOrganization(org.id);
       }
@@ -2361,7 +2559,7 @@ describe('organization admin router', () => {
     it('revokes an exemption and returns the newest history first', async () => {
       const org = await createExemptionTestOrganization();
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await caller.organizations.admin.setServiceFeeExemption({
           organizationId: org.id,
           isExempt: true,
@@ -2375,7 +2573,7 @@ describe('organization admin router', () => {
 
         expect(revoked.current.isExempt).toBe(false);
         expect(revoked.current.reason).toBe('revoked after contract review');
-        expect(revoked.current.id).toBe(revoked.history.id);
+        expect(revoked.current.id).toBe(revoked.created.id);
 
         const view = await caller.organizations.admin.getServiceFeeExemption({
           organizationId: org.id,
@@ -2398,7 +2596,7 @@ describe('organization admin router', () => {
     it('allows repeating the same state with a new reason and appends another row', async () => {
       const org = await createExemptionTestOrganization();
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         const first = await caller.organizations.admin.setServiceFeeExemption({
           organizationId: org.id,
           isExempt: true,
@@ -2412,7 +2610,7 @@ describe('organization admin router', () => {
 
         expect(second.current.isExempt).toBe(true);
         expect(second.current.reason).toBe('renewed with updated documentation');
-        expect(second.current.id).toBe(second.history.id);
+        expect(second.current.id).toBe(second.created.id);
         expect(second.current.id).not.toBe(first.current.id);
 
         const view = await caller.organizations.admin.getServiceFeeExemption({
@@ -2431,7 +2629,7 @@ describe('organization admin router', () => {
     it('rejects non-admin users from reading and mutating exemption state', async () => {
       const org = await createExemptionTestOrganization();
       try {
-        const caller = await createCallerForUser(nonAdminUser.id);
+        const caller = await createSessionCallerForUser(nonAdminUser.id);
 
         await expect(
           caller.organizations.admin.getServiceFeeExemption({ organizationId: org.id })
@@ -2451,7 +2649,7 @@ describe('organization admin router', () => {
     it('rejects blank and undersized reasons', async () => {
       const org = await createExemptionTestOrganization();
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await expect(
           caller.organizations.admin.setServiceFeeExemption({
@@ -2481,7 +2679,7 @@ describe('organization admin router', () => {
     it('rejects oversized reasons', async () => {
       const org = await createExemptionTestOrganization();
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await expect(
           caller.organizations.admin.setServiceFeeExemption({
@@ -2499,7 +2697,7 @@ describe('organization admin router', () => {
       const org = await createExemptionTestOrganization();
       try {
         await markOrganizationAsDeleted(org.id);
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
 
         await expect(
           caller.organizations.admin.setServiceFeeExemption({
@@ -2527,14 +2725,14 @@ describe('organization admin router', () => {
         0
       );
       try {
-        const adminCaller = await createCallerForUser(adminUser.id);
+        const adminCaller = await createSessionCallerForUser(adminUser.id);
         await adminCaller.organizations.admin.setServiceFeeExemption({
           organizationId: org.id,
           isExempt: true,
           reason: 'granted for customer surface check',
         });
 
-        const customerCaller = await createCallerForUser(nonAdminUser.id);
+        const customerCaller = await createSessionCallerForUser(nonAdminUser.id);
         const customerOrganizations = await customerCaller.organizations.list();
         const row = customerOrganizations.find(entry => entry.organizationId === org.id);
 
@@ -2595,7 +2793,7 @@ describe('organization admin router', () => {
         .returning({ id: kilo_pass_org_agreements.id });
 
       try {
-        const caller = await createCallerForUser(adminUser.id);
+        const caller = await createSessionCallerForUser(adminUser.id);
         await expect(
           caller.organizations.admin.getKiloPassSummary({ organizationId: child.id })
         ).resolves.toMatchObject({
@@ -2646,7 +2844,7 @@ describe('organization admin router', () => {
         .update(organizations)
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, child.id));
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await expect(
         caller.organizations.admin.addMember({
@@ -2676,7 +2874,7 @@ describe('organization admin router', () => {
         .update(organizations)
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, child.id));
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await caller.organizations.admin.addMember({
         organizationId: child.id,
@@ -2714,7 +2912,7 @@ describe('organization admin router', () => {
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, child.id));
       await markOrganizationAsDeleted(parent.id);
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       await expect(
         caller.organizations.admin.addMember({
@@ -2750,7 +2948,7 @@ describe('organization admin router', () => {
         .update(organizations)
         .set({ parent_organization_id: parent.id })
         .where(eq(organizations.id, child.id));
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
 
       const result = await caller.organizations.admin.searchParentMembers({
         organizationId: child.id,
@@ -2759,6 +2957,253 @@ describe('organization admin router', () => {
 
       expect(result.users.map(user => user.id)).toEqual([match.id]);
       expect(result.users.map(user => user.id)).not.toContain(outsider.id);
+    });
+  });
+
+  describe('directory group binding', () => {
+    async function createDirectoryChild() {
+      const suffix = crypto.randomUUID();
+      const parent = await createTestOrganization(`Directory parent ${suffix}`, adminUser.id, 0);
+      const child = await createTestOrganization(`Directory child ${suffix}`, adminUser.id, 0);
+      const directoryId = `directory_admin_${suffix}`;
+      await db
+        .update(organizations)
+        .set({ directory_id: directoryId })
+        .where(eq(organizations.id, parent.id));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      return { parent, child, directoryId };
+    }
+
+    async function cleanupDirectoryChild(organizationIds: string[]) {
+      await db
+        .delete(organization_audit_logs)
+        .where(inArray(organization_audit_logs.organization_id, organizationIds));
+      await db
+        .delete(admin_action_audit_logs)
+        .where(inArray(admin_action_audit_logs.target_id, organizationIds));
+      await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    }
+
+    it('binds and unbinds a direct child, auditing both', async () => {
+      const { parent, child, directoryId } = await createDirectoryChild();
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      const directoryIdpId = `idp_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: directoryIdpId,
+        directoryId,
+        name: 'Kilo users',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await caller.organizations.admin.bindDirectoryGroup({
+          organizationId: child.id,
+          directoryGroupId,
+        });
+
+        const [bound] = await db
+          .select({
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+            directory_idp_id: organizations.directory_idp_id,
+            directory_adopted_at: organizations.directory_adopted_at,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(bound).toEqual({
+          directory_id: directoryId,
+          directory_group_id: directoryGroupId,
+          directory_idp_id: directoryIdpId,
+          directory_adopted_at: expect.any(String),
+        });
+
+        const hierarchy = await caller.organizations.admin.getHierarchy({
+          organizationId: parent.id,
+        });
+        expect(hierarchy.directory_id).toBe(directoryId);
+        expect(hierarchy.children).toEqual([
+          {
+            id: child.id,
+            name: child.name,
+            directory_id: directoryId,
+            directory_group_id: directoryGroupId,
+            directory_idp_id: directoryIdpId,
+          },
+        ]);
+
+        const organizationAudits = await db
+          .select({ action: organization_audit_logs.action })
+          .from(organization_audit_logs)
+          .where(eq(organization_audit_logs.organization_id, child.id));
+        expect(organizationAudits).toEqual([{ action: 'organization.directory.bind' }]);
+
+        await caller.organizations.admin.unbindDirectoryGroup({ organizationId: child.id });
+
+        const [unbound] = await db
+          .select({
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+            directory_idp_id: organizations.directory_idp_id,
+            directory_adopted_at: organizations.directory_adopted_at,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(unbound).toEqual({
+          directory_id: null,
+          directory_group_id: null,
+          directory_idp_id: null,
+          directory_adopted_at: null,
+        });
+
+        const adminActions = await db
+          .select({ action: admin_action_audit_logs.action })
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.target_id, child.id));
+        expect(adminActions.map(row => row.action).sort()).toEqual([
+          'organization.directory.bind',
+          'organization.directory.unbind',
+        ]);
+      } finally {
+        await cleanupDirectoryChild([child.id, parent.id]);
+      }
+    });
+
+    it('rejects a group that belongs to another directory', async () => {
+      const { parent, child } = await createDirectoryChild();
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: `idp_group_${crypto.randomUUID()}`,
+        directoryId: `directory_other_${crypto.randomUUID()}`,
+        name: 'Other tenant group',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await expect(
+          caller.organizations.admin.bindDirectoryGroup({
+            organizationId: child.id,
+            directoryGroupId,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: "Directory group belongs to a different organization's directory",
+        });
+
+        const [row] = await db
+          .select({
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(row).toEqual({ directory_id: null, directory_group_id: null });
+      } finally {
+        await cleanupDirectoryChild([child.id, parent.id]);
+      }
+    });
+
+    it('refuses to rebind a child bound to another directory', async () => {
+      const { parent, child, directoryId } = await createDirectoryChild();
+      const otherDirectoryId = `directory_other_${crypto.randomUUID()}`;
+      await db
+        .update(organizations)
+        .set({ directory_id: otherDirectoryId })
+        .where(eq(organizations.id, child.id));
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: `idp_group_${crypto.randomUUID()}`,
+        directoryId,
+        name: 'Kilo users',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await expect(
+          caller.organizations.admin.bindDirectoryGroup({
+            organizationId: child.id,
+            directoryGroupId,
+          })
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+        const [row] = await db
+          .select({
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(row).toEqual({ directory_id: otherDirectoryId, directory_group_id: null });
+      } finally {
+        await cleanupDirectoryChild([child.id, parent.id]);
+      }
+    });
+
+    it('refuses a directory group already bound to another child', async () => {
+      const { parent, child, directoryId } = await createDirectoryChild();
+      const otherChild = await createTestOrganization(
+        `Other directory child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, otherChild.id));
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: `idp_group_${crypto.randomUUID()}`,
+        directoryId,
+        name: 'Kilo users',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await caller.organizations.admin.bindDirectoryGroup({
+          organizationId: child.id,
+          directoryGroupId,
+        });
+
+        await expect(
+          caller.organizations.admin.bindDirectoryGroup({
+            organizationId: otherChild.id,
+            directoryGroupId,
+          })
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+        const [row] = await db
+          .select({ directory_group_id: organizations.directory_group_id })
+          .from(organizations)
+          .where(eq(organizations.id, otherChild.id));
+        expect(row.directory_group_id).toBeNull();
+      } finally {
+        await cleanupDirectoryChild([child.id, otherChild.id, parent.id]);
+      }
+    });
+
+    it('rejects non-admin users', async () => {
+      const { parent, child } = await createDirectoryChild();
+      const caller = await createSessionCallerForUser(nonAdminUser.id);
+
+      try {
+        await expect(
+          caller.organizations.admin.bindDirectoryGroup({
+            organizationId: child.id,
+            directoryGroupId: `directory_group_${crypto.randomUUID()}`,
+          })
+        ).rejects.toThrow('Admin access required');
+        await expect(
+          caller.organizations.admin.unbindDirectoryGroup({ organizationId: child.id })
+        ).rejects.toThrow('Admin access required');
+      } finally {
+        await cleanupDirectoryChild([child.id, parent.id]);
+      }
     });
   });
 });

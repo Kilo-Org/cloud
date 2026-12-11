@@ -17,6 +17,7 @@
     "./credit-refund-repayments": "./src/credit-refund-repayments.ts",
     "./kiloclaw-pricing-catalog": "./src/kiloclaw-pricing-catalog.ts",
     "./kiloclaw-commit-retirement": "./src/kiloclaw-commit-retirement.ts",
+    "./kiloclaw-paid-hosting": "./src/kiloclaw-paid-hosting.ts",
     "./kiloclaw-organization-trial-expiry-candidates": "./src/kiloclaw-organization-trial-expiry-candidates.ts",
     "./client": "./src/client.ts",
     "./github-identity": "./src/github-identity.ts",
@@ -25,10 +26,12 @@
     "./user-soft-delete": "./src/user-soft-delete.ts",
     "./user-soft-delete-reasons": "./src/user-soft-delete-reasons.ts",
     "./operation-ledger": "./src/operation-ledger.ts",
+    "./worktree-session-manifest-backfill": "./src/worktree-session-manifest-backfill.ts",
     "./analytics-outbox": "./src/analytics-outbox.ts",
     "./external-side-effect-outbox": "./src/external-side-effect-outbox.ts",
     "./bouncer-credit-event-outbox": "./src/bouncer-credit-event-outbox.ts",
-    "./bouncer-usage-event-outbox": "./src/bouncer-usage-event-outbox.ts"
+    "./bouncer-usage-event-outbox": "./src/bouncer-usage-event-outbox.ts",
+    "./unattended-work-grants": "./src/unattended-work-grants.ts"
   },
   "dependencies": {
     "@kilocode/ai-gateway-secure-proxy-contracts": "workspace:*",

@@ -145,6 +145,8 @@ describe('BYOC Vercel provider on the current control plane', () => {
   });
 
   const environmentSnapshot = {
+    kind: 'environment' as const,
+    buildId: 'build_environment',
     snapshotId: 'snap_environment',
     provider: 'vercel' as const,
     baseImage: vercelSnapshotBaseImage({
@@ -306,7 +308,11 @@ describe('BYOC Vercel provider on the current control plane', () => {
       await expect(adapter().create(intent)).rejects.toMatchObject({
         reason: 'byoc_vercel_snapshot_missing',
       });
-      expect(projectByocVercelSnapshotMissing).toHaveBeenCalledWith(expect.anything(), snapshot);
+      expect(projectByocVercelSnapshotMissing).toHaveBeenCalledWith(
+        expect.anything(),
+        snapshot,
+        undefined
+      );
     }
   );
 

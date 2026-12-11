@@ -6,7 +6,7 @@ import {
   vercelSetupStepSchema,
 } from '@/lib/byoc/vercel-connection';
 import { NextRequest } from 'next/server';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   GET as getInternalCredential,
   PATCH as updateInternalCredential,
@@ -52,10 +52,13 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 import {
   organizationVercelComputeRouter,
   personalVercelComputeRouter,
 } from './organization-vercel-compute-router';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const TOKEN = 'vercel-router-test-token-do-not-expose';
 const PROVIDER_DETAIL = 'private-provider-response-detail';
@@ -290,6 +293,50 @@ describe('Vercel discovery authorization', () => {
     for (const [, options] of fetchMock.mock.calls) {
       expect(options?.headers).toMatchObject({ Authorization: `Bearer ${TOKEN}` });
     }
+  });
+});
+
+// Storing and removing the organization's Vercel token need a real owner or
+// admin membership. A platform admin on a browser session, with support access
+// off, still reads the status through the guarded staff path.
+describe('Vercel credential writes by a platform admin without a membership', () => {
+  const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
+
+  beforeAll(() => {
+    delete process.env.SUPPORT_ACCESS_ENABLED;
+  });
+
+  afterAll(() => {
+    if (previousSupport === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
+    else process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
+  });
+
+  it('refuses add and remove and keeps the owner credential and flow', async () => {
+    const staff = await insertTestUser({ is_admin: true });
+    const staffCaller = (await createSessionCallerForUser(staff.id)).organizations.vercelCompute;
+    const ownerCaller = createCaller({ user: owner });
+    const nonMember = {
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    };
+
+    // The guarded staff path admits this caller for a read.
+    await expect(staffCaller.getStatus({ organizationId })).resolves.toBeNull();
+
+    await expect(staffCaller.add(setupInput)).rejects.toMatchObject(nonMember);
+    expect(mockEnrollment).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expectNoSetup();
+
+    mockSelectionValidation();
+    const added = await ownerCaller.add(setupInput);
+
+    await expect(staffCaller.remove({ organizationId })).rejects.toMatchObject(nonMember);
+    expect(await getCredential()).toMatchObject({ id: added.credentialId });
+    expect(mockCleanupBuild).not.toHaveBeenCalled();
+
+    await expect(ownerCaller.remove({ organizationId })).resolves.toEqual({ success: true });
+    expect(await getCredential()).toBeUndefined();
   });
 });
 
@@ -726,7 +773,7 @@ describe('Internal Vercel credential ownership', () => {
       `http://localhost/api/internal/byoc/vercel-credentials/${credentialId}?${query}`,
       {
         method: body === undefined ? 'GET' : 'PATCH',
-        headers: { 'x-internal-api-key': INTERNAL_API_SECRET, 'content-type': 'application/json' },
+        headers: { 'x-internal-api-key': internalApiSecret, 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }
     );
@@ -820,7 +867,7 @@ describe('Vercel connection JSON updates', () => {
           {
             method: 'PATCH',
             headers: {
-              'x-internal-api-key': INTERNAL_API_SECRET,
+              'x-internal-api-key': internalApiSecret,
               'content-type': 'application/json',
             },
             body: JSON.stringify({
@@ -850,7 +897,7 @@ describe('Vercel connection JSON updates', () => {
     const enrollmentDigest = async () => {
       const response = await getPersonalEnrollment(
         new NextRequest('http://localhost/internal', {
-          headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+          headers: { 'x-internal-api-key': internalApiSecret },
         }),
         { params: Promise.resolve({ userId: personalUser.id }) }
       );
@@ -914,7 +961,7 @@ describe('Vercel connection JSON updates', () => {
         {
           method: 'PATCH',
           headers: {
-            'x-internal-api-key': INTERNAL_API_SECRET,
+            'x-internal-api-key': internalApiSecret,
             'content-type': 'application/json',
           },
           body: JSON.stringify({
@@ -988,7 +1035,7 @@ describe('Shared BYOC connections', () => {
         ? new URLSearchParams({ userId: personalUser.id })
         : new URLSearchParams({ organizationId });
       const headers = {
-        'x-internal-api-key': INTERNAL_API_SECRET,
+        'x-internal-api-key': internalApiSecret,
         'content-type': 'application/json',
       };
       const enrollmentResponse = personal

@@ -2,9 +2,26 @@ import React, { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { startOfDay, subDays } from 'date-fns';
+import { skipToken } from '@tanstack/react-query';
 import type * as ReactQuery from '@tanstack/react-query';
 import type * as Jotai from 'jotai';
-import { CloudSidebarLayout } from './CloudSidebarLayout';
+import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
+import { Tabs } from '@/components/ui/tabs';
+import {
+  CloudSidebarLayout,
+  useWorktreeChatCreation,
+  useWorktreeChatTabs,
+} from './CloudSidebarLayout';
+import { CloudAgentWorkspaceTabs } from './CloudAgentWorkspaceTabs';
+import { CHAT_TAB_ID } from './workspace-tabs';
+import { getWorkspaceControlSession } from './worktree-chat-tabs';
+import { workspaceChatToStoredSession } from './hooks/sidebar-workspace-model';
+import {
+  workspaceChatFixture,
+  workspaceSummaryFixture,
+} from './hooks/workspace-summary-test-fixtures';
+import type * as WorkspaceChats from './hooks/useWorkspaceChats';
+import type { WorkspaceSummary } from './hooks/useWorkspaceSummaries';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -12,9 +29,30 @@ type QueryOptionsRecord = { path: string; input: unknown };
 
 const mockQueryOptionsRecords: QueryOptionsRecord[] = [];
 const mockRecentRepositoriesInputs: unknown[] = [];
-const mockUseQueryCalls: unknown[] = [];
+const mockUseQueryCalls: { __testKind?: string; enabled?: boolean; input?: unknown }[] = [];
+let mockBrowserStatus: { status: 'authenticated' | 'unauthenticated'; family: 'uts' | null } | null;
+let mockLegacyStatus: 'loading' | 'authenticated';
+let mockRelayEnabled: boolean;
+const mockRosterRefetch = jest.fn(async (_options?: { cancelRefetch?: boolean }) => ({
+  data: undefined,
+}));
+const mockOnSystemEvent = jest.fn(
+  (_listener: (event: { event: string; data?: unknown }) => void) => () => undefined
+);
+const mockOnConnectionChange = jest.fn(
+  (_listener: (connected: boolean) => void) => () => undefined
+);
+const mockRelay = {
+  onSystemEvent: mockOnSystemEvent,
+  onConnectionChange: mockOnConnectionChange,
+};
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
+let mockWorkspace: WorkspaceSummary | undefined;
+let mockOpenChats: ReturnType<typeof workspaceChatFixture>[];
+let mockCurrentTabStateRefreshing: boolean;
+const mockRequestClosedHistory = jest.fn();
+const mockCreateLocalSession = jest.fn(() => 'local-session-1');
 const mockSetPlatformFilter = jest.fn();
 const mockSetProjectFilter = jest.fn();
 const mockRefreshWorkspaceFolders = jest.fn(async () => {});
@@ -23,10 +61,22 @@ const mockOpenChatTab = jest.fn();
 const mockCloseChatTab = jest.fn();
 const mockReplaceChatTab = jest.fn();
 const mockForgetWorktreeTabs = jest.fn();
+let mockSearchParams: URLSearchParams;
+let mockClosedSessionIds: string[];
+let mockWorkspaceChats: { sessionId: string; worktreeId: string }[];
+const mockReadChatTabs = jest.fn<void, [ReturnType<typeof useWorktreeChatTabs>]>();
+type SidebarSelection = {
+  isInSheet?: boolean;
+  searchQuery: string;
+  onSearchChange: (query: string) => void;
+  onOpenSession: (sessionId: string) => void;
+};
+const mockReadSidebarSelection = jest.fn<void, [SidebarSelection]>();
 const mockInvalidateQueries = jest.fn(async () => undefined);
 
 const mockQueryClient = {
   invalidateQueries: mockInvalidateQueries,
+  cancelQueries: jest.fn(async () => undefined),
   getQueryData: jest.fn(),
   setQueryData: jest.fn(),
   fetchQuery: jest.fn(async () => undefined),
@@ -54,12 +104,18 @@ function mockCreateTrpc(path: string[] = []): unknown {
       const nextPath = [...path, property];
       const procedurePath = nextPath.join('.');
       if (property === 'queryOptions') {
-        return (input?: unknown) => {
+        return (input?: unknown, options?: Record<string, unknown>) => {
           mockQueryOptionsRecords.push({ path: path.join('.'), input });
           if (path.join('.') === 'cliSessionsV2.recentRepositories') {
             mockRecentRepositoriesInputs.push(input);
           }
-          return { __testKind: path.join('.'), queryKey: [...path], input };
+          return {
+            ...options,
+            __testKind: path.join('.'),
+            queryKey: [...path],
+            queryFn: input === skipToken ? skipToken : jest.fn(),
+            input,
+          };
         };
       }
       if (property === 'mutationOptions') {
@@ -92,7 +148,7 @@ jest.mock('@tanstack/react-query', () => {
   return {
     ...actual,
     useQueryClient: () => mockQueryClient,
-    useQuery: (options: unknown) => {
+    useQuery: (options: (typeof mockUseQueryCalls)[number]) => {
       mockUseQueryCalls.push(options);
       return {
         data: undefined,
@@ -101,7 +157,10 @@ jest.mock('@tanstack/react-query', () => {
         isError: false,
         isFetching: false,
         error: null,
-        refetch: jest.fn(async () => ({ data: undefined })),
+        refetch:
+          options.__testKind === 'activeSessions.list'
+            ? mockRosterRefetch
+            : jest.fn(async () => ({ data: undefined })),
       };
     },
     useMutation: () => ({
@@ -127,7 +186,7 @@ jest.mock('next/navigation', () => ({
     prefetch: jest.fn(),
   }),
   usePathname: () => '/cloud',
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => mockSearchParams,
 }));
 
 jest.mock('jotai', () => ({
@@ -140,7 +199,12 @@ jest.mock('sonner', () => ({
   toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
 }));
 
-jest.mock('./ChatSidebar', () => ({ ChatSidebar: () => null }));
+jest.mock('./ChatSidebar', () => ({
+  ChatSidebar: (props: SidebarSelection) => {
+    mockReadSidebarSelection(props);
+    return null;
+  },
+}));
 
 jest.mock('./settings/CloudAgentSettingsButton', () => ({
   CloudAgentSettingsButton: () => null,
@@ -148,6 +212,12 @@ jest.mock('./settings/CloudAgentSettingsButton', () => ({
 
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
+  useUserWebConnection: () => (mockRelayEnabled ? mockRelay : null),
+}));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserStatus: () => mockBrowserStatus?.status ?? mockLegacyStatus,
+  useUtsBrowserStatus: () => mockBrowserStatus,
 }));
 
 jest.mock('./local-sessions/LocalSessionsProvider', () => {
@@ -157,7 +227,7 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => {
       react.createElement(react.Fragment, null, children),
     useLocalSessions: () => ({
       localSessions: [],
-      createLocalSession: jest.fn(() => 'local-session-1'),
+      createLocalSession: mockCreateLocalSession,
       retryLocalSession: jest.fn(() => undefined),
       discardLocalSession: jest.fn(),
       settleLocalSessions: mockSettleLocalSessions,
@@ -168,12 +238,11 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => {
 jest.mock('./hooks/useSidebarSessions', () => ({
   useSidebarSessions: () => ({
     sessions: [],
-    cachedSessions: [],
+    cachedSessions: mockWorkspaceChats,
     worktreeDetails: {},
     loadingWorktreeIds: [],
-    workspaceRows: [],
+    workspaceRows: mockWorkspace ? [mockWorkspace] : [],
     workspaceOrder: [],
-    workspaceRowsTruncated: false,
     isLoading: false,
     refetchSessions: jest.fn(),
     renameSessionLocally: jest.fn(),
@@ -184,8 +253,30 @@ jest.mock('./hooks/useSidebarSessions', () => ({
   mergeWorktreeChatSessions: () => [],
 }));
 
-jest.mock('./hooks/useActiveSessions', () => ({
-  useActiveSessions: () => ({ activeSessions: [] }),
+jest.mock('./hooks/useWorkspaceSummaries', () => ({
+  useWorkspaceSummaryLookup: () => ({ workspaces: mockWorkspace ? [mockWorkspace] : [] }),
+}));
+
+jest.mock('./hooks/useWorkspaceChats', () => ({
+  ...jest.requireActual<typeof WorkspaceChats>('./hooks/useWorkspaceChats'),
+  mergeWorkspaceChats: (...args: Parameters<typeof WorkspaceChats.mergeWorkspaceChats>) =>
+    mockWorkspace
+      ? jest
+          .requireActual<typeof WorkspaceChats>('./hooks/useWorkspaceChats')
+          .mergeWorkspaceChats(...args)
+      : mockWorkspaceChats,
+  useWorkspaceChats: () => {
+    const workspace = mockWorkspace;
+    return {
+      serverChats: workspace
+        ? mockOpenChats.map(chat => workspaceChatToStoredSession(workspace, chat))
+        : [],
+      openChats: mockOpenChats,
+      closedChats: [],
+      isCurrentTabStateRefreshing: mockCurrentTabStateRefreshing,
+      requestClosedHistory: mockRequestClosedHistory,
+    };
+  },
 }));
 
 jest.mock('./hooks/useSidebarPreferences', () => ({
@@ -199,12 +290,13 @@ jest.mock('./hooks/useSidebarPreferences', () => ({
 
 jest.mock('./hooks/useClosedWorktreeChatTabs', () => ({
   useClosedWorktreeChatTabs: () => ({
-    closedSessionIds: [],
+    closedSessionIds: mockClosedSessionIds,
     sessionOrderByWorktree: {},
     openChatTab: mockOpenChatTab,
     closeChatTab: mockCloseChatTab,
     replaceChatTab: mockReplaceChatTab,
     forgetWorktreeTabs: mockForgetWorktreeTabs,
+    isReady: true,
   }),
 }));
 
@@ -289,21 +381,48 @@ function readRecentRepositoriesInput(): { organizationId: unknown; updatedSince:
 
 type MountedLayout = {
   root: Root;
+  render: () => Promise<void>;
   cleanup: () => void;
 };
 
-async function mountLayout(props: {
-  currentUserId: string;
-  organizationId?: string;
-}): Promise<MountedLayout> {
+function ChatTabsProbe() {
+  mockReadChatTabs(useWorktreeChatTabs());
+  return createElement('div', { 'data-testid': 'children' }, 'content');
+}
+
+async function mountLayout(
+  props: {
+    currentUserId: string;
+    organizationId?: string;
+    tenantRosterEnabled?: boolean;
+    children?: ReactNode;
+  },
+  browserMode: BrowserSessionMode = 'nextauth'
+): Promise<MountedLayout> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   const previous = {
     window: globalThis.window,
     document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    ResizeObserver: globalThis.ResizeObserver,
     IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
       .IS_REACT_ACT_ENVIRONMENT,
   };
-  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(window.HTMLElement.prototype, { scrollIntoView: () => undefined });
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
   Object.defineProperty(window, 'location', {
     configurable: true,
     value: new URL('http://localhost/cloud'),
@@ -311,16 +430,23 @@ async function mountLayout(props: {
   const container = window.document.getElementById('root');
   if (!container) throw new Error('Missing test root');
   const root = createRoot(container);
-  await act(async () =>
-    root.render(
-      createElement(CloudSidebarLayout, {
-        ...props,
-        children: createElement('div', { 'data-testid': 'children' }, 'content'),
-      })
-    )
-  );
+  const render = () =>
+    act(async () => {
+      root.render(
+        createElement(
+          BrowserSessionModeContext.Provider,
+          { value: browserMode },
+          createElement(CloudSidebarLayout, {
+            ...props,
+            children: props.children ?? createElement(ChatTabsProbe),
+          })
+        )
+      );
+    });
+  await render();
   return {
     root,
+    render,
     cleanup() {
       act(() => root.unmount());
       Object.assign(globalThis, previous);
@@ -332,12 +458,243 @@ beforeEach(() => {
   mockQueryOptionsRecords.length = 0;
   mockRecentRepositoriesInputs.length = 0;
   mockUseQueryCalls.length = 0;
+  mockBrowserStatus = null;
+  mockLegacyStatus = 'loading';
+  mockRelayEnabled = false;
+  mockSearchParams = new URLSearchParams();
+  mockClosedSessionIds = [];
+  mockWorkspaceChats = [];
+  mockWorkspace = undefined;
+  mockOpenChats = [];
+  mockCurrentTabStateRefreshing = false;
   jest.clearAllMocks();
 });
 
 afterEach(() => {
   mockQueryOptionsRecords.length = 0;
   mockRecentRepositoriesInputs.length = 0;
+});
+
+it('navigates to a stale open fallback without reopening it when both remote closes arrive', async () => {
+  const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc';
+  const active = 'ses_active';
+  const stale = 'ses_stale';
+  mockWorkspaceChats = [
+    { sessionId: active, worktreeId },
+    { sessionId: stale, worktreeId },
+  ];
+  mockSearchParams.set('sessionId', active);
+  const mounted = await mountLayout({ currentUserId });
+  try {
+    mockOpenChatTab.mockClear();
+    mockClosedSessionIds = [active];
+    mockCurrentTabStateRefreshing = true;
+    await mounted.render();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+
+    mockCurrentTabStateRefreshing = false;
+    await mounted.render();
+
+    expect(mockRouterReplace).toHaveBeenCalledWith(`/cloud/chat?sessionId=${stale}`);
+    expect(mockOpenChatTab).not.toHaveBeenCalled();
+
+    mockClosedSessionIds = [active, stale];
+    mockSearchParams.set('sessionId', stale);
+    await mounted.render();
+
+    expect(mockRouterReplace).toHaveBeenLastCalledWith(`/cloud/chat?worktreeId=${worktreeId}`);
+    expect(mockOpenChatTab).not.toHaveBeenCalled();
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('reopens a closed chat only when the explicit reopen action is used', async () => {
+  const closed = 'ses_closed';
+  mockClosedSessionIds = [closed];
+  const mounted = await mountLayout({ currentUserId });
+  try {
+    const tabs = mockReadChatTabs.mock.lastCall?.[0];
+    if (!tabs) throw new Error('Missing chat tab actions');
+    await act(async () => tabs.reopenSession(closed));
+
+    expect(mockOpenChatTab.mock.calls).toEqual([[closed]]);
+    expect(mockRouterPush).toHaveBeenCalledWith(`/cloud/chat?sessionId=${closed}`);
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('keeps the explicitly reopened address while its previously closed tab state refreshes', async () => {
+  const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc';
+  const reopened = 'ses_overflow';
+  const fallback = 'ses_first';
+  mockWorkspaceChats = [
+    { sessionId: fallback, worktreeId },
+    { sessionId: reopened, worktreeId },
+  ];
+  mockClosedSessionIds = [reopened];
+  mockSearchParams.set('sessionId', fallback);
+  const mounted = await mountLayout({ currentUserId });
+  try {
+    const tabs = mockReadChatTabs.mock.lastCall?.[0];
+    if (!tabs) throw new Error('Missing chat tab actions');
+    await act(async () => tabs.reopenSession(reopened));
+    expect(mockRouterPush).toHaveBeenCalledWith(`/cloud/chat?sessionId=${reopened}`);
+    mockSearchParams.set('sessionId', reopened);
+    mockCurrentTabStateRefreshing = true;
+    await mounted.render();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+
+    mockCurrentTabStateRefreshing = false;
+    mockClosedSessionIds = [];
+    await mounted.render();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(mockReadChatTabs.mock.lastCall?.[0].openWorktreeChats).toContainEqual(
+      expect.objectContaining({ sessionId: reopened })
+    );
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it.each([false, true])('reopens a closed search result in a sheet: %s', async isInSheet => {
+  const closed = 'ses_closed';
+  mockClosedSessionIds = [closed];
+  const mounted = await mountLayout({ currentUserId });
+  const sidebar = () => {
+    const entry = mockReadSidebarSelection.mock.calls.findLast(
+      ([props]) => Boolean(props.isInSheet) === isInSheet
+    );
+    if (!entry) throw new Error('Missing sidebar selection');
+    return entry[0];
+  };
+  try {
+    await act(async () => sidebar().onSearchChange('closed'));
+    expect(sidebar().searchQuery).toBe('closed');
+    await act(async () => sidebar().onOpenSession(closed));
+    mockSearchParams.set('sessionId', closed);
+    await mounted.render();
+
+    expect(mockOpenChatTab.mock.calls).toEqual([[closed]]);
+    expect(mockRouterPush).toHaveBeenCalledWith(`/cloud/chat?sessionId=${closed}`);
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+function WorkspaceHeaderProbe() {
+  const tabs = useWorktreeChatTabs();
+  const { createWorktreeChat } = useWorktreeChatCreation();
+  const controlSession = getWorkspaceControlSession(
+    tabs.selectedWorktreeId,
+    tabs.workspaceControlChats,
+    tabs.deletingSessionIds
+  );
+  const source = tabs.workspaceControlChats.find(chat => !chat.localSync);
+  return createElement(
+    Tabs,
+    { value: tabs.currentSessionId ? `chat:${tabs.currentSessionId}` : CHAT_TAB_ID },
+    createElement(CloudAgentWorkspaceTabs, {
+      activeTabId: CHAT_TAB_ID,
+      chatSessions: tabs.worktreeChats,
+      currentSessionId: tabs.currentSessionId,
+      worktreeId: tabs.selectedWorktreeId,
+      openChatSessionIds: tabs.openWorktreeChats.map(chat => chat.sessionId),
+      closedChatSessionIds: tabs.closedWorktreeChats.map(chat => chat.sessionId),
+      requestClosedHistory: tabs.requestClosedHistory,
+      onSelectChat: tabs.reopenSession,
+      onCloseChat: tabs.closeSession,
+      onCreateChat: () => source && createWorktreeChat(source.sessionId),
+      canCreateChat: Boolean(source),
+      terminals: [{ id: 'pty', title: 'Terminal 1', cloudAgentSessionId: 'agent_test' }],
+      files: [],
+      onCloseFile: () => undefined,
+      terminalStatuses: {},
+      canCreateTerminal: controlSession !== null,
+      onSelectTab: () => undefined,
+      onCreateTerminal: () => undefined,
+      onCloseTerminal: () => undefined,
+    }),
+    createElement(
+      'output',
+      { 'data-testid': 'preview-source' },
+      controlSession?.cloudAgentSessionId
+    )
+  );
+}
+
+function workspaceButton(label: string) {
+  const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  if (!button) throw new Error(`Workspace button missing: ${label}`);
+  return button;
+}
+
+it.each([false, true])(
+  'closes a directly linked overflow tab with all pages loaded: %s',
+  async allPages => {
+    const chats = Array.from({ length: 76 }, (_, index) =>
+      workspaceChatFixture({ sessionId: `ses_chat_${index + 1}`, title: `Chat ${index + 1}` })
+    );
+    const active = chats[75];
+    mockWorkspace = workspaceSummaryFixture({ latestSessionId: active.sessionId });
+    mockSearchParams = new URLSearchParams({ sessionId: active.sessionId });
+    mockOpenChats = allPages ? chats : [...chats.slice(0, 50), active];
+    const mounted = await mountLayout({
+      currentUserId,
+      children: createElement(WorkspaceHeaderProbe),
+    });
+    try {
+      expect(document.querySelector('button[aria-label="Close Chat 50"]')).toBeNull();
+      await act(async () => workspaceButton('Close Chat 76').click());
+      expect(mockCloseChatTab).toHaveBeenCalledWith(active.sessionId);
+      expect(mockRouterReplace).toHaveBeenCalledWith('/cloud/chat?sessionId=ses_chat_49');
+      expect(mockRouterPush).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);
+
+it('keeps the existing terminal, preview source and new chat after closing the last tab without history', async () => {
+  mockWorkspace = workspaceSummaryFixture({ cloudAgentSessionId: 'agent_test' });
+  mockOpenChats = [workspaceChatFixture({ cloudAgentSessionId: 'agent_test' })];
+  mockSearchParams = new URLSearchParams({ sessionId: 'ses_root' });
+  const mounted = await mountLayout({
+    currentUserId,
+    children: createElement(WorkspaceHeaderProbe),
+  });
+  try {
+    await act(async () => workspaceButton('Close Chat').click());
+    const worktreeRoute = `/cloud/chat?worktreeId=${mockWorkspace.worktreeId}`;
+    expect(mockRouterReplace).toHaveBeenCalledWith(worktreeRoute);
+    mockSearchParams = new URL(worktreeRoute, 'http://localhost').searchParams;
+    mockWorkspace = {
+      ...mockWorkspace,
+      latestOpenSessionId: null,
+      openChatCount: 0,
+      closedChatCount: 1,
+    };
+    mockOpenChats = [];
+    await mounted.render();
+
+    expect(document.querySelector('button[aria-label="Close Chat"]')).toBeNull();
+    expect(workspaceButton('Close Terminal 1')).toBeTruthy();
+    expect(document.querySelector('[data-testid="preview-source"]')?.textContent).toBe(
+      'agent_test'
+    );
+    expect(workspaceButton('New chat').hasAttribute('disabled')).toBe(false);
+    await act(async () => workspaceButton('New chat').click());
+    expect(mockCreateLocalSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktreeId: mockWorkspace.worktreeId,
+        request: { kind: 'worktree-chat', sourceKiloSessionId: 'ses_root' },
+      })
+    );
+    expect(mockRequestClosedHistory).not.toHaveBeenCalled();
+  } finally {
+    mounted.cleanup();
+  }
 });
 
 describe('CloudSidebarLayout recentRepositories query input', () => {
@@ -364,4 +721,94 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
       mounted.cleanup();
     }
   });
+});
+
+it.each([
+  ['unauthenticated', 'uts', true, { status: 'unauthenticated', family: null }],
+  ['unresolved with the flag off', 'unresolved', false, null],
+] as const)(
+  'does not start an account-wide roster from an organization view (%s)',
+  async (_name, mode, tenantRosterEnabled, status) => {
+    mockBrowserStatus = status;
+    const mounted = await mountLayout({ currentUserId, organizationId, tenantRosterEnabled }, mode);
+    try {
+      const rosterRequests = mockUseQueryCalls.filter(
+        call => call.__testKind === 'activeSessions.list'
+      );
+      expect(rosterRequests).toContainEqual(
+        expect.objectContaining({ enabled: false, input: skipToken })
+      );
+      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ enabled: true }));
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);
+
+it.each([true, false])(
+  'queries the exact organization roster for confirmed UTS (flag %s)',
+  async tenantRosterEnabled => {
+    mockBrowserStatus = { status: 'authenticated', family: 'uts' };
+    const mounted = await mountLayout(
+      { currentUserId, organizationId, tenantRosterEnabled },
+      'uts'
+    );
+    try {
+      const rosterRequests = mockUseQueryCalls.filter(
+        call => call.__testKind === 'activeSessions.list'
+      );
+      expect(rosterRequests).toContainEqual(
+        expect.objectContaining({ enabled: true, input: { organizationId } })
+      );
+      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);
+
+it('queries and refreshes only the exact organization roster for confirmed legacy auth', async () => {
+  mockLegacyStatus = 'authenticated';
+  mockRelayEnabled = true;
+  mockOnSystemEvent.mockClear();
+  mockRosterRefetch.mockClear();
+  const mounted = await mountLayout({ currentUserId, organizationId });
+  try {
+    const rosterRequests = mockUseQueryCalls.filter(
+      call => call.__testKind === 'activeSessions.list'
+    );
+    expect(rosterRequests).toContainEqual(
+      expect.objectContaining({ enabled: true, input: { organizationId } })
+    );
+    expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+    // The roster keeps the exact organization query; every relay event
+    // reconciles it with its own read, as at base.
+    if (mockOnSystemEvent.mock.calls.length === 0)
+      throw new Error('Legacy roster did not subscribe to relay events');
+    const rosterListener = mockOnSystemEvent.mock.calls[0][0];
+    await act(async () => {
+      rosterListener({ event: 'sessions.list', data: { sessions: [] } });
+    });
+    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
+    mockRosterRefetch.mockClear();
+    await act(async () => {
+      rosterListener({
+        event: 'sessions.heartbeat',
+        data: { connectionId: 'conn-1', sessions: [] },
+      });
+    });
+    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('does not queue openChatTab when arriving directly at a standalone session', async () => {
+  mockSearchParams.set('sessionId', 'ses_standalone');
+  const mounted = await mountLayout({ currentUserId });
+  try {
+    expect(mockOpenChatTab).not.toHaveBeenCalled();
+  } finally {
+    mounted.cleanup();
+  }
 });

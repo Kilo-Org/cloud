@@ -39,7 +39,7 @@ async function startRequest(kiloUserId: string): Promise<string> {
   const deviceSessionId = await insertNativeSession(kiloUserId);
   const started = await createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId,
+    binding: { kind: 'device-session', deviceSessionId: deviceSessionId } as const,
     operation: 'remove',
     ssoOrganizationId: ORGANIZATION_ID,
   });
@@ -64,6 +64,7 @@ describe('evaluatePasskeyManagementApproval', () => {
       status: 'required',
       domain,
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 
@@ -114,6 +115,21 @@ describe('evaluatePasskeyManagementApproval', () => {
           (Date.now() - STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS - 60_000) / 1000
         ),
         ssoSourceOrganizationId: ORGANIZATION_ID,
+      },
+    });
+
+    expect(state).toEqual({ status: 'stale' });
+  });
+
+  it('refuses a session whose fresh authenticatedAt came from a passkey step-up', async () => {
+    const user = await insertTestUser();
+    const requestId = await startRequest(user.id);
+
+    const state = await evaluatePasskeyManagementApproval({
+      requestId,
+      session: {
+        ...freshSession(user.id, user.google_user_email, ORGANIZATION_ID),
+        authTimeFromStepUp: true,
       },
     });
 

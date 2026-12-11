@@ -1,4 +1,6 @@
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { CustomerBillingFailure, SessionConfig } from '@kilocode/cloud-agent-sdk';
+import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
 import type { StoredMessage, StoredSession } from '../types';
 import { getChatDisplayTitle } from '../utils/session-title';
 import type { LocalSessionAttempt, LocalSessionRequest } from './local-session-request';
@@ -11,11 +13,27 @@ export type LocalSessionSync =
   | {
       state: 'failed';
       message: string;
+      /** The server's own reason, when it is one the user can act on and safe to show. */
+      reason?: string;
       /** The outcome is unknown, so a retry must repeat the same attempt. */
       retrySameAttempt: boolean;
       canReleaseUploads?: boolean;
       billingFailure: CustomerBillingFailure | null;
     };
+
+/**
+ * The server's own reason for a refused create, when the refusal is one the
+ * user can act on. A stored-network-secret refusal answers a valid request with
+ * where to use the secrets; `formatSessionError` keeps its generic copy, so the
+ * failure banner shows this sentence instead. Every other refusal, including a
+ * validation payload, stays on the generic copy.
+ */
+export function localSessionFailureReason(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { code, httpStatus } = readCloudAgentErrorFields(error);
+  if (code !== 'BAD_REQUEST' && httpStatus !== 400) return undefined;
+  return isNetworkSecretStoreRejectionMessage(error.message) ? error.message : undefined;
+}
 
 /** The composer settings a new chat copies from the chat it was created from. */
 export type LocalComposerSettings = Pick<SessionConfig, 'mode' | 'model' | 'runtimeAgents'> & {

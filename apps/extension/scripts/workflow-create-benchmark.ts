@@ -9,9 +9,14 @@
  * `workflow-create-benchmark.md` in this directory.
  *
  * Security contract:
- * - The Kilo CLI token lives only inside the throwaway browser profile, which
- *   is removed and verified after each attempt. It is never printed or
- *   persisted in an artifact.
+ * - The panel signs in with UTS, so the run never writes a credential into the
+ *   browser profile: the launched profile must carry an issuer-backed session
+ *   (or `EXTENSION_BENCH_PROFILE_DIR` reuses one), and a batch without one
+ *   stops as an `auth` blocker. A throwaway profile is deleted and verified
+ *   gone; a reused profile is left in place. When
+ *   cleanup cannot confirm the directory is gone, the blocker leads with the
+ *   operator action and names the directory: blocker.json keeps the capped
+ *   reason, stderr prints the full path.
  * - Chat-completions traffic must have the exact `https://app.kilo.ai`
  *   origin (parsed, not prefix-matched); the first URL with any other
  *   origin aborts the batch as a blocker.
@@ -24,10 +29,12 @@ import type { BrowserContext, Page, Request } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
+  clearExtensionStorage,
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
@@ -56,6 +63,9 @@ import type {
   BenchToolResultEvent,
   BenchWorkflow,
 } from '../src/shared/agent-workflow-bench-scoring';
+
+const reusableProfileDir = process.env['EXTENSION_BENCH_PROFILE_DIR']?.trim();
+const preserveProfile = reusableProfileDir !== undefined && reusableProfileDir.length > 0;
 
 // ── Pinned scenario (never change it between compared batches) ──────────────
 
@@ -223,6 +233,14 @@ interface BlockerRecord {
   readonly gitHead: string;
   readonly startedAtIso: string;
   readonly wallClockSeconds: number;
+  /**
+   * The profile directory of this run. It is still present when `outcome` is
+   * `profile-unverified`; when `outcome` is `browser-unsettled` the absence check
+   * passed, so it is the location to re-check in case an unsettled browser writes
+   * it again.
+   */
+  readonly profilePath?: string;
+  readonly outcome?: CleanupOutcome;
 }
 
 interface ParsedArgs {
@@ -274,10 +292,23 @@ class GatewayBlockerError extends BatchBlockerError {
   }
 }
 
-class CleanupBlockerError extends BatchBlockerError {
-  constructor(reason: string) {
+/**
+ * Which half of cleanup failed. `profile-unverified` means removal itself was
+ * not verified, so the directory may still exist. `browser-unsettled` means the
+ * directory was verified absent, but the browser never settled, so the session
+ * it held may still be live and can write the directory again.
+ */
+export type CleanupOutcome = 'browser-unsettled' | 'profile-unverified';
+
+export class CleanupBlockerError extends BatchBlockerError {
+  readonly outcome: CleanupOutcome;
+  readonly profilePath: string | null;
+
+  constructor(reason: string, input: { outcome: CleanupOutcome; profilePath: string | null }) {
     super('cleanup', reason);
     this.name = 'CleanupBlockerError';
+    this.outcome = input.outcome;
+    this.profilePath = input.profilePath;
   }
 }
 
@@ -522,63 +553,6 @@ const runBuild = async (): Promise<void> => {
   }
 };
 
-const loadToken = async (): Promise<{ token: string; userEmail: string | undefined }> => {
-  const authPath = join(homedir(), '.local/share/kilo/auth.json');
-  let raw: string;
-  try {
-    raw = await readFile(authPath, 'utf8');
-  } catch {
-    throw new BatchBlockerError('auth', `missing kilo CLI auth file at ${authPath}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file is not valid JSON');
-  }
-  if (!isRecord(parsed)) {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file has an invalid shape');
-  }
-  const kilo = parsed['kilo'];
-  if (!isRecord(kilo)) {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file has no "kilo" section');
-  }
-  const candidate = kilo['access'] ?? kilo['.kilo.access'];
-  if (typeof candidate !== 'string' || candidate.length === 0) {
-    throw new BatchBlockerError('auth', 'no Kilo access token found in the kilo CLI auth file');
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(`${gatewayBase}/api/user`, {
-      headers: { Authorization: `Bearer ${candidate}` },
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    throw new BatchBlockerError(
-      'auth',
-      'token validation request to the production gateway failed'
-    );
-  }
-  if (!response.ok) {
-    throw new BatchBlockerError('auth', 'token validation rejected by the gateway', {
-      httpStatus: response.status,
-    });
-  }
-
-  let userEmail: string | undefined;
-  try {
-    const data = (await response.json()) as { google_user_email?: unknown };
-    if (typeof data.google_user_email === 'string') {
-      userEmail = data.google_user_email;
-    }
-  } catch {
-    userEmail = undefined;
-  }
-
-  return { token: candidate, userEmail };
-};
-
 const makeBlockerRecord = (input: {
   stage: BlockerStage;
   reason: string;
@@ -586,6 +560,8 @@ const makeBlockerRecord = (input: {
   httpStatus: number | null;
   gitHead: string;
   batchStartedAtMs: number;
+  profilePath?: string;
+  outcome?: CleanupOutcome;
 }): BlockerRecord => ({
   kind: 'blocker',
   reason: capString(input.reason, 120),
@@ -595,6 +571,8 @@ const makeBlockerRecord = (input: {
   gitHead: input.gitHead,
   startedAtIso: new Date(input.batchStartedAtMs).toISOString(),
   wallClockSeconds: Math.round((Date.now() - input.batchStartedAtMs) / 1000),
+  ...(input.profilePath === undefined ? {} : { profilePath: input.profilePath }),
+  ...(input.outcome === undefined ? {} : { outcome: input.outcome }),
 });
 
 const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Promise<void> => {
@@ -608,8 +586,24 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
   }
 };
 
-const readConversationStore = (sidePanel: Page): Promise<unknown> =>
-  readExtensionLocalStorage(sidePanel, 'kiloAgentConversations');
+const readConversationStore = async (sidePanel: Page): Promise<unknown> => {
+  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
+  const subject =
+    isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+  const scoped =
+    subject === undefined
+      ? undefined
+      : await readExtensionLocalStorage(sidePanel, `kiloAgentConversations:${subject}`);
+  return scoped ?? readExtensionLocalStorage(sidePanel, 'kiloAgentConversations');
+};
 
 // ── Conversation event contract (zod-loose; unknown keys dropped) ───────────
 
@@ -877,51 +871,41 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
   }
 };
 
-const ensureSignedInPanel = async (
-  sidePanel: Page,
-  token: string,
-  userEmail: string | undefined,
-  budget: SetupBudget
-): Promise<void> => {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (budget.isExhausted()) {
-      break;
-    }
-    if (attempt > 0) {
-      try {
-        await setExtensionStorage(sidePanel, { kiloAuth: { token, userEmail } });
-        await sidePanel.reload();
-      } catch (error) {
-        lastError = error;
-        break;
-      }
-    }
-    try {
-      await sidePanel
-        .getByLabel('Settings')
-        .waitFor({ state: 'visible', timeout: budget.waitTimeoutFor(60_000) });
-      return;
-    } catch (error) {
-      lastError = error;
-    }
+const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promise<void> => {
+  try {
+    await sidePanel
+      .getByLabel('Message agent')
+      .waitFor({ state: 'visible', timeout: budget.waitTimeoutFor(60_000) });
+  } catch {
+    throw new BatchBlockerError(
+      'auth',
+      'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
+    );
   }
-  const failure = lastError instanceof Error ? lastError : new Error(String(lastError));
-  throw failure;
+};
+
+/*
+ * The panel signs in with UTS, so its grant cannot be seeded from a token: the launched profile
+ * must carry a signed-in session, and this run never writes a credential into it.
+ */
+/** Clears the stores one attempt owns, leaving the issuer-backed account session intact. */
+const resetBenchStores = async (sidePanel: Page): Promise<void> => {
+  await clearExtensionStorage(sidePanel, {
+    keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
+    prefixes: ['kiloAgentConversations'],
+  });
 };
 
 const openAuthenticatedSidePanel = async (
   context: BrowserContext,
   extensionId: string,
-  token: string,
-  userEmail: string | undefined,
   budget: SetupBudget
 ): Promise<Page> => {
   const sidePanel = await context.newPage();
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await setExtensionStorage(sidePanel, { kiloAuth: { token, userEmail } });
+  await resetBenchStores(sidePanel);
   await sidePanel.reload();
-  await ensureSignedInPanel(sidePanel, token, userEmail, budget);
+  await ensureSignedInPanel(sidePanel, budget);
   return sidePanel;
 };
 
@@ -1831,120 +1815,184 @@ const redactTranscript = (
 };
 
 // ── Cleanup ─────────────────────────────────────────────────────────────────
+//
+// Cleanup runs in two independently bounded phases. Settlement closes the
+// browser side that holds the token profile; destruction deletes the profile
+// directory and verifies it is gone. Destruction has its own fresh deadline,
+// so a browser operation that hangs can never skip it.
 
-const cleanupAttempt = async (
+const defaultSettlementCapMs = 15_000;
+const defaultRemovalCapMs = 15_000;
+const removalRetryWaitMs = 2000;
+
+// Every cleanup blocker leads with this action, so the operator still knows
+// what to do after blocker.json caps the reason at 120 characters.
+const cleanupOperatorAction =
+  'delete the throwaway profile and revoke the Kilo session this run used';
+
+interface CleanupPhase {
+  readonly capMs: number;
+  readonly controller: AbortController;
+  readonly remainingMs: () => number;
+}
+
+const makeCleanupPhase = (capMs: number): CleanupPhase => {
+  const startedAtMs = Date.now();
+  return {
+    capMs,
+    controller: new AbortController(),
+    remainingMs: () => Math.max(0, capMs - (Date.now() - startedAtMs)),
+  };
+};
+
+// A cleanup step produces a value or a detail explaining why it produced none;
+// it never throws, so the phase keeps ownership of the outcome mapping.
+type CleanupStepResult<Value> =
+  | { readonly ok: true; readonly value: Value }
+  | { readonly ok: false; readonly detail: string };
+
+// Runs one step inside its phase deadline. Crossing the cap abandons the
+// operation with a rejection handler attached, aborts the phase controller,
+// and reports a detail instead of throwing.
+const runCleanupStep = async <Value>(
+  phase: CleanupPhase,
+  label: string,
+  op: Promise<Value>
+): Promise<CleanupStepResult<Value>> => {
+  const capDetail = `${label} exceeded the ${String(phase.capMs)}ms cleanup cap`;
+  const cap = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    cap.reject(new CleanupCapError(capDetail));
+  }, phase.remainingMs());
+  try {
+    const value = await Promise.race([op, cap.promise]);
+    return { ok: true, value };
+  } catch (error) {
+    if (error instanceof CleanupCapError) {
+      phase.controller.abort();
+      void op.catch(() => undefined);
+      return { ok: false, detail: capDetail };
+    }
+    return { ok: false, detail: `${label} failed: ${errorToReason(error)}` };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+// Playwright's close() returns a promise; the async wrapper also turns a
+// synchronous throw into a settlement rejection instead of escaping cleanup.
+const closeBrowserContext = async (context: BrowserContext): Promise<void> => {
+  await context.close();
+};
+
+export const cleanupAttempt = async (
   context: BrowserContext | undefined,
   userDataDir: string,
   pendingCleanup: Promise<void> | undefined,
-  initialContextCloseFailure: string | null
+  initialContextCloseFailure: string | null,
+  caps: {
+    readonly preserveProfile?: boolean;
+    readonly settlementCapMs?: number;
+    readonly removalCapMs?: number;
+    // Injectable so the removal-failure branch is testable without depending
+    // on file privileges.
+    readonly removeProfile?: (dir: string) => Promise<void>;
+  } = {}
 ): Promise<void> => {
-  // One bounded 15-second lifecycle: every step observes the same deadline, no
-  // step starts after it. Crossing the cap emits a cleanup blocker and skips
-  // profile removal, so an unresolved browser operation cannot reopen the
-  // token profile after cleanup.
-  const cleanupController = new AbortController();
-  const cleanupCapMs = 15_000;
-  const startedAtMs = Date.now();
-  const remainingMs = (): number => Math.max(0, cleanupCapMs - (Date.now() - startedAtMs));
-  const exceeded = (): boolean => Date.now() - startedAtMs >= cleanupCapMs;
+  // Phase A: settle the browser so it stops writing to the profile. Either the
+  // context close or, when the launch never settled during setup, the pending
+  // launch/close operation. Its outcome is data, never an exception: a hung or
+  // rejected settlement is folded into the blocker below, after destruction.
+  const settlementOp: Promise<void> | undefined =
+    context === undefined ? pendingCleanup : closeBrowserContext(context);
+  const settlementLabel = context === undefined ? 'browser launch settlement' : 'context close';
+  let settlementFailure: string | null =
+    initialContextCloseFailure === null
+      ? null
+      : `context close failed: ${initialContextCloseFailure}`;
+  if (settlementOp !== undefined) {
+    const settlement = makeCleanupPhase(caps.settlementCapMs ?? defaultSettlementCapMs);
+    const outcome = await runCleanupStep(settlement, settlementLabel, settlementOp);
+    if (!outcome.ok) {
+      settlementFailure = outcome.detail;
+    }
+  }
 
-  // Runs one cleanup step under the shared deadline. When the cap fires first,
-  // attach a rejection handler and stop before profile removal.
-  const runStep = async <Value>(label: string, op: Promise<Value>): Promise<Value> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        op,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            reject(new CleanupCapError(`${label} exceeded the 15-second cleanup cap`));
-          }, remainingMs());
-        }),
-      ]);
-    } catch (error) {
-      if (!(error instanceof CleanupCapError)) {
-        throw new CleanupBlockerError(errorToReason(error));
-      }
-      cleanupController.abort();
-      void op.catch(() => undefined);
-      throw new CleanupBlockerError(`${label} exceeded the 15-second cleanup cap`);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
+  if (caps.preserveProfile === true) {
+    if (settlementFailure !== null) {
+      throw new CleanupBlockerError(`${cleanupOperatorAction}: ${settlementFailure}`, {
+        outcome: 'browser-unsettled',
+        profilePath: userDataDir,
+      });
     }
-  };
+    return;
+  }
 
-  // A failed context close can leave a live browser process holding the token
-  // profile, so it is never silently accepted: the failure is recorded, the
-  // profile removal and absence verification still run (cleanup guarantees are
-  // not weakened), and the attempt then fails as a cleanup blocker.
-  let contextCloseFailure: string | null = initialContextCloseFailure;
-  try {
-    if (context !== undefined) {
-      try {
-        await runStep('context close', context.close());
-      } catch (error) {
-        // Record the failure but continue: profile removal and absence
-        // verification must still run so the token profile never survives.
-        contextCloseFailure = error instanceof Error ? error.message : String(error);
-      }
-    } else if (pendingCleanup !== undefined) {
-      // The browser launch or close did not settle during setup. Cleanup owns
-      // the operation and skips profile removal when the shared cap expires.
-      await runStep('browser launch settlement', pendingCleanup);
-    }
-    if (exceeded()) {
-      throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
-    }
-    await runStep('profile removal', rm(userDataDir, { force: true, recursive: true }));
-    let gone = false;
-    for (let retry = 0; retry < 2 && !gone; retry += 1) {
-      if (exceeded()) {
-        throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
-      }
-      // Only a confirmed missing directory counts as gone; a permission or
-      // I/O error rejects here and runStep raises it as a cleanup blocker.
-      // The ENOENT mapping happens before runStep's wrapping so the code is
-      // still readable on the raw error.
-      const exists = await runStep(
-        'profile absence check',
-        access(userDataDir).then(
-          () => true,
-          (error: unknown) => {
-            const code = (error as NodeJS.ErrnoException | undefined)?.code;
-            if (code !== 'ENOENT') {
-              throw error;
-            }
-            return false;
-          }
-        )
+  // Phase B: destroy the profile under a fresh deadline that never inherits
+  // the settlement budget, so destruction starts even after phase A spent its
+  // whole allowance. Only a confirmed ENOENT counts as gone; any other access
+  // error is a failure.
+  const removal = makeCleanupPhase(caps.removalCapMs ?? defaultRemovalCapMs);
+  const removeProfile =
+    caps.removeProfile ?? ((dir: string) => rm(dir, { force: true, recursive: true }));
+  let removalFailure: string | null = null;
+  let gone = false;
+  for (let attempt = 0; attempt < 2 && !gone && removalFailure === null; attempt += 1) {
+    if (attempt > 0) {
+      const wait = await runCleanupStep(
+        removal,
+        'cleanup retry wait',
+        sleep(removalRetryWaitMs, removal.controller.signal)
       );
-      if (exceeded()) {
-        throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
+      if (!wait.ok) {
+        removalFailure = wait.detail;
+        break;
       }
-      gone = !exists;
-      if (!gone && retry === 0) {
-        await runStep('cleanup wait', sleep(2000, cleanupController.signal));
-        if (exceeded()) {
-          throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
+    }
+    const removed = await runCleanupStep(removal, 'profile removal', removeProfile(userDataDir));
+    if (!removed.ok) {
+      removalFailure = removed.detail;
+      break;
+    }
+    const existence = await runCleanupStep(
+      removal,
+      'profile absence check',
+      access(userDataDir).then(
+        () => true,
+        (error: unknown) => {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== 'ENOENT') {
+            throw error;
+          }
+          return false;
         }
-        await runStep('profile removal retry', rm(userDataDir, { force: true, recursive: true }));
-      }
+      )
+    );
+    if (!existence.ok) {
+      removalFailure = existence.detail;
+      break;
     }
-    if (!gone) {
-      throw new CleanupBlockerError(`profile directory survived cleanup: ${userDataDir}`);
-    }
-    // The profile is verifiably gone; a failed context close is still a blocker.
-    if (contextCloseFailure !== null) {
-      throw new CleanupBlockerError(`context close failed: ${contextCloseFailure}`);
-    }
-  } catch (error) {
-    cleanupController.abort();
-    if (error instanceof CleanupBlockerError) {
-      throw error;
-    }
-    throw new CleanupBlockerError(errorToReason(error));
+    gone = !existence.value;
+  }
+  if (!gone && removalFailure === null) {
+    removalFailure = `profile directory survived cleanup: ${userDataDir}`;
+  }
+
+  // The operator action leads the reason so blocker.json's 120-character cap
+  // can never truncate it.
+  if (removalFailure !== null) {
+    throw new CleanupBlockerError(`${cleanupOperatorAction}: ${removalFailure}`, {
+      outcome: 'profile-unverified',
+      profilePath: userDataDir,
+    });
+  }
+  if (settlementFailure !== null) {
+    // The profile is verifiably gone, but the browser never settled (or the
+    // close failed during setup), so the token session it held is still live.
+    throw new CleanupBlockerError(`${cleanupOperatorAction}: ${settlementFailure}`, {
+      outcome: 'browser-unsettled',
+      profilePath: userDataDir,
+    });
   }
 };
 
@@ -2070,8 +2118,6 @@ const runAttempt = async (input: {
   isFirstAttemptOfBatch: boolean;
   scenario: AnyBenchScenario;
   gitHead: string;
-  token: string;
-  userEmail: string | undefined;
   followUpDate: string;
   timeoutMs: number;
   batchStartedAtMs: number;
@@ -2082,8 +2128,6 @@ const runAttempt = async (input: {
     isFirstAttemptOfBatch,
     scenario,
     gitHead,
-    token,
-    userEmail,
     followUpDate,
     timeoutMs,
     batchStartedAtMs,
@@ -2092,7 +2136,10 @@ const runAttempt = async (input: {
   const followUp = isTaskScenario(scenario) ? null : resolveFollowUp(scenario, followUpDate);
   const attemptStartMs = Date.now();
   const startedAtIso = new Date(attemptStartMs).toISOString();
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-workflow-create-bench-'));
+  const userDataDir =
+    reusableProfileDir !== undefined && reusableProfileDir.length > 0
+      ? reusableProfileDir
+      : await mkdtemp(join(tmpdir(), 'kilo-workflow-create-bench-'));
   const collector = createEventCollector();
   const setupDone = { value: false };
   let context: BrowserContext | undefined;
@@ -2161,7 +2208,7 @@ const runAttempt = async (input: {
     // remaining budget, so the stage stops itself before cleanup starts.
     const setupBudget = makeSetupBudget(30_000);
     const sidePanel = await runSetupStep(setupBudget, 'side panel setup', () =>
-      openAuthenticatedSidePanel(attemptContext, extensionId, token, userEmail, setupBudget)
+      openAuthenticatedSidePanel(attemptContext, extensionId, setupBudget)
     );
     checkGatewayBlocker();
     await runSetupStep(setupBudget, 'workflow settings setup', () =>
@@ -2370,12 +2417,18 @@ const runAttempt = async (input: {
       clearTimeout(deadlineTimer);
     }
     try {
-      await cleanupAttempt(context, userDataDir, pendingCleanup, initialContextCloseFailure);
+      await cleanupAttempt(context, userDataDir, pendingCleanup, initialContextCloseFailure, {
+        preserveProfile,
+      });
     } catch (error) {
       if (error instanceof CleanupBlockerError) {
         throw error;
       }
-      throw new CleanupBlockerError(errorToReason(error));
+      // An unexpected cleanup failure proves nothing about the directory.
+      throw new CleanupBlockerError(`${cleanupOperatorAction}: ${errorToReason(error)}`, {
+        outcome: 'profile-unverified',
+        profilePath: userDataDir,
+      });
     }
   }
 };
@@ -2551,8 +2604,6 @@ const main = async (): Promise<number> => {
       );
     }
 
-    const { token, userEmail } = await loadToken();
-
     gatewayBlockerReason = null;
 
     for (let offset = 0; offset < parsed.attempts; offset += 1) {
@@ -2562,8 +2613,6 @@ const main = async (): Promise<number> => {
         isFirstAttemptOfBatch: offset === 0,
         scenario: parsed.scenario,
         gitHead,
-        token,
-        userEmail,
         followUpDate,
         timeoutMs: parsed.timeoutMs,
         batchStartedAtMs,
@@ -2644,6 +2693,8 @@ const main = async (): Promise<number> => {
     return summaryStats.successCount === attemptFiles.length ? 0 : 1;
   } catch (error) {
     if (error instanceof BatchBlockerError) {
+      const cleanupError = error instanceof CleanupBlockerError ? error : null;
+      const profilePath = cleanupError?.profilePath ?? null;
       const blocker = makeBlockerRecord({
         stage: error.stage,
         reason: error.message,
@@ -2651,22 +2702,40 @@ const main = async (): Promise<number> => {
         httpStatus: error.httpStatus,
         gitHead,
         batchStartedAtMs,
+        ...(profilePath === null ? {} : { profilePath }),
+        ...(cleanupError === null ? {} : { outcome: cleanupError.outcome }),
       });
       await writeBlockerArtifact(outDir, blocker);
+      // blocker.json caps the reason; stderr keeps the full path actionable and
+      // names which half of cleanup failed, so the operator never chases a
+      // directory that was already verified absent.
+      if (error instanceof CleanupBlockerError && error.profilePath !== null) {
+        if (error.outcome === 'profile-unverified') {
+          console.error(
+            `cleanup could not verify the throwaway profile was removed: ${error.profilePath}; ${cleanupOperatorAction}`
+          );
+        } else {
+          console.error(
+            `cleanup did not confirm the browser stopped: ${error.profilePath} was verified absent, but the run's session may still be live; ${cleanupOperatorAction}`
+          );
+        }
+      }
       return 2;
     }
     throw error;
   }
 };
 
-main()
-  .then(code => {
-    process.exitCode = code;
-    return code;
-  })
-  .catch(error => {
-    console.error(
-      `benchmark driver crashed: ${error instanceof Error ? error.message : String(error)}`
-    );
-    process.exitCode = 2;
-  });
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main()
+    .then(code => {
+      process.exitCode = code;
+      return code;
+    })
+    .catch(error => {
+      console.error(
+        `benchmark driver crashed: ${error instanceof Error ? error.message : String(error)}`
+      );
+      process.exitCode = 2;
+    });
+}

@@ -9,6 +9,9 @@ import type {
 } from '../execution/types.js';
 import type { SessionProfileBundle } from '../session-profile.js';
 import type { EnvironmentScope } from '../environment-build/reference.js';
+import type { HostedGitHubRepositories } from '../persistence/hosted-github-repositories.js';
+import type { EnvironmentSetupBinding } from '../shared/environment-setup.js';
+import type { BitbucketReviewTarget } from '../shared/bitbucket-review-target.js';
 
 export type ProfileOverrides = {
   envVars?: Record<string, string>;
@@ -25,6 +28,8 @@ export type SessionRepositoryRequest =
       type: 'github';
       repo: string;
       githubIntegrationId?: string;
+      /** Internal: immutable GitHub repository ID from the Security Agent. */
+      githubRepositoryId?: number;
       githubAccessPurpose?: 'workflow' | 'agent';
       allowUserAuthorization?: boolean;
       pullRequestNumber?: number;
@@ -35,6 +40,8 @@ export type SessionRepositoryRequest =
   | {
       type: 'gitlab';
       url: string;
+      /** GitLab merge request IID a code review must publish its summary to. */
+      mergeRequestIid?: number;
       branch?: string;
       baseBranch?: string;
       baseSha?: string;
@@ -45,6 +52,7 @@ export type SessionRepositoryRequest =
       workspaceUuid: string;
       repositoryUuid: string;
       bitbucketIntegrationId?: string;
+      reviewTarget?: BitbucketReviewTarget;
       branch?: string;
       baseBranch?: string;
       baseSha?: string;
@@ -73,6 +81,7 @@ export type SessionCreateRequest = {
   initialTurn?: ExecutionTurnSubmission;
   agent: AgentSelection;
   repository: SessionRepositoryRequest;
+  hostedGitHubRepositories?: HostedGitHubRepositories;
   runtime?: SessionRuntimeIntent;
   /**
    * The allocation that the owner's saved settings resolved for this create,
@@ -102,6 +111,19 @@ export type SessionCreateRequest = {
     id: string;
     repositories?: { repoFullName: string; branch?: string }[];
   };
+  /**
+   * The environment setup run this session prepares, trusted only on a
+   * non-authority internal-key `prepareSession`. Preflight verifies it against
+   * the database and turns it into `environmentSetup`.
+   */
+  environmentSetupRunId?: string;
+  /** The setup run whose verification this session serves, copied raw from the request. */
+  verificationOf?: { runId: string };
+  /**
+   * Set only by preflight. It binds the session to one environment setup run
+   * and role; the client can never set it.
+   */
+  environmentSetup?: EnvironmentSetupBinding;
   /**
    * Set only by a client that can ask its user to choose an environment. When
    * several environments contain the repository and `requestedEnvironment` names
@@ -142,12 +164,13 @@ export type SessionCreateRequest = {
     createdOnPlatform?: string;
     clientProvenance?: 'browser' | 'mobile' | 'agent-manager';
     shallow?: boolean;
-    /** Stable per-user-intent UUID; the handler admits it only with `autoInitiate` true. */
+    /** Stable per-user-intent UUID for ledger-backed creates. */
     operationKey?: string;
     /**
-     * Server-only marker for a `continueHostedWorkspace` create. It persists on
-     * session metadata and makes the wrapper skip transcript file restoration.
-     * Never set from a client input field.
+     * Set by the hosted continuation handler or a validated browser prepare.
+     * The browser form clones a read-only session and still restores files;
+     * the hosted form skips restoration because its pushed branch is the
+     * source of truth.
      */
     workspaceContinuation?: boolean;
     /** Client-proposed Kilo session ID; the Worker generates one when absent. */

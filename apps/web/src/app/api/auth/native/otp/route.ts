@@ -39,12 +39,20 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
  * identical to an eligible-but-wrong-code attempt, so the response never
  * reveals whether an account exists.
  *
+ * That branch therefore answers INVALID_CODE at the token route, not the
+ * SIGNUP-STEP-UP body: the code is reserved before the account is settled, so a
+ * challenge with no row never reaches settlement. Only the
+ * EMAIL-SIGNUP-DISABLED refusal issues a real code, and only that path reaches
+ * settlement's step-up. The refused address's way out is the client's: the code
+ * step offers the other sign-in methods beside the resend action, so a person
+ * whose address was silently rejected can still finish a sign-in. Keep that
+ * recovery in the code step if you change this branch.
+ *
  * The response diverges only where the client must act on the outcome: 400
  * INVALID_REQUEST when the body carries no valid email, 429 when the address
  * or the caller is rate limited, 403 with ssoOrganizationId (or 503 when the
- * domain's SSO is misconfigured) when the domain requires SSO, and, for an
- * eligible address whose email cannot be sent, 400 INVALID_EMAIL when
- * NeverBounce rejects the address or 500 EMAIL_DELIVERY_FAILED otherwise.
+ * domain's SSO is misconfigured) when the domain requires SSO, and 500
+ * EMAIL_DELIVERY_FAILED for an eligible address whose email cannot be sent.
  */
 export const POST = withRestTiming('/api/auth/native/otp', async (request: Request) => {
   const startTime = Date.now();
@@ -63,8 +71,6 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   // Deliver the code so the response does not reveal account existence; the
   // token exchange refuses the signup with a step-up shipped apps can render.
   if (!eligibility.ok && eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED') {
-    // A rejected address and a blocked domain are deliberately
-    // indistinguishable from an eligible sign-in.
     if (eligibility.errorCode === 'INVALID_EMAIL' || eligibility.errorCode === 'BLOCKED') {
       await enforceResponseFloor(startTime);
       return NextResponse.json({ success: true, challengeId: randomUUID() });
@@ -89,14 +95,13 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   const result = await sendSignInCodeEmail(codeEmail, code);
   if (!result.sent) {
     await deleteSignInCode(codeEmail, code);
-    const neverbounceRejected = result.reason === 'neverbounce_rejected';
     await enforceResponseFloor(startTime);
     return NextResponse.json(
       {
         success: false,
-        error: neverbounceRejected ? 'INVALID_EMAIL' : 'EMAIL_DELIVERY_FAILED',
+        error: 'EMAIL_DELIVERY_FAILED',
       },
-      { status: neverbounceRejected ? 400 : 500 }
+      { status: 500 }
     );
   }
 

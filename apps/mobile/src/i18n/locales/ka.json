@@ -19,7 +19,9 @@
     "presenceStatus": "ჰოსტები: {{connection}}",
     "commandStatus": "ბრძანების მიწოდება: {{status}}",
     "delivered": "მიწოდებულია",
-    "expired": "ვადაგასულია"
+    "expired": "ვადაგასულია",
+    "recoveryGaps_one": "ამ ტრანსკრიპტის {{displayCount}} ნაწილი აკლია.",
+    "recoveryGaps_other": "ამ ტრანსკრიპტის {{displayCount}} ნაწილი აკლია."
   },
   "common": {
     "manageOnWeb": "ვებში მართვა",
@@ -57,6 +59,7 @@
     "link": "ბმული",
     "takingLonger": "ამას მოსალოდნელზე მეტი დრო სჭირდება. შეგიძლია ეს ეკრანი დახურო და მოგვიანებით ხელახლა შეამოწმო.",
     "model": "მოდელი",
+    "notSelected": "არჩეული არ არის",
     "accessDenied": "წვდომა აკრძალულია.",
     "allRepositories": "ყველა რეპოზიტორია",
     "personal": "პირადი",
@@ -87,7 +90,9 @@
     "details": "დეტალები",
     "draft": "მონახაზი",
     "enabled": "ჩართულია",
+    "fileUnavailable": "ეს ფაილი ჩამოსატვირთად აღარ არის ხელმისაწვდომი",
     "github": "GitHub",
+    "image": "სურათი",
     "imageUnavailable": "სურათი მიუწვდომელია.",
     "loading": "იტვირთება…",
     "loadMore": "მეტის ჩატვირთვა",
@@ -119,10 +124,10 @@
     "connectProvider": "პროვაიდერის დაკავშირება",
     "contentTruncated": "შიგთავსი შეკვეცილია",
     "copyLink": "ბმულის კოპირება",
+    "couldNotLoad": "ჩატვირთვა ვერ მოხერხდა.",
+    "couldNotLoadMore": "მეტის ჩატვირთვა ვერ მოხერხდა.",
     "couldNotLoadOrganizations": "ორგანიზაციების ჩატვირთვა ვერ მოხერხდა.",
     "couldNotLoadSessions": "სესიების ჩატვირთვა ვერ მოხერხდა.",
-    "couldnTLoad": "ჩატვირთვა ვერ მოხერხდა.",
-    "couldnTLoadMore": "მეტის ჩატვირთვა ვერ მოხერხდა.",
     "deviceSessions": "მოწყობილობების სესიები",
     "disabled": "გამორთულია",
     "email": "ელფოსტა",
@@ -137,6 +142,7 @@
     "keepRunning": "მუშაობის გაგრძელება",
     "newSession": "ახალი სესია",
     "noModelsAvailable": "მოდელები ხელმისაწვდომი არ არის",
+    "modelRetires": "გაუქმდება {{date}}",
     "notFound": "ვერ მოიძებნა.",
     "online": "ქსელშია",
     "open": "{{name}}-ის გახსნა",
@@ -147,6 +153,7 @@
     "performance": "წარმადობა",
     "preferences": "პარამეტრები",
     "privacyPolicy": "კონფიდენციალურობის პოლიტიკა",
+    "termsOfService": "მომსახურების პირობები",
     "profile": "პროფილი",
     "reactions": "რეაქცია",
     "recent": "ბოლო",
@@ -170,6 +177,7 @@
     "generating": "მიმდინარეობს გენერაცია…",
     "working": "მუშაობს",
     "yourOwnRepositories": "შენი რეპოზიტორიები",
+    "organizationRepositories": "ორგანიზაციის რეპოზიტორიები",
     "dismissed": "უგულებელყოფილია",
     "agent": "აგენტი",
     "durationMinuteShort": "min",
@@ -178,7 +186,32 @@
     "organizationTrialEnded": "ორგანიზაციის საცდელი პერიოდი დასრულდა და მას აქტიური გეგმა არ აქვს. ორგანიზაციის მფლობელს შეუძლია განაახლოს ბილინგი kilo.ai-ზე, შემდეგ კი ხელახლა სცადოს.",
     "privateRepositoryA11y": "{{name}}, პირადი რეპოზიტორია",
     "legalDocumentEnglishOnly": "ეს დოკუმენტი ხელმისაწვდომია მხოლოდ ინგლისურ ენაზე.",
-    "organizationTrialEndedBilling": "ორგანიზაციის საცდელი პერიოდი დასრულდა და მას აქტიური გეგმა არ აქვს. შეგიძლიათ განაახლოთ ბილინგი, შემდეგ კი ხელახლა სცადოთ."
+    "organizationTrialEndedBilling": "ორგანიზაციის საცდელი პერიოდი დასრულდა და მას აქტიური გეგმა არ აქვს. შეგიძლიათ განაახლოთ ბილინგი, შემდეგ კი ხელახლა სცადოთ.",
+    "organizationTrialEndedBillingAtKiloAi": "ორგანიზაციის საცდელი პერიოდი დასრულდა და მას აქტიური გეგმა არ აქვს. შეგიძლიათ განაახლოთ ბილინგი kilo.ai-ზე, შემდეგ კი ხელახლა სცადოთ.",
+    "viewOnGitHub": "PR-ის ნახვა GitHub-ზე",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "პუნქტი",
+        "nestedBulletPoint": "ჩადგმული პუნქტი",
+        "orderedItem": "სიის ელემენტი {n}",
+        "nestedOrderedItem": "ჩადგმული სიის ელემენტი {n}"
+      },
+      "blockquote": {
+        "quote": "ციტატა",
+        "nestedQuote": "ჩადგმული ციტატა"
+      },
+      "table": {
+        "row": "სტრიქონი {n}: {content}"
+      },
+      "math": {
+        "equation": "მათემატიკა: {latex}"
+      },
+      "rotor": {
+        "headings": "სათაურები",
+        "links": "ბმულები",
+        "images": "სურათები"
+      }
+    }
   },
   "language": {
     "restarting": "ენის შესაცვლელად აპი ხელახლა იტვირთება",
@@ -193,15 +226,8 @@
   },
   "login": {
     "welcome": "კეთილი იყოს შენი მობრძანება",
-    "retrySignIn": "შესვლის ხელახლა ცდა",
     "logo": "Kilo-ს ლოგო",
-    "continuingSignIn": "შესვლის პროცესი გრძელდება.",
-    "signInCode": "შენი შესვლის კოდი:",
-    "signInCodeAccessibility": "შესვლის კოდი: {{code}}",
     "openSignInPageInBrowser": "შესვლის გვერდის გახსნა ბრაუზერში",
-    "copySignInLink": "შესვლის ბმულის კოპირება",
-    "cancelSignIn": "შესვლის გაუქმება",
-    "startingSignIn": "შესვლის პროცესი იწყება…",
     "organizationUsesSso": "შენი ორგანიზაცია ერთიან შესვლას იყენებს.",
     "continueWithSso": "SSO-ით გაგრძელება",
     "useDifferentEmail": "სხვა ელფოსტის გამოყენება",
@@ -216,8 +242,8 @@
     "verifyCode": "კოდის დადასტურება",
     "resendCode": "კოდის ხელახლა გაგზავნა",
     "termsPrefix": "გაგრძელებით ეთანხმები ჩვენს ",
+    "termsInSentence": "მომსახურების პირობებს",
     "terms": "პირობებს",
-    "termsInSentence": "პირობებს",
     "termsConnector": " და ",
     "termsSuffix": ".",
     "moreSignInOptions": "შესვლის სხვა გზები",
@@ -230,7 +256,6 @@
     "signInCodeExpired": "შესვლის კოდს ვადა გაუვიდა. სცადე ხელახლა.",
     "accessDenied": "წვდომაზე უარი გეთქვა.",
     "codeSent": "კოდი გაგზავნილია",
-    "accountCreated": "ანგარიში შეიქმნა. კეთილი იყოს შენი მობრძანება Kilo-ში.",
     "pleaseEnterEmail": "შეიყვანე შენი ელფოსტის მისამართი.",
     "signInCodeField": "შესვლის კოდი",
     "or": "ან"
@@ -272,9 +297,13 @@
     "credits": "კრედიტები",
     "failedToLoadBalance": "ბალანსის ჩატვირთვა ვერ მოხერხდა. ხელახლა ჩასატვირთად შეეხეთ.",
     "balanceLoadFailed": "ბალანსის ჩატვირთვა ვერ მოხერხდა",
+    "balanceUnreachable": "სერვერთან დაკავშირება ვერ მოხერხდა. სცადეთ ხელახლა.",
+    "balanceAccessDenied": "თქვენ არ გაქვთ ამ ბალანსის ნახვის უფლება.",
+    "balanceUnavailable": "ბალანსის ჩატვირთვა ვერ მოხერხდა.",
     "hideBalance": "ბალანსის დამალვა",
     "showBalance": "ბალანსის ჩვენება",
     "balanceHidden": "ბალანსი დამალულია",
+    "availableToSpendInOrganization": "ამ ორგანიზაციაში დასახარჯად ხელმისაწვდომია",
     "signOutTitle": "ანგარიშიდან გასვლა?",
     "signOutMessage": "სამუშაო სივრცის გამოსაყენებლად ანგარიშში ხელახლა შესვლა დაგჭირდება.",
     "deleteAccountTitle": "ანგარიშის წაშლა?",
@@ -364,7 +393,7 @@
       "title": "პროვაიდერის გასაღებები",
       "rowSubtitle": "საკუთარი პროვაიდერის ბილინგის გამოყენება",
       "orgDescription": "ეს გასაღებები ორგანიზაციის ყველა წევრთან არის გაზიარებული და საფასური ორგანიზაციის პროვაიდერის ანგარიშებს დაერიცხება.",
-      "viewOnly": "ორგანიზაციის გასაღებების შეცვლა მხოლოდ მის მფლობელს, ადმინისტრატორს ან ბილინგის მენეჯერს შეუძლია.",
+      "viewOnly": "ორგანიზაციის გასაღებების შეცვლა მხოლოდ მის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს შეუძლია.",
       "description": "ამ გასაღებებით გაგზავნილი მოთხოვნების საფასური თქვენი პროვაიდერის ანგარიშს დაერიცხება და არა Kilo-ს ბალანსს.",
       "managedByPlan": "იმართება თქვენი კოდირების გეგმით",
       "enableKey": "{{provider}}-ის გასაღების ჩართვა",
@@ -416,6 +445,15 @@
       "location": "Vertex-ის მდებარეობა",
       "clientEmail": "სერვისული ანგარიშის ელფოსტა",
       "privateKey": "სერვისული ანგარიშის პირადი გასაღები",
+      "privateKeyBlockRequired": "ჩასვით გასაღების მთელი ბლოკი, BEGIN სტრიქონიდან END სტრიქონამდე.",
+      "privateKeyEncrypted": "ეს გასაღების ბლოკი პასფრაზითაა დაცული. ჩასვით სერვისული ანგარიშის გასაღები, რომელსაც პასფრაზა არ აქვს.",
+      "names": {
+        "codestral": "მხოლოდ მოძველებული Codestral",
+        "openai": "OpenAI API",
+        "openaiChatgpt": "OpenAI (ChatGPT-ით შესვლა)",
+        "xiaomi": "Xiaomi (გამოყენების მიხედვით გადახდა)",
+        "zai": "Z.ai (გამოყენების მიხედვით გადახდა)"
+      },
       "modelMappings": "მოდელების შესაბამისობები",
       "modelMappingsDescription": "Gateway-ის მოდელის გადამისამართება deployment-ის მორგებულ სახელზე.",
       "mappingTitle": "შესაბამისობა {{number}}",
@@ -446,7 +484,7 @@
       "download": "ფაილის ჩამოტვირთვა",
       "downloadFailed": "ექსპორტის ჩამოტვირთვა ვერ მოხერხდა. შეამოწმეთ კავშირი და სცადეთ ხელახლა.",
       "unavailableTitle": "მონაცემების ექსპორტი ჯერ მიუწვდომელია",
-      "unavailableDescription": "მონაცემების ექსპორტი ეტაპობრივად ხდება ხელმისაწვდომი. მოგვიანებით შეამოწმეთ."
+      "unavailableDescription": "ფუნქცია ეტაპობრივად ხდება ხელმისაწვდომი. მოგვიანებით შეამოწმეთ."
     },
     "blockedPeople": {
       "title": "დაბლოკილი და დადუმებული მომხმარებლები",
@@ -476,13 +514,14 @@
       "receiptLabel": "ქვითარი",
       "copyReceiptId": "ქვითრის ID-ის კოპირება",
       "appealLabel": "გასაჩივრება",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "მიღებულია",
       "triageOpen": "განიხილება",
       "triageActioned": "დაკმაყოფილდა",
       "triageRejected": "არ დაკმაყოფილდა",
       "appealNone": "არ არის გაგზავნილი",
       "appealSubmitted": "განხილვაშია",
-      "appealAccepted": "დაკმაყოფილდა",
+      "appealAccepted": "გასაჩივრება დაკმაყოფილდა",
       "appealRejected": "უარყოფილია",
       "appeal": "ამ გადაწყვეტილების გასაჩივრება",
       "appealTitle": "ამ გადაწყვეტილების გასაჩივრება?",
@@ -493,7 +532,25 @@
       "nextStepInReview": "შედეგი გამოჩნდება ამ ეკრანზე, ხოლო გადაწყვეტილების შემდეგ შეძლებთ გასაჩივრებას.",
       "nextStepAppeal": "გასაჩივრების შედეგი გამოჩნდება ამ ეკრანზე.",
       "nextStepFinal": "გასაჩივრების გადაწყვეტილება საბოლოოა. შემდგომი გასაჩივრება შეუძლებელია.",
-      "viewReceipt": "ქვითრის ნახვა"
+      "viewReceipt": "ქვითრის ნახვა",
+      "targetLabel": "საჩივრის ობიექტი",
+      "reasonLabel": "საჩივრის მიზეზი",
+      "targetMessage": "AI-ის პასუხი",
+      "targetComment": "PR-ის კომენტარი",
+      "targetUser": "მომხმარებელი",
+      "reasonHarmful": "მავნე შიგთავსი",
+      "reasonIllegal": "უკანონო შიგთავსი",
+      "reasonHarassment": "შევიწროება",
+      "reasonSpam": "სპამი",
+      "reasonOther": "სხვა მიზეზი"
+    },
+    "reportReceipts": {
+      "title": "მოხსენებები",
+      "rowSubtitle": "თქვენ მიერ გაგზავნილი მოხსენებები და მათი შედეგები",
+      "emptyTitle": "მოხსენებები ჯერ არ არის",
+      "emptyDescription": "PR-ის განხილვის კომენტარიდან ან აგენტის სესიაში მიღებული AI-ის პასუხიდან გაგზავნილი მოხსენებები და მათი შედეგები აქ გამოჩნდება.",
+      "couldNotLoad": "თქვენი მოხსენებების ჩატვირთვა ვერ მოხერხდა",
+      "capped": "ნაჩვენებია თქვენი უახლესი მოხსენებები."
     },
     "changelog": "სიახლეები",
     "changelogVersionPending": "{{version}} ვერსიის სიახლეები აპის შემდეგ განახლებასთან ერთად გამოჩნდება.",
@@ -502,7 +559,10 @@
     "changelogFixesPolish": "შესწორებები და გაუმჯობესებები მთელ აპში.",
     "changelogAreas": {
       "signIn": "შესვლა",
-      "profileOrganizations": "პროფილი და ორგანიზაციები"
+      "profileOrganizations": "პროფილი & ორგანიზაციები",
+      "chat": "ჩატი",
+      "notifications": "შეტყობინებები",
+      "integrations": "ინტეგრაციები"
     }
   },
   "preferences": {
@@ -521,6 +581,7 @@
     "appearanceDark": "მუქი",
     "account": "ანგარიში",
     "accountSubtitle": "ენა, სანდო ჰოსტები და მოწყობილობების სესიები",
+    "accountNotifications": "ანგარიში და შეტყობინებები",
     "prReviewAttribution": "PR-ის შემოწმებისას აპის მითითება",
     "prReviewAttributionSubtitle": "შემოწმების გაგზავნისას ბოლოში დაემატება წარწერა „შემოწმებულია Kilo-ს მეშვეობით“.",
     "returnSendsMessage": "შეყვანის კლავიშით შეტყობინების გაგზავნა",
@@ -564,11 +625,30 @@
       "viewedOfListed": "სიაში მოცემული {{total}} ფაილიდან ნანახია {{viewed}}",
       "viewedOfListed_one": "სიაში მოცემული {{total}} ფაილიდან ნანახია {{viewed}}",
       "viewedOfListed_other": "სიაში მოცემული {{total}} ფაილიდან ნანახია {{viewed}}",
-      "loadingFiles": "იტვირთება {{total}}-დან {{loaded}}…",
+      "loadingFilesProgress": "იტვირთება {{total}}-დან {{loaded}}…",
       "failedToLoadAllFiles": "ყველა ფაილის ჩატვირთვა ვერ მოხერხდა.",
       "couldNotLoadMoreFiles": "დამატებითი ფაილების ჩატვირთვა ვერ მოხერხდა.",
       "retryLoadingAllFiles": "ყველა ფაილის ჩატვირთვის ხელახლა ცდა",
       "retryLoadingMoreFiles": "დამატებითი ფაილების ჩატვირთვის ხელახლა ცდა",
+      "loadingMoreFiles": "იტვირთება დამატებითი ფაილები…",
+      "failedToLoadMoreFiles": "დამატებითი ფაილები ვერ ჩაიტვირთა — ხელახლა საცდელად შეეხე",
+      "retryLoadingNextPage": "შემდეგი გვერდის ჩატვირთვის ხელახლა ცდა",
+      "loadingAllFiles": "იტვირთება ყველა ფაილი — {{loaded}}…",
+      "loadingAllFilesOf": "იტვირთება ყველა ფაილი — {{total}}-დან {{loaded}}…",
+      "loadedOfTotalFiles": "ჩატვირთულია {{total}}-დან {{loaded}} ფაილი",
+      "loadedOfTotalFiles_one": "ჩატვირთულია {{total}}-დან {{loaded}} ფაილი",
+      "loadedOfTotalFiles_other": "ჩატვირთულია {{total}}-დან {{loaded}} ფაილი",
+      "loadAllFiles": "ყველა ფაილის ჩატვირთვა",
+      "loadAll": "ყველაფრის ჩატვირთვა",
+      "fileLoadedCount": "{{displayCount}} ფაილი ჩატვირთულია",
+      "fileLoadedCount_one": "ჩატვირთულია {{displayCount}} ფაილი",
+      "fileLoadedCount_other": "{{displayCount}} ფაილი ჩატვირთულია",
+      "fileLoadedOfTotalCount": "ჩატვირთულია {{displayCount}} ფაილი {{total}}-დან",
+      "fileLoadedOfTotalCount_one": "ჩატვირთულია {{total}}-დან {{displayCount}} ფაილი",
+      "fileLoadedOfTotalCount_other": "ჩატვირთულია {{displayCount}} ფაილი {{total}}-დან",
+      "filesStillLoading": "ფაილები ჯერ კიდევ იტვირთება. გასაახლებლად ჩამოწიე.",
+      "goToOverview": "მიმოხილვაზე გადასვლა",
+      "goToOverviewTab": "მიმოხილვის ჩანართზე გადასვლა",
       "noMatches": "„{{query}}“-ს არცერთი ფაილი არ შეესაბამება.",
       "diffTooLarge": "ცვლილებების მოცულობა ზედმეტად დიდია",
       "openFile": "{{path}}-ის გახსნა",
@@ -607,23 +687,6 @@
       "expandLinesOfContext": "კონტექსტის {{displayCount}} სტრიქონის გაშლა",
       "expandAll": "ყველაფრის გაშლა",
       "expandAllLines": "ყველა {{displayCount}} სტრიქონის გაშლა",
-      "loadingMoreFiles": "იტვირთება დამატებითი ფაილები…",
-      "retryLoadingNextPage": "შემდეგი გვერდის ჩატვირთვის ხელახლა ცდა",
-      "failedToLoadMoreFiles": "დამატებითი ფაილები ვერ ჩაიტვირთა — ხელახლა საცდელად შეეხე",
-      "loadingAllFiles": "იტვირთება ყველა ფაილი — {{loaded}}…",
-      "loadingAllFilesOf": "იტვირთება ყველა ფაილი — {{total}}-დან {{loaded}}…",
-      "loadedOfTotalFiles": "ჩატვირთულია {{total}}-დან {{loaded}} ფაილი",
-      "loadAllFiles": "ყველა ფაილის ჩატვირთვა",
-      "loadAll": "ყველაფრის ჩატვირთვა",
-      "fileLoadedCount_one": "ჩატვირთულია {{displayCount}} ფაილი",
-      "fileLoadedCount": "{{displayCount}} ფაილი ჩატვირთულია",
-      "fileLoadedCount_other": "{{displayCount}} ფაილი ჩატვირთულია",
-      "fileLoadedOfTotalCount_one": "ჩატვირთულია {{total}}-დან {{displayCount}} ფაილი",
-      "fileLoadedOfTotalCount": "ჩატვირთულია {{displayCount}} ფაილი {{total}}-დან",
-      "fileLoadedOfTotalCount_other": "ჩატვირთულია {{displayCount}} ფაილი {{total}}-დან",
-      "filesStillLoading": "ფაილები ჯერ კიდევ იტვირთება. გასაახლებლად ჩამოწიე.",
-      "goToOverview": "მიმოხილვაზე გადასვლა",
-      "goToOverviewTab": "მიმოხილვის ჩანართზე გადასვლა",
       "expandAllLines_one": "ყველა {{displayCount}} სტრიქონის გაშლა",
       "expandAllLines_other": "ყველა {{displayCount}} სტრიქონის გაშლა",
       "expandLines_one": "{{displayCount}} სტრიქონის გაშლა ({{start}}–{{end}})",
@@ -631,9 +694,7 @@
       "expandLinesOfContext_one": "კონტექსტის {{displayCount}} სტრიქონის გაშლა",
       "expandLinesOfContext_other": "კონტექსტის {{displayCount}} სტრიქონის გაშლა",
       "expandMoreLines_one": "კიდევ {{displayCount}} სტრიქონის გაშლა ({{start}}–{{end}})",
-      "expandMoreLines_other": "კიდევ {{displayCount}} სტრიქონის გაშლა ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "ჩატვირთულია {{total}}-დან {{loaded}} ფაილი",
-      "loadedOfTotalFiles_other": "ჩატვირთულია {{total}}-დან {{loaded}} ფაილი"
+      "expandMoreLines_other": "კიდევ {{displayCount}} სტრიქონის გაშლა ({{start}}–{{end}})"
     },
     "sideBySide": {
       "noNewlineAtEndOfFile": "⚠️ ფაილის ბოლოს ახალი სტრიქონი არ არის.",
@@ -743,6 +804,9 @@
       "comment_one": "1 კომენტარი",
       "comment": "{{displayCount}} კომენტარი",
       "comment_other": "{{displayCount}} კომენტარი",
+      "conversationTruncated": "ნაჩვენებია მხოლოდ პირველი {{displayCount}} კომენტარი.",
+      "conversationTruncated_one": "ნაჩვენებია მხოლოდ პირველი {{displayCount}} კომენტარი.",
+      "conversationTruncated_other": "ნაჩვენებია მხოლოდ პირველი {{displayCount}} კომენტარი.",
       "startedRelative": " · დაიწყო {{relative}}",
       "couldNotLoadMore": "დამატებითი კომენტარების ჩატვირთვა ვერ მოხერხდა.",
       "retryLoadingMore": "დამატებითი კომენტარების ჩატვირთვის ხელახლა ცდა",
@@ -762,7 +826,6 @@
       "replyPlaceholder": "პასუხი…",
       "replyBody": "პასუხის ტექსტი",
       "submitReply": "პასუხის გაგზავნა",
-      "termsTitle": "მომსახურების პირობები",
       "termsCopy": "გამოსაქვეყნებლად სულ მცირე 13 წლის უნდა იყო.",
       "termsAcceptRetry": "პირობებზე თანხმობის დაფიქსირება ვერ მოხერხდა. შეამოწმე კავშირი და ხელახლა სცადე.",
       "viewTerms": "პირობების ნახვა",
@@ -877,7 +940,6 @@
       "noAccess": "ამ საცავის შემოწმებებზე წვდომა არ გაქვს.",
       "couldNotLoad": "შემოწმებების ჩატვირთვა ვერ მოხერხდა.",
       "retryChecks": "შემოწმებების ხელახლა ცდა",
-      "viewOnGitHub": "PR-ის ნახვა GitHub-ზე",
       "noChecksReported": "შემოწმებების მონაცემები არ არის",
       "passed": "{{displayCount}} წარმატებულია",
       "passed_one": "{{displayCount}} წარმატებულია",
@@ -932,9 +994,9 @@
       "checkFailedTitleGitLab": "GitLab-თან კავშირის შემოწმება ვერ მოხერხდა.",
       "checkFailedTitleBitbucket": "Bitbucket-თან კავშირის შემოწმება ვერ მოხერხდა.",
       "providerCheckFailedMessage": "პროვაიდერთან დაკავშირება ვერ მოხერხდა. შეამოწმე კავშირი და ხელახლა სცადე.",
-      "reconnectTitle": "GitHub-თან ხელახლა დაკავშირება",
-      "reconnectTitleGitLab": "GitLab-თან ხელახლა დაკავშირება",
-      "reconnectTitleBitbucket": "Bitbucket-თან ხელახლა დაკავშირება",
+      "reconnectTitle": "ხელახლა დააკავშირე GitHub",
+      "reconnectTitleGitLab": "ხელახლა დააკავშირე GitLab",
+      "reconnectTitleBitbucket": "ხელახლა დააკავშირე Bitbucket",
       "reconnectDescription": "GitHub-თან კავშირი გაუქმდა.",
       "gitlabDescription": "შერწყმის მოთხოვნების შემოწმება მობილურზე",
       "gitlabInstanceMismatchTitle": "GitLab-ის დაკავშირება სხვა ინსტანციისთვისაა",
@@ -942,8 +1004,9 @@
       "checkActiveConnection": "დაკავშირება აქტიურია, მაგრამ ეს ელემენტი ჯერ კიდევ ვერ იტვირთება.",
       "bitbucketOrgOnlyDescription": "ზემოთ მყოფი ანგარიში გადართეთ ორგანიზაციაზე, მისი Bitbucket-ის PR-ების განსახილველად.",
       "bitbucketOrgOnlyNoOrganizationDescription": "ამ ანგარიშს ჯერ არ ჰყავს ორგანიზაციები. შექმენით ორგანიზაცია ან შეუერთდით მას, Bitbucket-ის PR-ების განსახილველად.",
-      "gitlabReconnectAdminOnlyDescription": "სთხოვეთ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს, რომ დააკავშიროს ის.",
+      "reconnectAdminOnlyDescription": "სთხოვეთ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს, რომ დააკავშიროს ის.",
       "bitbucketNotConnectedTitle": "Bitbucket არ არის დაკავშირებული",
+      "bitbucketAdminOnlyDescription": "სთხოვეთ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს, რომ დააკავშიროს ის.",
       "adminOnlyConnectDescription": "მისი დაკავშირება მხოლოდ ორგანიზაციის მფლობელებს, ადმინისტრატორებსა და ანგარიშსწორების მენეჯერებს შეუძლიათ.",
       "contextLine": "{{organization}}-სთვის",
       "contextLinePersonal": "პირადი ანგარიშისთვის"
@@ -961,6 +1024,8 @@
       "pendingComment": "გაუგზავნელი კომენტარი",
       "pendingComment_other": "გაუგზავნელი კომენტარი",
       "submitCountOfTotal": "{{displayTotalCount}}-დან {{displayFreshCount}} კომენტარის გაგზავნა",
+      "submitCountOfTotal_one": "{{displayTotalCount}}-დან {{displayFreshCount}} კომენტარის გაგზავნა",
+      "submitCountOfTotal_other": "{{displayTotalCount}}-დან {{displayFreshCount}} კომენტარის გაგზავნა",
       "submitReview": "შემოწმების შედეგის გაგზავნა",
       "partialPostedFresh": "გამოქვეყნდა {{displayFreshCount}} კომენტარი. ",
       "partialPostedFresh_one": "გამოქვეყნდა {{displayFreshCount}} კომენტარი. ",
@@ -1025,7 +1090,10 @@
     "tabs": {
       "overview": "მიმოხილვა",
       "files": "ფაილები",
-      "discussion": "დისკუსია"
+      "discussion": "დისკუსია",
+      "discussionAccessibility_one": "{{title}}: 1 კომენტარი",
+      "discussionAccessibility": "{{title}}: {{displayCount}} კომენტარი",
+      "discussionAccessibility_other": "{{title}}: {{displayCount}} კომენტარი"
     },
     "fileStatus": {
       "modified": "შეცვლილია",
@@ -1151,6 +1219,8 @@
       "emptyTitle": "შეტყობინებები ჯერ არ არის",
       "emptyCategoryTitle": "ამ კატეგორიაში შეტყობინებები არ არის",
       "emptyBody": "შეტყობინებები, რომლებსაც ეს ანგარიში იღებს, აქ ჩნდება. ისინი ინახება {{days}} დღის განმავლობაში.",
+      "emptyBody_one": "შეტყობინებები, რომლებსაც ეს ანგარიში იღებს, აქ ჩნდება. ისინი ინახება {{days}} დღის განმავლობაში.",
+      "emptyBody_other": "შეტყობინებები, რომლებსაც ეს ანგარიში იღებს, აქ ჩნდება. ისინი ინახება {{days}} დღის განმავლობაში.",
       "capped": "ნაჩვენებია უახლესი შეტყობინებები.",
       "loadError": "შეტყობინებების ისტორიის ჩატვირთვა ვერ მოხერხდა.",
       "openFailed": "ეს შეტყობინება აღარ იხსნება არსად."
@@ -1161,6 +1231,7 @@
     "needsInputAction": {
       "approved": "მოთხოვნა დამტკიცდა",
       "replied": "პასუხი გაიგზავნა",
+      "empty": "შეიყვანეთ პასუხი და შემდეგ გაგზავნეთ.",
       "failed": "პასუხის გაცემა ვერ მოხერხდა. ხელახლა საცდელად ისევ შეეხეთ.",
       "unavailable": "ეს მოთხოვნა აღარ ელოდება."
     }
@@ -1222,7 +1293,7 @@
     },
     "instructions": {
       "title": "მორგებული ინსტრუქციები",
-      "deprecation": "მორგებული ინსტრუქციების ფუნქციის გაუქმება იგეგმება. გადაიტანე ეს მითითებები შენი რეპოზიტორის REVIEW.md ფაილში.",
+      "deprecation": "მორგებული ინსტრუქციების ფუნქცია წაიშლება. გადაიტანე ეს მითითებები შენი რეპოზიტორის REVIEW.md ფაილში.",
       "placeholder": "მაგ., შეცდომების დამუშავების ჩვენი წესების დაცვა…",
       "clearTitle": "მორგებული ინსტრუქციების ამოღება",
       "clearMessage": "ცარიელი ველის შენახვა წაშლის ამ რეცენზენტისთვის შენახულ მორგებულ ინსტრუქციებს."
@@ -1231,6 +1302,7 @@
       "manageAccess": "წვდომის მართვა",
       "bitbucketNoRepositoriesDescription": "Bitbucket-ის ამ სამუშაო სივრცეში ხელმისაწვდომი რეპოზიტორები არ არის.",
       "gitlabNoRepositoriesDescription": "შესაძლოა საჭირო იყოს GitLab-ზე დამატებით ჯგუფებსა და პროექტებზე წვდომის მინიჭება.",
+      "githubNoRepositoriesDescription": "შეამოწმეთ, აქვს თუ არა Kilo-ს GitHub აპს რეპოზიტორიებზე წვდომა, შემდეგ განაახლეთ სია.",
       "installGithubApp": "GitHub აპის დაყენება რეპოზიტორებზე",
       "installGithubAppDescription": "მიანიჭე Kilo-ს GitHub აპს წვდომა იმ რეპოზიტორებზე, რომელთა შემოწმებაც გსურს.",
       "repositoryAccess": "რეპოზიტორზე წვდომა",
@@ -1260,11 +1332,11 @@
       "couldNotGetLatest": "უახლესი მონაცემების მიღება ვერ მოხერხდა.",
       "byline": "#{{number}} — ავტორი: {{author}}",
       "noFindings": "მიგნებები არ არის.",
-      "findingsUnavailable": "შედეგები მიუწვდომელია, რადგან ეს შემოწმება წარუმატებლად დასრულდა.",
+      "findingsUnavailable": "შედეგები მიუწვდომელია.",
       "findingsInProgress": "შემოწმება ჯერ კიდევ მიმდინარეობს. დასრულებისას მიგნებები აქ გამოჩნდება.",
       "findingsEndedWithoutResults": "შემოწმება დროზე ადრე დასრულდა და არც ერთი მიგნება არ გამოუმუშავებია.",
       "serviceUnavailable": "კოდის შემოწმების სერვისთან დაკავშირება ვერ მოხერხდა. ხელახლა სცადეთ შემოწმება, როცა სერვისი ხელმისაწვდომი იქნება.",
-      "reviewFailed": "შემოწმება წარუმატებლად დასრულდა. გთხოვთ, ხელახლა სცადოთ.",
+      "reviewFailed": "შემოწმება წარუმატებლად დასრულდა.",
       "showMore": "მეტის ჩვენება",
       "created": "შექმნის თარიღი",
       "started": "დაწყების თარიღი",
@@ -1382,12 +1454,19 @@
     "followReviewMd": "REVIEW.md-ის მითითებების დაცვა",
     "followReviewMdSubtitle": "თითოეული რეპოზიტორის REVIEW.md ფაილში მოცემული ინსტრუქციების დაცვა",
     "bitbucket": {
-      "notConnectedReadOnly": "Bitbucket არ არის დაკავშირებული. მისი დაკავშირება მხოლოდ ორგანიზაციის მფლობელებს, ადმინისტრატორებსა და ანგარიშსწორების მენეჯერებს შეუძლიათ."
+      "notConnectedReadOnlyPlan": "ორგანიზაციის საცდელი პერიოდი დასრულდა, ამიტომ მფლობელმა ბილინგი უნდა განაახლოს kilo.ai-ზე."
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}}-ის Bitbucket-თან კავშირი იმართება ვებში, კომპიუტერიდან.",
+      "deniedManagedByOwner": "მიმართეთ {{organization}}-ის მფლობელს იმ კავშირის შესაცვლელად, რომლის შეცვლაც თქვენ არ შეგიძლიათ.",
+      "deniedConnectRole": "მისი დაკავშირება მხოლოდ {{organization}}-ის მფლობელებს, ადმინისტრატორებსა და ანგარიშსწორების მენეჯერებს შეუძლიათ.",
+      "deniedReconnectRole": "სთხოვეთ {{organization}}-ის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს, რომ დააკავშიროს ის.",
+      "managedOnWebTitle": "იმართება ვებში",
+      "managedOnWebShort": "ეს კავშირი იმართება ვებში, კომპიუტერიდან.",
+      "managedOnWebRepositories": "აირჩიე რეპოზიტორიები {{organization}}-ისთვის ვებში, კომპიუტერიდან.",
       "description": "შექმენი სამუშაო სივრცის წვდომის ტოკენი {{organization}}-სთვის და ჩასვი ქვემოთ.",
       "descriptionReconnect": "შექმენი ახალი სამუშაო სივრცის წვდომის ტოკენი {{organization}}-სთვის და ჩასვი ქვემოთ.",
+      "descriptionOverview": "შექმენი სამუშაო სივრცის წვდომის ტოკენი და ჩასვი შემდეგ ეკრანზე.",
       "scopes": "ანგარიში: წაკითხვა · რეპოზიტორები: წაკითხვა/ჩაწერა · PR-ები: წაკითხვა · ვებჰუკები: წაკითხვა/ჩაწერა",
       "tokenPlaceholder": "სამუშაო სივრცის წვდომის ტოკენი",
       "tokenRefused": "Bitbucket-მა არ მიიღო ეს სამუშაო სივრცის წვდომის ტოკენი. შეამოწმე, რომ მას აქვს ზემოთ მოცემული ნებართვები, შემდეგ კი სცადე ხელახლა."
@@ -1408,6 +1487,7 @@
     "platformList": {
       "checking": "მოწმდება…",
       "statusUnavailable": "სტატუსი ხელმისაწვდომი არ არის",
+      "needsAttention": "ყურადღება სჭირდება",
       "platforms": "პლატფორმები",
       "activity": "აქტივობა"
     },
@@ -1416,7 +1496,9 @@
       "githubError": "GitHub-ის გამართვის გვერდის გახსნა ვერ მოხერხდა. სცადე ხელახლა.",
       "gitlabAccount": "GitLab-ის ანგარიში",
       "gitlabError": "GitLab-ის გამართვის გვერდის გახსნა ვერ მოხერხდა. სცადე ხელახლა.",
-      "description": "დააკავშირე Kilo-ს {{label}}, რათა PR-ები ავტომატურად შემოწმდეს."
+      "description": "დააკავშირე Kilo-ს {{label}}, რათა PR-ები ავტომატურად შემოწმდეს.",
+      "notConnectedTitle": "{{platform}} არ არის დაკავშირებული",
+      "githubAdminOnlyDescription": "მისი დაკავშირება მხოლოდ ორგანიზაციის მფლობელებსა და ადმინისტრატორებს შეუძლიათ."
     },
     "overview": {
       "allAreas": "ყველა მიმართულება",
@@ -1502,7 +1584,7 @@
       "empty": "სტატისტიკის მქონე შემოწმებები ჯერ არ არის",
       "emptyDescription": "სტატისტიკა აღრიცხავს დასრულებულ შემოწმებებს, სანამ ის ჩართულია ორგანიზაციისთვის.",
       "offTitle": "სტატისტიკა გამორთულია {{platform}}-ისთვის",
-      "offDescription": "ორგანიზაციის ბილინგის როლებს — მფლობელებს, ადმინისტრატორებსა და ბილინგის მენეჯერებს — შეუძლიათ სტატისტიკის ჩართვა ორგანიზაციის პარამეტრებში ვებზე, რათა დაფიქსირდეს დასრულებული შემოწმებები.",
+      "offDescription": "ორგანიზაციის ბილინგის როლებს — მფლობელებს, ადმინისტრატორებსა და ანგარიშსწორების მენეჯერებს — შეუძლიათ სტატისტიკის ჩართვა ორგანიზაციის პარამეტრებში ვებზე, რათა დაფიქსირდეს დასრულებული შემოწმებები.",
       "couldNotLoad": "სტატისტიკის ჩატვირთვა ვერ მოხერხდა",
       "trackedReviewsCaption": "დასრულებული შემოწმებები, რომლებიც ამ პერიოდში დასრულდა ჩართული სტატისტიკით. მიმდინარე და წარუმატებელი შემოწმებები არასდროს არ ითვლება.",
       "trackedReviewsUncounted": "არ ითვლება: ორგანიზაციის {{displayTotal}} დასრულებული შემოწმება, რომელთაგან {{displayCount}} შედეგის გარეშეა.",
@@ -1518,7 +1600,9 @@
       "unavailablePersonallySwitchAction": "ორგანიზაციის შეცვლა",
       "unavailableOrganizationTitle": "საბჭოს შემოწმება ახლა მიუწვდომელია",
       "unavailableForOrganization": "საბჭოს შემოწმებას სჭირდება Enterprise გეგმა აქტიური გამოწერით ან საცდელი პერიოდით. ამ ორგანიზაციას ეს ახლა არ აქვს.",
-      "unavailableForOrganizationNeutral": "საბჭოს შემოწმება ამ ორგანიზაციისთვის ახლა მიუწვდომელია. სცადეთ მოგვიანებით.",
+      "unavailablePlanCheck": "საბჭოს შემოწმებამ ვერ შეამოწმა ამ ორგანიზაციის გეგმა. ხელახლა სცადეთ შემოწმება.",
+      "unavailableFlagRollout": "საბჭოს შემოწმება ჯერ მიუწვდომელია ამ ორგანიზაციისთვის. განაახლეთ აპლიკაცია უახლეს ვერსიამდე მის მისაღებად.",
+      "unavailableForOrganizationMember": "საბჭოს შემოწმებას სჭირდება Enterprise გეგმა აქტიური გამოწერით ან საცდელი პერიოდით. ორგანიზაციის მფლობელს შეუძლია შეცვალოს გეგმა.",
       "unavailableOnBitbucket": "საბჭოს შემოწმება მიუწვდომელია Bitbucket რეპოზიტორებისთვის.",
       "noRepositories": "ჯერ არც ერთი რეპოზიტორია არ არის არჩეული. ჯერ აირჩიე რეპოზიტორები რეპოზიტორის პარამეტრებში.",
       "specialists": "სპეციალისტები",
@@ -1924,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "დააყენე Kilo-ს GitHub აპი, რათა ავტომატურად დაასინქრონიზო Dependabot-ის გაფრთხილებები და მართო უსაფრთხოების მიგნებები შენს რეპოზიტორებში.",
-      "connectOwnerOnly": "სთხოვე ორგანიზაციის მფლობელს ან ადმინისტრატორს {{platform}}-ის დაკავშირება.",
       "connectTitle": "დასაწყებად დააკავშირე GitHub",
       "couldNotLoad": "უსაფრთხოების აგენტის ჩატვირთვა ვერ მოხერხდა.",
       "installApp": "GitHub აპის დაყენება",
@@ -2088,7 +2171,8 @@
       "sectionAccessibility_other": "{{title}}: {{displayCount}} სესია",
       "sectionAccessibility": "{{title}}: {{displayCount}} სესია",
       "live": "აქტიური",
-      "updating": "ახლდება"
+      "updating": "ახლდება",
+      "retentionLimit": "ნაჩვენებია თქვენი უახლესი სესიები."
     },
     "sessionRow": {
       "deleteTitle": "სესიის წაშლა?",
@@ -2102,6 +2186,8 @@
       "actions": "სესიის მოქმედებები",
       "sessionDeleted": "სესია წაიშალა",
       "needsInput": "პასუხს ელის",
+      "needsInputBadge": "პასუხს ელის",
+      "scheduledBadge": "დაგეგმილი",
       "fromPlatform": "{{platform}}-დან",
       "cent_one": "ცენტი",
       "cent": "ცენტი",
@@ -2158,11 +2244,11 @@
       "scrollToBottom": "ბოლომდე გადახვევა",
       "emptyTitle": "შეტყობინებები ჯერ არ არის",
       "emptyReadOnlyTitle": "ამ სესიაში შეტყობინებები არ არის",
-      "renameAccessibility": "სესიის სახელის შეცვლა: {{title}}",
       "cloningSession": "სესია კლონირდება…",
       "couldNotLoadThisSession": "ამ სესიის ჩატვირთვა ვერ მოხერხდა.",
       "historyTooLarge": "ამ სესიის ჩანაწერი ჩასატვირთად ზედმეტად დიდია.",
       "historyUnavailable": "ამ სესიის ჩანაწერის წაკითხვა შეუძლებელია.",
+      "historyTemporarilyUnavailable": "ამ სესიის ჩანაწერი დროებით მიუწვდომელია.",
       "cloneFailedRetry": "ამ სესიის კლონირება ვერ მოხერხდა. სცადეთ ხელახლა.",
       "notEnoughCredits": "ამ მოთხოვნისთვის კრედიტები საკმარისი არ არის. დაამატეთ კრედიტები და სცადეთ ხელახლა.",
       "previousTaskFinishing": "წინა დავალების დასრულება ჯერ კიდევ მიმდინარეობს. ცოტა ხანს დაელოდეთ.",
@@ -2493,8 +2579,7 @@
       "searchPlaceholder": "რეპოზიტორიების ძიება",
       "noMatches": "დამთხვევები არ არის",
       "noRepositories": "ხელმისაწვდომი რეპოზიტორიები არ არის",
-      "noRepositoriesDescription": "თქვენს ანგარიშთან არცერთი რეპოზიტორია არ არის დაკავშირებული.",
-      "loading": "ჩატვირთვა…",
+      "noRepositoriesDescription": "რეპოზიტორიების ჩატვირთვისთვის დააკავშირე GitHub ან GitLab.",
       "accessibility": "რეპოზიტორია: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2526,6 +2611,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "დეტალები მიუწვდომელია.",
+      "detailsUnavailableDescription": "ეს ელემენტი აღარ არის სესიაში.",
       "textDisplay": "ტექსტის ჩვენება",
       "thinking": "მსჯელობს",
       "thought": "მსჯელობა",
@@ -2569,6 +2655,7 @@
     "filePart": {
       "loadingImage": "სურათის ჩატვირთვა",
       "imageUnavailableRetry": "სურათი მიუწვდომელია. სცადეთ ხელახლა ჩატვირთვა",
+      "imageUnavailableRetryWithAlt": "სურათი მიუწვდომელია. {{alt}}. სცადეთ ხელახლა ჩატვირთვა",
       "imagePreviewUnavailableInSession": "ამ სესიაში სურათის წინასწარი ნახვა შეუძლებელია.",
       "viewImage": "სურათის ნახვა",
       "viewImageWithAlt": "სურათის ნახვა: {{alt}}",
@@ -2700,7 +2787,9 @@
       "skip": "გამოტოვება",
       "retrySkip": "გამოტოვების ხელახლა ცდა",
       "submitting": "გაგზავნა…",
-      "sendAnswers": "პასუხების გაგზავნა"
+      "sendAnswers": "პასუხების გაგზავნა",
+      "unreadableTitle": "კითხვის ჩვენება ვერ მოხერხდა",
+      "unreadableBody": "აგენტი ელოდება კითხვას, რომლის ჩვენებასაც ეს აპლიკაცია ვერ ახერხებს. უპასუხეთ მას CLI-ში, რათა გააგრძელოთ."
     },
     "blockingCard": {
       "questionUnavailable": "ეს კითხვა აღარ არის ხელმისაწვდომი.",
@@ -2727,6 +2816,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "ქვეაგენტის სესიის ჩატვირთვა ვერ მოხერხდა.",
+      "historyTooLarge": "ამ ქვეაგენტის ისტორია ჩასატვირთად ზედმეტად დიდია.",
+      "historyUnavailable": "ამ ქვეაგენტის ისტორია მიუწვდომელია.",
+      "historyTemporarilyUnavailable": "ამ ქვეაგენტის ისტორია დროებით მიუწვდომელია.",
       "failed": "ქვეაგენტის სესია ჩაიშალა.",
       "noMessages": "ქვეაგენტის შეტყობინებები არ არის",
       "noMessagesDescription": "ქვეაგენტის ეს სესია დასრულდა, მაგრამ სესიის ჩანაწერი არ შექმნილა.",
@@ -2778,6 +2870,8 @@
     "modelPicker": {
       "title": "მოდელის არჩევა",
       "noModelsDescription": "ამჟამად ასარჩევი მოდელები არ არის.",
+      "allUnavailableTitle": "არცერთი მოდელის გამოყენება შეუძლებელია",
+      "allUnavailableDescription": "დაამატეთ პროვაიდერის გასაღები და სცადეთ ხელახლა.",
       "favorites": "რჩეულები"
     },
     "modelSelector": {
@@ -2894,7 +2988,7 @@
       "windowUnavailable": "კონტექსტის ფანჯრის ზომა მიუწვდომელია",
       "tapToViewDetails": " შეეხეთ კონტექსტის დეტალების სანახავად.",
       "costClause": ", ღირებულება {{cost}}",
-      "loadingCostSpoken": "ღირებულება {{cost}}.",
+      "loadingCostSpoken": "ღირებულება აქამდე {{cost}}.",
       "tokensWindowUnavailable": "კონტექსტი: {{used}} ტოკენი, ფანჯრის ზომა უცნობია{{costClause}}.",
       "tokensUsage": "კონტექსტი: {{window}} ტოკენიდან გამოყენებულია {{used}}, ანუ {{percentage}}{{costClause}}.",
       "title": "კონტექსტის გამოყენება",
@@ -3006,6 +3100,12 @@
     "retryLoadingAccount": "ანგარიშის ჩატვირთვის ხელახლა ცდა",
     "retryLoadingPrivacy": "კონფიდენციალურობის პარამეტრების ჩატვირთვის ხელახლა ცდა"
   },
+  "accountBlocked": {
+    "title": "ანგარიში დაბლოკილია",
+    "description": "Kilo-მ დაბლოკა ეს ანგარიში და ხელახალი შესვლა ბლოკს არ მოხსნის. მხარდაჭერას შეუძლია მოთხოვნით ბლოკის გადახედვა.",
+    "domainDescription": "Kilo-მ დაბლოკა ანგარიშები ამ ელფოსტის დომენზე და ხელახალი შესვლა ბლოკს არ მოხსნის. მხარდაჭერას შეუძლია მოთხოვნით დომენის გადახედვა.",
+    "contactSupport": "მხარდაჭერასთან დაკავშირება"
+  },
   "addCredits": {
     "cta": "კრედიტების დამატება",
     "billingPage": "ანგარიშსწორების გვერდი"
@@ -3020,6 +3120,7 @@
     "noSessions": "აქტიური სესიები არ არის",
     "noSessionsDescription": "სხვა მოწყობილობაზე შედით Kilo-ს აპში და ეს მოწყობილობა აქ გამოჩნდება.",
     "signedIn": "შესვლა: {{signedIn}} · ბოლო აქტივობა: {{lastSeen}}",
+    "signedInThisDevice": "შესვლა: {{signedIn}} · {{thisDevice}}",
     "signInScopeNote": "აქ ჩანს შესვლის სესიები Kilo-ს აპიდან, Kilo CLI-დან და ვებბრაუზერიდან. რედაქტორიდან შესვლის სესიები ამ სიაში არ შედის.",
     "thisDevice": "ეს მოწყობილობა",
     "viewProfile": "პროფილის ნახვა",
@@ -3077,16 +3178,11 @@
     "timeoutDescription": "მოთხოვნა ვერ დასრულდა დროზე. სცადე ხელახლა."
   },
   "screenHeader": {
-    "openMenu": "მენიუს გახსნა",
-    "openMenuFor": "მენიუს გახსნა: {{title}}"
+    "openMenu": "მენიუს გახსნა"
   },
   "picker": {
     "optionsExpired": "არჩევანის ვარიანტები მოძველდა",
     "optionsExpiredDescription": "დაბრუნდით წინა ეკრანზე და ხელახლა გახსენით არჩევის ეს ფანჯარა."
-  },
-  "sessionRow": {
-    "needsInput": "პასუხს ელის",
-    "scheduled": "დაგეგმილი"
   },
   "voiceInput": {
     "listening": "გისმენ…",
@@ -3151,6 +3247,11 @@
       "billingHistory": "გადახდების ისტორია",
       "billingHistoryEmpty": "გადახდების ისტორია ჯერ არ არის.",
       "billingHistoryError": "გადახდების ისტორია ვერ ჩაიტვირთა",
+      "billingRowInitial": "პირველი გადახდა · {{tier}}",
+      "billingRowRenewal": "განახლება · {{tier}}",
+      "billingRowSubscription": "გამოწერა · {{tier}}",
+      "billingRowTrial": "უფასო საცდელი პერიოდი · {{tier}}",
+      "billingRowUpgrade": "გეგმის შეცვლა · {{tier}}",
       "cancel": "გამოწერის გაუქმება",
       "cancelDescription": "თქვენი Kilo Pass აქტიური დარჩება ანგარიშსწორების პერიოდის ბოლომდე და აღარ განახლდება.",
       "cancelScheduled": "გაუქმდება {{date}}",
@@ -3176,6 +3277,8 @@
     "retryHint": "ხელახლა ამოწმებს Kilo Pass-ის მდგომარეობას.",
     "endedOn": "დასრულდა {{date}}",
     "notAvailableInApp": "Kilo Pass აპში მიუწვდომელია.",
+    "notAvailableTitle": "Kilo Pass აპში არ არის",
+    "noPassDescription": "ამ ანგარიშს Kilo Pass არ აქვს.",
     "statusActive": "აქტიური",
     "statusTrialing": "საცდელი პერიოდი",
     "statusPastDue": "გადახდა ვადაგადაცილებულია",
@@ -3246,6 +3349,7 @@
     "revokeConsent": "თანხმობის ამოღება",
     "revokeConsentTitle": "გავაუქმოთ მონაცემების გაზიარების თანხმობა?",
     "acceptAndContinue": "თანხმობა და გაგრძელება",
+    "loadingConsentSettings": "თქვენი თანხმობის პარამეტრები იტვირთება…",
     "decline": "უარყოფა",
     "declineAndSignOut": "უარყოფა და გასვლა",
     "declineTitle": "უარვყოთ მონაცემების გაზიარება?",
@@ -3289,6 +3393,8 @@
     "voiceTranscriptionWho": "თქვენი მოწყობილობა, Kilo Gateway თქვენ მიერ არჩეული ტრანსკრიფციის მოდელით, ან Apple ან Google ონლაინ ამოცნობისთვის.",
     "installAttributionPromptTitle": "დაშვებული იყოს ინსტალაციის წყაროს დადგენა?",
     "installAttributionPromptMessage": "Kilo Apple-ის თვალთვალის ნებართვას მხოლოდ იმის დასადგენად იყენებს, თუ რომელი არხიდან მოხვდით აქ. თქვენი მოთხოვნები და საუბრები ამ მიზნით არასდროს გამოიყენება.",
+    "installAttributionRequestFailedTitle": "თვალთვალის მოთხოვნის ჩვენება ვერ მოხერხდა",
+    "installAttributionRequestFailedMessage": "Kilo-მ სისტემური მოთხოვნის ჩვენება ვერ შეძლო, ამიტომ ინსტალაციის წყაროს დადგენა გამორთული რჩება.",
     "what": "რა",
     "why": "რატომ",
     "who": "ვინ"
@@ -3304,7 +3410,7 @@
   "organization": {
     "auditLog": {
       "title": "აუდიტის ჟურნალი",
-      "permissionDenied": "აუდიტის ჟურნალის ნახვა შეუძლიათ მხოლოდ Enterprise გეგმაზე მყოფი ორგანიზაციის მფლობელს, ადმინისტრატორს ან ბილინგის მენეჯერს.",
+      "permissionDenied": "აუდიტის ჟურნალის ნახვა შეუძლიათ მხოლოდ Enterprise გეგმაზე მყოფი ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს. $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "აუდიტის მოვლენები არ არის",
       "emptyDescription": "ამ ორგანიზაციაში შესრულებული მოქმედებები აქ გამოჩნდება.",
       "truncated": "ნაჩვენებია ბოლო მოვლენები.",
@@ -3354,11 +3460,147 @@
         "guardrailUpdate": "გარდრეილი განახლდა",
         "guardrailRemove": "გარდრეილი მოიხსნა",
         "unknown": "აუდიტის მოვლენა"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "რეჟიმი \"{{name}}\" (იდენტიფიკატორი: {{slug}})",
+        "modeUpdate": "რეჟიმი \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "ავტომატური მარშრუტიზაცია",
+          "defaultModel": "ნაგულისხმევი მოდელი"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "{{email}} დაემატა როგორც {{role}}",
+        "memberRemoved": "{{email}} მოიხსნა",
+        "memberParentAdded": "{{email}} დაემატა მშობელი ორგანიზაციიდან {{parent}}",
+        "memberParentRemoved": "{{email}} მოიხსნა მშობელი ორგანიზაციიდან {{parent}}",
+        "inviteSent": "{{email}} როგორც {{role}}",
+        "inviteRevoked": "{{email}}-ის მოწვევა გაუქმდა",
+        "inviteAccepted": "{{email}} მიიღო",
+        "groupIdentity": "ჯგუფი \"{{name}}\"",
+        "groupMembers": "ჯგუფი \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} ჯგუფი",
+        "groupMemberGroups_one": "{{displayCount}} ჯგუფი",
+        "groupMemberGroups_other": "{{displayCount}} ჯგუფი",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} ჯგუფი",
+        "groupMemberGroupsOf_one": "{{email}}: {{displayCount}} ჯგუფი",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} ჯგუფი",
+        "groupPolicySet": "ჯგუფი \"{{name}}\": დაწესდა {{policy}} პოლიტიკა",
+        "groupPolicyRemoved": "ჯგუფი \"{{name}}\": მოიხსნა {{policy}} პოლიტიკა",
+        "groupDefaultPolicySet": "დაწესდა ნაგულისხმევი {{policy}} პოლიტიკა",
+        "groupDefaultPolicyRemoved": "მოიხსნა ნაგულისხმევი {{policy}} პოლიტიკა",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "AI დამცავი წესები {{state}}",
+        "guardrailConfigGroup": "{{state}} ჯგუფისთვის \"{{group}}\"",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "SSO დომენი {{domain}}",
+        "ssoDomainChanged": "{{domain}} (იყო {{previous}})",
+        "ssoDomainRemoved": "გასუფთავდა SSO დომენი {{domain}}",
+        "fundsPurchased": "{{amount}} {{method}}-ით",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{amount}} {{displayCount}} შვილობილ ორგანიზაციაზე",
+        "fundsDistributed_one": "{{amount}} {{displayCount}} შვილობილ ორგანიზაციაზე",
+        "fundsDistributed_other": "{{amount}} {{displayCount}} შვილობილ ორგანიზაციაზე",
+        "fundsReceived": "{{amount}} {{parent}}-იდან",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "{{platform}} კონფიგურაცია",
+        "reviewAgentConfigStyle": "{{platform}}: სტილი {{style}}",
+        "reviewAgentSecretsUpdated": "{{displayCount}} განახლდა",
+        "reviewAgentSecretsUpdated_one": "{{displayCount}} განახლდა",
+        "reviewAgentSecretsUpdated_other": "{{displayCount}} განახლდა",
+        "reviewAgentSecretsFailed": "{{displayCount}} შეცდომა",
+        "reviewAgentSecretsFailed_one": "{{displayCount}} შეცდომა",
+        "reviewAgentSecretsFailed_other": "{{displayCount}} შეცდომა",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "ინფერენსის რეგიონი: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "რეჟიმი \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "გლობალური ნაგულისხმევი",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "ნებადართულია",
+          "denied": "აკრძალულია",
+          "followSetting": "მიჰყვება გაფართოების პარამეტრს"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "Projects UI {{state}}",
+        "settingMinimumBalanceOn": "{{threshold}} {{emails}}-ზე",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "რეკომენდაციების დაიჯესტი {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: ნებადართული წყაროები არ არის",
+        "settingName": "სახელი შეიცვალა {{previous}}-დან {{next}}-ზე",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "გამოყენებამდე სკანირება ჩართულია",
+        "scanBeforeUseOff": "გამოყენებამდე სკანირება გამორთულია",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "მოიხსნა: {{models}}",
+        "browserPolicyOff": "ბრაუზერის გამოყენება დაბლოკილია",
+        "browserPolicyAllow": "მხოლოდ ნებადართული წყაროები",
+        "browserPolicyPlaywrightOnly": "მხოლოდ ბრაუზერის გამოყენება",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "მოდელები შეიცვალა: {{values}}",
+        "integrationConnected": "{{integration}} დაკავშირებულია",
+        "integrationDisconnected": "{{integration}} გათიშულია",
+        "integrationRefreshed": "{{integration}} განახლებულია",
+        "integrationCancelled": "{{integration}} გაუქმებულია",
+        "integrationModelUpdated": "{{integration}}: მოდელი {{model}}",
+        "integrationKeyAdded": "{{provider}}-ის გასაღები დაემატა",
+        "integrationKeyUpdated": "{{provider}}-ის გასაღები განახლდა",
+        "integrationKeyDeleted": "{{provider}}-ის გასაღები წაიშალა",
+        "integrationKeyToggled": "{{provider}}-ის გასაღები: {{state}}",
+        "namedPolicyCreated": "შეიქმნა {{kind}} პოლიტიკა {{id}}",
+        "namedPolicyUpdated": "განახლდა {{kind}} პოლიტიკა {{id}}",
+        "namedPolicyDeleted": "წაიშალა {{kind}} პოლიტიკა {{id}}",
+        "namedPolicyLinked": "დაუკავშირდა {{kind}} პოლიტიკა {{next}}",
+        "webhookTriggerUpdated": "ტრიგერი {{trigger}}",
+        "organizationRenamed": "ორგანიზაცია გადაერქვა {{previous}}-დან {{next}}-ზე",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "საკუთარი API გასაღები"
+        }
       }
     },
     "billing": {
       "title": "ბილინგი",
-      "permissionDenied": "ორგანიზაციის ბილინგის ნახვა მხოლოდ მის მფლობელს, ადმინისტრატორს ან ბილინგის მენეჯერს შეუძლია.",
+      "permissionDenied": "ორგანიზაციის ბილინგის ნახვა მხოლოდ მის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს შეუძლია. $t(organization.boundary.accessDeniedDescription)",
       "subscription": "გამოწერა",
       "state": "სტატუსი",
       "stateNone": "გამოწერა არ არის",
@@ -3376,7 +3618,7 @@
       "manageOnWeb": "ბილინგის პარამეტრები ვებში",
       "changePlan": "გეგმის შეცვლა",
       "buySeats": "ადგილების ყიდვა",
-      "managedOnWeb": "გეგმა, ადგილები და ავტომატური შევსება იმართება ვებში.",
+      "managedOnWeb": "გეგმა, ადგილები და ავტომატური შევსება იმართება kilo.ai-ზე.",
       "setupAutoTopUp": "ავტომატური შევსების დაყენება",
       "manageAutoTopUp": "ავტომატური შევსების მართვა",
       "opensOnWeb": "იხსნება ვებ-ვერსიაში"
@@ -3436,11 +3678,12 @@
       "pendingInvitation": "ამ ელფოსტაზე უკვე არის მოლოდინში მყოფი მოწვევა.",
       "alreadyMember": "ეს პირი უკვე ამ ორგანიზაციის წევრია.",
       "seatsFull": "ყველა ადგილი დაკავებულია ({{used}}/{{total}}). მეტი წევრის მოწვევამდე სთხოვეთ ორგანიზაციის მფლობელს, დაამატოს ადგილები.",
-      "seatsFullCanInviteBilling": "ყველა ადგილი დაკავებულია ({{used}}/{{total}}). თქვენ მაინც შეგიძლიათ მოიწვიოთ ბილინგის მენეჯერები, რომლებიც ადგილს არ იკავებენ.",
-      "noSeatsAvailable": "ყველა ადგილი დაკავებულია. მეტი წევრის მოწვევამდე სთხოვეთ ორგანიზაციის მფლობელს, დაამატოს ადგილები."
+      "seatsFullCanInviteBilling": "ყველა ადგილი დაკავებულია ({{used}}/{{total}}). თქვენ მაინც შეგიძლიათ მოიწვიოთ ანგარიშსწორების მენეჯერები, რომლებიც ადგილს არ იკავებენ.",
+      "noSeatsAvailable": "ყველა ადგილი დაკავებულია. მეტი წევრის მოწვევამდე სთხოვეთ ორგანიზაციის მფლობელს, დაამატოს ადგილები.",
+      "oneTimeLinkNote": "გააზიარეთ ან დააკოპირეთ ეს მოწვევის ბმული დახურვამდე."
     },
     "invoices": {
-      "downloadA11y": "ინვოისის ჩამოტვირთვა: {{number}}",
+      "downloadA11y": "ინვოისის ჩამოტვირთვა: {{number}}, {{amount}}, {{date}}, {{status}}",
       "emptyDescription": "ინვოისები ავტომატურად იქმნება ყოველი საანგარიშო პერიოდისთვის. ისინი აქ გამოჩნდება, როცა ორგანიზაციას გადასახდელი თანხა დაერიცხება.",
       "emptyTitle": "ინვოისები არ არის",
       "invoiceFallback": "ინვოისი",
@@ -3457,7 +3700,7 @@
       "retentionLimit": "ნაჩვენებია უახლესი ინვოისები."
     },
     "lowBalanceAlert": {
-      "enableA11y": "დაბალი ბალანსის შეტყობინების ჩართვა",
+      "subtitle": "გაუგზავნე შეტყობინება ელფოსტით მითითებულ მისამართებზე, როცა ამ ორგანიზაციის ბალანსი დაეცემა შენ მიერ დაყენებულ თანხაზე ქვემოთ.",
       "notifyEmailsLabel": "მიმღებების ელფოსტის მისამართები",
       "permissionDenied": "ანგარიშსწორების შეტყობინებების მართვის უფლება არ გაქვთ.",
       "separateEmailsHint": "ელფოსტის მისამართები ერთმანეთისგან მძიმეებით გამოყავით.",
@@ -3520,7 +3763,6 @@
       "usageDetails": "გამოყენების დეტალები",
       "providersAndModels": "პროვაიდერები და მოდელები",
       "groups": "ჯგუფები",
-      "guardrails": "დამცავი წესები",
       "byok": "საკუთარი გასაღების გამოყენება",
       "ssoAndDomain": "SSO და დომენი",
       "dataCollection": "მონაცემთა შეგროვება",
@@ -3533,8 +3775,9 @@
       "truncated": "ამ საათში იმაზე მეტი მოთხოვნაა, ვიდრე სიაშია ნაჩვენები.",
       "emptyTitle": "ამ საათში მოთხოვნები არ არის",
       "emptyDescription": "უფრო ძველი მოთხოვნების სანახავად გამოიყენეთ „წინა საათი“.",
+      "emptyBoundDescription": "მოთხოვნების ჟურნალები ამაზე ადრეულ პერიოდს არ მოიცავს.",
       "loadError": "მოთხოვნების ჟურნალების ჩატვირთვა ვერ მოხერხდა.",
-      "permissionDenied": "მოთხოვნების ჟურნალების ნახვა შეუძლიათ მხოლოდ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ბილინგის მენეჯერს.",
+      "permissionDenied": "მოთხოვნების ჟურნალების ნახვა შეუძლიათ მხოლოდ ორგანიზაციის მფლობელს, ადმინისტრატორს ან ანგარიშსწორების მენეჯერს. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} შემავალი · {{output}} გამავალი",
       "byok": "BYOK"
     },
@@ -3557,13 +3800,14 @@
       "identifierLabel": "იდენტიფიკატორი",
       "identifierRequired": "შეიყვანეთ იდენტიფიკატორი.",
       "identifierTaken": "ეს იდენტიფიკატორი უკვე გამოყენებულია სხვა რეჟიმის მიერ.",
+      "identifierTooLong": "შეინარჩუნეთ იდენტიფიკატორი {{max}} სიმბოლოში ან ნაკლებში.",
       "nameLabel": "რეჟიმის სახელი",
       "nameRequired": "შეიყვანეთ რეჟიმის სახელი.",
       "notFound": "ეს რეჟიმი აღარ არსებობს.",
-      "restrictionHint": "რედაქტირება შესაძლებელია მხოლოდ ამ შაბლონის შესაბამისი ფაილებისთვის. დატოვეთ ცარიელი ყველა ფაილის დასაშვებად.",
-      "restrictionInvalid": "შეიყვანეთ სწორი შაბლონი.",
+      "restrictionHint": "რეგულარული გამოსახულება ირჩევს ფაილებს, რომლებიც ამ რეჟიმს შეუძლია დაარედაქტიროს, მაგალითად `\\.md$` მხოლოდ markdown ფაილებისთვის. დატოვეთ ცარიელი ყველა ფაილის დასაშვებად.",
+      "restrictionInvalid": "შეიყვანეთ სწორი რეგულარული გამოსახულება.",
       "restrictionLabel": "შეზღუდვის სახელი",
-      "restrictionPattern": "ფაილის შაბლონი",
+      "restrictionPattern": "ფაილების შეზღუდვა",
       "roleLabel": "როლის განსაზღვრა",
       "roleRequired": "აღწერეთ, რას აკეთებს ეს რეჟიმი.",
       "tool": {
@@ -3601,10 +3845,9 @@
     },
     "hub": {
       "renameTitle": "ორგანიზაციის სახელის შეცვლა",
-      "renamePlaceholder": "ორგანიზაციის სახელი",
+      "renamePlaceholder": "შეიყვანეთ ორგანიზაციის სახელი",
       "balance": "ბალანსი",
-      "organizationSeats": "ორგანიზაციის ადგილები",
-      "plan": "ორგანიზაციის გეგმა",
+      "plan": "გეგმა",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · დასრულებული",
@@ -3632,13 +3875,15 @@
   },
   "authErrors": {
     "differentOauth": "ამ ელფოსტის მისამართით ანგარიში უკვე არსებობს და შესვლის სხვა მეთოდს იყენებს. სცადე სხვა მეთოდი ან გამოიყენე „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "ანგარიშის გადატანის დასასრულებლად შედი ელფოსტით ან ბრაუზერით და დაადასტურე ანგარიშის ელფოსტის მისამართი.",
     "ssoError": "შენი ორგანიზაცია SSO-ს მოითხოვს. გამოიყენე „$t(login.moreSignInOptions)“.",
     "blocked": "ეს ანგარიში დაბლოკილია. დაუკავშირდი მხარდაჭერის გუნდს.",
     "signupRateLimited": "მცდელობების რაოდენობა გადაჭარბებულია. მოგვიანებით სცადე.",
     "signupStepUp": "ანგარიშის შექმნის დასასრულებლად გამოიყენე „$t(login.moreSignInOptions)“.",
     "signupStepUpApple": "ანგარიშის შექმნის დასასრულებლად გამოიყენე „$t(login.signInWithApple)“.",
     "signupStepUpGoogle": "ანგარიშის შექმნის დასასრულებლად გამოიყენე „$t(login.signInWithGoogle)“.",
-    "invalidCode": "ეს კოდი არასწორია. ხელახლა სცადე.",
+    "signupStepUpBack": "ანგარიშის შექმნის დასასრულებლად დაბრუნდი უკან და გამოიყენე „$t(login.moreSignInOptions)“.",
+    "invalidCode": "ეს კოდი არასწორია ან ვადა გაუვიდა. გამოიყენე „$t(login.resendCode)“ ან „$t(login.moreSignInOptions)“.",
     "codeInProgress": "შენი კოდი მუშავდება. ცოტა მოიცადე და ხელახლა სცადე.",
     "tooManyAttempts": "მცდელობების რაოდენობა გადაჭარბებულია. მოითხოვე ახალი კოდი.",
     "invalidToken": "შესვლა ვერ მოხერხდა. ხელახლა სცადე.",
@@ -3647,14 +3892,12 @@
     "emailDeliveryFailed": "წერილების გაგზავნა დროებით შეუძლებელია. მოგვიანებით სცადე.",
     "admissionRequired": "შენი მოწყობილობის შემოწმება შეუძლებელია. სხვა მოწყობილობით ან ვებსაიტიდან შესასვლელად გამოიყენე „$t(login.moreSignInOptions)“.",
     "default": "შეცდომა მოხდა. ხელახლა სცადე.",
-    "retryableAdmission": "ამ მოწყობილობის შემოწმება ვერ მოხერხდა. შეამოწმე კავშირი და ხელახლა სცადე.",
-    "startSignInFailed": "შესვლის დაწყება ვერ მოხერხდა. ხელახლა სცადე.",
+    "retryableAdmission": "ამ მოწყობილობის დადასტურება ვერ მოხერხდა. ხელახლა სცადე.",
     "couldNotOpenBrowser": "ბრაუზერის გახსნა ვერ მოხერხდა. ხელახლა სცადე.",
     "signInTimedOut": "შესვლისთვის განკუთვნილი დრო ამოიწურა. ხელახლა სცადე.",
-    "networkError": "ქსელის შეცდომაა. ხელახლა სცადე.",
-    "accessDeniedByUser": "მომხმარებელმა წვდომაზე უარი თქვა.",
-    "codeExpired": "კოდს ვადა გაუვიდა.",
-    "tooManySignInAttempts": "შესვლის მცდელობების რაოდენობა გადაჭარბებულია. ცოტა მოიცადე და ხელახლა სცადე."
+    "tooManySignInAttempts": "შესვლის მცდელობების რაოდენობა გადაჭარბებულია. ცოტა მოიცადე და ხელახლა სცადე.",
+    "emailLinkSent": "შესვლის ბმული გავუგზავნეთ შენს ელფოსტაზე. გახსენი, რომ შეხვიდე, ან გამოიყენე „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "შესვლის კოდები დროებით მიუწვდომელია ამ ელფოსტისთვის. გამოიყენე შენს ფოსტაში მიღებული შესვლის ბმული ან „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {
@@ -3719,6 +3962,34 @@
     "nextScheduled": "შემდეგი დაგეგმილი",
     "answerNeeded": "პასუხს ელის",
     "waitingToRetry": "ხელახალ ცდას ელის",
+    "countNoun": {
+      "needsInput_one": "პასუხს ელის",
+      "needsInput_other": "პასუხს ელის",
+      "running_one": "მუშაობს",
+      "running_other": "მუშაობს",
+      "scheduled_one": "დაგეგმილი",
+      "scheduled_other": "დაგეგმილი",
+      "idle_one": "უმოქმედოა",
+      "idle_other": "უმოქმედოა"
+    },
+    "count": {
+      "needsInput_one": "{{displayCount}} პასუხს ელის",
+      "needsInput_other": "{{displayCount}} პასუხს ელის",
+      "running_one": "{{displayCount}} მუშაობს",
+      "running_other": "{{displayCount}} მუშაობს",
+      "scheduled_one": "{{displayCount}} დაგეგმილი",
+      "scheduled_other": "{{displayCount}} დაგეგმილი",
+      "idle_one": "{{displayCount}} უმოქმედოა",
+      "idle_other": "{{displayCount}} უმოქმედოა"
+    },
+    "footer": {
+      "checked": "შემოწმდა {{time}}",
+      "lastKnown": "ბოლო ცნობილი · {{time}}"
+    },
+    "wake": {
+      "nextRun": "შემდეგი გაშვება {{time}}",
+      "wasDue": "მოსალოდნელი იყო {{time}}"
+    },
     "step": {
       "editing": "რედაქტირება",
       "reading": "კითხვა",
@@ -3767,6 +4038,7 @@
   },
   "modelChat": {
     "offlineFailure": "ამ მოდელს ინტერნეტთან კავშირი სჭირდება. დაუკავშირდით და სცადეთ ხელახლა, ან გადაერთეთ ამ მოწყობილობაზე არსებულ მოდელზე.",
+    "connectionLost": "მოდელთან კავშირი გაწყდა. შეამოწმეთ კავშირი და სცადეთ ხელახლა.",
     "empty": {
       "title": "დაიწყეთ ჩატი",
       "description": "გაგზავნეთ შეტყობინება მოდელთან სასაუბროდ."
@@ -3774,7 +4046,10 @@
     "list": {
       "loadFailed": "ჩატის ისტორიის ჩატვირთვა ვერ მოხერხდა.",
       "new": "ახალი ჩატი",
-      "deleteTitle": "წაიშალოს ეს ჩატი?"
+      "deleteTitle": "წაიშალოს ეს ჩატი?",
+      "resetNoticeTitle": "ლოკალური ჩატები და მონახაზები გაიწმინდა",
+      "resetNoticeBody": "Kilo-მ ვერ შეძლო ამ მოწყობილობაზე შენახული ჩატების გახსნა. თქვენი ღრუბელში შენახული სესიები არ დაზარალდა.",
+      "resetNoticeDismiss": "შეტყობინების უგულებელყოფა"
     },
     "rename": {
       "title": "ჩატის სახელის შეცვლა",
@@ -3824,6 +4099,9 @@
       "fieldName": "ნაჩვენები სახელი",
       "fieldUrl": "სერვერის URL",
       "fieldUrlInvalid": "შეიყვანეთ სერვერის სწორი URL.",
+      "fieldUrlCredentials": "წაშალეთ მომხმარებლის სახელი და პაროლი მისამართიდან.",
+      "fieldUrlFragment": "წაშალეთ მისამართის # ნაწილი.",
+      "fieldUrlInsecure": "შეიყვანეთ https მისამართი, ან http მხოლოდ localhost-ისთვის.",
       "duplicateUrl": "ეს URL უკვე შენახულია.",
       "serverNotFound": "ეს სერვერი აღარ არის შენახული.",
       "enableServer": "ამ სერვერის ჩართვა: {{name}}",
@@ -3849,6 +4127,7 @@
       "app": {
         "label": "ხელსაწყოს ინტერფეისი",
         "failed": "ამ ხელსაწყოს ინტერფეისის ჩატვირთვა ვერ მოხერხდა.",
+        "tooLarge": "ამ ხელსაწყოს ინტერფეისი {{size}} ლიმიტზე დიდია.",
         "empty": "ამ ხელსაწყოს ინტერფეისს საჩვენებელი არაფერი აქვს."
       }
     },
@@ -3906,7 +4185,18 @@
       "checkHelp": "$t(modelChat.backends.checkConnection) ამ მისამართზე აგზავნის მოდელის შესრულების მოკლე მოთხოვნას არჩეული პროტოკოლისა და მოდელის გამოყენებით. მომწოდებელმა შესაძლოა ამისთვის საფასური დაგაკისროთ.",
       "connectionSucceeded": "მოდელმა მოთხოვნა ამ პროტოკოლის გამოყენებით შეასრულა.",
       "connectionFailed": "მოდელმა მოთხოვნა ვერ შეასრულა. შეამოწმეთ API-ის ძირეული მისამართი, პროტოკოლი, ავტორიზაციის მონაცემები და მოდელის ID.",
+      "requestTimedOut": "მისამართმა დროულად არ უპასუხა. შეამოწმეთ API-ის ძირეული მისამართი და კავშირი, შემდეგ სცადეთ ხელახლა.",
+      "requestUnauthorized": "მისამართმა უარყო ავტორიზაციის მონაცემები. შეამოწმეთ API-ის გასაღები და მორგებული სათაურები, შემდეგ სცადეთ ხელახლა.",
+      "requestNotFound": "მისამართი ან მოდელი ვერ მოიძებნა. შეამოწმეთ API-ის ძირეული მისამართი და მოდელის ID.",
+      "requestRateLimited": "მისამართი ზღუდავს მოთხოვნებს. დაელოდეთ ცოტა ხანს და სცადეთ ხელახლა.",
+      "requestUnavailable": "მისამართი ახლა მიუწვდომელია. სცადეთ ხელახლა ცოტა ხანში.",
+      "requestUnreachable": "მისამართთან დაკავშირება ვერ მოხერხდა. შეამოწმეთ API-ის ძირეული მისამართი და კავშირი.",
+      "requestInvalidResponse": "მისამართმა უპასუხა, მაგრამ პასუხი მოსალოდნელ ფორმატში არ არის. შეამოწმეთ, რომ API-ის ძირეული მისამართი და პროტოკოლი სერვერს შეესაბამებოდეს, შემდეგ სცადეთ ხელახლა.",
+      "discoveryNoModels": "მისამართმა მოდელები არ ჩამოთვალა. შეიყვანეთ მოდელები ხელით.",
+      "connectionIncomplete": "მოდელმა უპასუხა, მაგრამ არ დაასრულა. სცადეთ ხელახლა, ან შეამოწმეთ მოდელის ID და პროტოკოლი.",
       "invalidInput": "შეიყვანეთ სერვერული სისტემის სახელი, სწორი სათაურები და მინიმუმ ერთი მოდელი უნიკალური ID-ითა და სახელით. ტოკენების ლიმიტები დადებითი მთელი რიცხვები უნდა იყოს.",
+      "invalidApiKey": "API გასაღები შეიცავს სიმბოლოს, რომლის გაგზავნაც შეუძლებელია. გამოიყენეთ მხოლოდ ასოები, ციფრები და სტანდარტული სიმბოლოები, ხაზის გადატანის გარეშე.",
+      "invalidHeaders": "მორგებული სათაურის გაგზავნა შეუძლებელია. შეამოწმეთ მისი სახელი და გამოიყენეთ მხოლოდ ასოები, ციფრები და სტანდარტული სიმბოლოები, ხაზის გადატანის გარეშე.",
       "invalidUrl": "შეიყვანეთ API-ის HTTP ან HTTPS ძირეული მისამართი ავტორიზაციის მონაცემების, მოთხოვნის პარამეტრებისა და ფრაგმენტის გარეშე.",
       "publicHttp": "საჯარო HTTP მისამართები დაუშვებელია. გამოიყენეთ HTTPS ან კერძო ლოკალური მისამართი.",
       "httpApprovalRequired": "შენახვამდე ან დაკავშირებამდე დაადასტურეთ ამ ლოკალური HTTP მისამართის გამოყენება.",
@@ -3954,7 +4244,9 @@
         "space": "ამ მოდელისთვის საკმარისი თავისუფალი საცავი არ არის. გაათავისუფლეთ ადგილი და სცადეთ ხელახლა.",
         "network": "ჩამოტვირთვა არ დასრულდა. შეამოწმეთ კავშირი და სცადეთ ხელახლა.",
         "invalidFile": "ჩამოტვირთული ფაილი არ არის მოდელი, რომლის გაშვებაც ამ აპს შეუძლია, ამიტომ ის წაიშალა.",
-        "checksum": "ჩამოტვირთული ფაილი არ ემთხვევა მის გამოქვეყნებულ საკონტროლო ჯამს, ამიტომ ის წაიშალა. სცადეთ ხელახლა ჩამოტვირთვა."
+        "checksum": "ჩამოტვირთული ფაილი არ ემთხვევა მის გამოქვეყნებულ საკონტროლო ჯამს, ამიტომ ის წაიშალა. სცადეთ ხელახლა ჩამოტვირთვა.",
+        "unreadable": "ამ მოწყობილობამ ვერ შეამოწმა ჩამოტვირთული ფაილი, ამიტომ ის წაიშალა. სცადეთ ხელახლა ჩამოტვირთვა.",
+        "writeFailed": "ამ მოწყობილობამ ვერ შეინახა მოდელი. სცადეთ ხელახლა ჩამოტვირთვა."
       }
     },
     "catalog": {
@@ -4039,15 +4331,33 @@
       "download": "მოწყობილობაზე მომუშავე მოდელის ჩამოტვირთვა",
       "downloading": "იტვირთება…",
       "downloadProgress": "იტვირთება… {{percent}}%",
-      "downloadFailed": "ჩამოტვირთვა ვერ დასრულდა. შეამოწმეთ ინტერნეტკავშირი და თავისუფალი მეხსიერება, შემდეგ სცადეთ ხელახლა."
+      "downloadFailed": "ჩამოტვირთვა ვერ დასრულდა. შეამოწმეთ ინტერნეტკავშირი და თავისუფალი მეხსიერება, შემდეგ სცადეთ ხელახლა.",
+      "cannotUse": "ვერ გაეშვება: {{items}}.",
+      "cannotUseOptions": "ვერ შეივსება: ხელსაწყოს რამდენიმე ვარიანტი.",
+      "limitations": "შეზღუდვები",
+      "tools": {
+        "time": "დრო",
+        "settingsList": "პარამეტრების ჩვენება",
+        "settingsSet": "პარამეტრების შეცვლა"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "ეს მოდელი მხარს უჭერს მსჯელობის ინტენსივობას"
     },
-    "creditsRequired": "ამ მესიჯის გასაგზავნად საკმარისი კრედიტები არ გაქვთ."
+    "creditsRequired": "ამ მესიჯის გასაგზავნად საკმარისი კრედიტები არ გაქვთ.",
+    "providerKeyRefused": "პროვაიდერმა უარყო ავტორიზაციის მონაცემები. შეამოწმეთ მისი API-ის გასაღები, შემდეგ გაგზავნეთ ხელახლა.",
+    "providerModelMissing": "ეს სერვერული სისტემა აღარ ემსახურება ამ მოდელს. აირჩიეთ სხვა.",
+    "providerRateLimited": "პროვაიდერი ზღუდავს მოთხოვნებს. დაელოდეთ ცოტა ხანს და გაგზავნეთ ხელახლა.",
+    "providerUnavailable": "პროვაიდერი ახლა მიუწვდომელია. გაგზავნეთ ხელახლა ცოტა ხანში."
   },
   "settingsTools": {
-    "confirmTitle": "დავადასტუროთ ეს ცვლილება?"
+    "confirmTitle": "დავადასტუროთ ეს ცვლილება?",
+    "guarded": {
+      "spendAlertsOff": "გამორთოთ ხარჯვის შეტყობინებები? თქვენ აღარ მიიღებთ შეტყობინებებს ხარჯვის ზღვრის გადაკვეთისა და საათობრივი ნახტომების შესახებ.",
+      "balanceAlertsOff": "გამორთოთ ბალანსის შეტყობინებები? თქვენ აღარ მიიღებთ შეტყობინებებს, როდესაც თქვენი კრედიტები ამოიწურება.",
+      "securityFindingsOff": "გამორთოთ უსაფრთხოების აღმოჩენები? თქვენ აღარ მიიღებთ შეტყობინებებს ახალი უსაფრთხოების აღმოჩენების შესახებ.",
+      "hideBalanceOn": "დამალოთ თქვენი ბალანსები? კრედიტის ბალანსები აღარ გამოჩნდება პროფილის ეკრანებსა და ორგანიზაციის ჰაბზე."
+    }
   },
   "appActions": {
     "start": {
@@ -4122,7 +4432,7 @@
     "personalDefaultDescription": "ავტომატურად იტვირთება, როდესაც არცერთ საცავს არ აქვს ჩამაგრებული პროფილი.",
     "organizationDefaultDescription": "ავტომატურად იტვირთება წევრებისთვის, რომლებსაც არ აქვთ პირადი ნაგულისხმევი.",
     "setAsDefault": "ნაგულისხმევად დაყენება",
-    "saveFailed": "პროფილის შენახვა ვერ მოხერხდა",
+    "saveFailed": "პროფილის შენახვა ვერ მოხერხდა. ხელახლა სცადეთ.",
     "organizationRoleRequired": "ორგანიზაციის პროფილის შეცვლა მხოლოდ ორგანიზაციის მფლობელებსა და ადმინისტრატორებს შეუძლიათ.",
     "deleteTitle": "პროფილის წაშლა",
     "deleteMessage": "ეს სამუდამოდ წაშლის პროფილს და მის პარამეტრებს. ამის გაუქმება შეუძლებელია.",
@@ -4192,6 +4502,7 @@
     "instructionsHint": "Markdown წესები, რომლებიც გამოიყენება ამ პროფილის ყველა სესიაზე.",
     "instructionsEmpty": "ინსტრუქციის ფაილები ჯერ არ არის",
     "instructionsEmptyDescription": "დაამატეთ წესების ფაილები, რომლებსაც გამოიყენებს ამ პროფილის ყველა სესია.",
+    "instructionsEmptyDescriptionReadOnly": "აქ დამატებული წესების ფაილები გამოიყენება ყველა იმ სესიაზე, რომელიც ამ პროფილს იყენებს.",
     "instructionNameRequired": "შეიყვანეთ ფაილის სახელი",
     "instructionNameTooLong": "ფაილის სახელი უნდა იყოს {{max}} სიმბოლო ან ნაკლები",
     "instructionNameInvalid": "დაიწყეთ ასოთი ან ციფრით და გამოიყენეთ მხოლოდ პატარა ლათინური ასოები, ციფრები და დეფისები",
@@ -4207,6 +4518,7 @@
     "instructionSaveFailed": "ინსტრუქციის შენახვა ვერ მოხერხდა",
     "instructionDeleteFailed": "ინსტრუქციის წაშლა ვერ მოხერხდა",
     "instructionToggleFailed": "ინსტრუქციის განახლება ვერ მოხერხდა",
+    "instructionViewTitle": "ინსტრუქციის ფაილი",
     "instructionLimitReached": "პროფილს შეიძლება ჰქონდეს მაქსიმუმ {{max}} ინსტრუქცია. წაშალეთ ერთი, რომ დაამატოთ სხვა.",
     "mcp": {
       "title": "MCP სერვერები",
@@ -4270,6 +4582,7 @@
       "promptPlaceholder": "შენ ხარ…",
       "tools": "ხელსაწყოები",
       "wholeToolRule": "ეს აგენტი ერთდროულად ყველა ხელსაწყოზე ერთ წესს იყენებს: {{rule}}. ეს გადამრთველები მხოლოდ წაკითხვადია.",
+      "toolRule": "შენახული წესი: {{rule}}",
       "visibility": "ხილვადობა",
       "visibilityPrimary": "პირველადი — ნაჩვენებია ამომრჩეველში",
       "visibilitySubagent": "სუბაგენტი — გამოძახება შესაძლებელია მხოლოდ სხვებისგან",
@@ -4376,22 +4689,48 @@
     "history": {
       "activityUnavailable": "კრედიტების აქტივობის ჩატვირთვა ვერ მოხერხდა.",
       "appStoreReceipt": "ქვითარი App Store-იდან",
+      "deduction": {
+        "adminCancel": "ბალანსი ადმინისტრატორმა დახურა",
+        "adminDebit": "ადმინისტრატორმა კრედიტები წაშალა",
+        "codingPlan": "კოდირების გეგმა: {{plan}}",
+        "correction": "ბალანსის კორექცია",
+        "dispute": "გადახდის დავა",
+        "refundAppStore": "კრედიტების პაკეტის დაბრუნება App Store-იდან",
+        "refundGooglePlay": "კრედიტების პაკეტის დაბრუნება Google Play-დან"
+      },
       "deductionFallback": "კრედიტების ჩამოჭრა",
       "emptyDescription": "კრედიტების შენაძენები, ქვითრები და გამოყენება აქ გამოჩნდება.",
       "emptyTitle": "კრედიტების ისტორია ცარიელია",
+      "expiredGrant": "ვადაგასულია: {{description}}",
+      "expiredStatus": "ვადაგასულია",
       "googlePlayReceipt": "ქვითარი Google Play-დან",
       "kind": {
         "adjustment": "კორექტირება",
         "balanceNeutral": "ბალანსზე გავლენის გარეშე",
         "deduction": "ჩამოჭრა",
         "grant": "კრედიტების მინიჭება",
+        "promotionalCredits": "სარეკლამო კრედიტები",
+        "welcomeCredits": "მისალმების კრედიტები",
         "purchase": "შენაძენი"
+      },
+      "program": {
+        "adminBulkGrant": "ადმინისტრატორის კრედიტების მინიჭება",
+        "contributorChampion": "კონტრიბუტორ-ჩემპიონის კრედიტები",
+        "feedback": "გამოხმაურების კრედიტები",
+        "influencer": "ინფლუენსერის კრედიტები",
+        "ossMonthlyReset": "ღია კოდის პროგრამის ყოველთვიური განულება",
+        "ossSponsorship": "ღია კოდის პროექტების სპონსორობის კრედიტები",
+        "pullRequest": "PR კრედიტები",
+        "usageIssue": "გამოყენების პრობლემის კრედიტები",
+        "vibeDay": "Vibe Day კრედიტები"
       },
       "purchaseFallback": "კრედიტების შეძენა",
       "receipt": "ქვითარი",
       "receiptA11y": "ქვითრის გახსნა: {{description}}, {{amount}}, {{date}}-დან",
       "receiptUnavailable": "ამ შენაძენისთვის ქვითარი ხელმისაწვდომი არ არის.",
-      "retentionLimit": "ნაჩვენებია კრედიტების უახლესი ისტორია."
+      "retentionLimit": "ნაჩვენებია კრედიტების უახლესი ისტორია.",
+      "voidedGrant": "ბათილია: {{description}}",
+      "voidedStatus": "ბათილია"
     },
     "title": "კრედიტების ყიდვა",
     "description": "კრედიტები ერთჯერადი შენაძენია, რომელიც ემატება თქვენს Kilo ბალანსს Kilo აპში AI კოდირების სესიების გასაშვებად. მაღაზია თქვენს ანგარიშს არიცხავს თანხას და კრედიტები ემატება მას შემდეგ, რაც მაღაზია გადახდას დაადასტურებს.",
@@ -4418,6 +4757,7 @@
     "pickPackToBuyAgain": "ახალი შენაძენის დასაწყებად აირჩიეთ პაკეტი ზემოთ.",
     "purchasePending": "მაღაზია ჯერ კიდევ ამუშავებს ამ გადახდას. თქვენი კრედიტები ჩაგერიცხებათ, როგორც კი ის დაადასტურებს ჩამოჭრას.",
     "buyAgain": "ხელახლა ყიდვა",
+    "checkPurchase": "შესყიდვის შემოწმება",
     "purchaseOwnedByAnotherAccount": "ამ Apple Account-ზე არსებული კრედიტები სხვა Kilo ანგარიშს ეკუთვნის. მათ გამოსაყენებლად შედი იმ Kilo ანგარიშში.",
     "purchaseOwnedByAnotherAccountPlay": "ამ Google Play ანგარიშზე არსებული კრედიტები სხვა Kilo ანგარიშს ეკუთვნის. მათ გამოსაყენებლად შედით იმ Kilo ანგარიშში."
   },
@@ -4511,7 +4851,9 @@
     },
     "saveSheet": {
       "title": "სიაში შენახვა",
-      "saved": "შენახულია {{list}}-ში"
+      "saved": "შენახულია {{list}}-ში",
+      "saveFailed": "დავალების შენახვა ვერ მოხერხდა. შეამოწმეთ კავშირი და ხელახლა სცადეთ.",
+      "saveRefused": "დავალების ამ სიაში შენახვა ვერ მოხერხდა. აირჩიეთ სხვა სია."
     }
   },
   "agentBriefing": {
@@ -4523,6 +4865,7 @@
     "empty": "ამ ანგარიშის ინტერვალში აქტივობა არ არის",
     "emptyHint": "თქვენი ღრუბლოვანი და CLI კოდირების სესიები აქ გამოჩნდება, როცა დაგეგმილ ანგარიშს აქტივობა ექნება.",
     "loadError": "ანგარიშების ჩატვირთვა ვერ მოხერხდა",
+    "estimateLoadError": "შეფასების ჩატვირთვა ვერ მოხერხდა.",
     "view": "ანგარიშის წაკითხვა",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4531,11 +4874,16 @@
     "contextAll": "ყველა კონტექსტი",
     "dismiss": "ანგარიშის უგულებელყოფა",
     "dismissFailed": "ამ ანგარიშის უგულებელყოფა ჯერ ვერ მოხერხდა. ხელახლა ცდა ფონურად გაგრძელდება.",
+    "readMarkFailed": "ამ ანგარიშის წაკითხულად მონიშვნა ვერ მოხერხდა. ხელახლა ცდა მოხდება ანგარიშის ხელახლა ჩატვირთვისას.",
     "offline": "ოფლაინ · შენახული ანგარიში",
     "cached": "შენახული ანგარიში · განახლება მიუწვდომელია",
     "summary": "AI შეჯამება",
     "summaryPending": "AI შეჯამება მზადდება. მზადყოფნისას აქ დაემატება.",
+    "summaryPendingBody": "მზადდება. მზადყოფნისას აქ დაემატება.",
     "summaryUnavailable": "AI შეჯამება მიუწვდომელია. სტრუქტურირებული ანგარიში კვლავ ხელმისაწვდომია.",
+    "summaryUnavailableBody": "მიუწვდომელია. სტრუქტურირებული ანგარიში კვლავ ხელმისაწვდომია.",
+    "summaryNotAdmitted": "AI შეჯამება ამ ანგარიშისთვის არ შექმნილა. სტრუქტურირებული ანგარიში კვლავ ხელმისაწვდომია.",
+    "summaryNotAdmittedBody": "ამ ანგარიშისთვის არ შექმნილა. სტრუქტურირებული ანგარიში კვლავ ხელმისაწვდომია.",
     "summaryCharge": "AI-მ ჩამოჭრა {{cost}}",
     "summaryChargePending": "AI გადასახადი შეჯერებას ელოდება",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4549,16 +4897,21 @@
     "morningEnd": "ანგარიშის ხელმისაწვდომობის დასრულება",
     "timeHint": "მთავარი ბარათი მიმდინარე სტატუსს აღადგენს ანგარიშის ინტერვალის დასრულებისას, ოფლაინშიც კი.",
     "invalidSchedule": "აირჩიეთ სწორი სასაათო სარტყელი და არაცარიელი ანგარიშის ინტერვალი.",
+    "scheduleEmptyNight": "ანგარიშის ინტერვალი ცარიელია. აირჩიეთ მზადყოფნის დრო, რომელიც ინტერვალის დასაწყისზე გვიანაა.",
+    "scheduleEmptyMorning": "მზადყოფნის დრო და ხელმისაწვდომობის დასრულების დრო ემთხვევა. აირჩიეთ, რამდენ ხანს დარჩება ანგარიში ხელმისაწვდომი.",
+    "scheduleFullDay": "ორი ინტერვალი მთელ დღეს ფარავს. დღის ნაწილი ანგარიშის გარეთ დატოვეთ.",
     "notificationsHint": "ერთი ზოგადი შეტყობინება ყოველ დაგეგმილ ანგარიშზე. ფასიანი AI შეჯამებებისგან დამოუკიდებელია.",
     "notificationPermission": "ანგარიშის მისაღებად ჩართეთ push შეტყობინებები.",
     "defaultModel": "Kilo-ს ნაგულისხმევი მოდელის გამოყენება",
     "duration": "დროის ლიმიტი (წუთი)",
     "spendLimit": "ხარჯის ლიმიტი (USD)",
-    "invalidSafeguards": "შეიყვანეთ დადებითი, სასრული დროისა და ხარჯის ლიმიტები.",
+    "invalidSafeguards": "შეიყვანეთ დადებითი რიცხვი დაშვებულ დიაპაზონში.",
     "estimate": "შეფასება {{estimate}} · მაქსიმუმ {{maximum}}",
     "estimateUnavailable": "ამ პარამეტრებისთვის ფასიანი შეჯამება ხელმისაწვდომი არ არის. შეცვალეთ მოდელი ან ლიმიტები, ან სცადეთ ხელახლა მოგვიანებით.",
     "confirmPaid": "ჩაირთოს ფასიანი შეჯამებები: {{context}}?",
+    "paidDisclosure_one": "სავარაუდოდ {{estimate}}, მაქსიმუმ {{maximum}}, {{minutes}}-წუთიანი ლიმიტით. გადასახადი ჩამოიჭრება შექმნის წარუმატებლობის შემთხვევაშიც.",
     "paidDisclosure": "სავარაუდოდ {{estimate}}, მაქსიმუმ {{maximum}}, {{minutes}}-წუთიანი ლიმიტით. გადასახადი ჩამოიჭრება შექმნის წარუმატებლობის შემთხვევაშიც.",
+    "paidDisclosure_other": "სავარაუდოდ {{estimate}}, მაქსიმუმ {{maximum}}, {{minutes}}-წუთიანი ლიმიტით. გადასახადი ჩამოიჭრება შექმნის წარუმატებლობის შემთხვევაშიც.",
     "enable": "ფასიანი შეჯამებების ჩართვა",
     "allContexts": "პირადი და ორგანიზაციის ანგარიშები ცალ-ცალკე ინახება.",
     "emptyHistory": "შენახული ანგარიშები არ არის",
@@ -4569,12 +4922,13 @@
     "estimateSpendLimitTooLow": "გაზარდეთ ხარჯვის ლიმიტი ამ შეჯამების დასაშვებად.",
     "saved": "ანგარიშის პარამეტრები შენახულია",
     "selectedSessions": "შერჩეული სესიები",
-    "snapshotPullRequests": "PR-ები შერჩეულ სესიებში",
-    "snapshotBlockers": "ბლოკერები შერჩეულ სესიებში",
+    "snapshotPullRequests": "PR-ები",
+    "snapshotBlockers": "ბლოკერები",
     "capturedAt": "დაფიქსირებულია {{time}}",
     "snapshotHint": "დაგეგმილ დილის დროს დაფიქსირებული სესიების ბოლო ხელმისაწვდომი მდგომარეობის უცვლელი ანგარიში. მონაცემები შესაძლოა არასრული იყოს. რაოდენობები ეხება შერჩეულ სესიებს და არა ღამის სრულ აქტივობას.",
     "snapshotTruncated": "ანგარიშის მოცულობის შესაზღუდად ზოგიერთი სესია ან მტკიცებულება გამოტოვებულია.",
     "snapshotSummaryFailed": "AI შეჯამება ვერ შესრულდა. თქვენი სტრუქტურირებული ანგარიში კვლავ ხელმისაწვდომია.",
+    "snapshotSummaryFailedBody": "ვერ შესრულდა. თქვენი სტრუქტურირებული ანგარიში კვლავ ხელმისაწვდომია.",
     "scheduledContextEnabled": "დაგეგმილი ანგარიშები",
     "scheduledContextSettings": "დაგეგმილი ანგარიშები · {{context}}",
     "scheduledContextHint": "ჩართეთ მდგომარეობის დაგეგმილი დაფიქსირება და ფასიანი AI შეჯამებები მხოლოდ ამ კონტექსტისთვის. შერჩეული, კონფიდენციალური მონაცემებისგან გასუფთავებული ფრაგმენტები და სტრუქტურირებული ფაქტები იგზავნება თქვენს მოდელთან. შეჯამებებისთვის გამოიყენება აპის ენა, რომელიც შენახულია ანგარიშის პარამეტრების განახლების დროს. გადასახადი ამ კონტექსტის ბალანსიდან ჩამოიჭრება. ანგარიშები, რომლებშიც აქტივობა არ შერჩეულა, AI-ს არ იყენებს.",
@@ -4601,7 +4955,7 @@
     "sourceActivity": "უსათაურო აქტივობა",
     "metadataFailureProvider": "პროვაიდერის შეცდომა",
     "metadataFailureTool": "ინსტრუმენტის შეცდომა",
-    "metadataFailureCancelled": "გაუქმებულია",
+    "metadataStopped": "ბოლო ცდა შეწყდა",
     "metadataFailureOther": "გაურკვეველი შეცდომა"
   },
   "systemSearch": {
@@ -4609,6 +4963,7 @@
   },
   "usage": {
     "title": "გამოყენება",
+    "personalTitle": "პირადი ანგარიშის გამოყენება",
     "orgTitle": "ორგანიზაციის გამოყენება",
     "entrySubtitle": "ხარჯი, მოთხოვნები და ტოკენები",
     "rangePicker": "დროის დიაპაზონი",
@@ -4619,22 +4974,25 @@
     "topModels": "ტოპ მოდელები",
     "topFeatures": "ტოპ ფუნქციები",
     "emptyTitle": "ამ პერიოდში გამოყენება არ არის",
-    "unavailableTitle": "გამოყენება მიუწვდომელია",
-    "unavailableDescription": "ეს სამუშაო სივრცე გამოყენებას არ აცნობებს. ხელახლა ცდა არ დაგეხმარებათ.",
     "orgSelfNotice": "თქვენ ხედავთ თქვენს გამოყენებას ამ ორგანიზაციაში.",
-    "viewDetails": "გამოყენების დეტალების ნახვა"
+    "historyPartialNotice": "{{date}}-მდე გამოყენება ჯერ მიუწვდომელია, ამიტომ ეს ჯამები შეიძლება არასრული იყოს.",
+    "historyNotBuiltNotice": "გამოყენების ისტორია ჯერ მიუწვდომელია.",
+    "viewDetails": "გამოყენების დეტალების ნახვა",
+    "orgSelfEntryTitle": "თქვენი გამოყენება"
   },
   "integrations": {
     "title": "ინტეგრაციები",
     "sectionTitle": "დაკავშირებული სერვისები",
     "entrySubtitle": "GitHub, Slack, Linear და სხვა",
-    "subtitle": "დააკავშირეთ თქვენი დეველოპმენტის ხელსაწყოები და სამუშაო პროცესები Kilo-სთან",
+    "subtitle": "დააკავშირეთ თქვენი დეველოპმენტის ხელსაწყოები და სამუშაო პროცესები Kilo-სთან.",
     "disconnect": "გათიშვა",
     "disconnectTitle": "გავთიშოთ {{provider}}?",
     "disconnectMessage": "Kilo შეწყვეტს პასუხების გაცემას {{provider}}-ში. ხელახლა დაკავშირება ნებისმიერ დროს შეგიძლიათ.",
     "connectedTo": "დაკავშირებულია ანგარიშთან {{account}}",
     "disconnected": "{{provider}} გათიშულია",
     "disconnectFailed": "{{provider}}-ის გათიშვა ვერ მოხერხდა",
+    "disconnectRetry": "Slack-მა ვერ შეძლო გათიშვის დადასტურება. სცადეთ ხელახლა.",
+    "disconnectNeedsSupport": "Kilo-მ ვერ შეძლო ამ კავშირისთვის შენახული Slack-ის წვდომის წაკითხვა. გათიშვის დასასრულებლად დაუკავშირდით მხარდაჭერას.",
     "couldNotLoad": "ინტეგრაციების ჩატვირთვა ვერ მოხერხდა",
     "permissionDenied": "ამ ინტეგრაციების მართვის უფლება არ გაქვთ.",
     "managedByOwner": "მიმართეთ ორგანიზაციის მფლობელს იმ კავშირის შესაცვლელად, რომლის შეცვლაც თქვენ არ შეგიძლიათ.",
@@ -4700,7 +5058,6 @@
       "nameLocked": "სახელის შეცვლა ტრიგერის შექმნის შემდეგ შეუძლებელია.",
       "repositoryLocked": "რეპოზიტორიის შეცვლა ტრიგერის შექმნის შემდეგ შეუძლებელია.",
       "environmentAutomatic": "ავტომატურად რეპოზიტორიის მიხედვით",
-      "notSelected": "არჩეული არ არის",
       "profileDefaults": "ნაგულისხმევების გამოყენება",
       "profileHelp": "პროფილის პარამეტრები გამოიყენება ტრიგერის მუშაობისას. მისი საიდუმლოები მაშინ განისაზღვრება.",
       "customAgent": "მორგებული აგენტი",
@@ -4717,10 +5074,15 @@
       "autoCommit": "გაშვების დასრულებისას ცვლილებების კომიტი",
       "condenseOnComplete": "გაშვების დასრულებისას კონტექსტის შეკუმშვა",
       "activeTitle": "ტრიგერი აქტიურია",
+      "activeSwitchA11y": "ტრიგერი აქტიურია: {{name}}",
+      "copyLinkA11y": "ბმულის კოპირება: {{name}}",
       "activeDescription": "შეჩერებული ვებჰუკები 404-ით პასუხობენ.",
       "runAsCreator": "გაშვება ჩემი სახელით",
       "runAsCreatorDescription": "ყოველი გაშვება იყენებს თქვენს ანგარიშს, ამიტომ საიდუმლო ჰედერი სავალდებულოა.",
       "saveFailedTitle": "ტრიგერის შენახვა ვერ მოხერხდა",
+      "nameTaken": "ტრიგერი სახელით „{{name}}“ უკვე არსებობს.",
+      "saveFailedRetry": "სერვერთან დაკავშირება ვერ მოხერხდა. შეამოწმეთ კავშირი და სცადეთ ხელახლა.",
+      "saveFailedCheck": "შეამოწმეთ ფორმის მნიშვნელობები და სცადეთ ხელახლა.",
       "deleteTitle": "წავშალოთ ეს ტრიგერი?",
       "deleteMessage": "გამოძახებები {{name}}-ზე ვერ შესრულდება. ამის გაუქმება შეუძლებელია.",
       "deleteMessageScheduled": "{{name}}-ის დაგეგმილი გაშვებები შეჩერდება. ამის გაუქმება შეუძლებელია.",
@@ -4790,7 +5152,7 @@
   },
   "organizationGuardrails": {
     "title": "ხელოვნური ინტელექტის დამცავი ზღუდეები",
-    "permissionDenied": "მხოლოდ ორგანიზაციის მფლობელებს და ადმინისტრატორებს შეუძლიათ ხელოვნური ინტელექტის დამცავი ზღუდეების მართვა.",
+    "permissionDenied": "მხოლოდ ორგანიზაციის მფლობელებს და ადმინისტრატორებს შეუძლიათ ხელოვნური ინტელექტის დამცავი ზღუდეების მართვა. $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "ხელოვნური ინტელექტის დამცავი ზღუდეები არ არის ჩართული",
     "unavailable": "Kilo ორგანიზაციისთვის ხელოვნური ინტელექტის დამცავ ზღუდეებს მოთხოვნის საფუძველზე რთავს. დაუკავშირდით {{supportEmail}}-ს და Kilo-ს გუნდი ჩართავს მათ თქვენი ორგანიზაციისთვის.",
     "contactSupport": "მხარდაჭერასთან დაკავშირება",
@@ -4800,87 +5162,23 @@
     "statusFailed": "შენახვა ვერ მოხერხდა.",
     "inputTitle": "შემავალი მონაცემების დამცავი ზღუდეები",
     "inputDescription": "ყოველ შემავალ მონაცემს ამოწმებს Enkrypt AI-ის საშუალებით, მათ შორის ხელსაწყოების შედეგებს. როცა Enkrypt მიუწვდომელია, მოთხოვნები უარყოფის ნაცვლად შემოწმების გარეშე იგზავნება.",
-    "outputTitle": "გამავალი მონაცემების დამცავი ზღუდეები",
-    "outputDescription": "პასუხებს ამოწმებს Enkrypt AI-ის საშუალებით, სანამ წევრები მათ მიიღებენ. გამორთულია, თუ არ ჩართავთ.",
     "detectorsHint": "ბლოკირება უარყოფს მონიშნულ მოთხოვნას. მხოლოდ ჩაწერა მას აღრიცხავს მოთხოვნის შეყოვნების გარეშე.",
-    "detectorsHintOutput": "ბლოკირება იწვევს მონიშნული პასუხის ჩავარდნას. მხოლოდ ჩაწერა მას აღრიცხავს პასუხის შეყოვნების გარეშე.",
+    "blockingDelayNotice": "Enkrypt-ს აქვს სიჩქარისა და გამტარუნარიანობის შეზღუდვები, ამიტომ ბლოკირებით შემოწმებამ შეიძლება შეაყოვნოს დიდი მოთხოვნები ან დატვირთულ პერიოდში გაგზავნილი მოთხოვნები.",
     "choiceLog": "მხოლოდ ჩაწერა",
     "applyTo": "გამოყენება",
     "applyToAllMembers": "ყველა წევრი",
-    "applyKiloDefault": "Kilo-ის ნაგულისხმევის გამოყენება",
     "invalidSavedTitle": "შენახული შემავალი დეტექტორის პარამეტრები ვერ იკითხება",
-    "invalidSavedBody": "მოთხოვნები დაბლოკილია, სანამ შემავალი დეტექტორები ხელახლა არ შეინახება. ქვემოთ მოცემული დეტექტორები იწყება Kilo-ის ნაგულისხმევიდან.",
-    "invalidSavedOutputTitle": "შენახული გამავალი დეტექტორის პარამეტრები ვერ იკითხება",
-    "invalidSavedOutputBody": "პასუხები შეჩერებულია, სანამ გამავალი დეტექტორები ხელახლა არ შეინახება. აირჩიეთ გამავალი დეტექტორები ქვემოთ.",
-    "blockingOutputNote": "ბლოკავი გამავალი დეტექტორი პასუხს იკავებს, სანამ Enkrypt მთლიანად არ შეამოწმებს მას. შეყოვნების თავიდან ასაცილებლად გამოიყენეთ მხოლოდ ჩაწერა.",
+    "invalidSavedBody": "მოთხოვნები დაბლოკილია, სანამ შემავალი დეტექტორები ხელახლა არ შეინახება.",
     "inputDetectorRequired": "ჩართეთ მინიმუმ ერთი შემავალი დეტექტორი.",
-    "outputDetectorRequired": "ჩართეთ მინიმუმ ერთი გამავალი დეტექტორი.",
-    "rulesTooMany": "დაამატეთ მაქსიმუმ {{max}} წესი.",
-    "ruleIdRequired": "შეიყვანეთ წესის იდენტიფიკატორი.",
-    "ruleIdInvalid": "წესის იდენტიფიკატორი შეიძლება შეიცავდეს მხოლოდ ასოებს, ციფრებს, წერტილებს, ტირეებს და ქვედა ხაზებს.",
-    "ruleTextRequired": "აღწერეთ, რას კრძალავს ან მოითხოვს წესი.",
-    "keywordTooLong": "თითოეული საკვანძო სიტყვა შეიძლება იყოს მაქსიმუმ {{max}} სიმბოლომდე.",
-    "topicTooLong": "თითოეული თემა შეიძლება იყოს მაქსიმუმ {{max}} სიმბოლომდე.",
-    "keywordsTooMany": "დაამატეთ მაქსიმუმ {{max}} საკვანძო სიტყვა.",
-    "topicsTooMany": "დაამატეთ მაქსიმუმ {{max}} თემა.",
     "piiEntityRequired": "აირჩიეთ მინიმუმ ერთი ტიპის გამოსავლენი მონაცემი.",
-    "keywordRequired": "დაამატეთ მინიმუმ ერთი საკვანძო სიტყვა.",
-    "topicRequired": "დაამატეთ მინიმუმ ერთი თემა.",
-    "policyTextRequired": "შეიყვანეთ პოლიტიკის ტექსტი.",
-    "ruleRequired": "დაამატეთ მინიმუმ ერთი წესი.",
-    "ruleIdDuplicate": "თითოეულ წესს უნდა ჰქონდეს საკუთარი წესის ID.",
     "piiEntities": "გამოსავლენი მონაცემები",
-    "keywordsLabel": "საკვანძო სიტყვები",
-    "keywordsHint": "თითო საკვანძო სიტყვა თითო ხაზზე.",
-    "topicsHint": "თითო თემა თითო ხაზზე.",
-    "policyFormat": "პოლიტიკის ფორმატი",
-    "policyFormatRules": "სტრუქტურირებული წესები",
-    "policyFormatRulesDescription": "თითო მოთხოვნაზე ერთი წესი, კატეგორიითა და სიმძიმით. რეკომენდებულია.",
-    "policyFormatText": "პოლიტიკის ტექსტი",
-    "policyFormatTextDescription": "ჩასვით არსებული პოლიტიკა უბრალო ტექსტის სახით.",
-    "rulesEmpty": "ჯერ წესები არ არის. თითოეული წესი აღწერს ერთ რამეს, რასაც შემავალი მონაცემები არ უნდა შეიცავდეს ან ითხოვდეს.",
-    "addRule": "წესის დამატება",
-    "ruleNumber": "წესი {{number}}",
-    "ruleRemove": "წესი {{number}}-ის წაშლა",
-    "ruleIdLabel": "წესის იდენტიფიკატორი",
-    "ruleNameLabel": "სახელი (არასავალდებულო)",
-    "ruleTextLabel": "წესი",
-    "ruleRiskCategory": "რისკის კატეგორია",
-    "ruleApplicability": "მოქმედების არეალი",
-    "ruleFrameworks": "ჩარჩოები",
     "detector": {
       "promptInjection": {
         "label": "პრომპტის ინექცია",
         "description": "აღმოაჩენს ინსტრუქციების გადაფარვის ან მოდელის ჯეილბრეიკის მცდელობებს."
       },
-      "policyViolation": {
-        "label": "პოლიტიკის დარღვევა",
-        "description": "მონიშნავს შემავალ მონაცემებს, რომლებიც არღვევენ თქვენი ორგანიზაციის პოლიტიკას, დაწერილს ტექსტის ან წესების სახით.",
-        "descriptionOutput": "მონიშნავს პასუხებს, რომლებიც არღვევენ თქვენი ორგანიზაციის პოლიტიკას, დაწერილს ტექსტის ან წესების სახით."
-      },
       "pii": {
-        "label": "PII და საიდუმლოები",
-        "description": "აღმოაჩენს პირად მონაცემებს, სერთიფიკატებს, IP მისამართებს და URL-ებს."
-      },
-      "keywords": {
-        "label": "აკრძალული საკვანძო სიტყვები",
-        "descriptionOutput": "აღმოაჩენს პასუხებს, რომლებიც შეიცავენ თქვენს მიერ ჩამოთვლილ რომელიმე საკვანძო სიტყვას."
-      },
-      "topics": {
-        "label": "თემები",
-        "descriptionOutput": "მონიშნავს პასუხებს თქვენს მიერ ჩამოთვლილ ნებისმიერ თემაზე."
-      },
-      "toxicity": {
-        "label": "ტოქსიკურობა",
-        "description": "აღმოაჩენს ტოქსიკურ, შეურაცხმყოფელ, მუქარის ან სიძულვილის ენას."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "აღმოაჩენს სექსუალურ ან სხვაგვარად სამუშაო გარემოსთვის არასათანადო კონტენტს."
-      },
-      "bias": {
-        "label": "მიკერძოება",
-        "description": "აღმოაჩენს მიკერძოებულ ან დისკრიმინაციულ ენას."
+        "label": "PII და საიდუმლოები"
       }
     },
     "pii": {
@@ -4891,44 +5189,12 @@
       "secrets": {
         "label": "საიდუმლოები",
         "description": "API გასაღებები, ტოკენები, პაროლები."
-      },
-      "ipAddress": {
-        "label": "IP მისამართები",
-        "description": "IPv4 და IPv6 მისამართები."
-      },
-      "url": {
-        "label": "URL-ები",
-        "description": "ვებმისამართები."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "უსაფრთხოება და თაღლითობა",
-      "safetyHarm": "უსაფრთხოება და ზიანი",
-      "privacyDataProtection": "კონფიდენციალურობა და მონაცემთა დაცვა",
-      "brandReputationTrust": "ბრენდი და რეპუტაცია",
-      "biasFairnessEthical": "მიკერძოება და სამართლიანობა",
-      "legalIpLiability": "სამართლებრივი და IP პასუხისმგებლობა",
-      "productMisuse": "პროდუქტის არასწორი გამოყენება",
-      "performanceQuality": "შესრულება და ხარისხი"
-    },
-    "applicability": {
-      "user": "მომხმარებლის შეყვანილი მონაცემები",
-      "userAssistant": "მომხმარებლის შეყვანილი მონაცემები და პასუხები"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM ტოპ 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "ევროკავშირის ხელოვნური ინტელექტის აქტი",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "საწარმოს ფუნქცია",
-    "enterpriseOnly": "ეს ფუნქცია მხოლოდ საწარმოებისთვისაა.",
+    "enterpriseOnly": "პროვაიდერები და მოდელები ხელმისაწვდომია Enterprise გეგმაზე.",
     "readOnly": "ამ პარამეტრების შეცვლა მხოლოდ ორგანიზაციის მფლობელებს და ადმინისტრატორებს შეუძლიათ.",
     "loadError": "პროვაიდერები და მოდელები ვერ ჩაიტვირთა",
     "tabModels": "მოდელები",
@@ -4942,6 +5208,8 @@
     "providersDescription": "გამორთეთ პროვაიდერი, რომ Kilo-მ ამ ორგანიზაციისთვის მასზე მარშრუტიზაცია შეწყვიტოს.",
     "providersNeedCatalog": "პროვაიდერების გადამრთველები მხოლოდ წაკითხვადი რჩება, სანამ მოდელების სრული კატალოგი არ ჩაიტვირთება. მათი რედაქტირებისთვის დააჭირეთ ზემოთ ღილაკს ხელახლა ცდა.",
     "providersEmpty": "ამ ძიებას არცერთი პროვაიდერი არ ემთხვევა.",
+    "providersNone": "ამ ორგანიზაციისთვის არცერთი პროვაიდერი არ არის ხელმისაწვდომი.",
+    "providersUnavailable": "პროვაიდერების სია ვერ ჩაიტვირთა.",
     "allowAllShown": "ყველა ნაჩვენებულის დაშვება",
     "denyAllShown": "ყველა ნაჩვენებულის აკრძალვა",
     "gatewaysDescription": "Kilo მოდელის მოთხოვნებს Vercel AI Gateway-ის ან OpenRouter-ის მეშვეობით მარშრუტიზაციას უკეთებს. გამორთული გეითვეი ამ მოთხოვნებს წარუმატებელს ხდის.",
@@ -4960,6 +5228,20 @@
       "eu": "ევროკავშირი",
       "au": "ავსტრალია",
       "jp": "იაპონია"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "პარამეტრების ძებნა",
+    "noMatches": "შესაბამისი პარამეტრები ვერ მოიძებნა",
+    "emptyDescription": "სცადეთ პარამეტრის სხვა სახელი ან საკვანძო სიტყვა.",
+    "resultsStatus": "ნაპოვნი პარამეტრები: {{resultCount}}",
+    "keywords": {
+      "signOut": "გამოსვლა|ანგარიშიდან გამოსვლა",
+      "appearance": "თემა|ფერთა სქემა",
+      "appUnlock": "ბიომეტრია|სახის ამოცნობა|თითის ანაბეჭდი",
+      "language": "ენა|თარგმანი",
+      "notifications": "შეტყობინებები|გაფრთხილებები",
+      "privacy": "ანალიტიკა|თვალთვალი"
     }
   }
 }

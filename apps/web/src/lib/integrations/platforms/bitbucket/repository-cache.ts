@@ -3,7 +3,10 @@ import 'server-only';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
-import { BitbucketOAuthCredentialRowSchema } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BitbucketOAuthCredentialRowSchema,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { after } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -14,6 +17,7 @@ import {
   BitbucketRepositorySchema,
   fetchBitbucketRepositoriesFromTokenService,
 } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 
 const CachedBitbucketRepositorySchema = z
   .object({
@@ -29,7 +33,7 @@ export const CachedBitbucketRepositoryListResultSchema = z.discriminatedUnion('s
   z
     .object({
       status: z.literal('available'),
-      repositories: z.array(BitbucketRepositorySchema),
+      repositories: z.array(BitbucketRepositorySchema).max(BITBUCKET_MAX_REPOSITORY_ITEMS),
       syncedAt: z.iso.datetime(),
     })
     .strict(),
@@ -50,12 +54,18 @@ type ListBitbucketRepositoriesInput = {
   kiloUserId: string;
   forceRefresh?: boolean;
   expectedIntegrationId?: string;
+  /** Present only when the call arrived through a UTS browser session. */
+  mint?: ForgeBrowserSession;
+  /** Read only the stored cache; never call the provider (the lost-update re-read). */
+  cacheOnly?: boolean;
 };
 
 type PrimeBitbucketRepositoryCacheInput = {
   owner: Owner;
   kiloUserId: string;
   integrationId: string;
+  /** The trigger request's browser authority; present only when that request used UTS. */
+  mint?: ForgeBrowserSession;
 };
 
 function ownerCondition(owner: Owner) {
@@ -73,7 +83,10 @@ function readCachedRepositories(
   workspace: BitbucketWorkspace
 ): Extract<CachedBitbucketRepositoryListResult, { status: 'available' }> | null {
   if (value === null || !syncedAt) return null;
-  const repositories = z.array(CachedBitbucketRepositorySchema).safeParse(value);
+  const repositories = z
+    .array(CachedBitbucketRepositorySchema)
+    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
+    .safeParse(value);
   if (!repositories.success) return null;
   return {
     status: 'available',
@@ -94,6 +107,8 @@ export async function listBitbucketRepositories({
   kiloUserId,
   forceRefresh = false,
   expectedIntegrationId,
+  mint,
+  cacheOnly = false,
 }: ListBitbucketRepositoriesInput): Promise<CachedBitbucketRepositoryListResult> {
   const [row] = await db
     .select({
@@ -148,11 +163,16 @@ export async function listBitbucketRepositories({
     metadata.data.workspace
   );
   if (!forceRefresh && cachedResult) return cachedResult;
+  // The lost-update re-read is cache-only: an absent winner is a conflict, never a provider call
+  // (the UTS arm must not fall back to the legacy signer).
+  if (cacheOnly) return { status: 'temporarily_unavailable' };
 
-  const result = await fetchBitbucketRepositoriesFromTokenService(
-    kiloUserId,
-    owner.type === 'org' ? owner.id : undefined
-  );
+  const organizationForMint = owner.type === 'org' ? owner.id : undefined;
+  // A caller with no browser context keeps today's two-argument call shape.
+  const result =
+    mint === undefined
+      ? await fetchBitbucketRepositoriesFromTokenService(kiloUserId, organizationForMint)
+      : await fetchBitbucketRepositoriesFromTokenService(kiloUserId, organizationForMint, mint);
   if (result.status !== 'available') return result;
 
   const repositories = result.repositories.map(repository => ({
@@ -193,8 +213,14 @@ export async function listBitbucketRepositories({
       )
     )
     .returning({ id: platform_integrations.id });
+  // A lost cache update re-reads the winner: the row already has the fresh list, so asking the
+  // provider again would spend a second refresh. In the UTS arm the re-read never reaches the
+  // legacy signer: without a winner it answers the conflict. The legacy arm keeps its re-read.
   if (!updated) {
-    return listBitbucketRepositories({ owner, kiloUserId });
+    const utsArm = mint !== undefined;
+    return listBitbucketRepositories(
+      utsArm ? { owner, kiloUserId, cacheOnly: true } : { owner, kiloUserId }
+    );
   }
 
   return {
@@ -213,6 +239,7 @@ export async function primeBitbucketRepositoryCache({
   owner,
   kiloUserId,
   integrationId,
+  mint,
 }: PrimeBitbucketRepositoryCacheInput): Promise<void> {
   try {
     const result = await listBitbucketRepositories({
@@ -220,6 +247,9 @@ export async function primeBitbucketRepositoryCache({
       kiloUserId,
       forceRefresh: true,
       expectedIntegrationId: integrationId,
+      // The prime runs after the response: mark its mint deferred so the current pepper is
+      // re-read and a sign-out before this runs refuses instead of minting.
+      mint: mint === undefined ? undefined : { ...mint, deferred: true },
     });
     if (result.status !== 'available') {
       captureMessage('Bitbucket repository cache prime failed', {

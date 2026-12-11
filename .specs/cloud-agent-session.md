@@ -27,7 +27,8 @@ sandbox serves one workspace; revised 2026-11-04 to add environment start
 commands and skip setup in a workspace started from an environment snapshot;
 revised 2026-11-05 to add shared workspace artifacts; revised 2026-11-12 to
 define organization-connection repository access without requiring a personal
-provider identity and retain GitHub-triggered actor write checks.
+provider identity and retain GitHub-triggered actor write checks; revised
+2026-12-08 to define the version 2 lifecycle for workspace-first sandboxes.
 
 ## Conventions
 
@@ -38,7 +39,21 @@ they appear in all capitals, as shown here.
 
 ## Definitions
 
-- **Session**: one chat bound to one repository and one environment.
+- **Session**: one chat. A version 1 workspace chat is bound to one repository
+  and one environment before it starts. A version 2 workspace chat MAY run
+  in a blank workspace.
+- **Workspace**: one sandbox and the files it holds. A workspace can exist with
+  zero chats.
+- **Workspace version** is the immutable value in `cloud_agent_worktrees.version`.
+  Version 1 describes a legacy chat-owned workspace. SessionDO owns its
+  placement. Version 2 describes a workspace-first sandbox. It can be blank,
+  repository-backed, or environment-backed and survives deleting its last chat.
+  PostgreSQL owns its identity, ownership and tenant scope, runtime locations,
+  repository checkout fields, and deletion lifecycle. The PostgreSQL row
+  MUST exist before SandboxControl adopts the workspace. SandboxControl Durable
+  Object SQLite `workspace_spec` alone owns its configuration and metadata.
+  This includes `mode`, `providerBinding`, `allocation`, `origin`, `idleTimeoutMs`,
+  `label`, `environmentId`, and `profileId`.
 - **Environment**: the isolated workspace where the agent runs.
 - **Sandbox**: the compute that hosts one Environment. One sandbox serves one
   workspace only: the sibling chats of that workspace share it, and no other
@@ -79,10 +94,46 @@ repository.
 
 ## Rules
 
+### Network secrets
+
+1. Environment and profile editors MUST list **Network secrets** separately from environment variables.
+   Commands can read environment values, including values hidden after save.
+2. A network secret MUST have a variable name, a write-only value, and one to ten exact allowed domains.
+   An environment or profile MUST hold at most twenty network secrets.
+   One name MUST NOT be both an environment variable and a network secret in the same source.
+3. A workspace with network secrets MUST use Cloudflare Containers or AWS EC2. Another provider
+   MUST fail with `Network secrets require a Cloudflare or AWS EC2 sandbox`. It MUST NOT receive
+   plaintext instead. An AWS EC2 environment MUST keep each value in the stack's own AWS account;
+   Kilo MUST store only a reference to its version. A secret stored for one of these providers
+   MUST fail on the other with a message to save it again.
+4. Commands MUST receive an opaque placeholder, during workspace setup and during agent execution.
+   Cloudflare snapshot build scripts MUST also receive a build-scoped placeholder.
+   A Vercel snapshot builder MUST refuse network secrets, without plaintext fallback.
+   Build placeholders MUST stop working when the build ends. The editor MUST explain that saved
+   configuration files must reference the variable, not an expanded build placeholder.
+   Kilo MUST substitute it only in request headers or Basic passwords, for HTTPS on port 443
+   to a bound domain. Restricted network access MUST include these domains.
+5. A placeholder sent to a wrong domain MUST fail with `403 network_secret_host_mismatch`.
+   A denied response MUST identify the domain and, when known, the variable name, never its value
+   or placeholder. Unknown aliases and unsupported locations MUST fail closed.
+   A resolution fault MUST report `503 network_secret_unavailable`, not an unknown secret.
+   Its `retryable` field MUST reflect whether the resolver permits retry. Policy failures MUST use a permanent denial.
+6. Network secrets MUST follow the existing environment/profile/inline precedence per variable name.
+   A later representation MUST remove earlier representations of that name.
+   Inline public requests MUST NOT supply network secrets in this phase.
+7. Workspace creation MUST capture its network-secret configuration once. Sibling chats and
+   new physical allocations MUST retain that configuration and its placeholders.
+   Edits MUST apply to new workspaces, not change an existing workspace silently.
+   An AWS EC2 workspace MUST keep the value version it captured after the value changes.
+8. The editor MUST explain domain reachability, token scope, response echo risk, and client token-format checks.
+   Network secrets restrict where Kilo sends a value, not which actions the agent can perform there.
+   Kilo MUST NOT promise response redaction or protection for raw TCP, SSH, or database protocols.
+
 ### Start
 
-1. A session MUST have a connected git provider and a selected repository before
-   it can start.
+1. A chat in a version 1 workspace MUST have a connected git provider and a
+   selected repository before it can start. A chat in a version 2 workspace
+   MAY start without a repository, including in a blank workspace.
 2. Paid use MUST require a balance of at least $1. Below that, the user MAY
    start only with a free or bring-your-own-key model.
 3. Submitting the first prompt MUST open the chat with that prompt already
@@ -226,13 +277,12 @@ repository.
     by actual activity, and PR verification or other metadata writes MUST NOT
     move them or workspaces in activity order.
 11. A Cloud Agent permitted to launch child sessions MUST be able to orchestrate
-    stacked workspaces through its scoped launch tool when the user requests a
-    PR stack. Every new launch MUST use a fresh UUID `operationKey` and create a
+    stacked workspaces through its scoped launch tool. Every new launch MUST use a fresh UUID `operationKey` and create a
     registered workspace. The response MUST return its `worktreeId`, including
     on an identical retry. The orchestrator MAY launch worker A independently,
     then launch B with `stackOnWorktreeId` set to A's returned ID after A pushes.
-    The stack parent MAY be another owned worktree in the same personal or
-    organization scope. Completion callbacks MUST target the launching
+    The stack parent MUST be its own workspace or a direct child workspace.
+    Completion callbacks MUST target the launching
     orchestrator independently of the stack parent. The server MUST resolve the
     parent repository, branch, and pushed commit with the UI ownership checks.
     The agent MUST NOT select the resolved commit, override its lineage, or
@@ -325,6 +375,44 @@ repository.
 9. Automatic builds started by sessions MUST back off after repeated failures
    of one revision. A manual build MUST stay available during backoff.
 
+### Environment setup agent
+
+1. Personal owners and organization owners and admins MAY start an
+   environment setup run from the normal environment editor by choosing
+   the agent setup method, repositories, and a model. Guidance MUST be optional.
+   Without guidance, the agent MUST inspect the repositories and choose a useful
+   development setup. Model and variant controls MUST match new sessions.
+   The first repository MUST be on GitHub. Other members MAY only view runs.
+2. A run MUST work on a draft environment. Drafts MUST NOT be matched to
+   sessions, listed as environments, or built. Only the run's setup session
+   and its verification sessions MAY use the draft.
+3. The setup agent MUST NOT read secret values. It MAY write values it
+   generated. It MUST request user-owned credentials by key, with a reason
+   and repository references. Values MUST be entered in the environment
+   editor, never in chat. The editor MUST show the agent's reason as the
+   agent's, where the secret is stored, and that every session using the
+   environment can read it. Skip MUST always be available.
+4. The setup UI MUST NOT show network controls or host requests. The agent
+   MUST NOT discover, recommend, request, or set hosts. New environments use
+   the default network access. Refinements MUST retain existing policies.
+5. Existing required hosts and network restrictions MUST remain effective
+   during verification and subsequent sessions.
+6. A run MUST publish only after the completion gate passes: the latest
+   verification ran the draft's current revision, preparation succeeded,
+   every planned check passed, no request is pending, and the verification
+   ran under the network mode sessions will get. Publication MUST be
+   automatic after the gate passes, MUST NOT overwrite a target changed
+   after the draft was forked, and MUST keep the previous configuration so
+   an owner or admin MAY revert it. Reverting an environment changed after
+   publication MUST require explicit confirmation.
+7. The platform MUST NOT track pull requests for a run. When setup needs a
+   repository change, the agent MAY open a pull request and ask the user in
+   chat to merge it. Verification sessions MUST use the default branch, so
+   the gate passes only after the change is merged.
+8. A run MUST never wait silently. A stopped agent, the verification limit,
+   and publish failures MUST show their reason with a way to continue,
+   publish, or cancel.
+
 ### Workspace tail snapshots
 
 1. `WORKSPACE_SNAPSHOT_IDS` MUST accept a comma-separated allowlist of user or organization
@@ -333,13 +421,14 @@ repository.
    snapshot. Standalone sessions MUST NOT capture or restore one.
 3. A snapshot MUST belong to one workspace, user, organization, sandbox binding,
    and canonical directory. The source allocation is provenance, not session ownership.
-   Only isolated native Cloudflare Containers with interactive origins qualify.
-   A sandbox serves one workspace only. Other providers retain ordinary recovery.
+   Only isolated Cloudflare Containers and AWS EC2 sandboxes with interactive origins qualify.
+   A sandbox serves one workspace only. Other providers use ordinary recovery.
 4. All sibling sessions in that workspace MUST share one current snapshot.
    A sibling joining or leaving MUST NOT permanently disable future capture.
 5. Capture MAY run once after one minute of aggregate workspace inactivity.
    Preparation, native child executions, terminals and admitted filesystem mutations MUST
    fence capture. Provider capture MUST run outside the Sandbox DO queue and MUST NOT delay Stop.
+   EC2 capture MUST require the workload to stop and the data volume to unmount cleanly.
 6. Publication MUST reject changed allocation, connection, workspace binding, preparation,
    membership, activity or mutation generation. New admitted work MUST fence pending
    publication before dispatch and MUST NOT delete the current snapshot. A capture failure
@@ -351,8 +440,9 @@ repository.
    recreate a deleted workspace.
 8. When a private workspace snapshot exists, cold startup MUST use it as the only source.
    Selection MUST validate ownership, enrollment, provider, startup mode, image class and
-   the 30-day lifetime from durable Sandbox DO metadata. A later base image MUST NOT block
-   the restore. A compatible downloaded runtime release MAY update the restored disk.
+   the 30-day lifetime from durable Sandbox DO metadata. The provider checks base compatibility.
+   EC2 snapshots MUST use the same AWS connection and storage layout as capture.
+   A compatible downloaded runtime release MAY update the restored disk.
 9. Only a confirmed provider restore MAY supply frame-only workspace provenance.
    Every authorized sibling, including later joins, MUST receive it.
    Registration MUST reject supplied restore provenance. Older peers use ordinary recovery.
@@ -376,9 +466,18 @@ repository.
     discards. A failure that may be transient MUST also say that a new message retries. Diagnostics MUST identify workspace, requesting session, allocation, capture
     time, selected source and failure reason. Logs MUST NOT contain snapshot handles,
     credentials or file contents.
-13. Superseded descriptors MUST remain unselectable. Provider artifacts expire 30 days after
-    creation or their last restore; each restore resets this TTL. Snapshots preserve disk,
-    not running processes, terminals or memory.
+   After an issued EC2 restore fails, retry MUST use a new allocation after confirmed cleanup.
+   The EC2 host MUST mount the restored volume before the wrapper starts.
+13. Superseded descriptors MUST remain unselectable. Cloudflare artifacts expire 30 days after creation or their last restore.
+    EC2 workspace selection expires 30 days after capture. Snapshots preserve disk state only.
+
+### Scheduled wakeups
+
+Eligible Kilo v2 chats in registered Cloudflare workspaces can schedule one pending wakeup without approval. The workspace organization must appear in the Cloud Agent Worker's `CLOUD_WAKEUP_ORG_IDS` list. Wakeups are off by default and unavailable in personal chats. A wakeup runs in the same chat, even with the browser closed. A new user message does not cancel it. Stop in another chat does not cancel it either. The agent cannot schedule a Cloud wakeup during an active `/goal`.
+
+The pending wakeup shows its due time, prompt, mode and a Cancel action. Delays below ten minutes keep the sandbox awake. Longer waits can stop the sandbox early only after a fresh snapshot. Active sibling work and open terminals can prevent early stop. The sandbox reports **Sleeping** only after a confirmed stop. A snapshot saves files and chat history, not running processes, terminals or memory.
+
+Deleting the chat or workspace cancels its wakeup. If the organization is removed from the list, the Worker cancels its pending wakeup instead of firing it. If runtime authorization expires before the wakeup runs, the chat tells the user to send a message to continue. A failed snapshot restore offers **Start fresh** and does not run the wakeup on a clean checkout.
 
 ### Turn
 
@@ -494,18 +593,40 @@ repository.
    the user-set worktree name, otherwise the first surviving chat's non-default
    title, otherwise the repository and branch. This fallback MUST NOT depend on
    which chats are visible in the current search or recent-session page.
-   Selecting the worktree MUST open its latest open chat; when all its listed
+   Selecting the worktree MUST open its latest open chat; when all its
    chats are closed, it MUST open the worktree without reopening any of them.
    The row MUST remain visibly
    selected while any sibling is active and MUST reflect busy, question, or
    permission activity across all its chats. Its timestamp and overflow menu
    MUST share the session-row action slot. Associated pull-request information
    MUST use the existing session indicator and refresh behavior.
-2. Each open chat in the selected worktree MUST appear as a distinct tab in the
-   main chat header. Each tab MUST reflect its chat's live title, status, and
+   The server MUST calculate workspace activity and sidebar destination.
+   Activity priority MUST be question or permission, running or retry, latest-chat
+   failure or unexpected interruption, then idle. A failure MUST NOT outrank
+   running work. Only the most recently active chat MAY supply a failure.
+   Any newer chat status, including idle, MUST hide an older failure. This rule
+   intentionally replaces the previous idle-status failure retention behavior.
+   Busy or retry status MUST become stale after three hours. Queued or accepted
+   runs MUST NOT imply activity; they MAY keep summary polling active.
+   Workspaces and standalone sessions MUST appear in separate sidebar sections.
+   A stack MUST count as one workspace for visibility limits. The sidebar MUST
+   include all **Needs you** workspaces, at most 500 per manual folder, at most
+   500 **In review** workspaces, and at most 500 **Done** workspaces.
+   Ungrouped visibility MUST include the 50 stacks with the newest activity
+   across their layers. Folder limits MUST select the newest activity before
+   applying user ordering. A capped folder MUST show its full workspace total.
+   Search MUST find workspaces outside these visibility limits.
+2. The main chat header MUST show up to 50 open chat tabs in saved order for the
+   selected worktree. If the active chat is outside those 50, it MUST replace the
+   last visible chat tab. Other open chats MUST be accessible from **More tabs**.
+   The display limit MUST NOT close chats or limit the number of chats in a
+   worktree. Each tab MUST reflect its chat's live title, status, and
    progress, with only an **X** close action and no overflow menu. Double-clicking
    or double-tapping a tab MUST rename it inline; keyboard rename MUST remain
    available. Selecting a tab MUST open that chat's own address and transcript.
+   Closing the active tab MUST select the previous visible header tab, or the
+   next visible header tab if closing the first. If no open tab remains, the
+   worktree MUST be shown.
    The header MUST offer a split **+** / downward-chevron control: **+** opens a
    new chat, and the chevron offers **New chat** and eligible **New terminal**
    actions. Creation controls and the session list MUST remain accessible when
@@ -533,17 +654,27 @@ repository.
    Rebuilt worktrees MUST restore their pushed working branch rather than restart
    from the repository's default branch. An agent MAY still perform explicit Git
    operations during its chat.
-8. Deleting one chat MUST leave its siblings usable. Deleting the final chat
-   MUST require explicit confirmation that the workspace and its files will also
-   be deleted, then delete the worktree. The server MUST reject that conditional
-   workspace deletion if another root chat was created before deletion began.
+8. Deleting one chat MUST leave its siblings usable. In a
+   version 1 workspace, deleting the final chat MUST require explicit
+   confirmation that the workspace and its files will also be deleted, then
+   delete the worktree. The server MUST reject that conditional workspace
+   deletion if another root chat was created before deletion began. In a
+   version 2 workspace, deleting the final chat MUST keep the workspace and
+   its sandbox; only an explicit workspace deletion removes them.
 9. Existing ungrouped and legacy chats MUST remain individual sidebar rows and
    retain their current behavior. Worktree grouping MUST NOT change
    native-mobile chat behavior.
 10. Closing a chat tab MUST NOT delete its saved session, discard its transcript,
-    or stop its running work. Closed-tab preferences and tab order MUST survive
-    refresh and remain scoped to the current user and personal or organization
-    context. A closed chat MUST reopen only when the user opens that chat
+    or stop its running work. Closed-tab preferences and tab order MUST persist
+    on the workspace, survive refresh, and sync across windows, browsers, and
+    devices. They MUST remain scoped to the current user and personal or
+    organization context. Concurrent tab changes MUST preserve unrelated changes.
+    Sidebar summaries MUST include chat counts and navigation IDs, not chat lists.
+    The selected worktree MUST load open tabs separately. Closed tabs MUST NOT
+    appear open before their state is known. A browser MUST import its legacy local
+    tab preferences once and delete the local key only after successful import.
+    Existing server preferences MUST take precedence over imported preferences.
+    A closed chat MUST reopen only when the user opens that chat
     itself, for example from the Sessions list or its own link. Selecting its
     worktree, closing it while the app is still switching to it, going back
     from the closed tab, refreshing or restoring a window, or another window
@@ -551,9 +682,14 @@ repository.
     showing a chat closed elsewhere MUST move to an open chat or the worktree.
 11. The selected worktree MUST offer a **Sessions** list inside the split control's
     chevron menu, containing only closed chats and excluding already-open tabs.
-    Most recently closed chats MUST appear first, including after refresh;
+    The list MUST load on demand in pages of 20.
+    Most recently closed chats MUST appear first, including after refresh or
+    opening another browser or device;
     session creation or activity timestamps MUST NOT determine this order.
-    Selecting a closed chat MUST reopen it and remove it from that list. Closing
+    Selecting a closed chat MUST reopen it and remove it from that list across
+    windows and devices. Deleting a chat MUST remove it from closed tabs and tab
+    order. Tab changes for a locally pending chat MUST wait for confirmed workspace
+    membership before persistence. Closing
     the last chat MUST retain the selected worktree and access to its saved
     sessions and new-chat action; existing terminal tabs MUST remain usable.
 12. The user MUST be able to rename a worktree independently of its chats.
@@ -578,20 +714,24 @@ repository.
     the worktree is created, MAY be restored when its runtime is rehydrated, and
     MUST be reused by later chats.
 15. A workspace's delegated Cloud Agent MCP connection MAY create independent
-    child sessions and list, inspect, check exact message results, interrupt, or
-    send prompt follow-ups to its direct children. Each management operation
+    child sessions from any origin with runtime authorization, including at
+    nested depth. It MAY list and inspect direct children, read their transcripts
+    and artifacts, answer questions, send follow-ups, cancel queued messages,
+    stop work, and sync or restack their branches. It MAY create a new chat in a
+    direct child's workspace. This chat MUST remain manageable by the caller;
+    creating it MUST NOT start a turn. Each management operation
     MUST check current canonical-parent authorization and persisted child
     lineage, owner and organization. It MUST NOT manage the parent itself,
     sibling chats or unrelated sessions. Child completion callbacks MUST target
     either a new chat created in the parent's workspace
     (`workspace:new-chat`) or one existing chat in that workspace
     (`workspace:<session-id>`). The server MUST verify that a session target is
-    a root or sibling chat with the same owner, organization and workspace, and
-    that it is still accessible; it MUST reject a target outside the spawning
-    parent's workspace or any target that is a child session. The target chat
+    accessible and has the same owner, organization and workspace. For a
+    standalone parent, it MUST target that session. The target chat
     learns its own session id from the `cloud-agent-context` line in its turns.
     A `workspace:new-chat` callback starts the new chat with the child result as
-    its first message, and every workspace callback MUST be idempotent for the
+    its first message. A pending child question MUST use a separate callback
+    from completion. Every workspace callback MUST be idempotent for the
     persisted callback message ID. A child completion callback MUST render as a
     distinct child session message that identifies the child session, shows its
     reported result or failure, and links to that session. It MUST NOT render
@@ -731,7 +871,12 @@ are not a complete recovery mechanism. Exact recovery limits are documented in
    locally invent `sleeping`; new authoritative evidence is required.
 9. Details MUST group the current text status, runtime information, and known
    lifecycle timing. Runtime information MUST identify the provider and bounded
-   sandbox type using plain-language labels. Hover, click, and touch MUST show
+   sandbox type using plain-language labels. For an AWS sandbox, runtime
+   information MUST also show the fixed instance type and its capacity from the
+   approved set: 2 vCPU · 4 GiB, 2 vCPU · 8 GiB, 4 vCPU · 8 GiB, or
+   4 vCPU · 16 GiB. The instance type identifies the AWS machine, so an AWS
+   sandbox MUST NOT show a separate `Sandbox type` row. No other value is shown.
+   Hover, click, and touch MUST show
    the same popup, including a Debug section collapsed by default with labeled
    control-plane mode and reported CLI/wrapper versions. Hover MUST NOT move
    keyboard focus. Moving into the popup MUST keep it open; clicking the trigger
@@ -850,6 +995,13 @@ The following use SHOULD and are not enforced today:
 
 ## Changelog
 
+### 2026-12-08 -- Workspace-first sandbox contract
+
+- Defined the workspace version and lifecycle. A version 2 workspace can be blank,
+  repository-backed, or environment-backed, exists with zero chats, and keeps
+  its sandbox when the final chat is deleted. Version 1 workspace rules,
+  including deleting the workspace with its last chat, are unchanged.
+
 ### 2026-11-13 -- Multi-repository environments on Vercel
 
 - A multi-repository environment can now run on a Vercel sandbox. Saving one
@@ -892,6 +1044,12 @@ The following use SHOULD and are not enforced today:
   environment setup commands take effect after the next build.
 - Start commands also run after a session disk snapshot restore, because no
   process survives a snapshot.
+
+### 2026-11-04 -- Environment setup agent
+
+- Added environment setup runs: drafts, scoped setup agent, secret and
+  network requests, verification gate, automatic publication, and revert.
+  Repository changes go through pull requests that the user merges from chat.
 
 ### 2026-11-04 -- One sandbox per workspace
 

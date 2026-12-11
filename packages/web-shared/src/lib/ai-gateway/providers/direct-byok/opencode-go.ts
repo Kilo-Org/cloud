@@ -5,12 +5,13 @@ import { cachedDirectByokModelList } from '@kilocode/web-shared/lib/ai-gateway/p
 import {
   apiKeyUpstream,
   credentialHeaders,
-  faviconIcon,
+  providerListing,
   type DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { removeChatCompletionsMessageNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
+import { removeChatCompletionsMessageNames } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { isMinimaxModel } from '@kilocode/web-shared/lib/ai-gateway/providers/minimax';
 import { isQwenModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
+import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 
 const SESSION_HEADER = 'x-opencode-session';
 
@@ -18,12 +19,17 @@ function sessionHeaders(session: string): Record<string, string> {
   return { [SESSION_HEADER]: session };
 }
 
+const id = 'opencode-go';
+
 export default {
-  id: 'opencode-go',
+  id,
   models_dev_id: 'opencode-go',
   ...apiKeyUpstream({
     apiUrl: 'https://opencode.ai/zen/go/v1',
-    supportedChatApis: ['chat_completions', 'messages', 'responses'],
+    // Go serves every text model over every API, translating where the model speaks another one.
+    apiUrlOverrides: { generate_content: 'https://opencode.ai/inference/go/google/v1beta' },
+    supportedChatApis: ['chat_completions', 'messages', 'responses', 'generate_content'],
+    // Go translates native Gemini reasoning to reasoning_content on Chat Completions too.
     responseTransforms: ReasoningDetailsTransform.ReasoningContent,
   }),
   transformRequest(context) {
@@ -51,17 +57,15 @@ export default {
     return { ...credentialHeaders(upstream), ...sessionHeaders(randomUUID()) };
   },
   getAiSdkProvider(model) {
-    return isMinimaxModel(model) || isQwenModel(model) ? { aiSdkProvider: 'anthropic' } : null;
+    if (isMinimaxModel(model) || isQwenModel(model)) return { aiSdkProvider: 'anthropic' };
+    return isGeminiModel(model) ? { aiSdkProvider: 'google' } : null;
   },
-  models: cachedDirectByokModelList('opencode-go'),
-  provider_listing: {
-    dataPolicy: {
-      training: true,
-      retainsPrompts: true,
-      canPublish: false,
-      termsOfServiceURL: 'https://opencode.ai/legal/terms-of-service',
-      privacyPolicyURL: 'https://opencode.ai/legal/privacy-policy',
-    },
-    icon: faviconIcon('https://opencode.ai/'),
-  },
+  models: cachedDirectByokModelList(id),
+  provider_listing: providerListing({
+    siteUrl: 'https://opencode.ai/',
+    training: true,
+    retainsPrompts: true,
+    termsOfServiceURL: 'https://opencode.ai/legal/terms-of-service',
+    privacyPolicyURL: 'https://opencode.ai/legal/privacy-policy',
+  }),
 } satisfies DirectByokProvider;

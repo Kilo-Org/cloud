@@ -19,6 +19,7 @@ export const proxyErrorTypeSchema = z.enum([
   'rate_limit_exceeded',
   'account_restricted',
   'paid_model_auth_required',
+  'model_data_consent_required',
   'unsupported_fim_model',
   'unsupported_edit_model',
   'insufficient_credits',
@@ -35,6 +36,7 @@ export const proxyErrorTypeSchema = z.enum([
   'client_disconnect',
   'guardrail_blocked',
   'guardrail_unavailable',
+  'secure_proxy_credential_misconfigured',
 ]);
 
 export type ProxyErrorType = z.infer<typeof proxyErrorTypeSchema>;

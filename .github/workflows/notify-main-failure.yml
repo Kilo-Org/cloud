@@ -1,11 +1,11 @@
 name: Notify Main Workflow Failure
 
+# Out-of-band alert: keep the GitHub webhook so STS failures can still reach Slack.
 on:
   workflow_run:
-    # E2E retains its existing notification with per-scenario failure details.
+    # Cloud Agent E2E is deliberately not covered: it runs only on manual
+    # dispatch, so its failure is in front of the person who started it.
     workflows:
-      - Auto-docs intake
-      - Chromatic
       - CI
       - extension CI
       - kilo-app CI
@@ -21,12 +21,22 @@ permissions: {}
 
 jobs:
   notify:
+    # The mobile release runs on a schedule and a manual dispatch, not on push,
+    # so its failed scheduled run alerts. Its manual dispatch does not: a
+    # failure is already in front of the person who started it. Every other
+    # watched workflow alerts on its push run only.
     if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.event == 'push' &&
+      (
+        github.event.workflow_run.event == 'push' ||
+        (github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.name == 'kilo-app Release')
+      ) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     steps:
       - name: Build Slack payload
@@ -37,11 +47,11 @@ jobs:
             const run = context.payload.workflow_run;
             const commitUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/commit/${run.head_sha}`;
             const payload = {
-              text: `${run.name} failed on main: ${run.html_url}`,
+              text: `bot: ${run.name} failed on main: ${run.html_url}`,
               blocks: [
                 {
                   type: 'header',
-                  text: { type: 'plain_text', text: 'Workflow failed on main' },
+                  text: { type: 'plain_text', text: 'bot: Workflow failed on main' },
                 },
                 {
                   type: 'section',
@@ -66,6 +76,6 @@ jobs:
       - name: Notify Slack
         uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
         with:
-          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
+          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL }}
           webhook-type: incoming-webhook
           payload: ${{ steps.payload.outputs.payload }}

@@ -91,9 +91,6 @@ export function DestructiveConfirmDialog({
     setVisible(false);
   }, []);
 
-  // The caller's one-shot "put it away" edge. `dismiss` is a no-op while an
-  // action or a dismissal is already pending, so this only ever starts the
-  // dismissal — it never overrides a choice the person made.
   useEffect(() => {
     if (dismissRequested) {
       dismiss(onCancelRef.current);
@@ -119,6 +116,11 @@ export function DestructiveConfirmDialog({
         // The sheet floats above its content, never at the window top, so the
         // header reserves no status-bar clearance.
         topInset="never"
+        // The card draws no handle and no page chrome above the header, so the
+        // header's own padding is the whole band over the title: it takes the
+        // body's inset instead of the default `pt-4`, which left the title with
+        // twice the space over it that its divider leaves under it.
+        padTopToBody
         onDone={() => {
           dismiss(onCancel);
         }}
@@ -140,9 +142,6 @@ export function DestructiveConfirmDialog({
               variant="secondary"
               className="w-full"
               onPress={() => {
-                // Dismiss first, run after: the same hand-off Cancel and the
-                // destructive confirm use, so the reader is back on the screen
-                // — and sees whatever it reports — instead of under a sheet.
                 dismiss(extraAction.onPress);
               }}
             >

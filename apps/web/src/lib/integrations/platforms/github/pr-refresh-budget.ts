@@ -2,7 +2,7 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { captureException } from '@sentry/nextjs';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { z } from 'zod';
 import type { GitHubAppType } from './app-selector';
 
@@ -154,7 +154,8 @@ function parseClaimResult(raw: unknown, now: number): ClaimPrRefreshResult {
 export async function claimPrRefresh(input: ClaimPrRefreshInput): Promise<ClaimPrRefreshResult> {
   const now = Date.now();
   try {
-    const raw = await redisClient.eval(
+    const redis = await getRedisClient();
+    const raw = await redis.eval(
       CLAIM_SCRIPT,
       [cooldownKey(input.appType, input.installationId), attemptKey(input)],
       [now, ATTEMPT_TTL_MS]
@@ -171,7 +172,8 @@ export async function deferPrRefresh(input: DeferPrRefreshInput): Promise<void> 
   if (!Number.isFinite(resetAtMs)) return;
 
   try {
-    const raw = await redisClient.eval(
+    const redis = await getRedisClient();
+    const raw = await redis.eval(
       DEFER_SCRIPT,
       [cooldownKey(input.appType, input.installationId)],
       [now, resetAtMs]

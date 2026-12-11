@@ -24,17 +24,22 @@ import { userRouter } from '@/routers/user-router';
  *   integration pages, which reads the selectable list and the preferred
  *   ordering `ModelCombobox` groups it by.
  * - `user.*`: the connected-accounts page's provider list, link and unlink,
- *   plus the Discord guild status card.
+ *   plus the Discord guild status card. Link and unlink refuse the shell
+ *   credential (they need the account's browser session and an emailed code),
+ *   so the shell page shows the list without those actions; they stay mounted
+ *   because the shared cards name them.
  * - `organizations.withMembers`, `seats`,
  *   `subscription.getLatestSeatPurchaseStatus`: the SSO and data-collection
  *   cards, which load the organization row and its trial/read-only status.
- * - `organizations.sso.*` and `organizations.settings.updateDataCollection`:
- *   the SSO and data-collection cards' own reads and writes.
+ * - `organizations.sso.getConfig` and
+ *   `organizations.settings.updateDataCollection`: the SSO and
+ *   data-collection cards' own read and write. The card's
+ *   `generateAdminPortalLink` action is a web-only admin procedure and is not
+ *   mounted: the shell credential must not carry an admin action.
  * - `githubApps.*`, `gitlab.*`, `slack.*`, `linear.*`, `discord.*`: the
  *   provider detail pages' installation reads and connection actions. The
  *   organization-only GitHub procedures are absent because the shell suppresses
  *   the components that call them.
- * - `appShell.mintHandoff`: the bridge the app uses to open a shell page.
  *
  * Adding a procedure here widens that credential, so a page that needs a new
  * one must add it deliberately, with the same auth middleware it already uses.
@@ -62,7 +67,6 @@ export const appShellProceduresRouter = createTRPCRouter({
     },
     sso: {
       getConfig: organizationsRouter.sso.getConfig,
-      generateAdminPortalLink: organizationsRouter.sso.generateAdminPortalLink,
     },
     settings: {
       updateDataCollection: organizationsRouter.settings.updateDataCollection,

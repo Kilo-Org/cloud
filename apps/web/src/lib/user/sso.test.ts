@@ -11,10 +11,6 @@ jest.mock('@workos-inc/node', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  WORKOS_API_KEY: 'workos-test-key',
-}));
-
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
 }));
@@ -26,13 +22,21 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   skipCustomerSourceSurveyForOrgJoin: jest.fn(async () => {}),
 }));
 
-jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
-  resolveSsoAuthorityForDomain: jest.fn(async () => ({
-    status: 'required',
-    domain: 'example.com',
-    sourceOrganizationId: 'org-local',
-  })),
-}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const domains = new Set(['example.com', 'second.example.com']);
+  return {
+    resolveSsoAuthorityForDomain: jest.fn(async (domain: string) =>
+      domains.has(domain)
+        ? {
+            status: 'required',
+            domain,
+            sourceOrganizationId: 'org-local',
+            workosOrganizationId: null,
+          }
+        : { status: 'not_required', domain }
+    ),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(async () => {}),
@@ -52,6 +56,9 @@ import {
   skipCustomerSourceSurveyForOrgJoin,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { processSSOUserLogin } from './sso';
+import { WorkOS } from '@workos-inc/node';
+import { getWorkOsClient } from '@/lib/workos';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockAddSsoUserToOrganization = jest.mocked(addSsoUserToOrganization);
@@ -63,6 +70,44 @@ const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
 function getMockListOrganizations() {
   return mockWorkOSInstance.organizations.listOrganizations;
 }
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, WORKOS_API_KEY: 'workos-test-key' });
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+test('uses the selected WorkOS key and rejects a missing selected key before calling the SDK', async () => {
+  const previousRead = globalThis.__kilocodeServerSecretRead;
+  const missing = new Error('Selected WorkOS key is missing');
+  const constructor = jest.mocked(WorkOS);
+  try {
+    await getWorkOsClient();
+    expect(constructor).toHaveBeenLastCalledWith('workos-test-key');
+
+    installServerSecretRead(async name => {
+      expect(name).toBe('WORKOS_API_KEY');
+      return 'selected-workos-test-key';
+    });
+    await getWorkOsClient();
+    expect(constructor).toHaveBeenLastCalledWith('selected-workos-test-key');
+    // A caller that passes a budget forwards it; a caller without one keeps the one-argument form.
+    await getWorkOsClient({ timeout: 5_000, maxRetries: 0 });
+    expect(constructor).toHaveBeenLastCalledWith('selected-workos-test-key', {
+      timeout: 5_000,
+      maxRetries: 0,
+    });
+    const calls = constructor.mock.calls.length;
+
+    installServerSecretRead(async () => {
+      throw missing;
+    });
+    await expect(getWorkOsClient()).rejects.toBe(missing);
+    expect(constructor).toHaveBeenCalledTimes(calls);
+  } finally {
+    globalThis.__kilocodeServerSecretRead = previousRead;
+  }
+});
 
 describe('processSSOUserLogin', () => {
   beforeEach(() => {
@@ -111,6 +156,27 @@ describe('processSSOUserLogin', () => {
       'impact-click-123',
       trackingContext
     );
+    expect(mockAddSsoUserToOrganization).toHaveBeenCalledWith('org-local', 'user-workos', {
+      isNewUser: true,
+    });
+  });
+
+  it('provisions a user whose second claimed domain resolves to the authority', async () => {
+    getMockListOrganizations().mockResolvedValue({
+      data: [{ id: 'workos-org-second', name: 'Example Org', externalId: 'org-local' }],
+    });
+
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'new-user@second.example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'second.example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-second',
+      })
+    ).resolves.toBe(true);
+
     expect(mockAddSsoUserToOrganization).toHaveBeenCalledWith('org-local', 'user-workos', {
       isNewUser: true,
     });

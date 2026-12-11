@@ -1,23 +1,25 @@
 import type { MicrodollarUsageView } from '@kilocode/db/schema';
+import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 
 export type ApiResponse = GroupedDataResponse | PaginatedRawDataResponse;
 export type UsageForTableDisplay = MicrodollarUsageView & {
   is_ja4_whitelisted: boolean;
 };
 
-export type GroupByDimension = 'day' | 'week' | 'month' | 'userAgent' | 'model';
+export type TimeDimension = 'day' | 'week' | 'month';
+export type GroupByDimension = TimeDimension | 'model' | 'feature';
 
 export const TIME_WINDOW_OPTIONS = ['7d', '30d', '90d', 'all'] as const;
 export type TimeWindow = (typeof TIME_WINDOW_OPTIONS)[number];
 export const DEFAULT_TIME_WINDOW: TimeWindow = '7d';
 
 export type GroupedData = {
-  groupKey: string;
+  /** The group's value per requested dimension; null when the row has none. */
+  groups: Partial<Record<GroupByDimension, string | null>>;
   count: number;
   costDollars: number;
   inputTokens: number;
   outputTokens: number;
-  likelyAbuse: boolean | null;
 };
 
 export type RawPaginationMetadata = {
@@ -34,6 +36,10 @@ export type PaginatedRawDataResponse = {
 
 export type GroupedDataResponse = {
   data: GroupedData[];
+  /** True when the groups exceeded the server cap and only the first ones were returned. */
+  truncated: boolean;
+  /** The built usage window the groups are read from; null when nothing is built. */
+  coverage: UsageCoverage | null;
   classificationPerformed?: boolean;
 };
 

@@ -8,7 +8,6 @@ export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-crede
 export const KILOCLAW_AUDIENCE = 'kiloclaw';
 export const SESSION_INGEST_AUDIENCE = 'session-ingest';
 export const AI_ATTRIBUTION_AUDIENCE = 'ai-attribution';
-export const HTML_DEPLOY_AUDIENCE = 'deploy-builder:html-deploy';
 export const PAGES_AUDIENCE = 'pages';
 export const PAGES_DEV_AUDIENCE = 'pages-dev';
 
@@ -17,6 +16,8 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE =
   'git-token-service:bitbucket-workspace-access-token';
 export const BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE =
   'git-token-service:bitbucket-code-review:pull-request';
+export const BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE =
+  'git-token-service:bitbucket-code-review:pull-request-summary';
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE =
   'git-token-service:bitbucket-code-review:webhook-ensure';
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE =

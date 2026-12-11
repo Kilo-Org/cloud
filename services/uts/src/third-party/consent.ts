@@ -1,0 +1,653 @@
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_APPS_PAGE_PATH,
+  UTS_AUTHORIZE_PATH,
+  UTS_SIGNIN_CHOICE_PARAM,
+} from '@kilocode/uts-contracts';
+import { z } from 'zod';
+import type { UtsConfig } from '../env';
+import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
+import { classifyFailure } from '../oauth/errors';
+import { paramsOf, readForm } from '../oauth/params';
+import type { FeedPublish } from '../revocation/publish';
+import { type ScopeRegistry, accountOnlyRefusal, orgScopeRefusal } from '../scopes/policy';
+import {
+  isValidAccountParam,
+  returnPathOf,
+  signInChoices,
+  type SignInMethods,
+} from '../signin/flows';
+import {
+  type AppListing,
+  type ConsentView,
+  type OrganizationPicker,
+  PERSONAL_ORG_VALUE,
+  appSignInHref,
+  appsPage,
+  confirmAppPage,
+  consentPage,
+  messagePage,
+  signInPage,
+  unavailablePage,
+} from '../signin/pages';
+import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
+import { sessionCookieValue } from '../signin/session';
+import type { BrowserSession } from '../signin/store';
+import { sha256 } from '../token/credentials';
+import type { ConsentCursor, ThirdPartyAccess } from './store';
+
+/**
+ * The consent screen of third-party clients (design 5.9, 5.11). It runs inside the sign-in pages'
+ * hand-off once the user has a browser session. Consent is per client, organization and scope
+ * set: an active consent that covers the requested scopes approves the request at once; otherwise
+ * the user sees the client's name, its metadata URL, one consent line per scope and the
+ * organization, and ticks each line to allow. Allowing is a tier B action, decided inside the
+ * consent statement: a sign-in of this session within 10 minutes, or a passkey step-up of it. The
+ * form posts the same authorization URL back from this origin, so a page of another site cannot
+ * allow anything for the user.
+ *
+ * The apps page lists the account's consents and withdraws one: the statement revokes the
+ * consent and ends its grant families, and their `third_party_family` feed entries are published
+ * before the page answers.
+ */
+
+export type ConsentDeps = {
+  config: UtsConfig;
+  thirdParty: ThirdPartyAccess;
+  scopes: ScopeRegistry;
+  organizationPickerEnabled?: boolean;
+  /** The clock the consent screen reads to decide whether the sign-in is recent; tests fix it. */
+  now?: () => number;
+};
+
+/** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
+const TIER_B_RECENT_SIGN_IN_MS = 10 * 60 * 1000;
+
+/** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
+const RETRY_ORG_PARAM = 'retry_org';
+
+/**
+ * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
+ * (`auth_time > now() - interval '10 minutes' AND auth_time <= now()`): an older sign-in, or one
+ * dated in the future, has no recent-sign-in check to satisfy.
+ */
+function needsPasskeyStepUp(authTime: Date, nowMs: number): boolean {
+  const age = nowMs - authTime.getTime();
+  return age >= TIER_B_RECENT_SIGN_IN_MS || age < 0;
+}
+
+/** The consent part of the hand-off, for a request of a third-party client with a session. */
+export type ConsentStep = (
+  request: Request,
+  pending: PendingAuthorization,
+  session: BrowserSession
+) => Promise<HandoffResult>;
+
+/** The consent line of each scope; null when a scope has none (the registry check forbids it). */
+export function consentLines(
+  scopes: readonly string[],
+  registry: ScopeRegistry
+): { scope: string; text: string }[] | null {
+  const lines: { scope: string; text: string }[] = [];
+  for (const scope of scopes) {
+    const text = registry(scope)?.consentText ?? null;
+    if (text === null) return null;
+    lines.push({ scope, text });
+  }
+  return lines;
+}
+
+function interaction(response: Response): HandoffResult {
+  return { status: 'interaction', response };
+}
+
+export async function consentOrganizationPicker(
+  store: ThirdPartyAccess,
+  accountId: string,
+  clientId: string,
+  scopes: readonly string[],
+  registry: ScopeRegistry,
+  hint: string | null,
+  submitted?: string | null
+): Promise<OrganizationPicker> {
+  const allowPersonal = orgScopeRefusal(scopes, null, null, registry) === null;
+  const organizations = scopes.some(scope => registry(scope)?.accountOnly === true)
+    ? []
+    : await store(access => access.consentOrganizations(accountId, clientId));
+  const selected =
+    submitted !== undefined
+      ? submitted
+      : (organizations.find(org => org.lastConsented)?.id ?? hint);
+  return { organizations, selected, allowPersonal };
+}
+
+export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
+  const now = deps.now ?? Date.now;
+  return async (request, pending, session) => {
+    const lines = consentLines(pending.scopes, deps.scopes);
+    if (lines === null || pending.client.kind !== 'third_party') {
+      console.error(JSON.stringify({ event: 'uts.consent.no_consent_line' }));
+      return { status: 'denied' };
+    }
+    const client = pending.client;
+    // Every consent and confirm page is bound to the browser session that rendered it, so a form
+    // from another account's tab cannot approve this request under the signed-in account.
+    const formBinding = await authorizationFormBinding(session.sessionId, request);
+    const selected =
+      pending.orgHint !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+        ? { organizationId: pending.orgHint, binding: formBinding }
+        : undefined;
+    const view = async (
+      state: ConsentView['state'],
+      submitted?: string | null,
+      checkedScopes?: ReadonlySet<string>
+    ): Promise<HandoffResult> => {
+      try {
+        const picker =
+          deps.organizationPickerEnabled === true && selected === undefined
+            ? await consentOrganizationPicker(
+                deps.thirdParty,
+                session.accountId,
+                client.clientId,
+                pending.scopes,
+                deps.scopes,
+                pending.orgHint,
+                submitted
+              )
+            : undefined;
+        const retryUnavailable =
+          picker !== undefined &&
+          typeof submitted === 'string' &&
+          !picker.organizations.some(org => org.id === submitted);
+        const noEligibleChoice =
+          picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
+        const effectivePicker = retryUnavailable
+          ? { ...picker, selected: null, requireExplicitChoice: true }
+          : picker;
+        const warning = retryUnavailable
+          ? noEligibleChoice
+            ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
+            : 'The requested organization is not available for this account. Choose another option below or deny this request.'
+          : undefined;
+        // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
+        // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.
+        // The common fresh-session path reads nothing extra.
+        const sessionNeedsStepUp =
+          state === 'gate' ||
+          (needsPasskeyStepUp(session.authTime, now()) &&
+            !(await deps.thirdParty(store =>
+              store.hasFreshGateStepUp(session.accountId, session.sessionId)
+            )));
+        // A step-up needs a passkey to run: without one the Allow button is a dead end, so the
+        // page offers a fresh sign-in (the same request with the method choice) instead.
+        const hasPasskey =
+          !sessionNeedsStepUp ||
+          (await deps.thirdParty(store =>
+            store.hasPasskey(session.accountId, deps.config.relyingParty.rpId)
+          ));
+        const signInAgainHref = (() => {
+          const url = new URL(request.url);
+          url.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
+          return `${UTS_AUTHORIZE_PATH}${url.search}`;
+        })();
+        // The picker's preselected organization may already hold this exact consent, which the
+        // store reuses without the tier B check, so the page must not demand a passkey for it.
+        // Any listed organization can be reused, including one beside a refused or stale choice,
+        // and a personal choice the hidden picker posts is null like one the picker shows.
+        const consentedOrgs =
+          sessionNeedsStepUp && picker !== undefined
+            ? await deps.thirdParty(store =>
+                store.exactConsentedOrganizations(
+                  session.accountId,
+                  client.clientId,
+                  pending.scopes
+                )
+              )
+            : undefined;
+        return interaction(
+          consentPage({
+            clientName: client.name,
+            clientId: client.clientId,
+            lines,
+            orgId: effectivePicker === undefined ? pending.orgHint : null,
+            picker: effectivePicker,
+            ...(warning === undefined ? {} : { warning }),
+            redirectUri: pending.redirectUri,
+            rpId: deps.config.relyingParty.rpId,
+            confirmation: formBinding,
+            sessionId: session.sessionId,
+            state,
+            stepUp: sessionNeedsStepUp,
+            stepUpBlocked: sessionNeedsStepUp && !hasPasskey,
+            signInAgainHref,
+            signedInAs: session.primaryEmail ?? null,
+            consentedOrgs,
+            checkedScopes,
+          })
+        );
+      } catch (error) {
+        return failed(error, submitted);
+      }
+    };
+    const failed = (error: unknown, retryOrg?: string | null): HandoffResult => {
+      if (classifyFailure(error, 'consent') !== 'retryable') {
+        return interaction(
+          unavailablePage(false, null, null, appSignInHref(deps.config.environment))
+        );
+      }
+      // Retry the authorization request itself, but a POST retry must review again
+      // (`prompt=consent`) instead of replaying as a bare GET that could auto-approve. The
+      // submitted organization rides along so the review pre-selects it without approving it.
+      const url = new URL(request.url);
+      if (request.method === 'POST') {
+        url.searchParams.set('prompt', 'consent');
+        if (retryOrg !== undefined) {
+          url.searchParams.set(RETRY_ORG_PARAM, retryOrg === null ? PERSONAL_ORG_VALUE : retryOrg);
+        } else {
+          url.searchParams.delete(RETRY_ORG_PARAM);
+        }
+      }
+      return interaction(
+        unavailablePage(
+          true,
+          `${UTS_AUTHORIZE_PATH}${url.search}`,
+          null,
+          appSignInHref(deps.config.environment)
+        )
+      );
+    };
+
+    const existing = () =>
+      deps.thirdParty(store =>
+        store.findConsent({
+          accountId: session.accountId,
+          clientId: client.clientId,
+          orgId: pending.orgHint,
+          scopes: pending.scopes,
+          ...(selected !== undefined && {
+            selectedOrganizationBrowser: {
+              sessionId: session.sessionId,
+              authTime: session.authTime,
+            },
+          }),
+        })
+      );
+
+    /**
+     * The page the current session must see after a form whose binding does not name it (a tab
+     * that signed into another account): the request is never approved from that form, and the
+     * account that is signed in now reviews it under its own session.
+     */
+    const fresh = async (): Promise<HandoffResult> => {
+      let consentId: string | null;
+      try {
+        consentId = await existing();
+      } catch (error) {
+        return failed(error);
+      }
+      if (consentId !== null && client.redirectKind !== 'https') {
+        return interaction(
+          confirmAppPage(
+            client.name,
+            pending.redirectUri,
+            undefined,
+            undefined,
+            formBinding,
+            undefined,
+            session.primaryEmail ?? null,
+            null,
+            true
+          )
+        );
+      }
+      return await view('ask');
+    };
+
+    if (request.method !== 'POST') {
+      if (new URL(request.url).searchParams.get('prompt') === 'consent') {
+        const retryOrgRaw = new URL(request.url).searchParams.get(RETRY_ORG_PARAM);
+        const retrySubmitted =
+          retryOrgRaw === null
+            ? undefined
+            : retryOrgRaw === PERSONAL_ORG_VALUE
+              ? null
+              : z.uuid().safeParse(retryOrgRaw).data;
+        return await view('ask', retrySubmitted);
+      }
+      let consentId: string | null;
+      try {
+        consentId = await existing();
+      } catch (error) {
+        return failed(error);
+      }
+      if (consentId === null) return await view('ask');
+      // RFC 8252 section 8.6: another app can claim a private-use scheme, and any local process
+      // can listen on a loopback port, so a request that returns to either completes only from
+      // the confirm page's same-origin POST, never a GET.
+      if (client.redirectKind !== 'https') {
+        return interaction(
+          confirmAppPage(
+            client.name,
+            pending.redirectUri,
+            undefined,
+            selected,
+            formBinding,
+            undefined,
+            session.primaryEmail ?? null,
+            null,
+            true
+          )
+        );
+      }
+      return approved(session, pending, consentId);
+    }
+
+    if (!isSameOriginPost(request)) {
+      return interaction(
+        messagePage(
+          'Allow an app',
+          'Open this page again.',
+          403,
+          appSignInHref(deps.config.environment)
+        )
+      );
+    }
+    const form = await readForm(request);
+    if (form.status === 'invalid') {
+      return interaction(
+        messagePage(
+          'Allow an app',
+          'Open this page again.',
+          400,
+          appSignInHref(deps.config.environment)
+        )
+      );
+    }
+    const confirmation = form.params.one('confirmation');
+    if (confirmation.status !== 'present' || confirmation.value !== formBinding) {
+      return selected !== undefined ? { status: 'denied' } : await fresh();
+    }
+    const decision = form.params.one('decision');
+    if (decision.status === 'present' && decision.value === 'deny') return { status: 'denied' };
+    if (decision.status === 'absent') {
+      // The confirm page's POST: it approves only under a consent the account already holds.
+      let consentId: string | null;
+      try {
+        consentId = await existing();
+      } catch (error) {
+        return failed(error);
+      }
+      return consentId === null ? await view('ask') : approved(session, pending, consentId);
+    }
+    const orgField = form.params.one('organization');
+    const submittedOrg =
+      orgField.status !== 'present'
+        ? null
+        : orgField.value === PERSONAL_ORG_VALUE
+          ? null
+          : z.uuid().safeParse(orgField.value).data;
+    if (
+      orgField.status === 'repeated' ||
+      submittedOrg === undefined ||
+      (orgField.status !== 'absent' &&
+        (selected !== undefined || deps.organizationPickerEnabled !== true))
+    ) {
+      return { status: 'denied' };
+    }
+    const orgId =
+      selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
+    if (
+      deps.organizationPickerEnabled === true &&
+      (accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
+        (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null))
+    ) {
+      return { status: 'denied' };
+    }
+    const ticked = new Set(form.params.all('consent'));
+    if (
+      decision.status !== 'present' ||
+      decision.value !== 'allow' ||
+      ticked.size !== pending.scopes.length ||
+      !pending.scopes.every(scope => ticked.has(scope))
+    ) {
+      return await view('untick', orgField.status === 'present' ? submittedOrg : undefined, ticked);
+    }
+    const cookie = sessionCookieValue(request);
+    if (cookie === null) return { status: 'denied' };
+    let granted;
+    try {
+      const sessionTokenHash = await sha256(cookie);
+      granted = await deps.thirdParty(store =>
+        store.grantConsent({
+          environment: deps.config.environment,
+          sessionTokenHash,
+          clientId: client.clientId,
+          orgId,
+          scopes: pending.scopes,
+        })
+      );
+    } catch (error) {
+      return failed(error, orgField.status === 'present' ? submittedOrg : undefined);
+    }
+    switch (granted.outcome) {
+      case 'granted':
+        return approved(session, { ...pending, orgHint: orgId }, granted.consentId);
+      case 'gate_required':
+        return await view('gate', orgId, ticked);
+      case 'no_session': {
+        const { pathname, search } = new URL(request.url);
+        return interaction(
+          signInPage(signInChoices(methods, request, returnPathOf(`${pathname}${search}`)))
+        );
+      }
+      case 'unknown_client':
+      case 'org_denied':
+        return { status: 'denied' };
+    }
+  };
+}
+
+function approved(
+  session: BrowserSession,
+  pending: PendingAuthorization,
+  consentId: string
+): HandoffResult {
+  return {
+    status: 'approved',
+    approval: {
+      clientKind: 'third_party',
+      consentId,
+      accountId: session.accountId,
+      browserSessionId: session.sessionId,
+      authTime: session.authTime,
+      amr: session.amr,
+      orgId: pending.orgHint,
+    },
+  };
+}
+
+export type AppsPageDeps = ConsentDeps & {
+  methods: SignInMethods;
+  /** Writes the withdrawn families' feed entries to the feed objects (src/revocation/publish.ts). */
+  publish: FeedPublish;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The exact PostgreSQL timestamp text a cursor may carry: shape first, then a real calendar date. */
+const CURSOR_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|[+-](?:0\d|1[0-5])(?::[0-5]\d)?)$/;
+
+function isCursorTimestamp(value: string): boolean {
+  const match = CURSOR_TIMESTAMP.exec(value);
+  if (match === null) return false;
+  const [, year, month, day, hour, minute, second] = match.map(Number);
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
+/** The `cursor` query value: base64url of `<grantedAt text>|<consentId>`, both revalidated here. The timestamp text is carried verbatim, so its microsecond precision survives. */
+const CursorSchema = z.string().transform((value, context) => {
+  let decoded: string;
+  try {
+    decoded = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+  } catch {
+    context.addIssue({ code: 'custom', message: 'cursor is not base64url' });
+    return z.NEVER;
+  }
+  const [grantedAt, consentId, ...rest] = decoded.split('|');
+  if (
+    rest.length !== 0 ||
+    consentId === undefined ||
+    !UUID.test(consentId) ||
+    grantedAt === undefined ||
+    !isCursorTimestamp(grantedAt)
+  ) {
+    context.addIssue({ code: 'custom', message: 'cursor is malformed' });
+    return z.NEVER;
+  }
+  return { grantedAt, consentId } satisfies ConsentCursor;
+});
+
+function encodeCursor(cursor: ConsentCursor): string {
+  return btoa(`${cursor.grantedAt}|${cursor.consentId}`)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+/** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
+export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    return messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
+  }
+  const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
+  if (
+    accountParam.status === 'repeated' ||
+    (accountParam.status === 'present' && !isValidAccountParam(accountParam.value))
+  ) {
+    return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
+  }
+  const expectedQueryAccount = accountParam.status === 'present' ? accountParam.value : null;
+  const cursorParam = paramsOf(new URL(request.url).searchParams).one('cursor');
+  const parsedCursor =
+    cursorParam.status === 'present' ? CursorSchema.safeParse(cursorParam.value) : null;
+  if (cursorParam.status === 'repeated' || (parsedCursor !== null && !parsedCursor.success)) {
+    return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
+  }
+  const cursor =
+    request.method === 'GET' && parsedCursor?.success === true ? parsedCursor.data : null;
+  const appsReturnPath = (account: string | null) =>
+    account === null
+      ? UTS_APPS_PAGE_PATH
+      : `${UTS_APPS_PAGE_PATH}?${new URLSearchParams({ account }).toString()}`;
+  const returnPath = appsReturnPath(expectedQueryAccount);
+  const wrongAccountNotice = (primaryEmail: string) =>
+    `You are signed in as ${primaryEmail}, which is a different account. Sign in to the account you opened settings from to manage its connected apps.`;
+  const signIn = (notice?: string, nextReturnPath = returnPath) => {
+    const choices = signInChoices(deps.methods, request, nextReturnPath);
+    return signInPage(notice === undefined ? choices : { ...choices, notice });
+  };
+  const cookie = sessionCookieValue(request);
+  if (cookie === null) return signIn();
+  let message: string | null = null;
+  let status = 200;
+  let expectedAccount: string | null = null;
+  try {
+    const sessionTokenHash = await sha256(cookie);
+    if (request.method === 'POST') {
+      if (!isSameOriginPost(request)) {
+        return messagePage('Apps with access', 'Open this page again.', 403, returnPath);
+      }
+      const form = await readForm(request);
+      const consentParam = form.status === 'ok' ? form.params.one('consent_id') : null;
+      if (consentParam?.status !== 'present' || !UUID.test(consentParam.value)) {
+        return messagePage('Apps with access', 'Open this page again.', 400, returnPath);
+      }
+      const expectedParam = form.status === 'ok' ? form.params.one('expected_account') : null;
+      if (
+        expectedParam?.status !== 'present' ||
+        !isValidAccountParam(expectedParam.value) ||
+        (expectedQueryAccount !== null && expectedParam.value !== expectedQueryAccount)
+      ) {
+        return messagePage('Apps with access', 'Open this page again.', 400, returnPath);
+      }
+      const expectedAccountId = expectedParam.value;
+      expectedAccount = expectedAccountId;
+      const consentId = consentParam.value;
+      const withdrawn = await deps.thirdParty(store =>
+        store.withdrawConsent({
+          environment: deps.config.environment,
+          sessionTokenHash,
+          consentId,
+          expectedAccountId,
+        })
+      );
+      if (withdrawn.outcome === 'no_session')
+        return signIn(undefined, appsReturnPath(expectedAccountId));
+      if (withdrawn.outcome === 'wrong_account') {
+        return signIn(
+          wrongAccountNotice(withdrawn.primaryEmail),
+          appsReturnPath(expectedAccountId)
+        );
+      }
+      if (withdrawn.outcome === 'not_found') {
+        message = 'That access was already withdrawn.';
+      } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
+        message =
+          withdrawn.remainingForClient > 0
+            ? 'That access was withdrawn. The app still has other access you allowed.'
+            : 'Access withdrawn. The app can no longer act for you.';
+      } else {
+        message =
+          withdrawn.remainingForClient > 0
+            ? 'That access was withdrawn. It can take a few minutes to stop everywhere. The app still has other access you allowed.'
+            : 'Access withdrawn. It can take a few minutes to stop everywhere.';
+        status = 202;
+      }
+    }
+    const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash, cursor));
+    const boundAccount = expectedQueryAccount ?? expectedAccount;
+    if (listing === null) {
+      return signIn(message ?? undefined, appsReturnPath(boundAccount));
+    }
+    if (boundAccount !== null && listing.accountId !== boundAccount) {
+      const mismatch = wrongAccountNotice(listing.primaryEmail);
+      return signIn(
+        message === null ? mismatch : `${message} ${mismatch}`,
+        appsReturnPath(boundAccount)
+      );
+    }
+    // A continuation page with nothing on it (its last consent was withdrawn, or the cursor is
+    // stale) goes back to the first page instead of claiming no app has access at all.
+    if (cursor !== null && listing.consents.length === 0) {
+      return new Response(null, {
+        status: 303,
+        headers: { Location: appsReturnPath(listing.accountId) },
+      });
+    }
+    const apps: AppListing[] = listing.consents.map(consent => ({
+      consentId: consent.consentId,
+      clientName: consent.clientName,
+      clientId: consent.clientId,
+      lines: consent.scopes.map(scope => deps.scopes(scope)?.consentText ?? scope),
+      orgId: consent.orgId,
+      grantedAt: consent.grantedAt,
+    }));
+    return appsPage(
+      apps,
+      message,
+      status,
+      { accountId: listing.accountId, primaryEmail: listing.primaryEmail },
+      appsReturnPath(listing.accountId),
+      listing.nextCursor === null
+        ? null
+        : `${appsReturnPath(listing.accountId)}&cursor=${encodeCursor(listing.nextCursor)}`
+    );
+  } catch (error) {
+    return unavailablePage(classifyFailure(error, 'apps_page') === 'retryable', returnPath);
+  }
+}

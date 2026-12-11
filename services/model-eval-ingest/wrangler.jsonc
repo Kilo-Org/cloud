@@ -6,7 +6,17 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-02-26",
   "compatibility_flags": ["nodejs_compat"],
+  // The deploy attaches the custom domain beside the script's `workers.dev` name. The sender and
+  // this Worker's STS resource origin still name the `workers.dev` address (vars below), so
+  // `workers_dev` stays on until every caller moves to this domain (IMP-20).
   "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "model-eval-ingest.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
   "dev": {
     "port": 8798,
     "local_protocol": "http",
@@ -21,10 +31,14 @@
       "persist": true,
       "invocation_logs": false,
     },
+    // Traces stay off: the ingest routes make no outbound call a trace would explain.
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "vars": {
     "ENVIRONMENT": "production",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://model-eval-ingest.engineering-e11.workers.dev",
   },
   "triggers": {
     "crons": ["*/15 * * * *"],
@@ -43,24 +57,23 @@
       "entrypoint": "Dashboard",
     },
   ],
-  "secrets_store_secrets": [
-    {
-      "binding": "INTERNAL_API_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
-    },
-  ],
   "env": {
     "dev": {
       "name": "model-eval-ingest-dev",
-      "workers_dev": true,
+      "logpush": true,
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      "triggers": {
+        "crons": [],
+      },
       "vars": {
         "ENVIRONMENT": "development",
       },
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],
@@ -69,13 +82,6 @@
           "binding": "BENCH_DASHBOARD",
           "service": "kilo-bench-dashboard-dev",
           "entrypoint": "Dashboard",
-        },
-      ],
-      "secrets_store_secrets": [
-        {
-          "binding": "INTERNAL_API_SECRET",
-          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "INTERNAL_API_SECRET_DEV",
         },
       ],
     },

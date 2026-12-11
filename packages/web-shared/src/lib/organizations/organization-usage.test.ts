@@ -7,6 +7,8 @@ import {
   credit_transactions,
   organizations,
   organization_memberships,
+  organization_user_limits,
+  organization_seats_purchases,
   organization_user_usage,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -28,6 +30,7 @@ import {
   mutateOrganizationUsage,
   scheduleOrganizationLowBalanceAlert,
   updateOrganizationUserLimit,
+  insertOrganizationUserLimitIfAbsent,
 } from './organization-usage';
 import { createOrganizationUsage } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
 
@@ -482,6 +485,112 @@ describe('Organization Usage Functions', () => {
         .where(eq(organization_user_usage.organization_id, missingOrganizationId));
 
       expect(usageRows).toEqual([]);
+    });
+
+    test('charges a soft-deleted organization without recording per-user usage', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Soft Deleted Org', user.id, 50_000);
+      const usage = await createOrganizationUsage(5_000, user.id, organization.id);
+
+      await markOrganizationAsDeleted(organization.id);
+
+      const result = await db.transaction(tx => mutateOrganizationUsage(tx, usage));
+
+      expect(result).toMatchObject({
+        crossedMinimumBalance: false,
+        minimumBalanceMicrodollars: null,
+      });
+
+      const [organizationRow] = await db
+        .select({
+          microdollars_used: organizations.microdollars_used,
+          microdollars_balance: organizations.microdollars_balance,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organization.id));
+
+      expect(organizationRow).toEqual({
+        microdollars_used: 5_000,
+        microdollars_balance: 45_000,
+      });
+
+      const usageRows = await db
+        .select({ id: organization_user_usage.id })
+        .from(organization_user_usage)
+        .where(eq(organization_user_usage.organization_id, organization.id));
+
+      expect(usageRows).toEqual([]);
+    });
+
+    test('charges an organization for a non-member without recording per-user usage', async () => {
+      const owner = await insertTestUser();
+      const nonMember = await insertTestUser();
+      const organization = await createTestOrganization('Non-member Charge Org', owner.id, 50_000);
+      const usage = await createOrganizationUsage(5_000, nonMember.id, organization.id);
+
+      const result = await db.transaction(tx => mutateOrganizationUsage(tx, usage));
+
+      expect(result).toMatchObject({
+        crossedMinimumBalance: false,
+        minimumBalanceMicrodollars: null,
+      });
+
+      const [organizationRow] = await db
+        .select({
+          microdollars_used: organizations.microdollars_used,
+          microdollars_balance: organizations.microdollars_balance,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, organization.id));
+
+      expect(organizationRow).toEqual({
+        microdollars_used: 5_000,
+        microdollars_balance: 45_000,
+      });
+
+      const usageRows = await db
+        .select({ id: organization_user_usage.id })
+        .from(organization_user_usage)
+        .where(eq(organization_user_usage.organization_id, organization.id));
+
+      expect(usageRows).toEqual([]);
+    });
+
+    test('returns an independent empty result for each call', async () => {
+      const kiloUserId = '00000000-0000-0000-0000-000000000000';
+      const createdAt = new Date().toISOString();
+
+      const first = await db.transaction(tx =>
+        mutateOrganizationUsage(tx, {
+          kilo_user_id: kiloUserId,
+          organization_id: null,
+          cost: 5_000,
+          created_at: createdAt,
+        })
+      );
+      const second = await db.transaction(tx =>
+        mutateOrganizationUsage(tx, {
+          kilo_user_id: kiloUserId,
+          organization_id: null,
+          cost: 5_000,
+          created_at: createdAt,
+        })
+      );
+
+      expect(first).not.toBe(second);
+      expect(first).toEqual({
+        crossedMinimumBalance: false,
+        recipients: [],
+        minimumBalanceMicrodollars: null,
+      });
+
+      first.recipients.push('billing@example.com');
+
+      expect(second).toEqual({
+        crossedMinimumBalance: false,
+        recipients: [],
+        minimumBalanceMicrodollars: null,
+      });
     });
 
     test('increments organization user usage for same daily bucket', async () => {
@@ -1410,6 +1519,160 @@ describe('microdollars_used tracking', () => {
       return { member, parent, child };
     }
 
+    const TRIAL_ENDED = '2025-01-01T00:00:00.000Z';
+    const TRIAL_RUNNING = '2999-01-01T00:00:00.000Z';
+
+    // A child whose parent's trial end, paid purchases and SSO domain decide the family's trust.
+    async function familyChildOfParent(facts: {
+      freeTrialEndAt: string | null;
+      createdAt?: string;
+      paidMicrodollars?: number;
+      paidSeat?: { amountUsd: number; status: 'active' | 'trialing' | 'incomplete' };
+      ssoDomain?: string;
+    }) {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      const parent = await createTestOrganization('Parent Org', owner.id, 100_000);
+      const child = await createTestOrganization('Child Org', owner.id, 5_000, undefined, false);
+      await db
+        .update(organizations)
+        .set({
+          free_trial_end_at: facts.freeTrialEndAt,
+          ...(facts.createdAt ? { created_at: facts.createdAt } : {}),
+          ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
+        })
+        .where(eq(organizations.id, parent.id));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      if (facts.paidMicrodollars) {
+        await db.insert(credit_transactions).values({
+          kilo_user_id: owner.id,
+          organization_id: parent.id,
+          amount_microdollars: facts.paidMicrodollars,
+          is_free: false,
+          description: 'Organization top-up',
+        });
+      }
+      if (facts.paidSeat) {
+        await db.insert(organization_seats_purchases).values({
+          organization_id: parent.id,
+          subscription_stripe_id: `sub_${crypto.randomUUID()}`,
+          seat_count: 3,
+          amount_usd: facts.paidSeat.amountUsd,
+          subscription_status: facts.paidSeat.status,
+          starts_at: TRIAL_ENDED,
+          expires_at: TRIAL_RUNNING,
+        });
+      }
+      await addUserToOrganization(child.id, member.id, 'member');
+      return { member, parent, child };
+    }
+
+    test('trusts a sub-organization of a parent that paid for credits', async () => {
+      const { member, parent, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        paidMicrodollars: 100_000,
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer).toMatchObject({
+        rootOrganizationId: parent.id,
+        trustedOrganization: true,
+      });
+    });
+
+    test('trusts a sub-organization of a parent that paid for seats', async () => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        paidSeat: { amountUsd: 180, status: 'active' },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test('trusts a parent that bought seats during its trial', async () => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_RUNNING,
+        paidSeat: { amountUsd: 180, status: 'trialing' },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test.each([
+      ['no charge', { amountUsd: 0, status: 'active' }],
+      ['an unpaid subscription', { amountUsd: 180, status: 'incomplete' }],
+    ] as const)('does not count a seat row with %s as payment', async (_name, paidSeat) => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        paidSeat: { ...paidSeat },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(false);
+    });
+
+    test('reads an unset trial end as the standard trial length from creation', async () => {
+      const expired = await familyChildOfParent({
+        freeTrialEndAt: null,
+        createdAt: TRIAL_ENDED,
+        paidMicrodollars: 100_000,
+      });
+      const running = await familyChildOfParent({
+        freeTrialEndAt: null,
+        createdAt: new Date().toISOString(),
+        paidMicrodollars: 100_000,
+      });
+
+      const expiredResult = await getBalanceForOrganizationUser(
+        expired.child.id,
+        expired.member.id
+      );
+      const runningResult = await getBalanceForOrganizationUser(
+        running.child.id,
+        running.member.id
+      );
+
+      expect(expiredResult.payer?.bouncer?.trustedOrganization).toBe(true);
+      expect(runningResult.payer?.bouncer?.trustedOrganization).toBe(false);
+    });
+
+    test('trusts a parent that proved its domain with SSO without paid purchases', async () => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        ssoDomain: 'parent.example.com',
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test.each([
+      [
+        'a paid parent still in its trial',
+        { freeTrialEndAt: TRIAL_RUNNING, paidMicrodollars: 100_000 },
+      ],
+      ['a parent that has never paid and has no SSO domain', { freeTrialEndAt: TRIAL_ENDED }],
+    ] as const)('does not trust a sub-organization of %s', async (_name, facts) => {
+      const { member, parent, child } = await familyChildOfParent(facts);
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer).toMatchObject({
+        rootOrganizationId: parent.id,
+        trustedOrganization: false,
+      });
+    });
+
     test('reports a child organization as its parent with the family totals', async () => {
       const { member, parent, child } = await familyChild();
 
@@ -1509,6 +1772,41 @@ describe('microdollars_used tracking', () => {
         totalMicrodollarsAcquired: 15_000,
       });
       expect(result.balance).toBe(0.009);
+    });
+  });
+
+  describe('insertOrganizationUserLimitIfAbsent', () => {
+    test('inserts once and preserves the established cap, even under concurrent calls', async () => {
+      const owner = await insertTestUser();
+      const organization = await createTestOrganization('Atomic cap Org', owner.id, 0);
+      const user = await insertTestUser();
+      const limitOf = async () =>
+        db
+          .select({ microdollar_limit: organization_user_limits.microdollar_limit })
+          .from(organization_user_limits)
+          .where(
+            and(
+              eq(organization_user_limits.organization_id, organization.id),
+              eq(organization_user_limits.kilo_user_id, user.id),
+              eq(organization_user_limits.limit_type, 'daily')
+            )
+          );
+
+      const raced = await Promise.all([
+        insertOrganizationUserLimitIfAbsent(organization.id, user.id, 25),
+        insertOrganizationUserLimitIfAbsent(organization.id, user.id, 99),
+      ]);
+      expect(raced.filter(Boolean)).toHaveLength(1);
+      const [winner] = await limitOf();
+      expect([25_000_000, 99_000_000]).toContain(winner?.microdollar_limit);
+
+      await expect(insertOrganizationUserLimitIfAbsent(organization.id, user.id, 7)).resolves.toBe(
+        false
+      );
+      expect(await limitOf()).toEqual([winner]);
+      await expect(
+        insertOrganizationUserLimitIfAbsent(organization.id, user.id, 2001)
+      ).rejects.toThrow('Daily usage limit must be between $0 and $2000');
     });
   });
 });

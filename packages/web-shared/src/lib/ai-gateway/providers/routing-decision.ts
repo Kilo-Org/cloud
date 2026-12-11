@@ -12,6 +12,7 @@ import {
   ProviderTypeSchema,
   type ProviderType,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { KiloRequestFactsSchema } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { getByokKeyDefaultRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import type { KeyPlanStep } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 
@@ -24,6 +25,10 @@ const ByokCandidateSkipReasonSchema = z.enum([
   'model-unavailable',
   'provider-settings',
   'ignored-by-request',
+  /** The key could not be decrypted, or authenticating with its upstream failed. */
+  'unusable-credential',
+  /** The KMS service did not open the key, such as during an outage. */
+  'unreadable-credential',
 ]);
 
 export type ByokCandidateSkipReason = z.infer<typeof ByokCandidateSkipReasonSchema>;
@@ -54,6 +59,8 @@ const PartnerSkipReasonSchema = z.enum([
   'provider-settings',
   'unsupported-reasoning-effort',
   'invalid-credentials',
+  /** The partner's upstream failed earlier in the session; see `partner-upstream-error-cache.ts`. */
+  'recent-upstream-error',
 ]);
 
 export type PartnerSkipReason = z.infer<typeof PartnerSkipReasonSchema>;
@@ -61,8 +68,48 @@ export type PartnerSkipReason = z.infer<typeof PartnerSkipReasonSchema>;
 const CustomLlmVisibilitySchema = z.enum(['public', 'private']);
 
 /**
+ * Why a BYOK route the owner configured for the request could not serve it, which makes the
+ * request eligible for the owner's Kilo-credits fallback (see `kilo-credits-fallback.ts`).
+ */
+export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
+  z.object({
+    route: z.literal('byok-key'),
+    provider_id: UserByokProviderIdSchema,
+    /**
+     * `provider-settings`: the request's or organization's provider settings keep a Vercel AI
+     * Gateway key from serving the model. `unusable-credential`: authenticating with the key's
+     * upstream failed before the request was sent.
+     */
+    reason: z.enum([
+      'provider-settings',
+      'unsupported-api-kind',
+      'unreadable-credential',
+      'unusable-credential',
+    ]),
+  }),
+  z.object({
+    route: z.literal('chatgpt'),
+    /**
+     * `not-connected`: the stored connection is not in the connected state. `refresh-failed`: a
+     * transient token refresh failure. `connector-gone`: the account that connected the
+     * organization's shared connection is gone.
+     */
+    reason: z.enum([
+      'not-connected',
+      'reconnect',
+      'unreadable-credential',
+      'refresh-failed',
+      'connector-gone',
+    ]),
+  }),
+  z.object({ route: z.literal('claude-billing'), reason: z.enum(['unavailable', 'reconnect']) }),
+]);
+
+export type ByokUnservableReason = z.infer<typeof ByokUnservableReasonSchema>;
+
+/**
  * Steps in the order `getProvider` took them, ending at the one that decided the result. The local
- * fake LLM and organization policy steps are listed only when they applied.
+ * fake LLM, organization policy and managed-routes-only steps are listed only when they applied.
  */
 const RoutingDecisionStepSchema = z.union([
   z.object({ step: z.literal('local-fake-llm'), outcome: z.literal('selected') }),
@@ -80,18 +127,25 @@ const RoutingDecisionStepSchema = z.union([
     step: z.literal('custom-llm'),
     outcome: z.literal('rejected'),
     visibility: CustomLlmVisibilitySchema,
-    reason: z.enum(['country-denied', 'not-eligible', 'invalid-credentials']),
+    /** `unreadable-credential`: the KMS service did not open the stored credentials. */
+    reason: z.enum([
+      'country-denied',
+      'not-eligible',
+      'invalid-credentials',
+      'unreadable-credential',
+    ]),
   }),
   z.object({
     step: z.literal('direct-byok-model'),
     outcome: z.literal('skipped'),
     reason: z.literal('no-match'),
   }),
+  /** `disabled`: the key exists but is disabled. */
   z.object({
     step: z.literal('direct-byok-model'),
     outcome: z.literal('skipped'),
     provider_id: z.string(),
-    reason: z.literal('no-key'),
+    reason: z.enum(['no-key', 'disabled']),
   }),
   z.object({
     step: z.literal('direct-byok-model'),
@@ -105,17 +159,54 @@ const RoutingDecisionStepSchema = z.union([
     reason: z.literal('catalog-only'),
     catalog_model_id: z.string().nullable(),
   }),
+  /** An organization private provider's model id, which no other route serves, that its private provider cannot serve. */
+  z.object({
+    step: z.literal('direct-byok-model'),
+    outcome: z.literal('rejected'),
+    provider_id: z.string(),
+    reason: z.enum([
+      'no-organization',
+      'no-key',
+      'disabled',
+      'unknown-model',
+      'invalid-credentials',
+    ]),
+  }),
+  /** The KMS service did not open the key of a direct BYOK model id, such as during an outage. */
+  z.object({
+    step: z.literal('direct-byok-model'),
+    outcome: z.literal('rejected'),
+    provider_id: z.string(),
+    reason: z.literal('unreadable-credential'),
+  }),
   z.object({ step: z.literal('organization-policy'), excluded_provider_ids: z.array(z.string()) }),
+  /**
+   * An auto-routing benchmark call (`managedRoutesOnly`): every route the owner pays for, and any
+   * partner route, is passed over, and the `kilo` step follows.
+   */
+  z.object({ step: z.literal('managed-routes-only') }),
   z.object({ step: z.literal('chatgpt'), outcome: z.literal('selected') }),
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('rejected'),
-    reason: z.literal('reconnect'),
+    /** `unreadable-credential`: the KMS service did not open the stored connection. */
+    reason: z.enum(['reconnect', 'unreadable-credential']),
   }),
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('skipped'),
-    reason: z.literal('unavailable'),
+    /**
+     * `disabled`: the connection exists but is disabled, either turned off by a person or
+     * after OpenAI rejected its tokens. The row is not decrypted, so the two are not told apart.
+     * The other reasons are those of `ByokUnservableReasonSchema`.
+     */
+    reason: z.enum([
+      'unavailable',
+      'disabled',
+      'not-connected',
+      'refresh-failed',
+      'connector-gone',
+    ]),
   }),
   /** A catalog-mode key that serves ranks above the connection, so it is not checked. */
   z.object({
@@ -145,6 +236,12 @@ const RoutingDecisionStepSchema = z.union([
     outcome: z.literal('skipped'),
     reason: z.enum(['no-candidates', 'none-served']),
   }),
+  /** The KMS service opened none of the keys that serve the request, such as during an outage. */
+  z.object({
+    step: z.literal('byok-key'),
+    outcome: z.literal('rejected'),
+    reason: z.literal('unreadable-credential'),
+  }),
   z.object({
     step: z.literal('unsupported-api-kind'),
     outcome: z.literal('selected'),
@@ -157,6 +254,16 @@ const RoutingDecisionStepSchema = z.union([
     outcome: z.literal('skipped'),
     partner_inference_provider: z.string(),
     reason: PartnerSkipReasonSchema,
+  }),
+  /**
+   * A BYOK route the owner configured could not serve the request. `fell-back`: the owner's
+   * setting allows Kilo credits, so routing continued to Kilo's route. `refused`: it does not, so
+   * the request failed.
+   */
+  z.object({
+    step: z.literal('kilo-credits-fallback'),
+    outcome: z.enum(['fell-back', 'refused']),
+    reasons: z.array(ByokUnservableReasonSchema),
   }),
   z.object({
     step: z.literal('kilo'),
@@ -208,10 +315,16 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.enum([
       'chatgpt-reconnect',
+      'chatgpt-connection-unreadable',
+      'byok-key-unreadable',
       'claude-billing-unavailable',
       'claude-billing-reconnect',
       'custom-llm-unavailable',
+      'custom-llm-credential-unreadable',
+      'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
+      /** A BYOK route could not serve and the owner's setting does not allow Kilo credits. */
+      'byok-kilo-credits-fallback-refused',
     ]),
   }),
 ]);
@@ -222,6 +335,16 @@ const ProviderRoutingDecisionSchema = z.object({
   requested_model: z.string(),
   api_kind: GatewayChatApiKindSchema,
   owner_type: z.enum(['user', 'organization', 'anonymous']),
+  /**
+   * The owner's "fall back to Kilo credits when BYOK cannot serve" setting as the request applied
+   * it. Absent for anonymous requests and for records written before the setting existed.
+   */
+  byok_kilo_credits_fallback: z.boolean().optional(),
+  /**
+   * Why falling back was allowed or not: the owner's `setting`, or an `auto-model` request, which
+   * always may fall back. Absent on records written before auto models were exempt.
+   */
+  byok_kilo_credits_fallback_source: z.enum(['setting', 'auto-model']).optional(),
   steps: z.array(RoutingDecisionStepSchema),
   byok_candidates: z.array(RoutingDecisionByokCandidateSchema),
   result: RoutingDecisionResultSchema,
@@ -247,6 +370,11 @@ const ByokFailoverAttemptSchema = z.object({
   stop_reason: z
     .enum(['no-keys-left', 'budget-exhausted', 'client-disconnected', 'model-unavailable'])
     .optional(),
+  /**
+   * The attempt ran on Kilo's own route, paid with Kilo credits, because every BYOK attempt before
+   * it failed and the owner's setting allows the fallback.
+   */
+  kilo_credits_fallback: z.literal(true).optional(),
 });
 
 export type ByokFailoverAttempt = z.infer<typeof ByokFailoverAttemptSchema>;
@@ -264,10 +392,16 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
     .optional(),
   /** The organization's Enkrypt input guardrail, when it applied to the request. */
   enkrypt: EnkryptGuardrailReportSchema.optional(),
-  /** The organization's Enkrypt output guardrail, when it applied to the response. */
+  /**
+   * The organization's Enkrypt output guardrail, when it applied to the response. Gateways no
+   * longer write it since output guardrail support was removed, but records archived before then
+   * carry it, and support may be re-added in the future.
+   */
   enkrypt_output: EnkryptOutputGuardrailReportSchema.optional(),
   /** Every upstream attempt, in order, when a failing BYOK key failed over to the owner's next key. */
   byok_failover_attempts: z.array(ByokFailoverAttemptSchema).optional(),
+  /** Kilo's own facts about the request, such as the upstream response id. Absent on older records. */
+  kilo: KiloRequestFactsSchema.optional(),
 });
 
 export type KiloRoutingDecisionRecord = z.infer<typeof KiloRoutingDecisionRecordSchema>;
@@ -318,7 +452,14 @@ function payerOf(route: SelectedRoute): Payer {
  * identifiers only, never key material, credentials, or request content.
  */
 export function createRoutingDecisionRecorder(
-  request: Pick<ProviderRoutingDecision, 'requested_model' | 'api_kind' | 'owner_type'>
+  request: Pick<
+    ProviderRoutingDecision,
+    | 'requested_model'
+    | 'api_kind'
+    | 'owner_type'
+    | 'byok_kilo_credits_fallback'
+    | 'byok_kilo_credits_fallback_source'
+  >
 ) {
   const steps: RoutingDecisionStep[] = [];
   let keySteps: KeyPlanStep[] = [];

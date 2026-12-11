@@ -4,11 +4,19 @@ on:
   workflow_call:
     inputs:
       target_environment:
-        description: 'GitHub and Vercel environment to deploy to'
+        description: 'Vercel environment to deploy to: production'
         required: true
         type: string
-      vercel_project_id_var:
-        description: 'Name of the GitHub variable containing the Vercel project ID to deploy'
+      vercel_project:
+        description: 'Vercel project to deploy: app, ai-gateway or ai-gateway-secure-proxy (production only)'
+        required: true
+        type: string
+      vercel_cli_artifact:
+        description: 'Artifact of this run that holds the packed Vercel CLI (install-vercel-cli.yml)'
+        required: true
+        type: string
+      vercel_cli_sha256:
+        description: 'SHA-256 of vercel-cli.tgz in that artifact, from the same install job'
         required: true
         type: string
       source_sha:
@@ -20,98 +28,177 @@ on:
       deployment_url:
         description: 'Staged Vercel deployment URL'
         value: ${{ jobs.stage.outputs.deployment_url }}
-    secrets:
-      VERCEL_PROJECT_TOKEN:
-        description: 'Vercel token scoped to the project being deployed'
-        required: true
 
 permissions:
   contents: read
 
 jobs:
+  # The job exchanges its GitHub OIDC token for the project's Vercel token and
+  # has no fallback. It uses the checked CLI handoff from install-vercel-cli.yml
+  # and installs no packages. There is one Vercel OIDC policy per Vercel
+  # environment and project, each bound to GitHub environment
+  # <environment>-vercel-<project> and granting deploy on only that project, so
+  # this job's OIDC token opens no other project.
   stage:
-    # Guard: this reusable workflow stages a Vercel deployment using repo
-    # secrets. It is only ever called by guarded caller jobs, but the guard is
+    # Guard: this reusable workflow stages a Vercel deployment with a production
+    # credential. It is only ever called by guarded caller jobs, but the guard is
     # also applied here so the workflow cannot run outside the canonical repo
     # even if a caller skips its own guard.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
-    environment: ${{ inputs.target_environment }}
+    # The Vercel OIDC policy names this environment; its branch policy keeps it to main.
+    environment: ${{ format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) }}
+    permissions:
+      contents: read
+      id-token: write
 
     outputs:
       deployment_url: ${{ steps.deploy.outputs.deployment_url }}
 
     env:
       TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-      VERCEL_VERSION: '59.5.0'
       VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ vars[inputs.vercel_project_id_var] }}
 
     steps:
+      # Read the action and workflow fingerprint helper from the trusted workflow commit.
+      - name: Checkout trusted workflow inputs
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha || github.sha }}
+          path: sts-action
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/vercel-oidc-token/
+            /scripts/workflow-fingerprint.mjs
+
+      # The Vercel OIDC policy and project variable of the project this job
+      # stages; a project without a policy in this environment stops here.
+      - name: Resolve the Vercel project
+        id: project
+        env:
+          VERCEL_PROJECT: ${{ inputs.vercel_project }}
+        run: |
+          case "$TARGET_ENVIRONMENT/$VERCEL_PROJECT" in
+            production/app)
+              suffix=APP
+              policy_id=pol_be65556d-990a-4727-9d29-f5c4b29bb9c0
+              ;;
+            production/ai-gateway)
+              suffix=AI_GATEWAY
+              policy_id=pol_d24dfd11-4a37-4c51-9279-65823be1897d
+              ;;
+            production/ai-gateway-secure-proxy)
+              suffix=AI_GATEWAY_SECURE_PROXY
+              policy_id=pol_65d1bd78-be61-4e15-880d-be04b60aa017
+              ;;
+            *)
+              echo "::error::No Vercel OIDC policy for $VERCEL_PROJECT in $TARGET_ENVIRONMENT"
+              exit 1
+              ;;
+          esac
+          echo "policy_id=$policy_id" >> "$GITHUB_OUTPUT"
+          echo "project_id_var=VERCEL_PROJECT_ID_$suffix" >> "$GITHUB_OUTPUT"
+
+      # No fallback: this step has no continue-on-error, and the action fails on
+      # any error, so a refused exchange stops the stage job.
+      - name: Exchange the GitHub OIDC token for a Vercel token
+        id: vercel_oidc
+        uses: ./sts-action/.github/actions/vercel-oidc-token
+        with:
+          policy-id: ${{ steps.project.outputs.policy_id }}
+
+      # Fingerprint the stage workflow and CLI installer at the running
+      # workflow revision, not at the candidate checkout. The app gate rejects
+      # a deployment built with different flags or a different CLI pin.
+      - name: Fingerprint the running stage workflow
+        id: fingerprint
+        continue-on-error: true
+        working-directory: sts-action
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha || github.sha }}
+        run: |
+          sha=$(node scripts/workflow-fingerprint.mjs \
+            --path .github/workflows/stage-vercel-deployment.yml \
+            --path .github/workflows/install-vercel-cli.yml \
+            --ref "$WORKFLOW_SHA" 2>/dev/null || true)
+          if [ -z "$sha" ]; then
+            echo "::warning::could not fingerprint the running stage workflow; the deployment will not be attributable" >&2
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the trusted workflow checkout
+        run: rm -rf sts-action
+
       - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           lfs: true
           ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
-      # The installed tree is ~265 MB (~77 MB compressed), so the cache only pays
-      # off when the prefix holds a runnable copy of the pinned version. A miss, or
-      # a cache failure, costs the registry install and never blocks a deploy. An
-      # entry that fails the check below is not replaced under an unchanged key, so
-      # it costs that install in every job until the key changes.
-      - name: Restore Vercel CLI
-        id: vercel-cli-cache
-        continue-on-error: true
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      - name: Download the Vercel CLI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          path: ${{ runner.temp }}/vercel-cli
-          # vercel@59.5.0 installs one @vercel/vc-native-<os>-<arch> optional
-          # dependency, so an entry from another architecture cannot be reused.
-          key: ${{ runner.os }}-${{ runner.arch }}-vercel-cli-${{ env.VERCEL_VERSION }}
+          name: ${{ inputs.vercel_cli_artifact }}
+          path: ${{ runner.temp }}
 
-      - name: Install Vercel CLI
+      # The CLI stays off PATH, so no later step resolves another command from it.
+      - name: Unpack Vercel CLI
         env:
-          VERCEL_CLI_PREFIX: ${{ runner.temp }}/vercel-cli
-          CACHE_HIT: ${{ steps.vercel-cli-cache.outputs.cache-hit }}
+          VERCEL_CLI_SHA256: ${{ inputs.vercel_cli_sha256 }}
         run: |
-          echo "$VERCEL_CLI_PREFIX/bin" >> "$GITHUB_PATH"
-
-          manifest="$VERCEL_CLI_PREFIX/lib/node_modules/vercel/package.json"
-          installed=$(node -p "require('$manifest').version" 2>/dev/null || true)
-
-          # A miss, a different version, or a tree the CLI cannot start from takes
-          # the registry path.
-          if [ "$CACHE_HIT" = "true" ] && [ "$installed" = "$VERCEL_VERSION" ] \
-            && "$VERCEL_CLI_PREFIX/bin/vercel" --version >/dev/null 2>&1; then
-            echo "Restored vercel@$installed from the cache"
-          else
-            echo "Installing vercel@$VERCEL_VERSION"
-            rm -rf "$VERCEL_CLI_PREFIX"
-            npm install --global --prefix "$VERCEL_CLI_PREFIX" "vercel@$VERCEL_VERSION" --no-audit --no-fund
-            installed=$(node -p "require('$manifest').version")
-            if [ "$installed" != "$VERCEL_VERSION" ]; then
-              echo "::error::Resolved vercel@$installed but the pinned version is $VERCEL_VERSION"
-              exit 1
-            fi
-          fi
-          "$VERCEL_CLI_PREFIX/bin/vercel" --version
+          echo "$VERCEL_CLI_SHA256  $RUNNER_TEMP/vercel-cli.tgz" | sha256sum --check --strict --quiet ||
+            { echo "::error::The Vercel CLI artifact does not match the digest of its install job"; exit 1; }
+          mkdir "$RUNNER_TEMP/vercel-cli"
+          tar -xzf "$RUNNER_TEMP/vercel-cli.tgz" -C "$RUNNER_TEMP/vercel-cli"
 
       # Each Vercel project builds its Root Directory from this repository root,
       # so the CLI uploads the whole tree. That tree passed Vercel's 15,000-file
       # per-deployment limit, and Vercel documents --archive=tgz as the remedy
       # for deployments that include thousands of files.
+      #
+      # The deployment carries the commit it built and the fingerprint of the
+      # workflow that built it as metadata. Promoting a deployment moves the
+      # project's aliases to it rather than creating another, so the app gate can
+      # read both stamps back from the deployment that serves the environment.
       - name: Stage Vercel deployment
         id: deploy
+        env:
+          VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
+          VERCEL_PROJECT_ID: ${{ vars[steps.project.outputs.project_id_var] }}
+          VERCEL_PROJECT_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
         run: |
-          if [ "$TARGET_ENVIRONMENT" = "production" ]; then
-            deployment_output=$(vercel deploy --prod --skip-domain --archive=tgz --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
-          else
-            deployment_output=$(vercel deploy --target="$TARGET_ENVIRONMENT" --archive=tgz --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          if [[ -z "$VERCEL_PROJECT_TOKEN" || -z "$VERCEL_PROJECT_ID" ]]; then
+            echo '::error::Vercel project id and token are required to stage a deployment'
+            exit 1
           fi
 
+          # A caller that names no commit deploys the commit this run checks out.
+          SOURCE_SHA="${SOURCE_SHA:-$GITHUB_SHA}"
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Not a commit SHA: $SOURCE_SHA" >&2
+            exit 1
+          fi
+
+          meta=(--meta "kiloCommitSha=$SOURCE_SHA")
+          if [[ "$WORKFLOW_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then
+            meta+=(--meta "kiloWorkflowSha=$WORKFLOW_FINGERPRINT")
+          fi
+
+          deployment_output=$("$VERCEL_BIN" deploy --prod --skip-domain --archive=tgz "${meta[@]}" --token="$VERCEL_PROJECT_TOKEN")
+
           deployment_url=$(printf '%s\n' "$deployment_output" | tail -n 1)
-          if [[ ! "$deployment_url" =~ ^https:// ]]; then
+          if [[ ! "$deployment_url" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?/?$ ]]; then
             echo "Vercel deploy did not print a deployment URL" >&2
             exit 1
           fi

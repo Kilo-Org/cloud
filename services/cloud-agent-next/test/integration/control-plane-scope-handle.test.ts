@@ -6,7 +6,17 @@ import {
 import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  RuntimeHandleClaimsSchema,
+  RuntimeHandleIssueSchema,
+  RuntimeHandleVerifySchema,
+  UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
+  UTS_SANDBOX_GRANT_PATH,
+  UTS_SANDBOX_TOKEN_PATH,
+} from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { routes } from '../../src/control-plane/sandbox/sqlite-schema.js';
@@ -19,25 +29,98 @@ import {
   issueRuntimeCredentialProxyHandle,
 } from '../../src/runtime-credential-proxy.js';
 import { RUNTIME_AUTHORIZATION_KEY } from '../../src/session/runtime-authorization-persistence.js';
-import worker from '../../src/server.js';
-import { markHistoryHydrated } from '../../src/control-plane/session/history-hydration.js';
 import {
+  ACCEPTED_HANDLES_MAX,
   addAcceptedHandleSync,
   digestRuntimeProxyHandle,
   type AcceptedHandleFence,
   type ScopeHandleResolution,
 } from '../../src/control-plane/sandbox/accepted-handles.js';
+import { readScopeGrant, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
-import type { AgentSandboxProvider, Env } from '../../src/types.js';
+import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
+import { SESSION_SYNC_LEASE_KEY } from '../../src/session-sync-hosted-lease.js';
+import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
+import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
+
 import {
   createFakeCredentialBroker,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+  fakeRuntimeProxyOrigin,
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+
+const { issueFaults } = vi.hoisted(() => ({
+  issueFaults: new Map<string, { status: 'denied' | 'unavailable'; attempts: number }>(),
+}));
+
+vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
+  const real = await importOriginal<typeof LocalCredentialTransport>();
+  const grants = new Map<string, { grantId: string; expiresAt: number }>();
+  const requestUtsLocalCredential: typeof real.requestUtsLocalCredential = async (
+    _env,
+    path,
+    _scope,
+    body,
+    _ctx,
+    method
+  ) => {
+    if (path === UTS_RUNTIME_HANDLE_PATH) {
+      const { binding } = RuntimeHandleIssueSchema.parse(body);
+      const fault = issueFaults.get(binding.sessionId);
+      if (fault && ++fault.attempts === 1) return { status: fault.status };
+      const claims = {
+        ...binding,
+        aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+        userId: USER_ID,
+        orgId: ORG_ID,
+      };
+      const header = Buffer.from(
+        JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+      ).toString('base64url');
+      const credential = `${header}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+      return { status: 'ok', body: { credential } };
+    }
+    if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+      const { credential } = RuntimeHandleVerifySchema.parse(body);
+      return { status: 'ok', body: jwt.decode(credential) };
+    }
+    if (path === UTS_SANDBOX_GRANT_PATH) {
+      if (method === 'DELETE') return { status: 'ok', body: {} };
+      // The grant is keyed by session so a re-issue keeps its id and expiry: a rotated handle
+      // preserves the canonical grant expiry.
+      const key = String((body as { session_id?: unknown }).session_id ?? 'scope');
+      let grant = grants.get(key);
+      if (grant === undefined) {
+        grant = {
+          grantId: crypto.randomUUID(),
+          expiresAt: Math.floor(Date.now() / 1000) + 7_200,
+        };
+        grants.set(key, grant);
+      }
+      return { status: 'ok', body: { grant_id: grant.grantId, expires_at: grant.expiresAt } };
+    }
+    if (path === UTS_SANDBOX_TOKEN_PATH) {
+      const { scope } = body as { scope?: string };
+      return {
+        status: 'ok',
+        body: {
+          access_token: 'synthetic-sandbox-grant-token',
+          token_type: 'Bearer',
+          expires_in: 600,
+          audience: 'kilo-gateway',
+          scope,
+        },
+      };
+    }
+    throw new Error('Unexpected fixture credential route');
+  };
+  return { ...real, requestUtsLocalCredential };
+});
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -131,6 +214,8 @@ async function sealedRuntimeAuthorization(
   const token = jwt.sign(
     {
       runtimeAuthorization: { id: authorizationId },
+      // The combined audience the test Worker's default issuer mode reuses.
+      aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
       exp: Math.floor((now + tokenExpMs) / 1000),
     },
     SECRET
@@ -255,6 +340,7 @@ async function createSharedScope(
   const sandboxId = await generateSandboxId(creatorId);
   const provider = createProvider();
   const sandbox = await installSandbox(sandboxId, provider);
+  const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
 
   const memberIds = [creatorId];
   for (let index = 1; index < memberCount; index += 1) memberIds.push(newSessionId());
@@ -327,7 +413,7 @@ async function createSharedScope(
   }
 
   const scopeGrantId = `${worktreeId}:runtime`;
-  return { sandbox, provider, wrapper, sandboxId, worktreeId, scopeGrantId, members };
+  return { sandbox, provider, wrapper, sandboxId, worktreeId, scopeGrantId, members, origin };
 }
 
 async function currentFence(
@@ -385,9 +471,10 @@ async function setAuthorizationState(
 
 function resolveHandle(
   sandbox: DurableObjectStub<SandboxControlV2>,
-  handle: string
+  handle: string,
+  originProof: string | undefined
 ): Promise<ScopeHandleResolution> {
-  return sandbox.resolveScopeHandle({ handle });
+  return sandbox.resolveScopeHandle({ handle, originProof });
 }
 
 afterEach(async () => {
@@ -517,9 +604,108 @@ describe('rolling runtime compatibility', () => {
   });
 });
 
+it.each([
+  { mode: 'shared', status: null },
+  { mode: 'per-session', status: 'unavailable' },
+  { mode: 'per-session', status: 'denied' },
+] as const)(
+  'rotates ready $mode credentials on a UTS reconnect with issuer outcome $status',
+  async ({ mode, status }) => {
+    const issuerEnv = env as {
+      RUNTIME_HANDLE_ISSUER?: string;
+      SANDBOX_GRANT_ISSUER?: string;
+    };
+    const priorRuntime = issuerEnv.RUNTIME_HANDLE_ISSUER;
+    const priorGrant = issuerEnv.SANDBOX_GRANT_ISSUER;
+    issuerEnv.RUNTIME_HANDLE_ISSUER = 'uts';
+    issuerEnv.SANDBOX_GRANT_ISSUER = 'uts';
+    try {
+      const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(
+        1,
+        mode === 'shared' ? {} : { wrapper: 'legacy' }
+      );
+      const [member] = members;
+      if (!member) throw new Error('Expected a scope member');
+      const original = jwt.decode(member.handle);
+      const originalUts = RuntimeHandleClaimsSchema.safeParse(original);
+      const ordinal =
+        originalUts.success && originalUts.data.fence.plane === 'control'
+          ? originalUts.data.fence.connectionOrdinal
+          : 0;
+      let activeWrapper = wrapper;
+      let activeHandle = member.handle;
+      const { credential, allocationId } = launchIdentity(provider);
+      try {
+        for (let offset = 1; offset <= 2; offset += 1) {
+          const fault = status !== null && offset === 2 ? { status, attempts: 0 } : null;
+          if (fault) issueFaults.set(member.sessionId, fault);
+          activeWrapper.close();
+          activeWrapper = await FakeWrapper.connect({
+            sandboxId,
+            credential,
+            ...(mode === 'per-session' ? { runtimeContract: 'legacy' as const } : {}),
+          });
+          expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
+            type: 'welcome',
+          });
+          if (fault?.status === 'denied') {
+            const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
+            expect(fault.attempts).toBe(1);
+            expect(frame).toBeNull();
+            continue;
+          }
+          const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 5_000);
+          if (fault) expect(fault.attempts).toBe(2);
+          if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
+            throw new Error(`Expected credentials, got ${frame?.type}`);
+          }
+          const current = await sandbox.getAllocationState();
+          const previousExpiry =
+            original !== null && typeof original === 'object' ? original.exp : undefined;
+          expect(frame.proxy.handle).not.toBe(activeHandle);
+          expect(jwt.decode(frame.proxy.handle)).toMatchObject({
+            fence: { connectionId: current.connectionId, connectionOrdinal: ordinal + offset },
+            exp: previousExpiry,
+          });
+          activeHandle = frame.proxy.handle;
+        }
+      } finally {
+        issueFaults.delete(member.sessionId);
+        activeWrapper.close();
+      }
+    } finally {
+      if (priorRuntime === undefined) delete issuerEnv.RUNTIME_HANDLE_ISSUER;
+      else issuerEnv.RUNTIME_HANDLE_ISSUER = priorRuntime;
+      if (priorGrant === undefined) delete issuerEnv.SANDBOX_GRANT_ISSUER;
+      else issuerEnv.SANDBOX_GRANT_ISSUER = priorGrant;
+    }
+  }
+);
+
+it('keeps ready credentials on a plain legacy reconnect', async () => {
+  const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(1);
+  const [member] = members;
+  if (!member) throw new Error('Expected a scope member');
+  const { credential, allocationId } = launchIdentity(provider);
+  let activeWrapper = wrapper;
+  try {
+    activeWrapper.close();
+    activeWrapper = await FakeWrapper.connect({ sandboxId, credential });
+    expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
+      type: 'welcome',
+    });
+    // A same-wrapper reconnect keeps the Worker-signed canonical grant: nothing is minted.
+    const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
+    expect(frame).toBeNull();
+    expect(await sandbox.getAllocationState()).toMatchObject({ kind: 'connected' });
+  } finally {
+    activeWrapper.close();
+  }
+});
+
 describe('adopted-handle proxy scope view', () => {
   it('reads only member identities without parsing unrelated routes or credentials', async () => {
-    const { sandbox, worktreeId, members } = await createSharedScope(2);
+    const { sandbox, worktreeId, members, origin } = await createSharedScope(2);
     const [creator, sibling] = members;
     if (!creator || !sibling) throw new Error('Expected two scope members');
     await runInDurableObject(sandbox, (_instance, state) => {
@@ -545,18 +731,23 @@ describe('adopted-handle proxy scope view', () => {
       kiloSessionId: creator.kiloId,
       directory: creator.directory,
       handle: creator.handle,
+      originProof: origin,
     });
     expect(fence?.scopeView).toEqual({
       scopeId: worktreeId,
       expectedOrganizationId: ORG_ID,
       memberRootKiloSessionIds: [creator.kiloId, sibling.kiloId],
+      memberRoots: [
+        { kiloSessionId: creator.kiloId, cloudAgentSessionId: creator.sessionId },
+        { kiloSessionId: sibling.kiloId, cloudAgentSessionId: sibling.sessionId },
+      ],
     });
   });
 
   it.each(['failed', 'missing', 'wrong-kilo', 'wrong-directory'])(
     'excludes a %s member from the current scope view',
     async condition => {
-      const { sandbox, members } = await createSharedScope(2);
+      const { sandbox, members, origin } = await createSharedScope(2);
       const [creator, sibling] = members;
       if (!creator || !sibling) throw new Error('Expected two scope members');
       const input = {
@@ -565,6 +756,7 @@ describe('adopted-handle proxy scope view', () => {
         kiloSessionId: creator.kiloId,
         directory: creator.directory,
         handle: creator.handle,
+        originProof: origin,
       };
       expect(
         (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
@@ -600,7 +792,7 @@ describe('adopted-handle proxy scope view', () => {
 
 describe('SandboxControlV2 scope-handle resolution', () => {
   it('denies a handle that is not in the accepted set', async () => {
-    const { sandbox, members } = await createSharedScope(2);
+    const { sandbox, members, origin } = await createSharedScope(2);
     const issuer = members[0]!;
     const fence = await currentFence(sandbox);
     const unattached = createRuntimeProxyGrant({
@@ -619,12 +811,12 @@ describe('SandboxControlV2 scope-handle resolution', () => {
       state: 'active',
     });
     const handle = await issueRuntimeCredentialProxyHandle(env, unattached);
-    const outcome = await resolveHandle(sandbox, handle);
+    const outcome = await resolveHandle(sandbox, handle, origin);
     expect(outcome).toEqual({ type: 'denied' });
   });
 
   it('denies a handle for a different user without returning a sibling token', async () => {
-    const { sandbox, members, scopeGrantId } = await createSharedScope(2);
+    const { sandbox, members, scopeGrantId, origin } = await createSharedScope(2);
     const [issuer] = members;
     const fence = await currentFence(sandbox);
     const grant = createRuntimeProxyGrant({
@@ -654,12 +846,12 @@ describe('SandboxControlV2 scope-handle resolution', () => {
       });
     });
 
-    const outcome = await resolveHandle(sandbox, foreignHandle);
+    const outcome = await resolveHandle(sandbox, foreignHandle, origin);
     expect(outcome).toEqual({ type: 'denied' });
   });
 
   it('serves through a sibling when the issuer is locally revoked', async () => {
-    const { sandbox, members, scopeGrantId } = await createSharedScope(2);
+    const { sandbox, members, scopeGrantId, origin } = await createSharedScope(2);
     const [creator, sibling] = members;
     await seedAccepted(
       sandbox,
@@ -670,11 +862,748 @@ describe('SandboxControlV2 scope-handle resolution', () => {
     );
     await setAuthorizationState(creator!.stub, 'revoked');
 
-    const outcome = await resolveHandle(sandbox, creator!.handle);
+    const outcome = await resolveHandle(sandbox, creator!.handle, origin);
     expect(outcome.type).toBe('served');
     if (outcome.type !== 'served') throw new Error('expected served');
     expect(outcome.token).toBe(sibling!.token);
     expect(outcome.runtimeAuthorization.resourceId).toBe(sibling!.sessionId);
     expect(outcome.organizationId).toBe(ORG_ID);
+  });
+
+  it('serves a scope handle only with this sandbox origin proof', async () => {
+    const { sandbox, members, scopeGrantId, origin } = await createSharedScope(2);
+    const [creator] = members;
+    await seedAccepted(
+      sandbox,
+      scopeGrantId,
+      creator!.handle,
+      creator!,
+      await currentFence(sandbox)
+    );
+    await setAuthorizationState(creator!.stub, 'revoked');
+    const otherSandboxId = await generateSandboxId(newSessionId());
+    const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId, 'vercel');
+
+    for (const proof of [undefined, otherOrigin]) {
+      expect(await resolveHandle(sandbox, creator!.handle, proof)).toEqual({ type: 'denied' });
+    }
+    expect((await resolveHandle(sandbox, creator!.handle, origin)).type).toBe('served');
+  });
+});
+
+describe('adopted-handle claim and accepted-set consistency', () => {
+  it('records and serves the handle the member rows already hold', async () => {
+    const { sandbox, wrapper, scopeGrantId, members, origin } = await createSharedScope(2);
+    const [creator, sibling] = members;
+    if (!creator || !sibling) throw new Error('Expected two scope members');
+    const fence = await currentFence(sandbox);
+
+    // A live accepted entry for a string no member row holds keeps the scope
+    // adopted under this fence while the rows' own string has no entry.
+    const other = createRuntimeProxyGrant({
+      plane: 'control',
+      authorizationId: crypto.randomUUID(),
+      sessionId: creator.sessionId,
+      kiloSessionId: creator.kiloId,
+      userId: USER_ID,
+      orgId: ORG_ID,
+      mode: 'direct',
+      allocationId: fence.allocationId,
+      providerInstanceId: fence.providerInstanceId,
+      connectionId: fence.connectionId,
+      wrapperInstanceId: fence.wrapperInstanceId,
+      leaseExpiresAt: Date.now() + 3_600_000,
+      state: 'active',
+    });
+    const markerHandle = await issueRuntimeCredentialProxyHandle(env, other);
+    await runInDurableObject(sandbox, instance => {
+      instance.ctx.storage.kv.delete('runtime_proxy_accepted_handles');
+    });
+    await seedAccepted(sandbox, scopeGrantId, markerHandle, creator, fence);
+
+    // A fresh attempt for the creator re-runs prepare on the same wrapper, so the
+    // mint returns the fence's persisted grant: the string its row already holds.
+    const input = await runInDurableObject(sandbox, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      const route = await readRoute(db, creator.sessionId);
+      if (!route?.credentialSource) throw new Error('missing route');
+      db.update(routes)
+        .set({ state: 'failed' })
+        .where(eq(routes.session_id, creator.sessionId))
+        .run();
+      const { kilo: _kilo, ...spec } = route.spec;
+      const git = spec.git;
+      return {
+        spec: {
+          ...spec,
+          ...(git
+            ? { git: { url: git.url, ...(git.platform ? { platform: git.platform } : {}) } }
+            : {}),
+        },
+        credentials: route.credentialSource,
+      };
+    });
+    await sandbox.prepare(input);
+    const frame = await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials']);
+    if (frame?.type !== 'session.prepare') throw new Error(`expected prepare, got ${frame?.type}`);
+    const served = frame.credentials?.proxy?.handle ?? '';
+    expect(served).toBe(creator.handle);
+    wrapper.send({ type: 'session.ready', sessionId: creator.sessionId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: creator.sessionId })).view.state).toBe('ready')
+    );
+
+    // The facade resolves the served string for this fence.
+    await expect(resolveHandle(sandbox, served, origin)).resolves.toMatchObject({
+      type: 'served',
+    });
+
+    // And the accepted set carries it, so a later resolution still works.
+    const servedDigest = await digestRuntimeProxyHandle(served);
+    const stored = await runInDurableObject(sandbox, instance => {
+      const store = instance.ctx.storage.kv.get<
+        Record<string, Array<{ handleDigest: string; exp: number }>>
+      >('runtime_proxy_accepted_handles');
+      return (store?.[scopeGrantId] ?? []).filter(
+        entry => entry.handleDigest === servedDigest && entry.exp > Date.now()
+      );
+    });
+    expect(stored).toHaveLength(1);
+  });
+
+  it('returns fail and serves nothing when the candidate handle does not verify for the owner', async () => {
+    const { sandbox, scopeGrantId, members } = await createSharedScope(2);
+    const [member] = members;
+    if (!member) throw new Error('Expected a scope member');
+    const fence = await currentFence(sandbox);
+
+    // A live accepted entry for a string no member row holds keeps the scope
+    // adoptable under this fence, so the claim below reaches its candidate branch.
+    const gate = createRuntimeProxyGrant({
+      plane: 'control',
+      authorizationId: crypto.randomUUID(),
+      sessionId: member.sessionId,
+      kiloSessionId: member.kiloId,
+      userId: USER_ID,
+      orgId: ORG_ID,
+      mode: 'direct',
+      allocationId: fence.allocationId,
+      providerInstanceId: fence.providerInstanceId,
+      connectionId: fence.connectionId,
+      wrapperInstanceId: fence.wrapperInstanceId,
+      leaseExpiresAt: Date.now() + 3_600_000,
+      state: 'active',
+    });
+    const gateHandle = await issueRuntimeCredentialProxyHandle(env, gate);
+    await runInDurableObject(sandbox, instance => {
+      instance.ctx.storage.kv.delete('runtime_proxy_accepted_handles');
+    });
+    await seedAccepted(sandbox, scopeGrantId, gateHandle, member, fence);
+
+    const foreign = await issueRuntimeCredentialProxyHandle(
+      env,
+      createRuntimeProxyGrant({
+        plane: 'control',
+        authorizationId: crypto.randomUUID(),
+        sessionId: member.sessionId,
+        kiloSessionId: member.kiloId,
+        userId: OTHER_USER_ID,
+        orgId: ORG_ID,
+        mode: 'direct',
+        allocationId: fence.allocationId,
+        providerInstanceId: fence.providerInstanceId,
+        connectionId: fence.connectionId,
+        wrapperInstanceId: fence.wrapperInstanceId,
+        leaseExpiresAt: Date.now() + 3_600_000,
+        state: 'active',
+      })
+    );
+    const exp = (jwt.decode(foreign) as { exp: number }).exp * 1000;
+    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
+      const holder = instance as unknown as {
+        claimAdoptedScopeHandle(input: {
+          sessionId: string;
+          attemptId: string;
+          ownerId: string;
+          kiloSessionId: string;
+          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
+          mintFence: AcceptedHandleFence;
+        }): Promise<{ kind: string; handle?: string }>;
+      };
+      const db = drizzle(state.storage);
+      const route = await readRoute(db, member.sessionId);
+      if (route === null) throw new Error('missing route');
+      db.update(routes)
+        .set({ state: 'preparing' })
+        .where(eq(routes.session_id, member.sessionId))
+        .run();
+      return holder.claimAdoptedScopeHandle({
+        sessionId: member.sessionId,
+        attemptId: route.attemptId,
+        ownerId: USER_ID,
+        kiloSessionId: member.kiloId,
+        candidate: { handle: foreign, exp, issuerSessionId: member.sessionId },
+        mintFence: fence,
+      });
+    });
+    expect(outcome.kind).toBe('fail');
+    expect(outcome.handle).toBeUndefined();
+
+    // Nothing was accepted for the rejected string.
+    const foreignDigest = await digestRuntimeProxyHandle(foreign);
+    const entries = await runInDurableObject(sandbox, instance => {
+      const store = instance.ctx.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
+        'runtime_proxy_accepted_handles'
+      );
+      return Object.values(store ?? {}).flat();
+    });
+    expect(entries.some(entry => entry.handleDigest === foreignDigest)).toBe(false);
+  });
+
+  it('serves the canonical the row holds when a full accepted set rejects the candidate and the canonical issuer left', async () => {
+    const { sandbox, scopeGrantId, members } = await createSharedScope(2);
+    const [creator, sibling] = members;
+    if (!creator || !sibling) throw new Error('Expected two scope members');
+    // Both rows already serve the same canonical, minted by the creator.
+    expect(sibling.handle).toBe(creator.handle);
+    const fence = await currentFence(sandbox);
+
+    // The canonical's issuer stops being a scope member; the sibling's row keeps
+    // it. The issuer leaves both member projections together, as membership
+    // removal does, because the persisted grant requires a runtime-proxy member
+    // to also be a scope member.
+    await runInDurableObject(sandbox, (_instance, state) => {
+      const db = drizzle(state.storage);
+      const grant = readScopeGrant(db, scopeGrantId);
+      if (grant === null) throw new Error('missing scope grant');
+      const proxy = grant.kilo.runtimeProxy;
+      if (proxy === undefined) throw new Error('missing runtime proxy grant');
+      writeScopeGrant(db, {
+        ...grant,
+        members: grant.members.filter(member => member.sessionId !== creator.sessionId),
+        kilo: {
+          ...grant.kilo,
+          runtimeProxy: {
+            ...proxy,
+            members: proxy.members.filter(member => member.sessionId !== creator.sessionId),
+          },
+        },
+      });
+    });
+
+    // A full accepted set that carries the canonical, so the fallback below can
+    // keep serving it. The canonical's own entry sits a minute inside the reissue
+    // threshold, which makes the claim adopt the later candidate rather than keep
+    // the canonical, without relying on how long the fixture takes.
+    await seedAccepted(
+      sandbox,
+      scopeGrantId,
+      creator.handle,
+      creator,
+      fence,
+      Date.now() + 3_540_000
+    );
+    for (let index = 1; index < ACCEPTED_HANDLES_MAX; index += 1) {
+      const extra = await issueRuntimeCredentialProxyHandle(
+        env,
+        createRuntimeProxyGrant({
+          plane: 'control',
+          authorizationId: crypto.randomUUID(),
+          sessionId: creator.sessionId,
+          kiloSessionId: creator.kiloId,
+          userId: USER_ID,
+          orgId: ORG_ID,
+          mode: 'direct',
+          allocationId: fence.allocationId,
+          providerInstanceId: fence.providerInstanceId,
+          connectionId: fence.connectionId,
+          wrapperInstanceId: fence.wrapperInstanceId,
+          leaseExpiresAt: Date.now() + 3_600_000,
+          state: 'active',
+        })
+      );
+      await seedAccepted(sandbox, scopeGrantId, extra, creator, fence);
+    }
+    // The set is at the cap, so the candidate cannot be appended.
+    const acceptedCount = await runInDurableObject(sandbox, instance => {
+      const store = instance.ctx.storage.kv.get<Record<string, unknown[]>>(
+        'runtime_proxy_accepted_handles'
+      );
+      return (store?.[scopeGrantId] ?? []).length;
+    });
+    expect(acceptedCount).toBe(ACCEPTED_HANDLES_MAX);
+
+    // The canonical is near its reissue threshold and the candidate outlives it,
+    // so the claim adopts-candidate and the full set rejects the candidate.
+    const candidate = await issueRuntimeCredentialProxyHandle(
+      env,
+      createRuntimeProxyGrant({
+        plane: 'control',
+        authorizationId: crypto.randomUUID(),
+        sessionId: sibling.sessionId,
+        kiloSessionId: sibling.kiloId,
+        userId: USER_ID,
+        orgId: ORG_ID,
+        mode: 'direct',
+        allocationId: fence.allocationId,
+        providerInstanceId: fence.providerInstanceId,
+        connectionId: fence.connectionId,
+        wrapperInstanceId: fence.wrapperInstanceId,
+        leaseExpiresAt: Date.now() + 5 * 3_600_000,
+        state: 'active',
+      })
+    );
+    expect(candidate).not.toBe(sibling.handle);
+    // The fixture minted this handle, so its signed `exp` is the field the claim
+    // compares; `jwt.decode` types its result only as an object.
+    const candidateClaims = jwt.decode(candidate) as { exp: number };
+    const exp = candidateClaims.exp * 1000;
+
+    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
+      const holder = instance as unknown as {
+        claimAdoptedScopeHandle(input: {
+          sessionId: string;
+          attemptId: string;
+          ownerId: string;
+          kiloSessionId: string;
+          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
+          mintFence: AcceptedHandleFence;
+        }): Promise<{ kind: string; handle?: string }>;
+      };
+      const db = drizzle(state.storage);
+      const route = await readRoute(db, sibling.sessionId);
+      if (route === null) throw new Error('missing route');
+      db.update(routes)
+        .set({ state: 'preparing' })
+        .where(eq(routes.session_id, sibling.sessionId))
+        .run();
+      return holder.claimAdoptedScopeHandle({
+        sessionId: sibling.sessionId,
+        attemptId: route.attemptId,
+        ownerId: USER_ID,
+        kiloSessionId: sibling.kiloId,
+        candidate: { handle: candidate, exp, issuerSessionId: sibling.sessionId },
+        mintFence: fence,
+      });
+    });
+
+    // The row already serves the canonical, so the claim serves that string
+    // rather than the rejected candidate or a failure.
+    expect(outcome).toEqual({ kind: 'handle', handle: sibling.handle });
+  });
+
+  it('returns fail for a candidate the member row already holds when the accepted set does not carry it', async () => {
+    const { sandbox, scopeGrantId, members, origin } = await createSharedScope(1);
+    const [member] = members;
+    if (!member) throw new Error('Expected a scope member');
+    const fence = await currentFence(sandbox);
+
+    await runInDurableObject(sandbox, instance => {
+      instance.ctx.storage.kv.delete('runtime_proxy_accepted_handles');
+    });
+    // A live accepted entry for a string no member row holds keeps the scope
+    // adoptable under this fence, so the claim below reaches its candidate branch.
+    const gate = createRuntimeProxyGrant({
+      plane: 'control',
+      authorizationId: crypto.randomUUID(),
+      sessionId: member.sessionId,
+      kiloSessionId: member.kiloId,
+      userId: USER_ID,
+      orgId: ORG_ID,
+      mode: 'direct',
+      allocationId: fence.allocationId,
+      providerInstanceId: fence.providerInstanceId,
+      connectionId: fence.connectionId,
+      wrapperInstanceId: fence.wrapperInstanceId,
+      leaseExpiresAt: Date.now() + 3_600_000,
+      state: 'active',
+    });
+    const markerHandle = await issueRuntimeCredentialProxyHandle(env, gate);
+    await seedAccepted(sandbox, scopeGrantId, markerHandle, member, fence);
+
+    const opaque = `opaque-unverifiable-handle-${crypto.randomUUID()}`;
+    await runInDurableObject(sandbox, (_instance, state) => {
+      const db = drizzle(state.storage);
+      const grant = readScopeGrant(db, scopeGrantId);
+      if (grant === null) throw new Error('missing scope grant');
+      const proxy = grant.kilo.runtimeProxy;
+      if (proxy === undefined) throw new Error('missing runtime proxy grant');
+      writeScopeGrant(db, {
+        ...grant,
+        kilo: {
+          ...grant.kilo,
+          runtimeProxy: {
+            ...proxy,
+            members: proxy.members.map(row =>
+              row.sessionId === member.sessionId ? { ...row, handle: opaque } : row
+            ),
+          },
+        },
+      });
+    });
+
+    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
+      const holder = instance as unknown as {
+        claimAdoptedScopeHandle(input: {
+          sessionId: string;
+          attemptId: string;
+          ownerId: string;
+          kiloSessionId: string;
+          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
+          mintFence: AcceptedHandleFence;
+        }): Promise<{ kind: string; handle?: string }>;
+      };
+      const db = drizzle(state.storage);
+      const route = await readRoute(db, member.sessionId);
+      if (route === null) throw new Error('missing route');
+      db.update(routes)
+        .set({ state: 'preparing' })
+        .where(eq(routes.session_id, member.sessionId))
+        .run();
+      // The member row already carries the candidate string, but that string is
+      // not registered for the current fence, so the claim must refuse rather
+      // than serve a value the facade would not resolve.
+      return holder.claimAdoptedScopeHandle({
+        sessionId: member.sessionId,
+        attemptId: route.attemptId,
+        ownerId: USER_ID,
+        kiloSessionId: member.kiloId,
+        candidate: {
+          handle: opaque,
+          exp: Date.now() + 3_600_000,
+          issuerSessionId: member.sessionId,
+        },
+        mintFence: fence,
+      });
+    });
+    expect(outcome.kind).toBe('fail');
+    expect(outcome.handle).toBeUndefined();
+
+    // The facade denies the refused string for this fence.
+    await expect(resolveHandle(sandbox, opaque, origin)).resolves.toEqual({ type: 'denied' });
+
+    // Nothing was accepted for the refused string, anywhere.
+    const opaqueDigest = await digestRuntimeProxyHandle(opaque);
+    const entries = await runInDurableObject(sandbox, instance => {
+      const store = instance.ctx.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
+        'runtime_proxy_accepted_handles'
+      );
+      return Object.values(store ?? {}).flat();
+    });
+    expect(entries.some(entry => entry.handleDigest === opaqueDigest)).toBe(false);
+
+    // And the claim changed no member row: the string is still there.
+    const stored = await runInDurableObject(sandbox, (_instance, state) => {
+      const grant = readScopeGrant(drizzle(state.storage), scopeGrantId);
+      if (grant === null) throw new Error('missing scope grant');
+      return grant.kilo.runtimeProxy?.members.find(row => row.sessionId === member.sessionId)
+        ?.handle;
+    });
+    expect(stored).toBe(opaque);
+  });
+});
+
+describe('wiped handle owner scope fallback', () => {
+  it('still binds a surviving sibling to its own verified producer lease', async () => {
+    const scope = await createSharedScope(2);
+    const [creator, sibling] = scope.members;
+    if (!creator || !sibling) throw new Error('Expected two scope members');
+    const fence = await currentFence(scope.sandbox);
+    await runInDurableObject(sibling.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: fence.wrapperInstanceId,
+        producerEpoch: 4,
+        incarnationSeq: 3,
+      });
+    });
+
+    // The handle owner chat is deleted and wiped: no metadata, only its scope locator and the
+    // accepted handle remain.
+    await expect(creator.stub.deleteSession()).resolves.toBe('deleted');
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: sibling.kiloId,
+      })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      allocationID: fence.allocationId,
+      producerEpoch: 4,
+    });
+  });
+
+  it('denies a surviving sibling whose own lease is from another incarnation', async () => {
+    const scope = await createSharedScope(2);
+    const [creator, sibling] = scope.members;
+    if (!creator || !sibling) throw new Error('Expected two scope members');
+    const fence = await currentFence(scope.sandbox);
+    await runInDurableObject(sibling.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_from_another_incarnation',
+        producerEpoch: 4,
+        incarnationSeq: 3,
+      });
+    });
+    await expect(creator.stub.deleteSession()).resolves.toBe('deleted');
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: sibling.kiloId,
+      })
+    ).resolves.toBeNull();
+  });
+});
+
+describe('skipped restart lease bind recovery', () => {
+  it('resolves a stale cached pair through the sandbox and attaches the live epoch', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    // The restart's hello bind was skipped or failed, so the Session DO still caches the wrapper
+    // that ran before the restart.
+    await runInDurableObject(creator.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_before_restart',
+        producerEpoch: 1,
+        incarnationSeq: 1,
+      });
+    });
+    // The Sandbox DO knows the live incarnation; its bind commits epoch 5 for it.
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockResolvedValue({
+        kind: 'bound',
+        allocationID: fence.allocationId,
+        wrapperInstanceID: fence.wrapperInstanceId,
+        producerEpoch: 5,
+      });
+    });
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: creator.kiloId,
+      })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      allocationID: fence.allocationId,
+      producerEpoch: 5,
+    });
+  });
+
+  it('denies an upload whose verified pair the sandbox has already replaced', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    await runInDurableObject(creator.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_before_restart',
+        producerEpoch: 1,
+        incarnationSeq: 1,
+      });
+    });
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockResolvedValue({
+        kind: 'bound',
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_after_restart',
+        producerEpoch: 5,
+      });
+    });
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: creator.kiloId,
+      })
+    ).resolves.toBeNull();
+  });
+});
+
+describe('explicit Session Sync upload intent', () => {
+  it('reads and binds a lease only for the Session Sync upload intent', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    const bind = vi.fn().mockResolvedValue({
+      kind: 'bound',
+      allocationID: fence.allocationId,
+      wrapperInstanceID: fence.wrapperInstanceId,
+      producerEpoch: 3,
+    });
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockImplementation(bind);
+    });
+
+    // Legacy Session Ingest and root export grants never present a Session Sync upload intent.
+    const legacy = await creator.stub.resolveRuntimeCredentialProxyGrant(
+      creator.handle,
+      scope.origin,
+      'ingest-binding',
+      false
+    );
+    expect(legacy).not.toBeNull();
+    expect(legacy).not.toHaveProperty('hostedProducer');
+    expect(bind).not.toHaveBeenCalled();
+
+    const upload = await creator.stub.resolveRuntimeCredentialProxyGrant(
+      creator.handle,
+      scope.origin,
+      'ingest-binding',
+      false,
+      creator.kiloId,
+      'session-sync'
+    );
+    expect(upload).toMatchObject({
+      hostedProducer: { allocationID: fence.allocationId, producerEpoch: 3 },
+    });
+    expect(bind).toHaveBeenCalledOnce();
+  });
+});
+
+describe('identity exchange and named upload intent', () => {
+  it('keeps identity exchange independent of the lease and binds only a named upload', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    const bind = vi.fn().mockResolvedValue({
+      kind: 'bound',
+      allocationID: fence.allocationId,
+      wrapperInstanceID: fence.wrapperInstanceId,
+      producerEpoch: 2,
+    });
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockImplementation(bind);
+    });
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+
+    // An identity exchange names no transcript. It must succeed without asking the sandbox for
+    // a lease, even when that dependency is unavailable.
+    await expect(
+      service.authorizeUpload({ handle: creator.handle, originProof: scope.origin })
+    ).resolves.toMatchObject({ userID: USER_ID });
+    expect(bind).not.toHaveBeenCalled();
+
+    // A named upload asks the sandbox and carries the committed producer.
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: creator.kiloId,
+      })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      allocationID: fence.allocationId,
+      producerEpoch: 2,
+    });
+    expect(bind).toHaveBeenCalledOnce();
+  });
+});
+
+describe('hosted precreate recovery', () => {
+  it('recovers a failed sibling precreate on a settled registration replay', async () => {
+    const scope = await createSharedScope(1);
+    const siblingId = newSessionId();
+    const siblingKiloId = kiloSessionId();
+    const stub = sessions.getByName(sessionDoName(USER_ID, siblingId));
+    const precreateCalls: unknown[] = [];
+    const auth = await sealedRuntimeAuthorization(siblingId);
+    const input = {
+      metadata: metadata({
+        sessionId: siblingId,
+        kiloSessionIdValue: siblingKiloId,
+        sandboxId: scope.sandboxId,
+        kiloToken: auth.token,
+        worktreeId: scope.worktreeId,
+      }),
+      runtimeAuthorizationSeal: auth.seal,
+      sandboxSelection: {
+        provider: 'vercel' as const,
+        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
+      },
+    };
+
+    const first = await runInDurableObject(stub, async (instance, state) => {
+      instance.env.WORKER_URL = WORKER_URL;
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async (
+        _env: unknown,
+        _ctx: unknown,
+        request: unknown
+      ) => {
+        precreateCalls.push(request);
+        return 'failed';
+      };
+      const registered = await instance.registerSessionFromMetadata(input);
+      // The alarm is the public recovery path. The first pass keeps the pending flag.
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      await instance.alarm();
+      return {
+        registered,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+      };
+    });
+    expect(first.registered).toEqual({ success: true });
+    expect(first.pending).toBe(true);
+
+    // The settled sibling replay runs through the shared registration step, which retries the
+    // precreate with the same identity; no separate sibling handler is involved.
+    const replay = await runInDurableObject(stub, async (instance, state) => {
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async (
+        _env: unknown,
+        _ctx: unknown,
+        request: unknown
+      ) => {
+        precreateCalls.push(request);
+        return 'created';
+      };
+      const registered = await instance.registerSessionFromMetadata(input);
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      await instance.alarm();
+      return {
+        registered,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+      };
+    });
+    expect(replay.registered).toEqual({ success: true });
+    expect(replay.pending).toBeUndefined();
+    expect(precreateCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of precreateCalls) {
+      expect(call).toMatchObject({
+        kiloSessionId: siblingKiloId,
+        cloudAgentSessionId: siblingId,
+        userId: USER_ID,
+        organizationId: ORG_ID,
+      });
+    }
   });
 });

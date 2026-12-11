@@ -1,6 +1,8 @@
+import '@/tests/setup/mock-device-session-realtime';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import type Stripe from 'stripe';
+
 import type * as StripeDisputesModule from '@/lib/stripe/disputes';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -29,8 +31,8 @@ import {
   StripeDisputeOwnerClassification,
 } from '@kilocode/db/schema-types';
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     disputes: { close: jest.fn(), retrieve: jest.fn() },
     invoices: { list: jest.fn() },
     invoicePayments: { list: jest.fn() },
@@ -38,8 +40,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
     subscriptions: { cancel: jest.fn(), retrieve: jest.fn() },
     subscriptionSchedules: { release: jest.fn(), retrieve: jest.fn() },
     errors: { StripeInvalidRequestError: class StripeInvalidRequestError extends Error {} },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
 
 jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
   revokeWebSessions: jest.fn(async () => undefined),

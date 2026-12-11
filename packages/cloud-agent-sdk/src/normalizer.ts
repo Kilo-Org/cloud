@@ -4,6 +4,7 @@
  * boundary `as` casts so downstream code receives properly typed NormalizedEvents.
  */
 import { z } from 'zod';
+import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
 import type { SessionSnapshotFailure } from './snapshot-page';
 import type { Part, QuestionInfo, Message } from '@kilocode/app-shared/opencode';
@@ -35,6 +36,7 @@ import {
   sessionTurnCloseDataSchema,
   sessionQueueChangedDataSchema,
   questionAskedDataSchema,
+  questionAskedIdentitySchema,
   questionRepliedDataSchema,
   questionRejectedDataSchema,
   permissionAskedDataSchema,
@@ -100,6 +102,8 @@ export type ChatEvent = (
 export type ServiceEvent =
   | { type: 'background.activity'; state: BackgroundActivityState }
   | { type: 'background.invalidated' }
+  | { type: 'agent-board.state'; state: AgentBoardState }
+  | { type: 'agent-board.invalidated' }
   | { type: 'session.status'; sessionId: string; status: SessionStatus }
   | { type: 'session.created'; info: SessionInfo }
   | { type: 'session.updated'; info: SessionInfo }
@@ -110,6 +114,16 @@ export type ServiceEvent =
       type: 'question.asked';
       requestId: string;
       questions?: QuestionInfo[] | undefined;
+    }
+  | {
+      /**
+       * A question request is waiting that this app cannot read: its list did
+       * not parse, or it carried no questions at all, so no answer card can be
+       * offered for it. The request is still pending for the CLI, so the user
+       * is told it exists rather than seeing it vanish.
+       */
+      type: 'question.unreadable';
+      requestId: string;
     }
   | { type: 'question.replied'; requestId: string }
   | { type: 'question.rejected'; requestId: string }
@@ -214,7 +228,7 @@ export type ServiceEvent =
       commitMessageTruncated?: boolean | undefined;
       timestamp?: string | undefined;
     }
-  | { type: 'cloud.status'; cloudStatus: CloudStatus }
+  | { type: 'cloud.status'; cloudStatus: CloudStatus | null }
   | { type: 'bootstrap.complete' }
   | {
       type: 'connected';
@@ -232,6 +246,7 @@ export type ServiceEvent =
     }
   | { type: 'worktree.changes.ready'; cloudSessionId: string; revision: number }
   | { type: 'workspace.artifacts.changed'; cloudSessionId: string; revision: number }
+  | { type: 'workspace.preparation.settled'; cloudSessionId: string }
   | {
       type: 'cloud.message.queued';
       messageId: string;
@@ -320,7 +335,7 @@ const connectedServiceDataSchema = connectedDataSchema.extend({
   activeMessageId: z.string().nullable().optional().catch(undefined),
 });
 
-// `cloud.message.canceled` mirrors the queued payload minus the content field.
+// `cloud.message.canceled` mirrors the queued payload minus its `content` and `delivery` fields.
 const cloudMessageCanceledDataSchema = z
   .object({
     messageId: z.string(),
@@ -455,13 +470,25 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
     }
 
     case 'question.asked': {
+      // A request with no readable id has nothing to key a card or a notice
+      // to, and no reply that could clear it, so it is dropped.
+      const identity = questionAskedIdentitySchema.safeParse(data);
+      if (!identity.success) return null;
       const r = questionAskedDataSchema.safeParse(data);
-      if (!r.success) return null;
-      return {
-        type: 'question.asked',
-        requestId: r.data.id,
-        questions: r.data.questions,
-      };
+      // An answer card needs a non-empty list: an absent, empty or unreadable
+      // one would render nothing the user could answer.
+      if (r.success && r.data.questions !== undefined && r.data.questions.length > 0) {
+        return {
+          type: 'question.asked',
+          requestId: r.data.id,
+          questions: r.data.questions,
+        };
+      }
+      // A request whose list cannot be read cannot be offered as a card, and a
+      // request with no questions has nothing to ask. Neither is dropped,
+      // because the CLI keeps waiting for an answer the app would otherwise
+      // never mention.
+      return { type: 'question.unreadable', requestId: identity.data.id };
     }
 
     case 'question.replied': {
@@ -488,10 +515,6 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
           always: r.data.always,
         };
       }
-      // A request whose scope does not parse cannot be offered as a decision:
-      // forwarding an empty scope would describe settings the app never read.
-      // It is not dropped either, because the CLI keeps waiting for an answer
-      // the app would otherwise never mention.
       const identity = permissionAskedIdentitySchema.safeParse(data);
       if (!identity.success) return null;
       return { type: 'permission.unreadable', requestId: identity.data.id };
@@ -760,6 +783,10 @@ export function normalize(raw: CloudAgentEvent): NormalizedEvent | null {
     };
   }
 
+  if (raw.streamEventType === 'cloud.workspace.preparation.settled') {
+    return { type: 'workspace.preparation.settled', cloudSessionId: raw.sessionId };
+  }
+
   let eventType = raw.streamEventType;
   let data: unknown = raw.data;
 
@@ -768,6 +795,9 @@ export function normalize(raw: CloudAgentEvent): NormalizedEvent | null {
     eventType = kilo.data.type;
     data = kilo.data.properties;
   }
+
+  // Cloud delivery is governed by cloud.message.*, not Kilo's execution queue.
+  if (eventType === 'session.queue.changed') return null;
 
   const event = normalizeInnerEvent(eventType, data);
   if (raw.streamEventType === 'connected' && event?.type === 'connected') {

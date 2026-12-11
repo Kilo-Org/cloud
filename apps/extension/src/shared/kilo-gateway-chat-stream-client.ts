@@ -8,7 +8,7 @@ import type {
 } from './kilo-gateway-chat-client';
 import type { KiloBrowserToolName } from './browser-tool-contract';
 import { KILO_BROWSER_TOOL_NAMES } from './browser-tool-contract';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { z } from 'zod';
 
 interface FetchKiloGatewayChatCompletionStreamOptions {

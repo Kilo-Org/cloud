@@ -16,8 +16,7 @@ import {
   sessionStatusUpdatedPayloadSchema,
 } from './schemas';
 import { stubUserMessage } from './test-helpers';
-import type { AssociatedPrData, FetchedSessionData } from './session-manager';
-import type { CloudSessionSnapshotPage } from './types';
+import type { AssociatedPrData, CloudSessionSnapshotPage, FetchedSessionData } from './types';
 
 describe('cloudSessionMetadataSchema', () => {
   it('preserves safe environment, PR, spend, and origin metadata without exposing unprojected fields', () => {
@@ -251,6 +250,18 @@ describe('cloudSessionMessagesPageSchema', () => {
 
     expect(parsed?.preparationAttempts).toEqual([attempt]);
     expect(parsed?.queuedMessages).toEqual([queued]);
+  });
+
+  it('states the v1 page version explicitly instead of keeping the wire source', () => {
+    const parsed = cloudSessionMessagesPageSchema.parse({
+      ...page,
+      source: { version: 'v1' },
+    });
+
+    // Both arms of the transform hand consumers one shape: the version is a
+    // field, and the wire `source` object does not survive the projection.
+    expect(parsed?.sourceVersion).toBe('v1');
+    expect(parsed && 'source' in parsed).toBe(false);
   });
 
   it('keeps both row sets on a v2 conversation page', () => {
@@ -506,6 +517,36 @@ describe('parseCustomerBillingFailure', () => {
 });
 
 describe('session worktree event schemas', () => {
+  it('parses workspace updates without a session ID', () => {
+    const event = {
+      type: 'workspace.updated',
+      data: { worktreeId: 'worktree_11111111-1111-4111-8111-111111111111' },
+    };
+    expect(sessionEventPayloadSchema.parse(event)).toEqual(event);
+    expect(sessionEventPayloadSchema.safeParse({ ...event, data: {} }).success).toBe(false);
+  });
+
+  it.each([undefined, null, 'worktree_11111111-1111-4111-8111-111111111111'])(
+    'preserves deletion worktree ID %s with legacy compatibility',
+    worktreeId => {
+      const data = {
+        source: 'v2',
+        sessionId: 'ses_12345678901234567890123456',
+        parentSessionId: null,
+        organizationId: null,
+        gitUrl: null,
+        gitBranch: null,
+        createdOnPlatform: 'web',
+        deletedAt: '2026-01-01T00:00:02.000Z',
+        ...(worktreeId === undefined ? {} : { worktreeId }),
+      };
+      expect(sessionEventPayloadSchema.parse({ type: 'session.deleted', data })).toEqual({
+        type: 'session.deleted',
+        data,
+      });
+    }
+  );
+
   const session = {
     source: 'v2' as const,
     sessionId: 'ses_12345678901234567890123456',

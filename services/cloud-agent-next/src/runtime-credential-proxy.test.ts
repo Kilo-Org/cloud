@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
+  backingTokenGrantScope,
   createRuntimeProxyGrant,
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
+  sameRuntimeProxyGrantFence,
   runtimeProxyGrantSchema,
   runtimeCredentialProxyBaseUrl,
   runtimeCredentialProxyFacadeBaseUrl,
@@ -12,11 +14,12 @@ import {
   type RuntimeProxyFence,
 } from './runtime-credential-proxy.js';
 import {
+  classifyRuntimeCredentialProxyPath,
   EXA_PROXY_PATHS,
   inferRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyScopedIngestRoute,
-  runtimeProxyAttestationAudience,
+  type RuntimeCredentialProxyRoute,
 } from './kilo/runtime-credential-proxy-routes.js';
 import {
   buildVercelCredentialNetworkPolicy,
@@ -31,7 +34,85 @@ const targets = {
   sessionIngestBaseUrl: 'https://ingest.example.test',
 };
 
+describe('backingTokenGrantScope', () => {
+  it('keeps a draining Worker-signed handle off the UTS grant', () => {
+    expect(backingTokenGrantScope('legacy', 'kilo-gateway:inference')).toBeNull();
+  });
+
+  it('keeps the grant for UTS handles and for callers without an admitted issuer', () => {
+    expect(backingTokenGrantScope('uts', 'kilo-gateway:inference')).toBe('kilo-gateway:inference');
+    expect(backingTokenGrantScope(undefined, 'kilo-gateway:inference')).toBe(
+      'kilo-gateway:inference'
+    );
+  });
+});
+
 describe('runtime credential proxy', () => {
+  it('matches a stored grant to the live fence for both binding planes', () => {
+    const now = Date.now();
+    const base = {
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      sessionId: 'workspace_1',
+      kiloSessionId: 'kilo_1',
+      userId: 'user_1',
+      mode: 'contained' as const,
+      allocationId: 'allocation_1',
+      leaseExpiresAt: now + 60_000,
+      state: 'active' as const,
+    };
+    const legacy = createRuntimeProxyGrant({
+      ...base,
+      plane: 'legacy',
+      instanceGeneration: 3,
+    });
+    expect(
+      sameRuntimeProxyGrantFence(legacy, {
+        plane: 'legacy',
+        allocationId: 'allocation_1',
+        instanceGeneration: 3,
+      })
+    ).toBe(true);
+    expect(
+      sameRuntimeProxyGrantFence(legacy, {
+        plane: 'legacy',
+        allocationId: 'allocation_1',
+        instanceGeneration: 4,
+      })
+    ).toBe(false);
+    expect(
+      sameRuntimeProxyGrantFence(legacy, {
+        plane: 'control',
+        allocationId: 'allocation_1',
+        connectionId: 'connection_1',
+        providerInstanceId: 'provider_1',
+        wrapperInstanceId: 'wrapper_1',
+      })
+    ).toBe(false);
+
+    const control = createRuntimeProxyGrant({
+      ...base,
+      plane: 'control',
+      providerInstanceId: 'provider_1',
+      connectionId: 'connection_1',
+      wrapperInstanceId: 'wrapper_1',
+    });
+    const fence = {
+      plane: 'control' as const,
+      allocationId: 'allocation_1',
+      connectionId: 'connection_1',
+      providerInstanceId: 'provider_1',
+      wrapperInstanceId: 'wrapper_1',
+    };
+    expect(sameRuntimeProxyGrantFence(control, fence)).toBe(true);
+    // A reconnect keeps the allocation but names a new wrapper instance.
+    expect(
+      sameRuntimeProxyGrantFence(control, {
+        ...fence,
+        wrapperInstanceId: 'wrapper_2',
+      })
+    ).toBe(false);
+  });
+
   it('issues a bounded strict handle for an active runtime proxy grant', async () => {
     const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
     const now = Date.now();
@@ -47,7 +128,7 @@ describe('runtime credential proxy', () => {
       leaseExpiresAt: now + 60_000,
       state: 'active',
     });
-    const handle = await issueRuntimeCredentialProxyHandle(env, grant);
+    const handle = await issueRuntimeCredentialProxyHandle(env, grant, undefined, undefined, true);
 
     const claims = await verifyRuntimeCredentialProxyHandle(env, handle);
     expect(claims).toMatchObject({
@@ -80,6 +161,15 @@ describe('runtime credential proxy', () => {
         })
     ).toBe(true);
     await expect(verifyRuntimeCredentialProxyHandle(env, `${handle}x`)).resolves.toBeNull();
+  });
+
+  it('rejects a different signing algorithm without resolving the runtime signing key', async () => {
+    const get = vi.fn(async () => 'fixture-runtime-signing-key');
+    const env = { NEXTAUTH_SECRET: { get } };
+    const token = jwt.sign({ sub: 'fixture' }, 'fixture-signing-key', { algorithm: 'HS384' });
+
+    await expect(verifyRuntimeCredentialProxyHandle(env, token)).resolves.toBeNull();
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('rejects expired, unsigned, non-HS256, and unknown claims', async () => {
@@ -153,7 +243,7 @@ describe('runtime credential proxy', () => {
     if (control.plane !== 'control') throw new Error('Expected control grant');
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, control)
+      await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
     );
     expect(claims).not.toBeNull();
     expect(
@@ -208,7 +298,7 @@ describe('runtime credential proxy', () => {
     if (control.plane !== 'control') throw new Error('Expected control grant');
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, control)
+      await issueRuntimeCredentialProxyHandle(env, control, undefined, undefined, true)
     );
     if (!claims) throw new Error('Expected control handle claims');
     const context = {
@@ -271,7 +361,7 @@ describe('runtime credential proxy', () => {
     });
     const claims = await verifyRuntimeCredentialProxyHandle(
       env,
-      await issueRuntimeCredentialProxyHandle(env, legacyV2)
+      await issueRuntimeCredentialProxyHandle(env, legacyV2, undefined, undefined, true)
     );
     if (!claims) throw new Error('Expected legacy v2 handle claims');
     const context = {
@@ -296,14 +386,16 @@ describe('runtime credential proxy', () => {
   });
 
   it('uses the upstream auth plane for the attestation audience', () => {
-    expect(runtimeProxyAttestationAudience('backend', '/api/user')).toBe('kilo-api');
-    expect(runtimeProxyAttestationAudience('ingest', '/api/session')).toBe('session-ingest');
-    expect(runtimeProxyAttestationAudience('exa', '/api/exa/search')).toBe('kilo-gateway');
+    const audience = (route: RuntimeCredentialProxyRoute, pathname: string) =>
+      classifyRuntimeCredentialProxyPath(route, pathname)?.audience;
+    expect(audience('backend', '/api/user')).toBe('kilo-api');
+    expect(audience('ingest', '/api/session')).toBe('session-ingest');
+    expect(audience('exa', '/api/exa/search')).toBe('kilo-gateway');
     for (const pathname of [
       '/api/openrouter/organizations/org_1/models',
       '/api/gateway/organizations/org_1/models',
     ]) {
-      expect(runtimeProxyAttestationAudience('provider', pathname)).toBe('kilo-api');
+      expect(audience('provider', pathname)).toBe('kilo-api');
     }
     for (const pathname of [
       '/api/openrouter/models',
@@ -311,7 +403,7 @@ describe('runtime credential proxy', () => {
       '/api/openrouter/chat/completions',
       '/api/gateway/v1/chat/completions',
     ]) {
-      expect(runtimeProxyAttestationAudience('provider', pathname)).toBe('kilo-gateway');
+      expect(audience('provider', pathname)).toBe('kilo-gateway');
     }
   });
 

@@ -39,7 +39,10 @@ import type * as ByocCredentialResolverModule from '../byoc/vercel-credential-re
 import { ByocCredentialMissingError } from '../byoc/vercel-credential-resolver.js';
 import type * as SandboxPlacementModule from '../sandbox-placement.js';
 import type * as MessageIdModule from './message-id.js';
+import type * as SecretsModule from '../secrets.js';
 import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { logger } from '../logger.js';
 import { mergeProfileConfiguration } from '@kilocode/cloud-agent-profile';
 import {
   assertSessionOperationIdentity,
@@ -47,18 +50,31 @@ import {
   registerNewSession,
   sessionCreateIntentFingerprint,
   SESSION_CREATE_ABANDON_AFTER_SECONDS,
+  SESSION_CREATE_DROPPED_ALLOCATION_KEY,
   SESSION_CREATE_ABANDONED_OUTCOME_CODE,
   SESSION_CREATE_SAVED_ALLOCATION_KEY,
   SESSION_CREATE_FINALIZATION_VERSION_KEY,
   SESSION_CREATE_INTENT_FINGERPRINT_KEY,
   SESSION_CREATE_TOMBSTONED_IDS_KEY,
   SESSION_CREATE_WORKTREE_ENABLED_KEY,
+  startNewSession,
   type SessionRegistrationContext,
 } from './session-registration.js';
 import { prepareInputToSessionCreateRequest } from '../router/handlers/session-prepare.js';
+import { CODE_REVIEW_WORKLOAD } from '../session-identity.js';
 import { VERCEL_RUNTIME_UPGRADE_REASON } from '../sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from '../byoc/vercel-runtime-base.js';
 import { PrepareSessionInput, StartSessionInput } from '../router/schemas.js';
+import { projectTrpcErrorData } from '../trpc-error.js';
+import type * as LoggerModule from '../logger.js';
+import type * as BotWorkGrantModule from '../bot-work-grant.js';
+import type * as HostedLifecycleModule from '../session-sync-hosted-lifecycle.js';
+
+const precreateHostedSessionMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock('../session-sync-hosted-lifecycle.js', async importOriginal => ({
+  ...(await importOriginal<typeof HostedLifecycleModule>()),
+  precreateHostedSession: precreateHostedSessionMock,
+}));
 
 const {
   admitOperationMock,
@@ -77,6 +93,7 @@ const {
   selectControlPlaneSandboxMock,
   fetchByocVercelEnrollmentMock,
   fetchByocVercelEnrollmentForUserMock,
+  readSecretMock,
 } = vi.hoisted(() => ({
   admitOperationMock: vi.fn(),
   settleOperationMock: vi.fn().mockResolvedValue({ settled: true }),
@@ -94,7 +111,14 @@ const {
   selectControlPlaneSandboxMock: vi.fn(),
   fetchByocVercelEnrollmentMock: vi.fn(),
   fetchByocVercelEnrollmentForUserMock: vi.fn(),
+  readSecretMock: vi.fn(),
 }));
+
+vi.mock('../secrets.js', async importOriginal => {
+  const actual = await importOriginal<typeof SecretsModule>();
+  readSecretMock.mockImplementation(actual.readCloudAgentNextSecret);
+  return { ...actual, readCloudAgentNextSecret: readSecretMock };
+});
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
   ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
@@ -102,6 +126,37 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => 
   sealRuntimeAuthorization: vi.fn(),
 }));
 vi.mock('../model-validation.js', () => ({ assertKiloModelAvailable: vi.fn() }));
+
+const logging = vi.hoisted(() => {
+  const entries: { level: string; message: string; fields: Record<string, unknown> }[] = [];
+  const logger = {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    setTags: vi.fn(),
+    setLogLevel: vi.fn(),
+    getTags: vi.fn(() => ({})),
+    withFields: vi.fn((fields: Record<string, unknown>) => ({
+      debug: vi.fn(),
+      info: (message: string) => void entries.push({ level: 'info', message, fields }),
+      warn: (message: string) => void entries.push({ level: 'warn', message, fields }),
+      error: (message: string) => void entries.push({ level: 'error', message, fields }),
+    })),
+  };
+  return { entries, logger };
+});
+
+vi.mock('../logger.js', async importOriginal => ({
+  ...(await importOriginal<typeof LoggerModule>()),
+  logger: logging.logger,
+}));
+
+const authorizeBotSessionMock = vi.hoisted(() => vi.fn());
+vi.mock('../bot-work-grant.js', async importOriginal => ({
+  ...(await importOriginal<typeof BotWorkGrantModule>()),
+  authorizeBotSession: authorizeBotSessionMock,
+}));
 // These cases cover allocation and ledger behavior, not the unverified Vercel SCM gate.
 vi.mock('../scm-broker/vercel-identity.js', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -125,7 +180,12 @@ function modernContext(
     'registration-test-secret'
   );
   vi.mocked(createRuntimeAuthorization).mockResolvedValue({
-    token: 'runtime-token',
+    // A combined issuance: one token value for every destination.
+    tokens: {
+      'kilo-api': 'runtime-token',
+      'kilo-gateway': 'runtime-token',
+      'session-ingest': 'runtime-token',
+    },
     authorization: { id: 'authorization-test' },
     expiresAt: '2099-01-01T00:00:00Z',
   } as Awaited<ReturnType<typeof createRuntimeAuthorization>>);
@@ -143,11 +203,6 @@ vi.mock('@kilocode/db/operation-ledger', () => ({
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: getPgDbMock,
-}));
-
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: (getStub: () => unknown, operation: (stub: unknown) => unknown): unknown =>
-    operation(getStub()),
 }));
 
 vi.mock('../session-identity.js', async importOriginal => {
@@ -398,6 +453,20 @@ function makeRequest(overrides: Partial<SessionCreateRequest> = {}): SessionCrea
 
 const CREATE_OPTIONS = { operationKey: OPERATION_KEY, startedAt: 1_700_000_000_000 };
 
+const DROP_WARNING = 'Dropping built-in agent model override that failed availability validation';
+
+function expectDropWarning(procedure: string) {
+  expect(logging.entries).toContainEqual({
+    level: 'warn',
+    message: DROP_WARNING,
+    fields: expect.objectContaining({
+      slug: 'plan',
+      model: 'blocked/model',
+      procedure,
+    }),
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -509,6 +578,7 @@ describe('explicit sandbox session creation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     admitOperationMock.mockReset();
+    authorizeBotSessionMock.mockReset();
     fetchByocVercelEnrollmentMock.mockReset();
     getPgDbMock.mockReturnValue(
       makeDb([[{ id: 'member' }], [{ email: 'test@example.com' }], [{ id: 'member' }]])
@@ -564,7 +634,14 @@ describe('explicit sandbox session creation', () => {
           { egressMode: 'allowlist' as const },
           { egressAudit: true },
           { egressMode: 'unrestricted' as const, egressAudit: true },
-        ].map(policy => ({ sandboxAllocation, policy }))
+        ]
+          // A Vercel sandbox enforces an allowlist, but cannot audit without one.
+          .filter(
+            policy =>
+              sandboxAllocation !== 'vercel-small' ||
+              !('egressMode' in policy && policy.egressMode === 'allowlist')
+          )
+          .map(policy => ({ sandboxAllocation, policy }))
     )
   )(
     'rejects egress policy on resolved placement before ownership creation: %j',
@@ -693,6 +770,66 @@ describe('explicit sandbox session creation', () => {
     });
   });
 
+  it('logs the model and the catalog procedure when the catalog refuses an override', async () => {
+    const doStub = makeDoStub();
+    const request = makeRequest({
+      options: { operationKey: OPERATION_KEY, kilocodeOrganizationId: orgId },
+      profile: { resolved: { builtinAgents: { plan: { model: 'blocked/model' } } } },
+    });
+    const ctx = modernContext(selectedContext(doStub), orgId);
+    vi.mocked(assertKiloModelAvailable).mockImplementation(async ({ submittedModel }) => {
+      if (submittedModel === 'blocked/model') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'model unavailable' });
+      }
+    });
+    logging.entries.length = 0;
+
+    await registerNewSession(request, ctx);
+
+    expectDropWarning('builtin_agent_model_validation');
+  });
+
+  it('logs the model and the bot work-grant procedure when a grant refuses an override', async () => {
+    const doStub = Object.assign(makeDoStub(), {
+      reserveBotRuntime: vi.fn().mockResolvedValue({
+        kind: 'issued',
+        token: 'bot-runtime-token',
+        kiloSessionId: KILO_SESSION_ID,
+        initialMessageId: INITIAL_MESSAGE_ID,
+      }),
+    });
+    const request = makeRequest({
+      options: { operationKey: OPERATION_KEY },
+      profile: { resolved: { builtinAgents: { plan: { model: 'blocked/model' } } } },
+    });
+    const ctx = modernContext(selectedContext(doStub));
+    ctx.botWorkGrant = {
+      binding: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: USER_ID,
+        target: 'installation:22222222-2222-4222-8222-222222222222',
+        organizationId: null,
+        purpose: 'github-bot',
+      },
+      platform: 'github',
+      token: 'bot-launch-token',
+      launch: {
+        sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+        deadline: Math.floor(Date.now() / 1000) + 600,
+      },
+    };
+    authorizeBotSessionMock.mockImplementation(async ({ modelId }: { modelId?: string }) => {
+      if (modelId === 'blocked/model') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Bot work grant denied' });
+      }
+    });
+    logging.entries.length = 0;
+
+    await registerNewSession(request, ctx);
+
+    expectDropWarning('builtin_agent_model_bot_grant');
+  });
+
   it('seeds split registration from the session ID when there is no worktree', async () => {
     const doStub = makeDoStub();
     await registerNewSession(
@@ -760,6 +897,269 @@ describe('explicit sandbox session creation', () => {
 
     expect(doStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
     expect(doStub.recordChild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['authorization_invalid', 'FORBIDDEN', 'Runtime delegation refused'],
+    ['authorization_revoked', 'FORBIDDEN', 'Runtime delegation refused'],
+    ['authorization_unavailable', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
+    ['invalid_input', 'INTERNAL_SERVER_ERROR', 'Runtime delegation refused'],
+  ] as const)(
+    'answers a %s registration rejection with %s and rolls back the empty session',
+    async (rejectionReason, code, message) => {
+      const doStub = makeDoStub({
+        registerSessionFromMetadata: vi.fn().mockResolvedValue({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'Runtime delegation refused',
+          failureBoundary: 'registration',
+          rejectionReason,
+        }),
+      });
+      const ctx = modernContext(makeContext(doStub));
+
+      await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({ code, message });
+
+      // A real split prepare sends the runtime authorization seal to the Session DO.
+      expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
+      expect(deleteCliSessionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kiloUserId: USER_ID, onlyIfEmpty: true })
+      );
+    }
+  );
+
+  it('keeps a transient secret rejection internal after the rollback resolves', async () => {
+    // deleteSessionForCloudAgent returns void and may not delete the row, so a resolved
+    // call does not prove cleanup; the base internal error stays.
+    const doStub = makeDoStub({
+      registerSessionFromMetadata: vi.fn().mockResolvedValue({
+        success: false,
+        code: 'INTERNAL',
+        error: 'Authentication unavailable',
+        failureBoundary: 'registration',
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'unavailable', retryable: true },
+      }),
+    });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
+    expect(deleteCliSessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a transient secret rejection internal when the rollback RPC fails', async () => {
+    const doStub = makeDoStub({
+      registerSessionFromMetadata: vi.fn().mockResolvedValue({
+        success: false,
+        code: 'INTERNAL',
+        error: 'Authentication unavailable',
+        failureBoundary: 'registration',
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'unavailable', retryable: true },
+      }),
+    });
+    deleteCliSessionMock.mockRejectedValueOnce(new Error('session ingest unavailable'));
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
+    expect(deleteCliSessionMock).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a transient secret rejection internal when the caller supplied the session id', async () => {
+    // The rollback fences a caller-supplied session id, so a retry could not reuse it.
+    const doStub = makeDoStub({
+      registerSessionFromMetadata: vi.fn().mockResolvedValue({
+        success: false,
+        code: 'INTERNAL',
+        error: 'Authentication unavailable',
+        failureBoundary: 'registration',
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'unavailable', retryable: true },
+      }),
+    });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(
+      registerNewSession(makeRequest({ options: { kiloSessionId: KILO_SESSION_ID } }), ctx)
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
+    expect(deleteCliSessionMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['unavailable', true],
+    ['denied', false],
+    ['not_granted', false],
+    ['missing', false],
+    ['empty', false],
+    ['unclassified', false],
+  ] as const)(
+    'logs the %s secret reason and its retryability for a registration rejection',
+    async (secretReason, retryable) => {
+      const doStub = makeDoStub({
+        registerSessionFromMetadata: vi.fn().mockResolvedValue({
+          success: false,
+          code: 'INTERNAL',
+          error: 'Authentication unavailable',
+          failureBoundary: 'registration',
+          rejectionReason: 'authorization_unavailable',
+          secretFailure: { reason: secretReason, retryable },
+        }),
+      });
+      const withFields = vi.spyOn(logger, 'withFields');
+      const errorLog = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      try {
+        const ctx = modernContext(makeContext(doStub));
+
+        await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+          code: 'INTERNAL_SERVER_ERROR',
+        });
+
+        expect(createdRpcInput(doStub).runtimeAuthorizationSeal).toBe('runtime-seal');
+        expect(withFields).toHaveBeenCalledWith(
+          expect.objectContaining({
+            rejectionReason: 'authorization_unavailable',
+            secretReason,
+            retryable,
+          })
+        );
+        expect(JSON.stringify(withFields.mock.calls.map(call => call[0]))).not.toContain(
+          'registration-test-secret'
+        );
+      } finally {
+        withFields.mockRestore();
+        errorLog.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    [
+      'a retryable read',
+      () => readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable')),
+      'SERVICE_UNAVAILABLE',
+      'unavailable',
+      true,
+    ],
+    [
+      'a denied read',
+      () => readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('denied')),
+      'INTERNAL_SERVER_ERROR',
+      'denied',
+      false,
+    ],
+    [
+      'a missing value',
+      () => readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('missing')),
+      'INTERNAL_SERVER_ERROR',
+      'missing',
+      false,
+    ],
+    [
+      'an empty value',
+      () => readSecretMock.mockResolvedValueOnce(''),
+      'INTERNAL_SERVER_ERROR',
+      'empty',
+      false,
+    ],
+    [
+      'an unclassified read error',
+      () => readSecretMock.mockRejectedValueOnce(new Error('NEXTAUTH_SECRET is not configured')),
+      'INTERNAL_SERVER_ERROR',
+      'unclassified',
+      false,
+    ],
+  ])(
+    'answers %s of the runtime authorization secret with %s and logs it',
+    async (_label, arrange, code, secretReason, retryable) => {
+      const withFields = vi.spyOn(logger, 'withFields');
+      const errorLog = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      try {
+        arrange();
+        const ctx = modernContext(makeContext(makeDoStub()));
+
+        await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+          code,
+          message: 'Authentication unavailable',
+        });
+
+        // The read is the first step that can fail, so no ownership row is staged.
+        expect(createCliSessionMock).not.toHaveBeenCalled();
+        expect(deleteCliSessionMock).not.toHaveBeenCalled();
+        expect(withFields).toHaveBeenCalledWith(
+          expect.objectContaining({
+            logTag: 'session_runtime_authorization_secret_unavailable',
+            secretReason,
+            retryable,
+          })
+        );
+      } finally {
+        withFields.mockRestore();
+        errorLog.mockRestore();
+      }
+    }
+  );
+
+  it('answers a retryable signing-secret read internal for grouped start', async () => {
+    readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+    const ctx = modernContext(makeContext(makeDoStub()));
+
+    await expect(startNewSession(makeRequest({ options: undefined }), ctx)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Authentication unavailable',
+    });
+  });
+
+  it('answers a retryable signing-secret read internal for a keyed create', async () => {
+    admitOperationMock.mockResolvedValueOnce({ admission: 'admitted', row: makeLedgerRow() });
+    readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+    const ctx = modernContext(makeContext(makeDoStub()));
+
+    await expect(runCreate(ctx)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Authentication unavailable',
+    });
+    expect(settleOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable signing-secret read internal for a keyed resume', async () => {
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'takeover',
+      row: makeLedgerRow({
+        canonical_result: {
+          cloudAgentSessionId: WORKSPACE_SESSION_ID,
+          kiloSessionId: KILO_SESSION_ID,
+          initialMessageId: INITIAL_MESSAGE_ID,
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare',
+        },
+      }),
+    });
+    // Ownership absent → a clone create resumes its recorded destination.
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    createCliSessionMock.mockResolvedValueOnce({ status: 'ready' });
+    readSecretMock.mockRejectedValueOnce(new SecretUnavailableError('unavailable'));
+    const ctx = modernContext(makeContext(makeDoStub()));
+
+    await expect(
+      runCreate(
+        ctx,
+        makeRequest({
+          initialTurn: undefined,
+          clone: { cloneFromKiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+          options: { operationKey: OPERATION_KEY },
+        })
+      )
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Authentication unavailable',
+    });
   });
 
   it.each(['vercel-small', 'cloudflare-shared'] as const)(
@@ -1194,6 +1594,84 @@ describe('explicit sandbox session creation', () => {
     }
   );
 
+  it('replays the allocation-free precreate on a settled create replay', async () => {
+    const doStub = makeDoStub();
+    const ctx = selectedContext(doStub);
+    const request = requestForPreset('cloudflare-containers-standard-3');
+    const created = await runCreate(ctx, request);
+    const progress = Object.assign(
+      {},
+      ...recordOperationProgressMock.mock.calls.map(call => call[2])
+    );
+    precreateHostedSessionMock.mockClear();
+    getPgDbMock.mockReturnValue(
+      makeDb([
+        [{ id: 'member' }],
+        [
+          {
+            sessionId: created.kiloSessionId,
+            cloudAgentSessionId: created.cloudAgentSessionId,
+            cloudAgentSessionScopeId: created.cloudAgentSessionId,
+            organizationId: orgId,
+            worktreeId: null,
+            parentSessionId: null,
+            title: 'Replayed chat',
+            createdOnPlatform: 'cloud-agent-web',
+          },
+        ],
+      ])
+    );
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: makeLedgerRow({
+        organization_id: orgId,
+        status: 'completed',
+        canonical_result: progress,
+      }),
+    });
+
+    await expect(runCreate(ctx, request)).resolves.toEqual({ ...created, replayed: true });
+
+    // The first attempt in the Session DO is a background call; a settled replay runs it again
+    // with the same allocation-free identity, so a failed first attempt is not stranded.
+    expect(precreateHostedSessionMock).toHaveBeenCalledWith(
+      ctx.env,
+      ctx.executionCtx,
+      expect.objectContaining({
+        kiloSessionId: created.kiloSessionId,
+        cloudAgentSessionId: created.cloudAgentSessionId,
+        userId: USER_ID,
+        organizationId: orgId,
+        title: 'Replayed chat',
+        createdOnPlatform: 'cloud-agent-web',
+      })
+    );
+  });
+
+  it('does not replay a precreate when the settled create has no ownership row', async () => {
+    const doStub = makeDoStub();
+    const ctx = selectedContext(doStub);
+    const request = requestForPreset('cloudflare-containers-standard-3');
+    const created = await runCreate(ctx, request);
+    const progress = Object.assign(
+      {},
+      ...recordOperationProgressMock.mock.calls.map(call => call[2])
+    );
+    precreateHostedSessionMock.mockClear();
+    getPgDbMock.mockReturnValue(makeDb([[{ id: 'member' }], []]));
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: makeLedgerRow({
+        organization_id: orgId,
+        status: 'completed',
+        canonical_result: progress,
+      }),
+    });
+
+    await expect(runCreate(ctx, request)).resolves.toEqual({ ...created, replayed: true });
+    expect(precreateHostedSessionMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     { dropped: 'policy', egressMode: 'allowlist' as const },
     ...([undefined, 'unrestricted', 'allowlist'] as const).map(egressMode => ({
@@ -1330,12 +1808,12 @@ describe('explicit sandbox session creation', () => {
   );
 
   it.each(
-    SELECTABLE_SANDBOX_ALLOCATIONS.filter(allocation => !allocation.startsWith('vercel-')).flatMap(
-      preset => [
-        { preset, format: 'legacy' },
-        { preset, format: 'structured' },
-      ]
-    )
+    SELECTABLE_SANDBOX_ALLOCATIONS.filter(
+      allocation => getSandboxAllocationRequest(allocation).provider.account === 'kilo'
+    ).flatMap(preset => [
+      { preset, format: 'legacy' },
+      { preset, format: 'structured' },
+    ])
   )(
     'persists $format $preset with its canonical allocation and valid metadata',
     async ({ preset, format }) => {
@@ -1400,9 +1878,9 @@ describe('explicit sandbox session creation', () => {
   );
 
   it.each(
-    SELECTABLE_SANDBOX_ALLOCATIONS.filter(allocation => !allocation.startsWith('vercel-')).filter(
-      allocation => !allocation.startsWith('vercel-')
-    )
+    SELECTABLE_SANDBOX_ALLOCATIONS.filter(
+      allocation => getSandboxAllocationRequest(allocation).provider.account === 'kilo'
+    ).filter(allocation => !allocation.startsWith('vercel-'))
   )(
     'recovers %s on same-key takeover after membership lookup fails before progress',
     async sandboxAllocation => {
@@ -1528,9 +2006,9 @@ describe('explicit sandbox session creation', () => {
   );
 
   it.each(
-    SELECTABLE_SANDBOX_ALLOCATIONS.filter(allocation => !allocation.startsWith('vercel-')).filter(
-      allocation => !allocation.startsWith('vercel-')
-    )
+    SELECTABLE_SANDBOX_ALLOCATIONS.filter(
+      allocation => getSandboxAllocationRequest(allocation).provider.account === 'kilo'
+    ).filter(allocation => !allocation.startsWith('vercel-'))
   )(
     'creates the first worktree chat with %s and upstream finalization/containment semantics',
     async sandboxAllocation => {
@@ -1715,7 +2193,11 @@ describe('explicit sandbox session creation', () => {
     );
   });
 
-  it.each(SELECTABLE_SANDBOX_ALLOCATIONS.filter(allocation => !allocation.startsWith('vercel-')))(
+  it.each(
+    SELECTABLE_SANDBOX_ALLOCATIONS.filter(
+      allocation => getSandboxAllocationRequest(allocation).provider.account === 'kilo'
+    )
+  )(
     'replays a structured %s request against a legacy stored fingerprint',
     async sandboxAllocation => {
       const legacyRequest = requestForPreset(sandboxAllocation);
@@ -2262,8 +2744,10 @@ describe('explicit sandbox session creation', () => {
       }
     );
 
-    describe('with an egress allowlist', () => {
+    describe('with an egress request', () => {
       const allowlist = { egressMode: 'allowlist' as const, egressAllowlist: ['example.com'] };
+      // A Vercel sandbox enforces an allowlist, but cannot audit without one.
+      const auditOnly = { egressAudit: true };
       function vercelContext(doStub: ReturnType<typeof makeDoStub>) {
         const ctx = selectedContext(doStub);
         ctx.env.BYOC_VERCEL_IDS = orgId;
@@ -2283,7 +2767,7 @@ describe('explicit sandbox session creation', () => {
           });
           const doStub = makeDoStub();
           const request = environmentRequest(v2Environment);
-          request.runtime = allowlist;
+          request.runtime = auditOnly;
 
           await expect(
             createSessionWithLedger(request, vercelContext(doStub), {
@@ -2295,8 +2779,7 @@ describe('explicit sandbox session creation', () => {
             sandboxAllocation: 'cloudflare-containers-standard-3',
             sandboxProvider: 'cloudflare-containers',
             sandboxKind: 'isolated',
-            egressMode: 'allowlist',
-            egressAllowlist: ['example.com'],
+            egressAudit: true,
           });
           expect(createdMetadata(doStub)?.environment).toMatchObject(v2Environment);
         }
@@ -2310,7 +2793,7 @@ describe('explicit sandbox session creation', () => {
           });
           const doStub = makeDoStub();
           const request = environmentRequest(v2Environment, undefined, 'vercel-small');
-          request.runtime = allowlist;
+          request.runtime = auditOnly;
 
           await expect(
             createSessionWithLedger(request, vercelContext(doStub), {
@@ -2319,11 +2802,73 @@ describe('explicit sandbox session creation', () => {
             })
           ).rejects.toMatchObject({
             code: 'BAD_REQUEST',
-            message: 'Restricted network access is not available for Vercel sandboxes.',
+            message: 'Egress audit needs an allowlist on Vercel sandboxes.',
           });
           expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
         }
       );
+
+      it('keeps a Vercel owner default for an allowlist', async () => {
+        getSandboxAllocationCandidatesMock.mockResolvedValue({
+          contextAllocation: 'vercel-small',
+        });
+        const doStub = makeDoStub();
+        const request = environmentRequest(v2Environment);
+        request.runtime = allowlist;
+
+        await expect(
+          createSessionWithLedger(request, vercelContext(doStub), CREATE_OPTIONS)
+        ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+        expect(createdMetadata(doStub)?.workspace).toMatchObject({
+          sandboxAllocation: 'vercel-small',
+          sandboxProvider: 'vercel',
+          egressMode: 'allowlist',
+          egressAllowlist: ['example.com'],
+        });
+      });
+    });
+
+    it('rejects network secrets for an unpinned V1 environment with a Vercel owner default', async () => {
+      const doStub = makeDoStub();
+      const ctx = selectedContext(doStub);
+      ctx.env.BYOC_VERCEL_IDS = orgId;
+      fetchByocVercelEnrollmentMock.mockResolvedValue({ setupStatus: 'ready' });
+      getSandboxAllocationCandidatesMock.mockResolvedValueOnce({
+        contextAllocation: 'vercel-small',
+      });
+      getPgDbMock.mockReturnValue(makeDb([[{ id: 'member' }], []]));
+
+      await expect(
+        createSessionWithLedger(
+          {
+            ...environmentRequest(v1Environment),
+            profile: {
+              resolved: {
+                networkSecrets: {
+                  SERVICE_TOKEN: {
+                    allowedHosts: ['api.example.com'],
+                    locations: ['header'],
+                    envelope: {
+                      encryptedData: 'abc',
+                      encryptedDEK: 'def',
+                      algorithm: 'rsa-aes-256-gcm',
+                      version: 1,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          ctx,
+          { ...CREATE_OPTIONS, resolveSavedAllocationBeforeAdmission: true }
+        )
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Network secrets require a Cloudflare or AWS EC2 sandbox',
+      });
+      expect(settleOptions(0)?.outboxEvent).toMatchObject({ properties: { outcome: 'failed' } });
+      expect(createCliSessionMock).not.toHaveBeenCalled();
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
     });
 
     it('skips a retired shared owner default for a V1 environment', async () => {
@@ -3352,7 +3897,7 @@ describe('createSessionWithLedger admission ladder', () => {
     'leaves %s browser sessions ungrouped with their requested auto-commit',
     async (_label, runtime, botId) => {
       const doStub = makeDoStub();
-      const ctx = { ...makeContext(doStub), ...(botId ? { botId } : {}) };
+      const ctx = { ...modernContext(makeContext(doStub)), botId };
       generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
 
       await runCreate(
@@ -3371,6 +3916,7 @@ describe('createSessionWithLedger admission ladder', () => {
       expect(createdMetadata(doStub)).toMatchObject(
         expect.objectContaining({
           finalization: { autoCommit: true },
+          allowSubagentSessions: false,
           workspace: expect.not.objectContaining({ worktreeId: expect.anything() }),
         })
       );
@@ -3754,7 +4300,11 @@ describe('createSessionWithLedger admission ladder', () => {
       },
       ctx.env
     );
-    expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(ctx.env, organizationId);
+    expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(
+      ctx.env,
+      organizationId,
+      ctx.executionCtx
+    );
     expect(selectControlPlaneSandboxMock).toHaveBeenCalledWith({
       env: ctx.env,
       sessionId: CONTROL_CLOUD_AGENT_SESSION_ID,
@@ -3836,7 +4386,11 @@ describe('createSessionWithLedger admission ladder', () => {
       })
     );
 
-    expect(fetchByocVercelEnrollmentForUserMock).toHaveBeenCalledWith(ctx.env, USER_ID);
+    expect(fetchByocVercelEnrollmentForUserMock).toHaveBeenCalledWith(
+      ctx.env,
+      USER_ID,
+      ctx.executionCtx
+    );
     expect(fetchByocVercelEnrollmentMock).not.toHaveBeenCalled();
     expect(recordOperationProgressMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -4367,14 +4921,86 @@ describe('createSessionWithLedger admission ladder', () => {
     });
   });
 
-  it('marks the row reconcile-pending when the DO transport outcome is unknown', async () => {
+  it('replays grouped admission on the same object and settles once with the original message ID', async () => {
+    const firstStub = makeDoStub({
+      createSessionWithInitialAdmission: vi
+        .fn()
+        .mockRejectedValue(new Error('internal error; reference = example-reference')),
+    });
+    const replayStub = makeDoStub();
+    const ctx = makeContext(firstStub);
+    vi.mocked(ctx.env.SANDBOX_SESSION.get)
+      .mockReturnValueOnce(firstStub as unknown as ReturnType<Env['SANDBOX_SESSION']['get']>)
+      .mockReturnValueOnce(replayStub as unknown as ReturnType<Env['SANDBOX_SESSION']['get']>);
+
+    await expect(
+      createSessionWithLedger(makeRequest(), ctx, {
+        ...CREATE_OPTIONS,
+        includeInitialMessage: true,
+      })
+    ).resolves.toMatchObject({ messageId: INITIAL_MESSAGE_ID, delivery: 'queued' });
+
+    expect(ctx.env.SANDBOX_SESSION.get).toHaveBeenCalledTimes(2);
+    expect(ctx.env.SANDBOX_SESSION.idFromName).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(ctx.env.SANDBOX_SESSION.idFromName).mock.calls[0]).toEqual(
+      vi.mocked(ctx.env.SANDBOX_SESSION.idFromName).mock.calls[1]
+    );
+    expect(firstStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(replayStub.createSessionWithInitialAdmission.mock.calls).toEqual(
+      firstStub.createSessionWithInitialAdmission.mock.calls
+    );
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Object),
+      expect.objectContaining({
+        status: 'completed',
+        outcomeCode: 'ok',
+        canonicalResult: expect.objectContaining({
+          initialMessageId: INITIAL_MESSAGE_ID,
+          delivery: 'queued',
+        }),
+      })
+    );
+  });
+
+  it.each([
+    new Error('rpc timed out'),
+    Object.assign(new Error('internal error'), { retryable: true }),
+    new Error('internal error; reference = '),
+    new Error('Durable Object reset because its code was updated unexpectedly'),
+    Object.assign(new Error('internal error; reference = example-reference'), { remote: true }),
+    Object.assign(new Error('internal error; reference = example-reference'), { overloaded: true }),
+    Object.assign(new Error('Durable Object is overloaded'), { retryable: true }),
+    Object.assign(
+      new Error(
+        'Durable Object storage operation exceeded timeout which caused object to be reset.'
+      ),
+      { retryable: true, durableObjectReset: true }
+    ),
+    Object.assign(new Error('Durable Object exceeded its CPU time limit and was reset.'), {
+      retryable: true,
+      durableObjectReset: true,
+    }),
+    Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), {
+      retryable: true,
+      durableObjectReset: true,
+    }),
+  ])('keeps ownership and marks the ledger reconcile-pending without replaying %s', async error => {
     const doStub = makeDoStub({
-      createSessionWithInitialAdmission: vi.fn().mockRejectedValue(new Error('rpc timed out')),
+      createSessionWithInitialAdmission: vi.fn().mockRejectedValue(error),
     });
     const ctx = makeContext(doStub);
 
-    await expect(runCreate(ctx)).rejects.toThrow('rpc timed out');
+    await expect(runCreate(ctx)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
 
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
     expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), {
       rowId: ROW_ID,
     });
@@ -4386,6 +5012,109 @@ describe('createSessionWithLedger admission ladder', () => {
       expect.any(Object)
     );
   });
+
+  it.each(['persistent error', 'explicit replay rejection'])(
+    'does not settle after a %s',
+    async failure => {
+      const reset = new Error('Durable Object reset because its code was updated.');
+      const doStub = makeDoStub();
+      const admit = doStub.createSessionWithInitialAdmission.mockRejectedValueOnce(reset);
+      if (failure === 'persistent error') admit.mockRejectedValueOnce(reset);
+      else
+        admit.mockResolvedValueOnce({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'registration rejected',
+        });
+
+      await expect(runCreate(makeContext(doStub))).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Initial session admission could not be confirmed',
+        cause: expect.objectContaining({ retryable: false }),
+      });
+      expect(admit).toHaveBeenCalledTimes(2);
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(settleOperationMock).not.toHaveBeenCalled();
+      expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+        rowId: ROW_ID,
+      });
+    }
+  );
+
+  it('retains unkeyed ownership and does not advertise a client retry after cancellation', async () => {
+    const controller = new AbortController();
+    const doStub = makeDoStub({
+      createSessionWithInitialAdmission: vi.fn().mockImplementationOnce(() => {
+        controller.abort();
+        throw new Error('Durable Object reset because its code was updated.');
+      }),
+    });
+    const ctx = { ...makeContext(doStub), signal: controller.signal };
+    const error: unknown = await startNewSession(makeRequest({ options: undefined }), ctx).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    if (!(error instanceof TRPCError)) throw new Error('Expected a tRPC error');
+    expect(error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(
+      projectTrpcErrorData({ code: error.code, httpStatus: 503 }, error.message, error.cause)
+    ).toMatchObject({
+      retryable: false,
+      clientError: { code: 'SERVICE_UNAVAILABLE', retryable: false },
+    });
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    expect(admitOperationMock).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 5, 20])(
+    'bounds the pending replay with %i ms of timer dispatch delay',
+    async delayMs => {
+      vi.useFakeTimers();
+      const schedule = globalThis.setTimeout;
+      const timer = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation((callback, delay, ...args) =>
+          schedule(callback, delay !== undefined && delay >= 400 ? delay + delayMs : delay, ...args)
+        );
+      try {
+        const firstAttempt = Promise.withResolvers<void>();
+        const doStub = makeDoStub();
+        const admit = doStub.createSessionWithInitialAdmission
+          .mockImplementationOnce(() => {
+            firstAttempt.resolve();
+            throw new Error('Durable Object reset because its code was updated.');
+          })
+          .mockImplementationOnce(() => new Promise(() => {}));
+        const result = runCreate(makeContext(doStub));
+        const outcome = result.catch((error: unknown) => error);
+        await firstAttempt.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(24);
+        expect(admit).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(76);
+        expect(admit).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(350);
+        expect(markReconcilePendingMock).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+          rowId: ROW_ID,
+        });
+        await expect(outcome).resolves.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Initial session admission could not be confirmed',
+          cause: expect.objectContaining({ retryable: false }),
+        });
+        expect(deleteCliSessionMock).not.toHaveBeenCalled();
+        expect(settleOperationMock).not.toHaveBeenCalled();
+      } finally {
+        timer.mockRestore();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('surfaces a typed retryable internal error when the completed settle fails after a successful DO registration', async () => {
     // The DO registered the session and admitted the initial turn, but the
@@ -4598,7 +5327,7 @@ describe('createSessionWithLedger admission ladder', () => {
     expect(markReconcilePendingMock).not.toHaveBeenCalled();
   });
 
-  it('registers an authenticated scoped child as a worktree workspace without spawn authority', async () => {
+  it('registers an authenticated scoped child as a worktree workspace with spawn authority', async () => {
     const doStub = makeDoStub();
     const ctx = modernContext(scopedChildContext(makeContext(doStub)));
     const expectedWorktreeId = `worktree_${SANDBOX_SESSION_ID.slice('workspace_'.length)}`;
@@ -4625,7 +5354,7 @@ describe('createSessionWithLedger admission ladder', () => {
     const metadata = createdMetadata(doStub);
     expect(metadata).toMatchObject({
       parentCloudAgentSessionId: PARENT_SESSION_ID,
-      allowSubagentSessions: false,
+      allowSubagentSessions: true,
       identity: expect.objectContaining({ createdOnPlatform: 'cloud-agent-web' }),
       workspace: expect.objectContaining({
         worktreeId: expectedWorktreeId,
@@ -5131,6 +5860,83 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
+  describe('UTS runtime create', () => {
+    const BEARER = 'uts-prepare-bearer';
+
+    async function utsRow(ageSeconds: number) {
+      return makeLedgerRow({
+        canonical_result: {
+          ...canonicalIds,
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare',
+          [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+            makeRequest({ options: { operationKey: OPERATION_KEY } }),
+            true
+          ),
+        },
+        admitted_at: new Date(Date.now() - ageSeconds * 1000).toISOString(),
+      });
+    }
+
+    it('resumes the recorded allocation in the same DO while the row is younger than the abandonment age', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS - 60),
+      });
+      getPgDbMock.mockReturnValue(makeDb([[{ sessionId: KILO_SESSION_ID }]]));
+      const doStub = makeDoStub({
+        getMetadata: vi.fn().mockResolvedValue(null),
+        // The DO refuses to exchange again after an ambiguous outcome.
+        createSessionWithInitialAdmission: vi
+          .fn()
+          .mockRejectedValue(new Error('Runtime delegation exchange outcome unavailable')),
+      });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      // A thrown DO outcome is unconfirmed: the admission helper answers its 503 contract.
+      await expect(runCreate(ctx)).rejects.toThrow(
+        'Initial session admission could not be confirmed'
+      );
+
+      expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(doStub.createSessionWithInitialAdmission.mock.calls[0]?.[1]).toBe(BEARER);
+      expect(createdRpcInput(doStub).metadata?.identity).toMatchObject({
+        sessionId: SANDBOX_SESSION_ID,
+      });
+      expect(settleOperationMock).not.toHaveBeenCalled();
+    });
+
+    it('settles failed past the abandonment age without reaching the DO reservation again', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS + 60),
+      });
+      getPgDbMock.mockReturnValue(
+        makeDb([[{ sessionId: KILO_SESSION_ID }], [{ email: 'test@example.com' }]])
+      );
+      const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      await expect(runCreate(ctx)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'session_creation_failed',
+      });
+
+      expect(doStub.getMetadata).toHaveBeenCalledTimes(2);
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      expect(settleOperationMock).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({
+          rowId: ROW_ID,
+          status: 'failed',
+          outcomeCode: SESSION_CREATE_ABANDONED_OUTCOME_CODE,
+        })
+      );
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    });
+  });
+
   it('(d) settles and replays when metadata exists and the initial message is admitted', async () => {
     admitOperationMock.mockResolvedValueOnce({
       admission: 'takeover',
@@ -5596,7 +6402,9 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
     const ctx = makeContext(doStub);
 
     // First retry: fresh allocation, then unknown transport.
-    await expect(runCreate(ctx)).rejects.toThrow('rpc timed out');
+    await expect(runCreate(ctx)).rejects.toThrow(
+      'Initial session admission could not be confirmed'
+    );
 
     // The fresh allocation recorded its new IDs on the reconcile_pending row
     // and the unknown transport kept the row reconcile-pending.
@@ -5742,7 +6550,9 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       register.mockRejectedValueOnce(new Error('registration response lost'));
       createCliSessionMock.mockResolvedValue({ status: 'ready' });
 
-      await expect(runCreate(ctx, input)).rejects.toThrow('registration response lost');
+      await expect(runCreate(ctx, input)).rejects.toThrow(
+        clone ? 'registration response lost' : 'Initial session admission could not be confirmed'
+      );
       const progress = Object.assign(
         {},
         ...recordOperationProgressMock.mock.calls.map(call => call[2])
@@ -6479,6 +7289,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
     await expect(runCreate(ctx, input)).resolves.toEqual({
       cloudAgentSessionId: WORKSPACE_SESSION_ID,
       kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
       replayed: true,
     });
     // The clone resume now sends the worktree id and location it previously
@@ -6521,6 +7332,7 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
     await expect(runCreate(ctx, input)).resolves.toEqual({
       cloudAgentSessionId: WORKSPACE_SESSION_ID,
       kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
       replayed: true,
     });
     // A clone-only continuation never re-clones and never admits an initial turn.
@@ -6805,6 +7617,39 @@ describe('createSessionWithLedger changed-intent rejection', () => {
       },
     });
   }
+
+  it('replays a matching hosted checkout manifest and rejects changes without registering again', async () => {
+    const integrationId = '22222222-2222-4222-8222-222222222222';
+    const request: SessionCreateRequest = {
+      ...originalRequest(),
+      repository: { type: 'github', repo: 'acme/repo', githubIntegrationId: integrationId },
+      hostedGitHubRepositories: {
+        integrationId,
+        primary: { id: 123, fullName: 'acme/repo' },
+        additional: [{ id: 456, fullName: 'acme/other' }],
+      },
+    };
+    const row = await completedRowFor(request);
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_settled', row });
+    const stub = makeDoStub();
+    await expect(runCreate(makeContext(stub), request)).resolves.toMatchObject({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      replayed: true,
+    });
+    expect(stub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    const { hostedGitHubRepositories, ...withoutSelection } = request;
+    await expectRejectedWithoutEffects(withoutSelection);
+    await expectRejectedWithoutEffects({
+      ...request,
+      hostedGitHubRepositories: {
+        ...hostedGitHubRepositories,
+        primary: { id: 123, fullName: 'acme/repo' },
+        integrationId,
+        additional: [{ id: 789, fullName: 'acme/different' }],
+      },
+    });
+  });
 
   /** Asserts the request is rejected with the typed error and no effect runs. */
   async function expectRejectedWithoutEffects(
@@ -7358,6 +8203,7 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
         operationKey: OPERATION_KEY,
         createdOnPlatform: 'cloud-agent-web',
         clientProvenance: 'browser',
+        workspaceContinuation: true,
       },
     });
   }
@@ -7442,12 +8288,17 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
     await expect(runCreate(ctx, cloneWebRequest())).resolves.toEqual({
       cloudAgentSessionId: WORKSPACE_SESSION_ID,
       kiloSessionId: KILO_SESSION_ID,
+      worktreeId: WORKTREE_ID,
     });
     expect(generateSessionIdMock).toHaveBeenCalledWith();
 
     expect(sandboxSessionIdFromName).toHaveBeenCalledWith(`${USER_ID}:${WORKSPACE_SESSION_ID}`);
     expect(sandboxSessionGet).toHaveBeenCalledTimes(1);
     expect(doStub.registerSessionFromMetadata.mock.calls.length).toBe(1);
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    // A browser continuation clones a read-only session, so the wrapper must
+    // restore the cloned files; only a hosted continuation skips restoration.
+    expect(createdMetadata(doStub)?.continuation).toBeUndefined();
     expect(createdMetadata(doStub)?.clone).toEqual({
       cloneFromKiloSessionId: SOURCE_KILO_SESSION_ID,
     });
@@ -8044,6 +8895,7 @@ describe('createSessionWithLedger clone reconciliation', () => {
         resourceKind: 'cloud-agent-next',
         resourceId: SANDBOX_SESSION_ID,
         environment: 'development',
+        audienceMode: 'per-destination',
         onAdmissionRejected: expect.any(Function),
         ...(organizationId ? { organizationId } : {}),
         onBindingRejected: expect.any(Function),
@@ -8061,6 +8913,48 @@ describe('createSessionWithLedger clone reconciliation', () => {
       expect(generateSessionIdMock).not.toHaveBeenCalled();
     }
   );
+
+  it('registers per-destination runtime tokens when the rollout selects them', async () => {
+    const input = cloneRequest({
+      options: { operationKey: OPERATION_KEY, kilocodeOrganizationId: 'org-registration-test' },
+    });
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'takeover',
+      row: { ...(await cloneRow({}, input)), organization_id: 'org-registration-test' },
+    });
+    createCliSessionMock.mockResolvedValueOnce({
+      status: 'ready',
+      clone: { sessionId: KILO_SESSION_ID, copiedItemCount: 3 },
+    });
+    getPgDbMock.mockReturnValue(makeDb([[], [{ email: 'test@example.com' }]]));
+    const stub = makeDoStub();
+    const ctx = modernContext(makeContext(stub), 'org-registration-test');
+    const tokens = {
+      'kilo-api': 'api-runtime-token',
+      'kilo-gateway': 'gateway-runtime-token',
+      'session-ingest': 'ingest-runtime-token',
+    };
+    vi.mocked(createRuntimeAuthorization).mockResolvedValueOnce({
+      tokens,
+      authorization: { id: 'authorization-test' },
+      expiresAt: '2099-01-01T00:00:00Z',
+    } as Awaited<ReturnType<typeof createRuntimeAuthorization>>);
+    await runCreate(ctx, input);
+    expect(createRuntimeAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({ audienceMode: 'per-destination' })
+    );
+    expect(stub.registerSessionFromMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          auth: {
+            kiloSessionId: KILO_SESSION_ID,
+            kilocodeToken: 'api-runtime-token',
+            runtimeTokens: tokens,
+          },
+        }),
+      })
+    );
+  });
 
   it('resumes stored clone IDs without inventing a reporting age', async () => {
     const request = cloneRequest();
@@ -8767,11 +9661,25 @@ describe('prepareInputToSessionCreateRequest environment selection', () => {
     expect(request.requireEnvironmentChoice).toBe(true);
   });
 
+  it('carries the environment setup run and the verification target', () => {
+    const environmentSetupRunId = '22222222-2222-4222-8222-222222222222';
+    const verificationOf = { runId: '33333333-3333-4333-8333-333333333333' };
+
+    const request = prepareInputToSessionCreateRequest(
+      parse({ environmentSetupRunId, verificationOf })
+    );
+
+    expect(request.environmentSetupRunId).toBe(environmentSetupRunId);
+    expect(request.verificationOf).toEqual(verificationOf);
+  });
+
   it('adds neither field when the client sent neither', () => {
     const request = prepareInputToSessionCreateRequest(parse({}));
 
     expect(request).not.toHaveProperty('requestedEnvironment');
     expect(request).not.toHaveProperty('requireEnvironmentChoice');
+    expect(request).not.toHaveProperty('environmentSetupRunId');
+    expect(request).not.toHaveProperty('verificationOf');
   });
 
   it.each([
@@ -8793,5 +9701,382 @@ describe('prepareInputToSessionCreateRequest environment selection', () => {
     expect(
       prepareInputToSessionCreateRequest(parse({ requestedEnvironmentId: ENVIRONMENT_ID }))
     ).not.toHaveProperty('requestedEnvironment');
+  });
+});
+
+describe('code-review compute allocation', () => {
+  const ORG_ID = '00000000-0000-4000-8000-000000000102';
+
+  function codeReviewRequest() {
+    return makeRequest({
+      runtime: { sandboxAllocation: 'cloudflare-containers-standard-3' },
+      options: {
+        operationKey: OPERATION_KEY,
+        createdOnPlatform: 'code-review',
+        kilocodeOrganizationId: ORG_ID,
+      },
+    });
+  }
+
+  function trustedContext(doStub: ReturnType<typeof makeDoStub>): SessionRegistrationContext {
+    return {
+      ...makeContext(doStub),
+      internalServiceWorkload: CODE_REVIEW_WORKLOAD,
+    };
+  }
+
+  it('registers a code review on an allocation the organization is offered', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, { BYOC_VERCEL_IDS: ORG_ID });
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: ORG_ID,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4a1',
+      setupStatus: 'ready',
+      runtimeDigest: await vercelRuntimeBaseDigest(),
+    });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await createSessionWithLedger(
+      makeRequest({
+        runtime: { sandboxAllocation: 'vercel-small' },
+        options: {
+          operationKey: OPERATION_KEY,
+          createdOnPlatform: 'code-review',
+          kilocodeOrganizationId: ORG_ID,
+        },
+      }),
+      ctx,
+      { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+    );
+
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxAllocation: 'vercel-small',
+      sandboxKind: 'isolated',
+      sandboxProvider: 'vercel',
+    });
+    expect(createdMetadata(doStub)?.identity).toMatchObject({
+      createdOnPlatform: 'code-review',
+      billingOrigin: 'code-review',
+    });
+  });
+
+  it('runs a code review on the default when the saved allocation is a Kilo-hosted container size', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, { SANDBOX_SELECTION_IDS: ORG_ID });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await createSessionWithLedger(codeReviewRequest(), ctx, {
+      ...CREATE_OPTIONS,
+      billingOrigin: 'code-review',
+    });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it.each(['cloudflare-containers-standard-3', 'cloudflare-containers-standard-4'] as const)(
+    'runs a trusted code review on the default when billing fails for %s',
+    async allocation => {
+      generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+      const doStub = makeDoStub();
+      const ctx = trustedContext(doStub);
+      const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+      Object.assign(ctx.env, {
+        SANDBOX_SELECTION_IDS: '',
+        BYOC_VERCEL_IDS: '',
+        BYOC_AWS_IDS: '',
+        CONTAINER_USAGE_METER: {
+          getBillingMode,
+        },
+      });
+      getPgDbMock.mockReturnValue(
+        makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+      );
+      admitOperationMock.mockResolvedValue({
+        admission: 'admitted',
+        row: makeLedgerRow({ organization_id: ORG_ID }),
+      });
+
+      await expect(
+        createSessionWithLedger(
+          makeRequest({
+            runtime: { sandboxAllocation: allocation },
+            options: {
+              operationKey: OPERATION_KEY,
+              createdOnPlatform: 'code-review',
+              kilocodeOrganizationId: ORG_ID,
+            },
+          }),
+          ctx,
+          { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+        )
+      ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+      expect(getBillingMode).not.toHaveBeenCalled();
+      expect(logging.entries).toContainEqual({
+        level: 'warn',
+        message: 'Code review compute allocation is unavailable; using the default',
+        fields: expect.objectContaining({
+          orgId: ORG_ID,
+          sandboxAllocation: allocation,
+          reason: 'Sandbox allocation is unavailable',
+        }),
+      });
+      expect(createdMetadata(doStub)?.workspace).toMatchObject({
+        sandboxKind: 'code-review',
+        sandboxProvider: 'cloudflare-containers',
+      });
+      expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+    }
+  );
+
+  it('runs a code review on the default when the saved allocation is unavailable', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await createSessionWithLedger(codeReviewRequest(), ctx, {
+      ...CREATE_OPTIONS,
+      billingOrigin: 'code-review',
+    });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it('runs a code review on the default when only the bot user personal allowlist grants selection', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    // The allowlist names the bot user, not the organization the review belongs to.
+    Object.assign(ctx.env, { SANDBOX_SELECTION_IDS: USER_ID });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await expect(
+      createSessionWithLedger(codeReviewRequest(), ctx, {
+        ...CREATE_OPTIONS,
+        billingOrigin: 'code-review',
+      })
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it('runs a code review on the default for a paid personal owner with no organization', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, {
+      CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('paid') },
+    });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: null }),
+    });
+
+    await expect(
+      createSessionWithLedger(
+        makeRequest({
+          runtime: { sandboxAllocation: 'cloudflare-containers-standard-3' },
+          options: { operationKey: OPERATION_KEY, createdOnPlatform: 'code-review' },
+        }),
+        ctx,
+        { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+      )
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: '(personal)',
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it('drops a retired saved allocation from a trusted review instead of failing it', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await expect(
+      createSessionWithLedger(
+        makeRequest({
+          runtime: { sandboxAllocation: 'cloudflare-shared' },
+          options: {
+            operationKey: OPERATION_KEY,
+            createdOnPlatform: 'code-review',
+            kilocodeOrganizationId: ORG_ID,
+          },
+        }),
+        ctx,
+        { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+      )
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'cloudflare-shared',
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it('runs a code review on the default when its Vercel runtime is stale', async () => {
+    generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    Object.assign(ctx.env, { BYOC_VERCEL_IDS: ORG_ID });
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: ORG_ID,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4af',
+      setupStatus: 'ready',
+      runtimeDigest: 'downloaded-base-v1:older',
+    });
+    getPgDbMock.mockReturnValue(
+      makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])
+    );
+    admitOperationMock.mockResolvedValue({
+      admission: 'admitted',
+      row: makeLedgerRow({ organization_id: ORG_ID }),
+    });
+
+    await expect(
+      createSessionWithLedger(
+        makeRequest({
+          runtime: { sandboxAllocation: 'vercel-small' },
+          options: {
+            operationKey: OPERATION_KEY,
+            createdOnPlatform: 'code-review',
+            kilocodeOrganizationId: ORG_ID,
+          },
+        }),
+        ctx,
+        { ...CREATE_OPTIONS, billingOrigin: 'code-review' }
+      )
+    ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
+
+    expect(logging.entries).toContainEqual({
+      level: 'warn',
+      message: 'Code review compute allocation is unavailable; using the default',
+      fields: expect.objectContaining({
+        orgId: ORG_ID,
+        sandboxAllocation: 'vercel-small',
+        reason: VERCEL_RUNTIME_UPGRADE_REASON,
+      }),
+    });
+    expect(createdMetadata(doStub)?.workspace).toMatchObject({
+      sandboxKind: 'code-review',
+      sandboxProvider: 'cloudflare-containers',
+    });
+    expect(createdMetadata(doStub)?.workspace?.sandboxAllocation).toBeUndefined();
+  });
+
+  it('keeps a same-key retry on the recorded default when the first attempt dropped the allocation', async () => {
+    const doStub = makeDoStub();
+    const ctx = trustedContext(doStub);
+    const request = codeReviewRequest();
+    const row = makeLedgerRow({
+      organization_id: ORG_ID,
+      canonical_result: {
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint({
+          ...request,
+          runtime: undefined,
+        }),
+        [SESSION_CREATE_DROPPED_ALLOCATION_KEY]: 'cloudflare-containers-standard-3',
+      },
+    });
+    getPgDbMock.mockReturnValue(makeDb([[{ id: 'member' }], [row]]));
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_in_flight', row });
+
+    await expect(
+      createSessionWithLedger(request, ctx, { ...CREATE_OPTIONS, billingOrigin: 'code-review' })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: 'creation_in_progress' });
   });
 });

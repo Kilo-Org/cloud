@@ -1,19 +1,45 @@
+import {
+  STS_WEB_COMPUTE_BALANCE_ALERT,
+  productionWebInternalAuth,
+  webInternalCredential,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
+import { readContainerUsageMeterSecret, type ContainerUsageMeterSecretsEnv } from './secrets';
+
 export async function notifyOrganizationBalanceAlert(
-  env: Pick<Cloudflare.Env, 'KILOCODE_BACKEND_BASE_URL' | 'INTERNAL_API_SECRET_PROD'>,
+  env: Pick<Cloudflare.Env, 'KILOCODE_BACKEND_BASE_URL'> &
+    ContainerUsageMeterSecretsEnv &
+    WebInternalAuthEnv,
   organizationId: string
 ): Promise<void> {
   try {
-    const secret = await env.INTERNAL_API_SECRET_PROD.get();
-    if (!secret) throw new Error('Internal service authentication is unavailable');
-    const response = await fetch(
-      new URL('/api/internal/organizations/compute-balance-alert', env.KILOCODE_BACKEND_BASE_URL),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': secret },
-        body: JSON.stringify({ organizationId }),
-        signal: AbortSignal.timeout(3_000),
-      }
+    const url = new URL(
+      '/api/internal/organizations/compute-balance-alert',
+      env.KILOCODE_BACKEND_BASE_URL
     );
+    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
+    // `web:compute-balance-alert.send` STS token. The target URL reaches the credential so an STS
+    // token is minted only for a web production origin.
+    const credential = await webInternalCredential(
+      productionWebInternalAuth(env, env.WORKER_ENV === 'production'),
+      STS_WEB_COMPUTE_BALANCE_ALERT,
+      {
+        header: 'X-Internal-Secret',
+        secret: () => readContainerUsageMeterSecret(env),
+      },
+      url.href
+    );
+    if (credential.kind === 'unavailable') {
+      throw new Error('Internal service authentication is unavailable');
+    }
+    const response = await fetch(url, {
+      method: 'POST',
+      // A redirect target must never receive the credential: the bearer is for this origin only.
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/json', [credential.header]: credential.value },
+      body: JSON.stringify({ organizationId }),
+      signal: AbortSignal.timeout(3_000),
+    });
     await response.body?.cancel();
     if (!response.ok) throw new Error('Balance alert endpoint rejected the request');
   } catch {

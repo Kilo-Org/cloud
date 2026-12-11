@@ -7,7 +7,8 @@ import {
   CONTROL_PLANE_KILO_MESSAGE_LIMIT,
   CONTROL_PLANE_KILO_RESULT_MAX_BYTES,
 } from '../../../src/shared/control-plane-protocol.js';
-import type { HarnessReads } from './harness.js';
+import { UnsupportedOperationError, type HarnessReads } from './harness.js';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import { rootPathPrefix } from '../../../src/shared/environment-workspace.js';
 import {
   type SessionGitSummaryPayload,
@@ -45,11 +46,9 @@ export type ControlPlaneKiloRequestsDeps = {
     signal: AbortSignal
   ) => Promise<WorktreeSnapshotCapture>;
   log?: (message: string) => void;
+  onDiagnostic?: ControlDiagnosticReporter;
   timeoutMs?: number;
 };
-
-/** The runtime's harness does not serve this native operation. */
-class UnsupportedOperationError extends Error {}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -83,7 +82,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
   async function run(
     client: HarnessReads,
     directory: string,
-    kiloSessionId: string,
+    { sessionId, kiloSessionId }: ControlPlaneKiloRequestFrame['session'],
     operation: ControlPlaneNativeOperation,
     signal: AbortSignal,
     roots: readonly RouteRoot[] | undefined
@@ -104,6 +103,11 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
       case 'session.background':
         if (!client.getBackgroundActivity) throw new UnsupportedOperationError();
         return client.getBackgroundActivity(kiloSessionId, directory, signal);
+      case 'session.board':
+        if (!client.getAgentBoard) throw new UnsupportedOperationError();
+        return client.getAgentBoard(kiloSessionId, directory, signal, (event, fields) =>
+          deps.onDiagnostic?.(event, { ...fields, sessionId })
+        );
       case 'session.diff': {
         const nativeDiff = await client.getSessionDiff(kiloSessionId, directory, signal);
         if (!Array.isArray(nativeDiff))
@@ -155,7 +159,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
     try {
       const result = bounded(
         operation,
-        await run(client, route.directory, session.kiloSessionId, operation, signal, route.roots)
+        await run(client, route.directory, session, operation, signal, route.roots)
       );
       const bytes = new TextEncoder().encode(JSON.stringify(result)).length;
       if (bytes > CONTROL_PLANE_KILO_RESULT_MAX_BYTES) {

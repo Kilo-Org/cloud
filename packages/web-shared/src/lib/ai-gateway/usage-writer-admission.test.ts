@@ -3,6 +3,7 @@ import { createQueueWriterAdmission } from './usage-writer-admission';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   pool: { totalCount: 0, idleCount: 0, waitingCount: 0, options: { max: 10 } },
+  taggedWriterPool: { totalCount: 0, idleCount: 0, waitingCount: 0, options: { max: 2 } },
 }));
 
 function pool(max = 10) {
@@ -21,16 +22,14 @@ afterEach(() => {
 
 it('bounds simultaneous queue work even before any pool gauge changes, and reuses slots', () => {
   const gate = createQueueWriterAdmission(pool());
-  const held = Array.from({ length: 8 }, (_, index) =>
-    gate.tryAcquire(index % 2 ? 'queue' : 'queue_vercel', 'usage-id')
-  );
+  const held = Array.from({ length: 8 }, () => gate.tryAcquire('queue', 'usage-id'));
   expect(held.every(slot => slot.admitted)).toBe(true);
   expect(gate.tryAcquire('queue', 'usage-id')).toEqual({ admitted: false, reason: 'queue_limit' });
   const first = held[0];
   if (!first.admitted) throw new Error('expected admitted slot');
   first.release();
   first.release();
-  const replacement = gate.tryAcquire('queue_vercel', 'usage-id');
+  const replacement = gate.tryAcquire('queue', 'usage-id');
   expect(replacement.admitted).toBe(true);
   // Double release must not create an extra slot.
   expect(gate.tryAcquire('queue', 'usage-id')).toEqual({ admitted: false, reason: 'queue_limit' });
@@ -73,17 +72,15 @@ it('samples admission and always reports rejection using only bounded fields and
   gate.tryAcquire('queue', 'usage-id');
   expect(console.info).not.toHaveBeenCalled();
   jest.mocked(Math.random).mockReturnValue(0);
-  gate.tryAcquire('queue_vercel', 'usage-id');
+  gate.tryAcquire('queue', 'usage-id');
   expect(JSON.parse(jest.mocked(console.info).mock.calls[0][0])).toEqual({
     event: 'usage_writer_admission',
-    writer_caller: 'queue_vercel',
+    writer_caller: 'queue',
     writer_class: 'queue',
     outcome: 'admitted',
     reason: null,
     active: 2,
-    active_non_llm: 0,
     limit: 8,
-    non_llm_limit: 2,
     pool_max: 10,
     pool: { total: 0, idle: 0, waiting: 0 },
     sample_rate: 0.01,
@@ -98,9 +95,7 @@ it('samples admission and always reports rejection using only bounded fields and
     outcome: 'rejected',
     reason: 'pool_waiting',
     active: 2,
-    active_non_llm: 0,
     limit: 8,
-    non_llm_limit: 2,
     pool_max: 10,
     pool: { total: 0, idle: 0, waiting: 1 },
     sample_rate: 1,
@@ -121,7 +116,7 @@ it.each(['random', 'info', 'warn'] as const)(
     else jest.mocked(console[failure]).mockImplementation(fail);
     const first = gate.tryAcquire('queue', 'usage-id');
     expect(first.admitted).toBe(true);
-    expect(gate.tryAcquire('queue_vercel', 'usage-id')).toEqual({
+    expect(gate.tryAcquire('queue', 'usage-id')).toEqual({
       admitted: false,
       reason: 'queue_limit',
     });
@@ -168,21 +163,19 @@ describe('acquire', () => {
     const gate = createQueueWriterAdmission(pool(3));
     const [held] = hold(gate, 1);
     jest.mocked(Math.random).mockReturnValue(0);
-    const pending = gate.acquire('queue_vercel', 'waiting-id', { maxWaitMs: 250 });
+    const pending = gate.acquire('queue', 'waiting-id', { maxWaitMs: 250 });
     jest.advanceTimersByTime(100);
     release(held);
     const admission = await pending;
     expect(admission.admitted).toBe(true);
     expect(logs('info').at(-1)).toEqual({
       event: 'usage_writer_admission',
-      writer_caller: 'queue_vercel',
+      writer_caller: 'queue',
       writer_class: 'queue',
       outcome: 'admitted',
       reason: null,
       active: 1,
-      active_non_llm: 0,
       limit: 1,
-      non_llm_limit: 1,
       pool_max: 3,
       pool: { total: 0, idle: 0, waiting: 0 },
       sample_rate: 0.01,
@@ -418,168 +411,6 @@ describe('acquire', () => {
   });
 });
 
-describe('non_llm writer class', () => {
-  type Gate = ReturnType<typeof createQueueWriterAdmission>;
-  const nonLlm = { maxWaitMs: 250, writerClass: 'non_llm' } as const;
-  function admitted(slot: Awaited<ReturnType<Gate['acquire']>>) {
-    if (!slot.admitted) throw new Error(`expected admitted slot, got ${slot.reason}`);
-    return slot;
-  }
-  const logs = (level: 'info' | 'warn') =>
-    jest.mocked(console[level]).mock.calls.map(([line]) => JSON.parse(String(line)));
-
-  beforeEach(() => {
-    jest.useFakeTimers({ now: 0 });
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('holds at most two of the eight shared slots so LLM queue writes keep six', async () => {
-    const gate = createQueueWriterAdmission(pool());
-    const side = [
-      admitted(await gate.acquire('queue', 'side-1', nonLlm)),
-      admitted(await gate.acquire('queue', 'side-2', nonLlm)),
-    ];
-    await expect(gate.acquire('queue', 'side-3', nonLlm)).resolves.toEqual({
-      admitted: false,
-      reason: 'queue_limit',
-      classOnly: true,
-    });
-    expect(logs('warn').at(-1)).toMatchObject({
-      writer_caller: 'queue',
-      writer_class: 'non_llm',
-      reason: 'queue_limit',
-      active: 2,
-      active_non_llm: 2,
-      non_llm_limit: 2,
-      usage_id: 'side-3',
-    });
-    const llm = Array.from({ length: 6 }, () => admitted(gate.tryAcquire('queue', 'llm')));
-    expect(gate.tryAcquire('queue', 'llm')).toEqual({ admitted: false, reason: 'queue_limit' });
-    for (const slot of [...side, ...llm]) slot.release();
-  });
-
-  it.each([
-    { waitingCount: 1 },
-    { totalCount: 8 },
-    { totalCount: NaN },
-    { idleCount: -1 },
-    { idleCount: 1 },
-    { waitingCount: NaN },
-    { totalCount: 11, idleCount: 10 },
-  ])('keeps shared or indeterminate pool pressure unmarked: %j', async gauges => {
-    const currentPool = pool();
-    const gate = createQueueWriterAdmission(currentPool);
-    admitted(await gate.acquire('queue', 'first', nonLlm));
-    admitted(await gate.acquire('queue', 'second', nonLlm));
-    Object.assign(currentPool, gauges);
-    await expect(gate.acquire('queue', 'third', nonLlm)).resolves.toEqual({
-      admitted: false,
-      reason: 'queue_limit',
-    });
-  });
-
-  it('lets LLM queue writes take all eight slots and then rejects non_llm as well', async () => {
-    const gate = createQueueWriterAdmission(pool());
-    for (let index = 0; index < 8; index++) admitted(gate.tryAcquire('queue', 'llm'));
-    await expect(gate.acquire('queue', 'side', { ...nonLlm, maxWaitMs: 0 })).resolves.toEqual({
-      admitted: false,
-      reason: 'queue_limit',
-    });
-  });
-
-  it('does not queue a non_llm waiter at its ceiling, leaving the FIFO to LLM writes', async () => {
-    const gate = createQueueWriterAdmission(pool());
-    const side = [
-      admitted(await gate.acquire('queue', 'side-1', nonLlm)),
-      admitted(await gate.acquire('queue', 'side-2', nonLlm)),
-    ];
-    const llm = Array.from({ length: 6 }, () => admitted(gate.tryAcquire('queue', 'llm')));
-    await expect(gate.acquire('queue', 'side-3', nonLlm)).resolves.toEqual({
-      admitted: false,
-      reason: 'queue_limit',
-    });
-    const waitingLlm = gate.acquire('queue', 'llm-waiter', { maxWaitMs: 250 });
-    side[0].release();
-    const granted = admitted(await waitingLlm);
-    for (const slot of [granted, side[1], ...llm]) slot.release();
-  });
-
-  it('caps queued non_llm waiters so a grant never exceeds the class ceiling', async () => {
-    const gate = createQueueWriterAdmission(pool());
-    const side = admitted(await gate.acquire('queue', 'side-1', nonLlm));
-    const llm = Array.from({ length: 7 }, () => admitted(gate.tryAcquire('queue', 'llm')));
-    const firstWaiter = gate.acquire('queue', 'side-2', nonLlm);
-    await expect(gate.acquire('queue', 'side-3', nonLlm)).resolves.toEqual({
-      admitted: false,
-      reason: 'queue_limit',
-    });
-    llm[0].release();
-    const granted = admitted(await firstWaiter);
-    await expect(gate.acquire('queue', 'side-4', { ...nonLlm, maxWaitMs: 0 })).resolves.toEqual({
-      admitted: false,
-      reason: 'queue_limit',
-    });
-    for (const slot of [side, granted, ...llm.slice(1)]) slot.release();
-  });
-
-  it('returns a released non_llm slot to the class and the shared pool once', async () => {
-    const gate = createQueueWriterAdmission(pool());
-    const first = admitted(await gate.acquire('queue', 'side-1', nonLlm));
-    const second = admitted(await gate.acquire('queue', 'side-2', nonLlm));
-    first.release();
-    first.release();
-    const replacement = admitted(await gate.acquire('queue', 'side-3', nonLlm));
-    await expect(gate.acquire('queue', 'side-4', nonLlm)).resolves.toEqual({
-      admitted: false,
-      reason: 'queue_limit',
-      classOnly: true,
-    });
-    second.release();
-    replacement.release();
-    const llm = Array.from({ length: 8 }, () => admitted(gate.tryAcquire('queue', 'llm')));
-    for (const slot of llm) slot.release();
-  });
-
-  it('hands an LLM slot to a waiting non_llm write below its ceiling and counts it', async () => {
-    const gate = createQueueWriterAdmission(pool());
-    const llm = Array.from({ length: 8 }, () => admitted(gate.tryAcquire('queue', 'llm')));
-    jest.mocked(Math.random).mockReturnValue(0);
-    const waiting = gate.acquire('queue', 'side-1', nonLlm);
-    llm[0].release();
-    const granted = admitted(await waiting);
-    expect(logs('info').at(-1)).toMatchObject({
-      writer_class: 'non_llm',
-      outcome: 'admitted',
-      active: 8,
-      active_non_llm: 1,
-    });
-    for (const slot of [granted, ...llm.slice(1)]) slot.release();
-  });
-
-  it.each([
-    [1, 1, 1],
-    [3, 1, 1],
-    [4, 2, 1],
-    [5, 3, 2],
-    [10, 8, 2],
-    [20, 18, 2],
-  ])(
-    'gives a %s-connection pool shared limit %s and non_llm ceiling %s',
-    async (max, limit, ceiling) => {
-      const gate = createQueueWriterAdmission(pool(max));
-      for (let index = 0; index < ceiling; index++)
-        admitted(await gate.acquire('queue', 'side', { ...nonLlm, maxWaitMs: 0 }));
-      await expect(
-        gate.acquire('queue', 'side', { ...nonLlm, maxWaitMs: 0 })
-      ).resolves.toMatchObject({ admitted: false });
-      for (let index = ceiling; index < limit; index++) admitted(gate.tryAcquire('queue', 'llm'));
-      expect(gate.tryAcquire('queue', 'llm').admitted).toBe(false);
-    }
-  );
-});
-
 it.each(['queue_limit', 'pool_waiting', 'pool_busy'] as const)(
   'logs the usage id for %s rejection',
   reason => {
@@ -596,3 +427,36 @@ it.each(['queue_limit', 'pool_waiting', 'pool_busy'] as const)(
     });
   }
 );
+
+describe('dedicated tagged budget', () => {
+  it('keeps its two checked-out connections class-only and never waits at the ceiling', async () => {
+    const currentPool = pool(2);
+    const gate = createQueueWriterAdmission(currentPool, { dedicatedNonLlm: true });
+    const options = { maxWaitMs: 250 };
+    const held = await Promise.all([
+      gate.acquire('queue', 'enkrypt', options),
+      gate.acquire('queue', 'exa', options),
+    ]);
+    Object.assign(currentPool, { totalCount: 2, idleCount: 0 });
+    expect(await gate.acquire('queue', 'overflow', options)).toEqual({
+      admitted: false,
+      reason: 'queue_limit',
+      classOnly: true,
+    });
+    for (const slot of held) if (slot.admitted) slot.release();
+    currentPool.idleCount = 2;
+    const next = await gate.acquire('queue', 'retry', options);
+    expect(next.admitted).toBe(true);
+    if (next.admitted) next.release();
+  });
+
+  it('keeps actual connection-queue pressure distinct from a class ceiling', async () => {
+    const currentPool = pool(2);
+    const gate = createQueueWriterAdmission(currentPool, { dedicatedNonLlm: true });
+    currentPool.waitingCount = 1;
+    expect(await gate.acquire('queue', 'waiting', { maxWaitMs: 250 })).toEqual({
+      admitted: false,
+      reason: 'pool_waiting',
+    });
+  });
+});

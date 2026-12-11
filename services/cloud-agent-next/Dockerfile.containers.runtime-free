@@ -1,4 +1,5 @@
-FROM --platform=linux/amd64 docker.io/library/debian:trixie-slim
+ARG SANDBOX_PLATFORM=linux/amd64
+FROM --platform=${SANDBOX_PLATFORM} docker.io/library/debian:trixie-slim
 
 ARG NODE_VERSION="24.22.1"
 ARG BUN_VERSION="1.4.4"
@@ -7,6 +8,7 @@ ARG GLAB_VERSION="1.124.0"
 ARG GH_VERSION="2.103.3"
 ARG GH_STACK_VERSION="0.3.0"
 ARG GH_STACK_SHA256="957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b"
+ARG GH_STACK_SHA256_ARM64="803ec91eeba9b2ac38827e299a79830fe75ca7284f0c28d60e6a2704bb34ed13"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -34,21 +36,38 @@ RUN set -eux; \
 ENV LC_ALL=en_US.UTF-8
 ENV LANG=en_US.UTF-8
 
-RUN wget -nv -O /tmp/glab.deb "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.deb" \
-	&& dpkg -i /tmp/glab.deb \
-	&& rm /tmp/glab.deb
+RUN set -eux; \
+	arch="$(dpkg --print-architecture)"; \
+	wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+		--retry-on-http-error=429,500,502,503,504 \
+		-O /tmp/glab.deb "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${arch}.deb"; \
+	dpkg -i /tmp/glab.deb; \
+	rm /tmp/glab.deb
 
-RUN wget -nv -O /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
-	&& tar -xzf /tmp/gh.tar.gz -C /tmp \
-	&& install -m 0755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh \
-	&& rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_amd64"
+RUN set -eux; \
+	arch="$(dpkg --print-architecture)"; \
+	wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+		--retry-on-http-error=429,500,502,503,504 \
+		-O /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
+	tar -xzf /tmp/gh.tar.gz -C /tmp; \
+	install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh; \
+	rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_${arch}"
 
 # gh-stack is baked into the image; the control-plane wrapper symlinks it into
 # the per-worktree runtime HOME at $XDG_DATA_HOME/gh/extensions.
-RUN wget -nv -O /tmp/gh-stack "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-amd64" \
-	&& echo "${GH_STACK_SHA256}  /tmp/gh-stack" | sha256sum -c - \
-	&& install -D -m 0755 /tmp/gh-stack /usr/local/lib/gh-extensions/gh-stack/gh-stack \
-	&& rm /tmp/gh-stack
+RUN set -eux; \
+	arch="$(dpkg --print-architecture)"; \
+	case "$arch" in \
+		amd64) checksum="${GH_STACK_SHA256}" ;; \
+		arm64) checksum="${GH_STACK_SHA256_ARM64}" ;; \
+		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
+	esac; \
+	wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+		--retry-on-http-error=429,500,502,503,504 \
+		-O /tmp/gh-stack "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-${arch}"; \
+	echo "${checksum}  /tmp/gh-stack" | sha256sum -c -; \
+	install -D -m 0755 /tmp/gh-stack /usr/local/lib/gh-extensions/gh-stack/gh-stack; \
+	rm /tmp/gh-stack
 
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
@@ -57,7 +76,8 @@ RUN set -eux; \
 		arm64) node_arch="arm64" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
+	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
 	tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
 	rm /tmp/node.tar.xz; \
 	node --version; \
@@ -70,13 +90,22 @@ RUN set -eux; \
 		arm64) bun_arch="aarch64" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
+	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+		"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
 	unzip -o /tmp/bun.zip -d /tmp/bun; \
 	install -m 0755 "/tmp/bun/bun-linux-${bun_arch}/bun" /usr/local/bin/bun; \
 	rm -rf /tmp/bun /tmp/bun.zip; \
 	bun --version
 
 RUN npm install -g pnpm@${PNPM_VERSION}
+
+# Workload commands run as this unprivileged identity. The wrapper starts as
+# root, hands the workspace tree to it, and refuses exec when the identity is
+# unavailable.
+RUN groupadd --gid 10001 kilo-workload \
+	&& useradd --uid 10001 --gid kilo-workload --no-create-home \
+		--home-dir /home/kilo-workload --shell /usr/sbin/nologin kilo-workload \
+	&& install -d -m 0700 -o kilo-workload -g kilo-workload /home/kilo-workload
 
 RUN printf '%s\n' \
 	'#!/bin/sh' \

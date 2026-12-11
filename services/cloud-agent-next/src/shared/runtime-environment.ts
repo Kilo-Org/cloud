@@ -1,7 +1,24 @@
-import { GIT_CREDENTIAL_HELPER } from './runtime-distribution.js';
+import { GIT_CREDENTIAL_HELPER, GIT_SIGNING_HELPER } from './runtime-distribution';
+import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
 
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
+
+/**
+ * Launch-env gate that makes a session's HEAD-read timeout report the specific
+ * `commit_read_timeout` subtype on both wire sources. Absent or not exactly `1`
+ * keeps the legacy `workspace_setup_unknown` value, so a fleet that has not yet
+ * deployed the compatible readers never sees the new value. This is the one
+ * in-service owner of the name and the predicate, shared by the Worker launch
+ * env and the wrapper.
+ */
+export const CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV =
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE';
+
+/** The one commit-read gate read, shared by the launch env and the wrapper. */
+export function commitReadTimeoutSubtypeEnabled(env: Record<string, string | undefined>): boolean {
+  return env[CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV] === '1';
+}
 
 /**
  * Git configuration the platform pins for every sandbox: a read-only credential
@@ -21,6 +38,52 @@ export const SYSTEM_GIT_CONFIG_ENV = {
   GIT_CONFIG_KEY_1: 'credential.useHttpPath',
   GIT_CONFIG_VALUE_1: 'false',
 } as const;
+
+/**
+ * Personal commit signing as the wrapper receives it: the verified public key of
+ * the signing identity, the noreply committer address GitHub verifies, and the
+ * facade endpoint the shim calls. All three are non-secret.
+ */
+export type GitSigningEnvironment = {
+  publicKey: string;
+  email: string;
+  signUrl: string;
+};
+
+export const GIT_COMMITTER_EMAIL_ENV = 'GIT_COMMITTER_EMAIL';
+export const KILO_GIT_SIGN_URL_ENV = 'KILO_GIT_SIGN_URL';
+
+/**
+ * The pinned Git configuration of one runtime. Without personal signing it is
+ * the platform credential helper alone. With it, Git signs every commit through
+ * `GIT_SIGNING_HELPER`, using the identity the Worker authorized for this
+ * workspace. Spread last so caller-supplied values cannot displace it.
+ */
+export function buildSystemGitConfigEnv(
+  signing: GitSigningEnvironment | undefined
+): Record<string, string> {
+  if (signing === undefined) return { ...SYSTEM_GIT_CONFIG_ENV };
+  return {
+    ...SYSTEM_GIT_CONFIG_ENV,
+    GIT_CONFIG_COUNT: '6',
+    GIT_CONFIG_KEY_2: 'gpg.format',
+    GIT_CONFIG_VALUE_2: 'ssh',
+    GIT_CONFIG_KEY_3: 'user.signingkey',
+    GIT_CONFIG_VALUE_3: `key::${signing.publicKey}`,
+    GIT_CONFIG_KEY_4: 'commit.gpgsign',
+    GIT_CONFIG_VALUE_4: 'true',
+    GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+    GIT_CONFIG_VALUE_5: GIT_SIGNING_HELPER.realPath,
+    [GIT_COMMITTER_EMAIL_ENV]: signing.email,
+    [KILO_GIT_SIGN_URL_ENV]: signing.signUrl,
+  };
+}
+
+/** True when the runtime environment names a personal signing endpoint. */
+export function gitSigningEnvironmentActive(env: Record<string, string | undefined>): boolean {
+  const url = env[KILO_GIT_SIGN_URL_ENV];
+  return typeof url === 'string' && url.length > 0;
+}
 
 /**
  * The override of the pinned Git configuration above for the environment
@@ -67,6 +130,8 @@ export const CONTROL_RUNTIME_RESERVED_ENV_VARS = [
   'CONTROL_WRAPPER_INSTANCE_ID',
   'SANDBOX_TRANSFER_URL',
   'SANDBOX_TRANSFER_GRANT',
+  // Launch-owned reader gate; the platform sets it, never a profile.
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
 ] as const;
 
 /**
@@ -77,6 +142,7 @@ export const SESSION_RESERVED_ENV_VARS = [
   'SESSION_ID',
   'SESSION_HOME',
   PNPM_STORE_ENV_VAR,
+  BITBUCKET_REVIEW_TARGET_ENV,
 ] as const;
 
 /**
@@ -145,3 +211,7 @@ export const CONTROL_HOME_ROOT = '/home';
  * their lifetime; the log uploader reads both roots while they exist.
  */
 export const LEGACY_CONTROL_HOME_DIR_NAME = 'kilo-worktrees';
+
+/** Runtime-owned Git credentials never belong in prepared environment archives. */
+export const CONTROL_GIT_CREDENTIAL_RECORD_PATH = '.local/share/kilo/cloud-agent/git-credentials';
+export const HOME_CREDENTIAL_FILES = ['.git-credentials', '.config/git/credentials'] as const;

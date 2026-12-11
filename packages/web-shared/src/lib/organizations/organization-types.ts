@@ -4,9 +4,10 @@ import {
   ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import type { Organization, organization_invitations } from '@kilocode/db/schema';
+import type { RunningTrialStage } from '@kilocode/organization-entitlement';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import type { Result } from '@kilocode/web-shared/lib/maybe-result';
-import { CompanyDomainSchema, normalizeSsoDomain } from './company-domain';
+import { CompanyDomainSchema } from './company-domain';
 
 // Re-export base types that don't depend on schema.ts
 export type {
@@ -37,7 +38,6 @@ export function billingCycleToDb(cycle: BillingCycle): 'monthly' | 'yearly' {
   return cycle === 'annual' ? 'yearly' : 'monthly';
 }
 
-// Maps DB ('yearly') or Stripe ('year') interval values to the domain BillingCycle.
 export function toBillingCycle(source: 'monthly' | 'yearly' | 'month' | 'year'): BillingCycle {
   return source === 'yearly' || source === 'year' ? 'annual' : 'monthly';
 }
@@ -79,7 +79,7 @@ export const OrganizationSchema = z.object({
   require_seats: z.boolean().default(true),
   created_by_kilo_user_id: z.string().nullable(),
   deleted_at: z.string().nullable(),
-  sso_domain: z.string().nullable(),
+  sso_domains: z.array(z.string()),
   parent_organization_id: z.string().nullable(),
   plan: OrganizationPlanSchema,
   free_trial_end_at: z.string().nullable(),
@@ -110,6 +110,29 @@ export type UserOrganizationWithSeats = {
    * balance, so the surfaced refusal always matches `requireActiveSubscriptionOrTrial`.
    */
   isTrialExpiredForEnforcement: boolean;
+  /**
+   * The stage of a trial that is still running, from the same
+   * `classifyOrganizationEntitlement` verdict as the gate above: one of the
+   * `RunningTrialStage` set (`trial_active`, `trial_ending_soon`,
+   * `trial_ending_very_soon`, or `trial_expires_today`). It is `null` whenever
+   * the trial is not the organization's operative state — a paying seat
+   * subscription, a sponsorship, suppressed trial messaging, or a disabled
+   * seat requirement replaced it, or the trial has already expired — so a
+   * client can render "on trial" from this field alone instead of re-deriving
+   * it on the device. The declared type is the set the server actually
+   * publishes: the expired stages and `subscribed` never appear here, so a
+   * consumer cannot render a stage the wire never sends.
+   */
+  trialStatus: RunningTrialStage | null;
+  /**
+   * The ISO instant the running trial ends, carrying
+   * `getOrganizationTrialEndDate`'s answer (`free_trial_end_at`, or creation
+   * plus the trial duration when the organization never set one). It is `null`
+   * exactly when `trialStatus` is, so the date is only ever published for a
+   * trial that is still running. Informational only: `isTrialExpiredForEnforcement`
+   * remains the verdict a client gates on.
+   */
+  trialEndsAt: string | null;
   seatCount: {
     used: number;
     total: number;
@@ -129,16 +152,30 @@ export const InvitedOrganizationMemberSchema = z.object({
   email: z.string(),
   role: OrganizationRoleSchema,
   inviteDate: z.string().nullable(),
-  inviteToken: z.string(),
+  /**
+   * The raw accept-invite token and its URL. Only rows written before the
+   * digest cutover still hold the token; a new invitation shows its URL once,
+   * when it is created.
+   */
+  inviteToken: z.string().optional(),
   inviteId: z.string(),
   status: z.literal('invited'),
-  inviteUrl: z.string(),
+  inviteUrl: z.string().optional(),
   emailStatus: z.enum(['pending', 'sending', 'delivered', 'failed']).nullable(),
   dailyUsageLimitUsd: z.number().nullable(),
   currentDailyUsageUsd: z.number().nullable(),
 });
 
 type InvitedMember = z.infer<typeof InvitedOrganizationMemberSchema>;
+
+export const ChildOrganizationSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+});
+
+export const ChildOrganizationMembershipSchema = ChildOrganizationSummarySchema.extend({
+  role: OrganizationRoleSchema,
+});
 
 export const ActiveOrganizationMemberSchema = z.object({
   id: z.string(),
@@ -150,11 +187,10 @@ export const ActiveOrganizationMemberSchema = z.object({
   imageUrl: z.string().nullable().optional(),
   dailyUsageLimitUsd: z.number().nullable(),
   currentDailyUsageUsd: z.number().nullable(),
+  childOrganizationMemberships: z.array(ChildOrganizationMembershipSchema).optional(),
 });
 
-type ActiveMember = z.infer<typeof ActiveOrganizationMemberSchema> & {
-  childOrganizationMemberships?: ChildOrganizationMembership[];
-};
+type ActiveMember = z.infer<typeof ActiveOrganizationMemberSchema>;
 
 export type OrganizationMember = InvitedMember | ActiveMember;
 
@@ -174,6 +210,7 @@ export const PublicInvitedOrganizationMemberSchema = InvitedOrganizationMemberSc
 export const PublicActiveOrganizationMemberSchema = ActiveOrganizationMemberSchema.omit({
   dailyUsageLimitUsd: true,
   currentDailyUsageUsd: true,
+  childOrganizationMemberships: true,
 });
 
 export const PublicOrganizationMemberSchema = z.discriminatedUnion('status', [
@@ -182,15 +219,6 @@ export const PublicOrganizationMemberSchema = z.discriminatedUnion('status', [
 ]);
 
 export const PublicOrganizationMembersSchema = z.array(PublicOrganizationMemberSchema);
-
-export const ChildOrganizationSummarySchema = z.object({
-  id: z.string(),
-  name: z.string(),
-});
-
-export const ChildOrganizationMembershipSchema = ChildOrganizationSummarySchema.extend({
-  role: OrganizationRoleSchema,
-});
 
 // Member-visible variants returned by `organizations.withMembers` for `member`
 // callers. The member response omits the Stripe customer id, the invite
@@ -208,8 +236,6 @@ export const MemberInvitedOrganizationMemberSchema = InvitedOrganizationMemberSc
 
 export const MemberActiveOrganizationMemberSchema = ActiveOrganizationMemberSchema.omit({
   currentDailyUsageUsd: true,
-}).extend({
-  childOrganizationMemberships: z.array(ChildOrganizationMembershipSchema).optional(),
 });
 
 export const MemberOrganizationMemberSchema = z.discriminatedUnion('status', [
@@ -217,7 +243,7 @@ export const MemberOrganizationMemberSchema = z.discriminatedUnion('status', [
   MemberInvitedOrganizationMemberSchema,
 ]);
 
-export const OrganizationWithMembersSchema = OrganizationSchema.extend({
+export const OrganizationRowWithMembersSchema = OrganizationSchema.extend({
   members: z.array(OrganizationMemberSchema),
 });
 
@@ -227,7 +253,7 @@ export type ChildOrganizationMembership = z.infer<typeof ChildOrganizationMember
 export type OrganizationSsoPolicyView = {
   required: boolean;
   source: 'self' | 'direct_parent' | null;
-  domain: string | null;
+  domains: string[];
   configurationError: boolean;
 };
 
@@ -320,12 +346,3 @@ export type UsageDetails = {
 
 export const TimePeriodSchema = z.enum(['week', 'month', 'year', 'all']);
 export type TimePeriod = z.infer<typeof TimePeriodSchema>;
-
-export const OrganizationSSODomainSchema = z.string().transform((input, ctx) => {
-  const normalized = normalizeSsoDomain(input);
-  if (normalized === null) {
-    ctx.addIssue({ code: 'custom', message: 'Please enter a valid domain (e.g. acme.com)' });
-    return z.NEVER;
-  }
-  return normalized;
-});

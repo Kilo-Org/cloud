@@ -1,4 +1,4 @@
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 
 export type SessionStartRateLimitInput = {
   /** Namespace for this flow, so each flow keeps its own budget. */
@@ -34,10 +34,11 @@ export async function isSessionStartRateLimited({
     const windowMs = windowSeconds * 1000;
     const bucket = Math.floor(Date.now() / windowMs);
     const key = `${keyPrefix}:${ownerScope}:${userId}:${bucket}`;
-    const count = await redisClient.incr(key);
+    const redis = await getRedisClient();
+    const count = await redis.incr(key);
     if (count === 1) {
       // Best-effort TTL cleanup; correctness does not depend on it (the key rotates per window).
-      await redisClient.expire(key, windowSeconds * 2);
+      await redis.expire(key, windowSeconds * 2);
     }
     return count > limit;
   } catch {

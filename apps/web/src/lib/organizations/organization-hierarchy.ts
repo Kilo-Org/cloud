@@ -3,11 +3,48 @@ import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/
 import { organizations } from '@kilocode/db/schema';
 import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organizations/organization-creation-limit';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
+import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 
 export const childOrganizationSettings = {
   suppress_trial_messaging: true,
 };
+
+export async function lockCurrentOrganizationHierarchy(
+  tx: DrizzleTransaction,
+  organizationId: string,
+  nextParentId?: string | null
+): Promise<string | null> {
+  const selection = { parentId: organizations.parent_organization_id };
+  const target = eq(organizations.id, organizationId);
+  const [before] = await tx.select(selection).from(organizations).where(target);
+  await lockOrganizationHierarchyMutations(tx, [organizationId, before?.parentId, nextParentId]);
+  const [current] = await tx.select(selection).from(organizations).where(target);
+  if (current?.parentId !== before?.parentId) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Organization hierarchy changed; retry the operation',
+    });
+  }
+  return current?.parentId ?? null;
+}
+
+/**
+ * A sub-organization shares its parent's Anthropic user profile. Locking the
+ * parent row until commit makes a profile the AI gateway stores on it meanwhile
+ * wait, so the gateway's share to live sub-organizations sees this one.
+ */
+export async function getParentAnthropicUserProfileId(
+  txn: DrizzleTransaction,
+  parentOrganizationId: string
+): Promise<string | null> {
+  const [parentOrganization] = await txn
+    .select({ anthropic_user_profile_id: organizations.anthropic_user_profile_id })
+    .from(organizations)
+    .where(eq(organizations.id, parentOrganizationId))
+    .for('share');
+  return parentOrganization?.anthropic_user_profile_id ?? null;
+}
 
 export async function validateParentOrganizationChange(
   organizationId: string,
@@ -107,7 +144,7 @@ export async function validateParentOrganizationChange(
  * live sub-organization carrying none of these columns — invisible to the
  * lookups keyed on them, and duplicated by every retry.
  */
-export type DirectoryOrganizationBinding = {
+type DirectoryOrganizationBinding = {
   directory_id: string;
   directory_group_id: string;
   directory_idp_id: string;
@@ -115,21 +152,36 @@ export type DirectoryOrganizationBinding = {
 
 export async function createChildOrganization(
   name: string,
-  parentOrganizationId: string,
-  userId?: string,
-  directoryBinding?: DirectoryOrganizationBinding
+  parent:
+    | string
+    | {
+        resolveParentId: (tx: DrizzleTransaction) => Promise<string>;
+        directoryBinding: DirectoryOrganizationBinding;
+      },
+  userId?: string
 ) {
   const organization = await db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
-    if (userId) {
-      await enforceOrganizationCreationLimit(tx, userId);
+    const parentOrganizationId =
+      typeof parent === 'string' ? parent.toLowerCase() : await parent.resolveParentId(tx);
+    await lockOrganizationHierarchyMutations(tx, [parentOrganizationId]);
+    if (typeof parent !== 'string' && (await parent.resolveParentId(tx)) !== parentOrganizationId) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'Directory organization changed; retry the operation',
+      });
     }
 
+    if (userId) await enforceOrganizationCreationLimit(tx, userId);
+
     const [parentOrganization] = await tx
-      .select({ plan: organizations.plan })
+      .select({
+        plan: organizations.plan,
+        anthropic_user_profile_id: organizations.anthropic_user_profile_id,
+      })
       .from(organizations)
       .where(and(eq(organizations.id, parentOrganizationId), isNull(organizations.deleted_at)))
-      .limit(1);
+      .limit(1)
+      .for('share');
 
     if (!parentOrganization) {
       throw new TRPCError({
@@ -146,12 +198,13 @@ export async function createChildOrganization(
         require_seats: false,
         free_trial_end_at: null,
         parent_organization_id: parentOrganizationId,
+        anthropic_user_profile_id: parentOrganization.anthropic_user_profile_id,
         settings: {
           enable_usage_limits: false,
           code_indexing_enabled: true,
           ...childOrganizationSettings,
         },
-        ...directoryBinding,
+        ...(typeof parent === 'string' ? undefined : parent.directoryBinding),
       })
       .returning();
 

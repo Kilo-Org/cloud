@@ -112,6 +112,22 @@ const cases: ReadonlyArray<
   // The spec §10 reasons for the new plane (the mapping's one owner).
   ['workspace_setup_failed', 'pre_dispatch', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
   ['workspace_setup_failed', 'accepted', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
+  [
+    'github_installation_token_rejected',
+    'pre_dispatch',
+    'failed',
+    'pre_dispatch',
+    'workspace_setup_failed',
+  ],
+  [
+    'github_installation_token_rejected',
+    'accepted',
+    'failed',
+    'pre_dispatch',
+    'workspace_setup_failed',
+  ],
+  ['github_ip_allow_list', 'pre_dispatch', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
+  ['github_ip_allow_list', 'accepted', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
   ['billing_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'payment_required'],
   ['billing_blocked', 'accepted', 'failed', 'pre_dispatch', 'payment_required'],
   ['container_limit_reached', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
@@ -120,6 +136,7 @@ const cases: ReadonlyArray<
   ['account_blocked', 'accepted', 'failed', 'pre_dispatch', 'account_blocked'],
   ['invalid_configuration', 'pre_dispatch', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
   ['invalid_configuration', 'accepted', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
+  ['sandbox_unreachable', 'pre_dispatch', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
   [
     'billing_unavailable',
     'pre_dispatch',

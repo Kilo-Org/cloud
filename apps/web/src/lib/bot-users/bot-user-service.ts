@@ -159,9 +159,13 @@ async function findOrCreateBotUser(
  * Ensure bot user is a member of the organization
  * Adds membership if it doesn't exist
  */
-async function ensureBotIsOrgMember(botUserId: string, organizationId: string): Promise<void> {
-  const [existing] = await db
-    .select()
+async function ensureBotIsOrgMember(
+  botUserId: string,
+  organizationId: string,
+  requireMemberRole = false
+): Promise<void> {
+  const membershipQuery = db
+    .select({ role: organization_memberships.role })
     .from(organization_memberships)
     .where(
       and(
@@ -170,8 +174,12 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
       )
     )
     .limit(1);
+  const [existing] = await membershipQuery;
 
   if (existing) {
+    if (requireMemberRole && existing.role !== 'member') {
+      throw new InternalBotUnusableError('Bot does not have a direct member role');
+    }
     logExceptInTest('[ensureBotIsOrgMember] Bot is already an org member', {
       botUserId,
       organizationId,
@@ -180,7 +188,7 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
   }
 
   // Add bot as organization member; a concurrent insert of the same pair is a no-op.
-  await db
+  const [inserted] = await db
     .insert(organization_memberships)
     .values({
       organization_id: organizationId,
@@ -189,12 +197,21 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
     })
     .onConflictDoNothing({
       target: [organization_memberships.organization_id, organization_memberships.kilo_user_id],
-    });
+    })
+    .returning({ id: organization_memberships.id });
+  if (requireMemberRole && !inserted) {
+    const [concurrent] = await membershipQuery;
+    if (concurrent?.role !== 'member') {
+      throw new InternalBotUnusableError('Bot does not have a direct member role');
+    }
+  }
 
-  logExceptInTest('[ensureBotIsOrgMember] Added bot to organization', {
-    botUserId,
-    organizationId,
-  });
+  logExceptInTest(
+    inserted
+      ? '[ensureBotIsOrgMember] Added bot to organization'
+      : '[ensureBotIsOrgMember] Bot is already an org member',
+    { botUserId, organizationId }
+  );
 }
 
 /**
@@ -217,9 +234,9 @@ export async function ensureBotUserForOrg(organizationId: string, botType: BotTy
       throw new Error(`Cannot use blocked bot user ${botId}`);
     }
 
-    logExceptInTest('[ensureBotUserForOrg] Bot user is ready', { botId, organizationId });
-
     await ensureBotIsOrgMember(botUser.id, organizationId);
+
+    logExceptInTest('[ensureBotUserForOrg] Bot user is ready', { botId, organizationId });
 
     return botUser;
   } catch (error) {
@@ -273,8 +290,14 @@ export async function ensureInternalBotUser(input: {
   if (!user.api_token_pepper?.trim()) {
     throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
   }
+  if (user.is_admin || user.is_super_admin) {
+    throw new InternalBotUnusableError(`Bot user ${id} is staff`);
+  }
+  if (user.google_user_email !== internalBotUserEmail(input.slug)) {
+    throw new InternalBotUnusableError(`Bot user ${id} has a different email`);
+  }
 
-  await ensureBotIsOrgMember(user.id, input.organizationId);
+  await ensureBotIsOrgMember(user.id, input.organizationId, true);
   return { user, created };
 }
 

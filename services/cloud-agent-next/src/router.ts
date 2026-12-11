@@ -22,16 +22,19 @@ import { createSessionWorktreeChangesHandlers } from './router/handlers/session-
 import { createSessionWorkspaceArtifactsHandlers } from './router/handlers/session-workspace-artifacts.js';
 import { createSessionEgressAuditHandlers } from './router/handlers/session-egress-audit.js';
 import { listChildSessions } from './router/handlers/list-child-sessions.js';
+import { authorizeWorkspaceSidebar } from './router/handlers/workspace-sidebar.js';
 import { createSessionWorktreeGitHandlers } from './router/handlers/session-worktree-git.js';
 import { getSandboxSelectionOptions } from './router/handlers/sandbox-selection.js';
 import { getPreviewOptions } from './router/handlers/preview-options.js';
 import { listPreviewServices } from './router/handlers/preview-services.js';
 import { listHostedSessions } from './router/handlers/hosted-session-list.js';
+import { getHostedTurnResult } from './router/handlers/hosted-turn-result.js';
 import {
   getHostedWorkspace,
   listHostedWorkspaces,
 } from './router/handlers/hosted-workspace-list.js';
 import { getHostedWorkspaceStatus } from './router/handlers/hosted-workspace-status.js';
+import { listHostedWorkspaceRepositories } from './router/handlers/hosted-workspace-repositories.js';
 import { refreshHostedWorkspacePullRequest } from './router/handlers/hosted-workspace-pull-request-refresh.js';
 import {
   getHostedWorkspaceChangeFile,
@@ -47,6 +50,7 @@ import {
   cancelEnvironmentBuild,
   getEnvironmentBuildLogs,
   getEnvironmentBuildStatus,
+  getEnvironmentNetworkSecretPins,
   notifyEnvironmentDeleted,
 } from './router/handlers/environment-build.js';
 import {
@@ -54,9 +58,12 @@ import {
   getSessionToolPartDetail,
 } from './router/handlers/session-history.js';
 import { getAnalysisCreditAdmission } from './router/handlers/analysis-credit-admission.js';
+import { getWakeup, cancelWakeup } from './router/handlers/session-wakeups.js';
 
 export const appRouter = router({
   getAnalysisCreditAdmission,
+  getWakeup,
+  cancelWakeup,
   getSessionMessagesPage,
   getSessionToolPartDetail,
   deleteWorktree,
@@ -64,8 +71,11 @@ export const appRouter = router({
   getPreviewOptions,
   listPreviewServices,
   listHostedSessions,
+  getHostedTurnResult,
   listChildSessions,
+  authorizeWorkspaceSidebar,
   listHostedWorkspaces,
+  listHostedWorkspaceRepositories,
   getHostedWorkspace,
   getHostedWorkspaceStatus,
   refreshHostedWorkspacePullRequest,
@@ -78,6 +88,7 @@ export const appRouter = router({
   getEnvironmentBuildStatus,
   getEnvironmentBuildLogs,
   cancelEnvironmentBuild,
+  getEnvironmentNetworkSecretPins,
   notifyEnvironmentDeleted,
   ...createSessionManagementHandlers(),
   ...createSessionPrepareHandlers(),

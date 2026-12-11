@@ -24,11 +24,11 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => {
 });
 
 jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
-jest.mock('next-auth/react', () => ({
-  useSession: () => ({
-    data: {
-      user: { id: 'oauth/github/creator', name: 'test-creator', email: 'creator@example.com' },
-    },
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({
+    id: 'oauth/github/creator',
+    name: 'test-creator',
+    email: 'creator@example.com',
   }),
 }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
@@ -192,7 +192,7 @@ jest.mock('@/components/shared/RepositoryCombobox', () => ({
     ),
 }));
 jest.mock('@/components/shared/ModeCombobox', () => ({
-  LEGACY_MODE_OPTIONS: ['architect', 'code', 'ask', 'debug', 'orchestrator'].map(value => ({
+  NEXT_MODE_OPTIONS: ['code', 'plan', 'debug', 'orchestrator', 'ask'].map(value => ({
     value,
     label: value,
     description: value,
@@ -549,6 +549,20 @@ describe('TriggerForm variants', () => {
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ mode }));
     }
   );
+
+  it('offers only runtime-supported modes when creating a trigger', () => {
+    const { container } = render({ mode: 'create' });
+    const picker = container.querySelector('[data-agent-mode]');
+    if (!picker) throw new Error('mode picker missing');
+    expect([...picker.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+      'code',
+      'plan',
+      'debug',
+      'orchestrator',
+      'ask',
+      'Custom agent',
+    ]);
+  });
 
   it.each(['plan', 'build'])('resets custom-agent state when edit data changes to %s', mode => {
     const { container, allProps, onSubmit } = render({

@@ -2,8 +2,10 @@
 import {
   type KiloSessionId,
   type MessageDeliveryState,
+  type PreparationAttempt,
   type StoredMessage,
 } from '@kilocode/cloud-agent-sdk';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import {
   type Href,
@@ -14,7 +16,8 @@ import {
   useRouter,
 } from 'expo-router';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import { ArrowLeft, MessageSquare, RotateCcw } from '@/components/ui/icons';
+import { MessageSquare, RotateCcw } from '@/components/ui/icons';
+import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
@@ -51,8 +54,8 @@ import { MessageErrorBoundary } from '@/components/agents/message-error-boundary
 import { ModelPickerSelectionScopeProvider } from '@/components/agents/model-selector';
 import { nextHeldQueuedIds } from '@/components/agents/queued-badge-hold';
 import { PermissionCard } from '@/components/agents/permission-card';
-import { PermissionUnreadableNotice } from '@/components/agents/permission-unreadable-notice';
 import { QuestionCard } from '@/components/agents/question-card';
+import { UnreadableRequestNotices } from '@/components/agents/unreadable-request-notices';
 import {
   type ContextSheetIdentity,
   getContextSheetMountState,
@@ -242,8 +245,17 @@ import {
   type AgentStackState,
   openComposerWithOutcome,
 } from '@/components/agents/new-session-navigation-outcome';
-import { AGENTS_SESSIONS_HREF, AGENTS_SESSIONS_INDEX_HREF } from '@/lib/agents-sessions-route';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
+import {
+  useBackToAgentsSessions,
+  useSessionHeaderBack,
+} from '@/lib/navigation/back-to-agents-sessions';
 import { recordLastOpenedSession } from '@/lib/last-opened-session';
+import {
+  clearNeedsInputReplyDraft,
+  peekNeedsInputReplyDraft,
+  subscribeNeedsInputReplyDraft,
+} from '@/lib/needs-input-reply-draft';
 import { resolveSessionContextInfo } from '@/lib/session-context-info';
 import {
   areModelPickerSelectionScopesEqual,
@@ -347,6 +359,11 @@ export function SessionDetailContent({
   // A Back that lands while one of the composer's pickers is still opening is
   // delivered to this screen by the native stack; it closes the picker instead.
   usePickerAboveLeaveGuard();
+  // The terminal card's way back: it truncates the stack to the sessions list,
+  // and takes this route's place when it is the stack's only route.
+  const handleBackToSessions = useBackToAgentsSessions();
+  // The header's Back answers the same way: history first, then the list.
+  const sessionHeaderBack = useSessionHeaderBack();
   const [childSessionSheet, setChildSessionSheet] = useState<ChildSessionSheetMountState>({
     sheet: null,
     visible: false,
@@ -414,6 +431,7 @@ export function SessionDetailContent({
   // still a load in progress or a loaded run.
   const hasFailedPreparation = preparationAttempts.some(attempt => attempt.status === 'failed');
   const canSend = useAtomValue(manager.atoms.canSend);
+  const canInterrupt = useAtomValue(manager.atoms.canInterrupt);
   const isReadOnly = useAtomValue(manager.atoms.isReadOnly);
   // A failed row offers Retry only when this session can accept the re-send now.
   // A read-only stored transcript has no transport send at all, and a remote
@@ -426,7 +444,43 @@ export function SessionDetailContent({
   const activeSuggestion = useAtomValue(manager.atoms.activeSuggestion);
   const pendingQuestions = useAtomValue(manager.atoms.pendingQuestions);
   const pendingPermissions = useAtomValue(manager.atoms.pendingPermissions);
+  const unreadableQuestions = useAtomValue(manager.atoms.unreadableQuestions);
   const unreadablePermissions = useAtomValue(manager.atoms.unreadablePermissions);
+  // An answer typed into the needs-input notification waits in a memory slot for
+  // this session. Offer it to the card once, and only while a question is on
+  // screen: offering it any earlier would spend the answer on a screen that may
+  // never show the card. The subscription carries the case a route push cannot:
+  // a tap on the result while this screen is already on top changes no route
+  // param, so nothing remounts. A different raise clears the offer, so the card
+  // is never seeded with the previous question's text.
+  const [replyDraft, setReplyDraft] = useState<{
+    sessionId: KiloSessionId;
+    requestId: string;
+    text: string;
+  } | null>(null);
+  const activeQuestionRequestId = activeQuestion?.requestId ?? null;
+  useEffect(() => {
+    const offer = () => {
+      if (activeQuestionRequestId === null) {
+        return;
+      }
+      const text = peekNeedsInputReplyDraft(sessionId);
+      if (text === null) {
+        return;
+      }
+      // Store before clearing: the slot holds one answer, so one remember
+      // produces one card seed.
+      setReplyDraft({ sessionId, requestId: activeQuestionRequestId, text });
+      clearNeedsInputReplyDraft(sessionId);
+    };
+    setReplyDraft(previous =>
+      previous?.sessionId === sessionId && previous.requestId === activeQuestionRequestId
+        ? previous
+        : null
+    );
+    offer();
+    return subscribeNeedsInputReplyDraft(offer);
+  }, [activeQuestionRequestId, sessionId]);
   const totalCost = useAtomValue(manager.atoms.totalCost);
   const { totalMicrodollars, breakdownCostUsd } = selectSessionCostInputs(
     fetchedData?.kiloSessionId === sessionId ? fetchedData.totalCostMicrodollars : null,
@@ -747,11 +801,11 @@ export function SessionDetailContent({
   const { hideThinking, hasLoaded: hideThinkingLoaded } = useHideThinkingPreference();
   const { keepScreenOn, hasLoaded: keepScreenOnLoaded } = useKeepScreenOnPreference();
   const { condenseToolCalls } = useCondenseToolCallsPreference();
-  const { models: catalogModels, isLoading: gatewayCatalogLoading } = useAvailableModels(
-    organizationId,
-    'member',
-    { enabled: sessionDataLoaded }
-  );
+  const {
+    models: catalogModels,
+    isLoading: gatewayCatalogLoading,
+    refetch: refetchCatalog,
+  } = useAvailableModels(organizationId, 'member', { enabled: sessionDataLoaded });
   // The picker lists models only once the session's scope is resolved. Until
   // then it holds its loading state, so it never presents a model list for a
   // scope the screen has not settled.
@@ -1295,7 +1349,7 @@ export function SessionDetailContent({
   // transport, the next build restores the normal streaming behavior.
   const dropUnrenderableUserRows = activeSessionType === 'read-only';
 
-  const { transcript: baseTranscript, preparationFailureTriggers } = useMemo(() => {
+  const { transcript: baseTranscript, failedPreparationByTrigger } = useMemo(() => {
     // A superseded submission's preparation goes with its row: dropping only
     // the row would leave `mergeSessionTranscript` re-emitting the attempt at
     // the end (its trigger id is no longer in the message list).
@@ -1305,21 +1359,37 @@ export function SessionDetailContent({
         : preparationAttempts.filter(
             attempt => !supersededMessageIds.has(attempt.triggerMessageId)
           );
-    // A failed attempt states its own failure in the group it renders, with the
-    // stage and the reason. The question that triggered it must not repeat the
-    // generic response failure on top of that statement.
-    const failed = new Set<string>();
+    const merged = mergeSessionTranscript(displayedMessages, attempts, {
+      deliveryStates: pendingMessages,
+      dropUnrenderableUserRows,
+    });
+    // A failed attempt states its own failure, with the stage and the reason,
+    // and the row that triggered it carries the turn's recovery actions. The
+    // row draws the group itself, between its bubble and those actions, so the
+    // cause comes before the recovery; the attempt's own transcript item goes.
+    // An attempt whose row is not in the transcript keeps its own item.
+    const rowIds = new Set<string>();
+    for (const item of merged) {
+      if (item.type === 'message') {
+        rowIds.add(item.message.info.id);
+      }
+    }
+    const failed = new Map<string, PreparationAttempt>();
     for (const attempt of attempts) {
-      if (attempt.status === 'failed') {
-        failed.add(attempt.triggerMessageId);
+      if (attempt.status === 'failed' && rowIds.has(attempt.triggerMessageId)) {
+        failed.set(attempt.triggerMessageId, attempt);
       }
     }
     return {
-      transcript: mergeSessionTranscript(displayedMessages, attempts, {
-        deliveryStates: pendingMessages,
-        dropUnrenderableUserRows,
-      }),
-      preparationFailureTriggers: failed,
+      transcript:
+        failed.size === 0
+          ? merged
+          : merged.filter(
+              item =>
+                item.type !== 'preparation' ||
+                failed.get(item.attempt.triggerMessageId) !== item.attempt
+            ),
+      failedPreparationByTrigger: failed,
     };
   }, [
     displayedMessages,
@@ -1767,9 +1837,15 @@ export function SessionDetailContent({
   // delivery states say what happened to it. The note is bound to the same
   // resolved kind as the read-only footer, so it withdraws with that footer when
   // the kind turns out to be live after all.
-  const unansweredPromptId =
+  // A prompt whose own row draws its failed preparation states the turn's
+  // failure there, so it is answered even when it is the transcript's last item.
+  const promptWithNoReply =
     activeSessionType === 'read-only' && !isStreaming
       ? unansweredPromptMessageId(displayedMessages, baseTranscript, pendingMessages)
+      : null;
+  const unansweredPromptId =
+    promptWithNoReply !== null && !failedPreparationByTrigger.has(promptWithNoReply)
+      ? promptWithNoReply
       : null;
 
   const renderItem = useCallback(
@@ -1835,7 +1911,7 @@ export function SessionDetailContent({
           addCredits={addCredits}
           retryAvailable={retryAvailable}
           onCopyToComposer={handleCopyToComposer}
-          failureStatedByPreparation={preparationFailureTriggers.has(item.message.info.id)}
+          failedPreparation={failedPreparationByTrigger.get(item.message.info.id)}
           onRestoreQueued={
             canceledQueuedMessages.has(item.message.info.id) ? handleRestoreQueued : undefined
           }
@@ -1869,7 +1945,7 @@ export function SessionDetailContent({
       pendingMessages,
       heldQueuedIds,
       retryAvailable,
-      preparationFailureTriggers,
+      failedPreparationByTrigger,
       handleRetryMessage,
       addCredits,
       handleCopyToComposer,
@@ -1889,12 +1965,20 @@ export function SessionDetailContent({
     }
   }, [manager, t]);
 
-  const handleBackToSessions = useCallback(() => {
-    // POP_TO reuses the `(tabs)` route under this screen and truncates every
-    // `agent-chat` route above it, so a composer still on the stack under a
-    // missing session is gone with it.
-    router.dismissTo(AGENTS_SESSIONS_INDEX_HREF);
-  }, [router]);
+  // The chip's Retry for an empty catalog. The chip lists whichever catalog its
+  // source projects: a v1 CLI answer is re-asked through the connection, and a
+  // legacy session's rows come from the gateway catalog, which the CLI cannot
+  // refresh.
+  const handleRetryModels = useCallback(() => {
+    if (
+      sessionModels.source === 'remote-cli-catalog' ||
+      sessionModels.source === 'remote-unavailable'
+    ) {
+      manager.retryRemoteModels();
+    } else {
+      void refetchCatalog();
+    }
+  }, [manager, refetchCatalog, sessionModels.source]);
 
   const handleModelSelect = useCallback(
     (value: string, variant: string, pickerSelection?: ModelPickerSelection) => {
@@ -2259,7 +2343,7 @@ export function SessionDetailContent({
     cloudStatusType: cloudStatus?.type,
     hasInProgressTranscriptPreparation,
     shouldShowFooterWorking,
-    hasStatusIndicator: !cachedMetadataRefresh && footerStatusIndicator !== null,
+    statusIndicatorMessage: cachedMetadataRefresh ? undefined : footerStatusIndicator?.message,
     hasSendReason: sendDisabledReason !== null && !isReadOnlySession,
     messageCount: messages.length,
   });
@@ -2958,14 +3042,13 @@ export function SessionDetailContent({
             reserveTitleSpace
             titleNumberOfLines={SESSION_HEADER_TITLE_LINES}
             backFallback={AGENTS_SESSIONS_HREF}
+            onBack={sessionHeaderBack}
             headerRight={headerRight}
             headerRightShrinks
             {...(rename.isTitleInteractive
               ? {
                   onTitlePress: rename.openModal,
-                  onTitlePressAccessibilityHint: t('agentChat.session.renameAccessibility', {
-                    title: rename.title,
-                  }),
+                  onTitlePressAccessibilityHint: t('agentChat.session.renameSession'),
                 }
               : {})}
           />
@@ -2974,12 +3057,14 @@ export function SessionDetailContent({
               entering={FadeIn.duration(200)}
               exiting={FadeOut.duration(150)}
               layout={reducedMotion ? undefined : LinearTransition.duration(150)}
-              className="px-4 pb-3"
+              style={sideInsetStyle}
             >
-              <ActiveProfileIndicator
-                state={sessionProfileIndicatorState}
-                onPress={openSessionProfileEditor}
-              />
+              <View className="px-4 pb-3">
+                <ActiveProfileIndicator
+                  state={sessionProfileIndicatorState}
+                  onPress={openSessionProfileEditor}
+                />
+              </View>
             </Animated.View>
           ) : null}
           {sessionGoal !== null ? (
@@ -3200,6 +3285,7 @@ export function SessionDetailContent({
             entering={FadeIn.duration(200)}
             exiting={FadeOut.duration(150)}
             className="bg-background"
+            style={sideInsetStyle}
           >
             {sessionFooterItem === 'working' ? (
               /* Raw list on purpose: working-indicator.tsx derives the label
@@ -3230,42 +3316,60 @@ export function SessionDetailContent({
           </Animated.View>
         ) : null}
 
-        {unreadablePermissions.length > 0 ? <PermissionUnreadableNotice /> : null}
-
-        {blockingInteraction === 'question' && activeQuestion ? (
-          <QuestionCard
-            key={activeQuestion.requestId}
-            questions={activeQuestion.questions}
-            onAnswer={answers => {
-              void handleAnswerQuestion(answers);
-            }}
-            onReject={() => {
-              void handleRejectQuestion();
-            }}
-            isSubmitting={isAnswering}
-            requestId={activeQuestion.requestId}
-            submissionError={questionSubmissionError}
-            pendingCount={blockingRequestCount}
+        {/* The blocking cards sit beside the side insets the transcript and
+            the composer clear. */}
+        <View className="shrink" style={sideInsetStyle}>
+          {/* No card is drawn for either unreadable request: the boundary never
+              read what it asked for, so a card would describe a scope or a
+              question nobody parsed, and the notice points the user at the CLI
+              that can still answer it. One host covers both so the iOS
+              announcement is read once instead of twice. */}
+          <UnreadableRequestNotices
+            hasPermissions={unreadablePermissions.length > 0}
+            hasQuestions={unreadableQuestions.length > 0}
           />
-        ) : null}
 
-        {blockingInteraction === 'permission' &&
-        activePermission &&
-        activePermission.requestId !== suppressedRequestId ? (
-          <PermissionCard
-            key={activePermission.requestId}
-            permission={activePermission.permission}
-            patterns={activePermission.patterns}
-            metadata={activePermission.metadata}
-            onRespond={response => {
-              void handleRespondToPermission(response);
-            }}
-            isSubmitting={isRespondingToPermission}
-            requestId={activePermission.requestId}
-            submissionError={permissionSubmissionError}
-            pendingCount={blockingRequestCount}
-          />
-        ) : null}
+          {blockingInteraction === 'question' && activeQuestion ? (
+            <QuestionCard
+              key={activeQuestion.requestId}
+              questions={activeQuestion.questions}
+              onAnswer={answers => {
+                void handleAnswerQuestion(answers);
+              }}
+              onReject={() => {
+                void handleRejectQuestion();
+              }}
+              isSubmitting={isAnswering}
+              requestId={activeQuestion.requestId}
+              submissionError={questionSubmissionError}
+              pendingCount={blockingRequestCount}
+              initialAnswer={
+                replyDraft?.sessionId === sessionId &&
+                replyDraft.requestId === activeQuestion.requestId
+                  ? replyDraft.text
+                  : null
+              }
+            />
+          ) : null}
+
+          {blockingInteraction === 'permission' &&
+          activePermission &&
+          activePermission.requestId !== suppressedRequestId ? (
+            <PermissionCard
+              key={activePermission.requestId}
+              permission={activePermission.permission}
+              patterns={activePermission.patterns}
+              metadata={activePermission.metadata}
+              onRespond={response => {
+                void handleRespondToPermission(response);
+              }}
+              isSubmitting={isRespondingToPermission}
+              requestId={activePermission.requestId}
+              submissionError={permissionSubmissionError}
+              pendingCount={blockingRequestCount}
+            />
+          ) : null}
+        </View>
 
         {isReadOnlyFooterPlaceholderVisible ? <SessionReadOnlyFooterPlaceholder /> : null}
 
@@ -3359,6 +3463,9 @@ export function SessionDetailContent({
                 sendDisabled={!canSend}
                 sendDisabledReason={sendDisabledReason}
                 isStreaming={isStreaming}
+                canRetryStop={
+                  canInterrupt && statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
+                }
                 placeholder={composerPlaceholder}
                 modeControl={{
                   mode: currentMode,
@@ -3370,6 +3477,8 @@ export function SessionDetailContent({
                 modelOptions={modelOptionsForToolbar}
                 modelLocked={modelLocked}
                 modelLockLabel={pinned.agentName}
+                isLoadingModels={sessionModels.isLoading}
+                onRetryModels={handleRetryModels}
                 onModelSelect={handleModelSelect}
                 organizationId={organizationId}
                 attachmentsEnabled={supportsAttachments}
@@ -3426,7 +3535,7 @@ export function SessionDetailContent({
                   one action slot instead of the card handing one its own. */}
               <StateAction
                 label={t('agentChat.session.backToSessions')}
-                icon={ArrowLeft}
+                icon={DirectionalArrowLeft}
                 onPress={handleBackToSessions}
               />
             </View>

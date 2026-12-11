@@ -1,6 +1,12 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { Octokit } from '@octokit/rest';
+import {
+  checkGitHubPaginationBounds,
+  GITHUB_INSTALLATION_ADMINISTRATION_LISTING,
+  GitHubListingBudget,
+  withListingDeadline,
+} from './listing-budget';
 
 /**
  * Type of GitHub App to use
@@ -39,26 +45,35 @@ export async function getGitHubAppTypeForOrganization(
   return organization.settings?.github_app_type ?? 'standard';
 }
 
-export function getGitHubAppCredentials(appType: GitHubAppType): GitHubAppCredentials {
-  if (appType === 'lite') {
-    return {
-      appId: process.env.GITHUB_LITE_APP_ID || '',
-      privateKey: getEnvVariable('GITHUB_LITE_APP_PRIVATE_KEY'),
-      clientId: process.env.GITHUB_LITE_APP_CLIENT_ID || '',
-      clientSecret: getEnvVariable('GITHUB_LITE_APP_CLIENT_SECRET'),
-      appName: process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite',
-      webhookSecret: getEnvVariable('GITHUB_LITE_APP_WEBHOOK_SECRET'),
-    };
-  }
+/** The configured numeric app id; empty when the deployment has none. */
+export function getGitHubAppId(appType: GitHubAppType): string {
+  return (appType === 'lite' ? process.env.GITHUB_LITE_APP_ID : process.env.GITHUB_APP_ID) || '';
+}
 
+export async function getGitHubAppCredentials(
+  appType: GitHubAppType
+): Promise<GitHubAppCredentials> {
+  const lite = appType === 'lite';
+  const [privateKey, clientSecret, webhookSecret] = await Promise.all([
+    readServerSecret(lite ? 'GITHUB_LITE_APP_PRIVATE_KEY' : 'GITHUB_APP_PRIVATE_KEY'),
+    readServerSecret(lite ? 'GITHUB_LITE_APP_CLIENT_SECRET' : 'GITHUB_APP_CLIENT_SECRET'),
+    getGitHubAppWebhookSecret(appType),
+  ]);
   return {
-    appId: process.env.GITHUB_APP_ID || '',
-    privateKey: getEnvVariable('GITHUB_APP_PRIVATE_KEY'),
-    clientId: process.env.GITHUB_APP_CLIENT_ID || '',
-    clientSecret: getEnvVariable('GITHUB_APP_CLIENT_SECRET'),
-    appName: process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect',
-    webhookSecret: getEnvVariable('GITHUB_APP_WEBHOOK_SECRET'),
+    appId: getGitHubAppId(appType),
+    privateKey,
+    clientId:
+      (lite ? process.env.GITHUB_LITE_APP_CLIENT_ID : process.env.GITHUB_APP_CLIENT_ID) || '',
+    clientSecret,
+    appName: getGitHubAppName(appType),
+    webhookSecret,
   };
+}
+
+export function getGitHubAppWebhookSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite' ? 'GITHUB_LITE_APP_WEBHOOK_SECRET' : 'GITHUB_APP_WEBHOOK_SECRET'
+  );
 }
 
 /**
@@ -96,24 +111,40 @@ export async function assertUserAdministersInstallation(params: {
 
   const octokit = new Octokit({ auth: accessToken });
 
-  let page = 1;
   const perPage = 100;
+  const context = GITHUB_INSTALLATION_ADMINISTRATION_LISTING;
+  const budget = new GitHubListingBudget(context);
 
-  while (true) {
-    const { data } = await octokit.rest.apps.listInstallationsForAuthenticatedUser({
-      per_page: perPage,
-      page,
-    });
+  try {
+    let page = 1;
+    let itemCount = 0;
 
-    for (const installation of data.installations) {
-      if (installation.id === targetId) {
-        return true;
+    while (true) {
+      const { data } = await withListingDeadline(budget, () =>
+        octokit.rest.apps.listInstallationsForAuthenticatedUser({
+          per_page: perPage,
+          page,
+          request: { signal: budget.signal },
+        })
+      );
+      budget.retain(Buffer.byteLength(JSON.stringify(data)));
+
+      for (const installation of data.installations) {
+        if (installation.id === targetId) {
+          return true;
+        }
       }
+
+      itemCount += data.installations.length;
+      if (data.installations.length === 0) break;
+      const isLastPage = data.installations.length < perPage;
+      checkGitHubPaginationBounds(page, itemCount, context);
+      if (isLastPage) break;
+      page++;
     }
 
-    if (data.installations.length < perPage) break;
-    page++;
+    return false;
+  } finally {
+    budget.dispose();
   }
-
-  return false;
 }

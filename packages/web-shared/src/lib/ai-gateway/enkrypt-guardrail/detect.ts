@@ -18,38 +18,34 @@ import type {
   EnkryptUnavailableReason,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { MAX_ENKRYPT_CREDITS_PER_CALL } from '@kilocode/usage-contracts';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { DEFAULT_ENKRYPT_LIMITS } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
 type ReadyEnkryptGuardrailConfig = Extract<EnkryptGuardrailConfig, { status: 'ready' }>;
 
 export const ENKRYPT_DETECT_URL = 'https://api.enkryptai.com/guardrails/detect';
 
-/**
- * Bounds a scan. The input guardrail starts one deadline for all Enkrypt calls of a request, which
- * run one at a time: those of its blocking detectors first, then those of its log-only detectors.
- * The gateway awaits the blocking scans just before the upstream request, so this is the most
- * latency an enabled organization's request can gain. The log-only scans, which the request does
- * not wait for, get what the blocking scans leave of it.
- */
-export const ENKRYPT_GUARDRAIL_TIMEOUT_MS = 60_000;
+export { ENKRYPT_GUARDRAIL_TIMEOUT_MS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const ERROR_BODY_TIMEOUT_MS = 1_000;
 
 /**
- * The most text one Enkrypt call scans. Longer request text is split into several calls; a scan is
- * never truncated, since the model would still read the unscanned remainder, which is where an
- * injected instruction in a large file read would sit.
+ * The default of the most text one Enkrypt call scans, which admins can change in the gateway
+ * configuration. Longer request text is split into several calls; a scan is never truncated, since
+ * the model would still read the unscanned remainder, which is where an injected instruction in a
+ * large file read would sit.
  */
-export const ENKRYPT_MAX_SCAN_CHARACTERS = 100_000;
+export const ENKRYPT_MAX_SCAN_CHARACTERS = DEFAULT_ENKRYPT_LIMITS.max_scan_characters;
 
 const MAX_BLOCK_MESSAGE_LENGTH = 500;
 
-const MAX_SCAN_CHARACTERS_LABEL = ENKRYPT_MAX_SCAN_CHARACTERS.toLocaleString('en-US');
-
 /** Request text is split into scans; only a segment whose header is too long to split is too large. */
-export const REQUEST_TOO_LARGE_MESSAGE = `Your organization's Enkrypt AI guardrail splits long requests into scans of at most ${MAX_SCAN_CHARACTERS_LABEL} characters, but this request has a name or label, such as a tool or file name, too long to split, so it was not sent. Shorten that name, then retry. Retrying the unchanged request will not help.`;
+export function requestTooLargeMessage(maxScanCharacters: number): string {
+  return `Your organization's Enkrypt AI guardrail splits long requests into scans of at most ${maxScanCharacters.toLocaleString('en-US')} characters, but this request has a name or label, such as a tool or file name, too long to split, so it was not sent. Shorten that name, then retry. Retrying the unchanged request will not help.`;
+}
 
 const detectResponseSchema = z.object({
   summary: z.record(z.string(), z.unknown()),
@@ -83,7 +79,15 @@ export type EnkryptScanCoverage = {
 /** The request a scan belongs to, and the detectors it scans with. */
 export type EnkryptScanContext = {
   sessionId: string | null;
-  microdollarUsageId?: string;
+  microdollarUsageId: string;
+  /** The model id the client requested, lowercased. */
+  requestedModel: string;
+  projectId: string | null;
+  /**
+   * The request is an authenticated benchmark case. Its guardrail spend is a measurement cost,
+   * which must never start an automatic purchase for the paying organization.
+   */
+  benchmarkCase?: boolean;
   organizationId: string;
   kiloUserId: string;
   apiKind: EnkryptGuardrailApiKind;
@@ -139,6 +143,13 @@ export type EnkryptDetectDependencies = {
   /** A deadline shared with other scans of the request. */
   deadline?: AbortSignal;
   signal: AbortSignal;
+  /** The most text one call scans; longer text is rejected without a call. */
+  maxScanCharacters: number;
+  /**
+   * Whether the rate limit lets a call start now, counting it when it does. A call it refuses is
+   * not made, and fails like a failure of Enkrypt. Without it, calls are not rate limited.
+   */
+  admitCall?: () => boolean;
   requestLog?: {
     guardrail: EnkryptRequestLog['guardrail'];
     capture: (entry: Promise<EnkryptRequestLog>) => void;
@@ -154,7 +165,12 @@ type DetectError =
   | `http_${number}`
   | `detector_error:${string}`;
 
-type ScanError = DetectError | 'invalid_config' | 'missing_api_key' | 'request_too_large';
+type ScanError =
+  | DetectError
+  | 'rate_limited'
+  | 'invalid_config'
+  | 'missing_api_key'
+  | 'request_too_large';
 
 /**
  * `detected`: Enkrypt answered. Some detectors may still have failed inside Enkrypt; `error` then
@@ -322,7 +338,10 @@ async function detectOnce(
   try {
     response = await deps.fetch(ENKRYPT_DETECT_URL, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', apikey: deps.apiKey },
+      headers: {
+        'content-type': 'application/json',
+        apikey: providerApiKeyHeaderValue(deps.apiKey, 'raw'),
+      },
       body,
       signal,
     });
@@ -379,32 +398,28 @@ function sanitizeBlockMessage(message: string | null): string | null {
   return cleaned || null;
 }
 
-const REQUEST_BLOCK_WORDING = {
-  blocked: "Your organization's Enkrypt AI guardrail blocked this request",
-  flaggedReason: 'The request was flagged by your organization policy.',
-};
+const BLOCKED = "Your organization's Enkrypt AI guardrail blocked this request";
 
-const RESPONSE_BLOCK_WORDING = {
-  blocked: "Your organization's Enkrypt AI guardrail blocked the model's response",
-  flaggedReason:
-    'The response was flagged by your organization policy. Rephrase the request and retry.',
-};
+const FLAGGED_REASON = 'The request was flagged by your organization policy.';
+
+const PERSONAL_DATA_REASON =
+  'The request contains personal data or credentials, which your organization does not allow to be sent to AI models. Remove them and retry.';
 
 /**
  * Enkrypt's `result_message` is a block message only when a block-type detector fired; when only
- * revise-type detectors fired it is the redacted input text, which is never shown. A block of the
- * model's response is worded for the response; every other part is worded for the request.
+ * revise-type detectors fired it is the redacted input text, which is never shown. A block by PII
+ * detection alone says what to remove instead.
  */
 export function guardrailBlockMessage(
   detectors: EnkryptDetectorId[],
-  resultMessage: string | null,
-  part?: EnkryptScanPart
+  resultMessage: string | null
 ): string {
-  const wording = part === 'response' ? RESPONSE_BLOCK_WORDING : REQUEST_BLOCK_WORDING;
   const enkryptBlocked = detectors.some(detector => ENKRYPT_DETECTOR_TYPES[detector] === 'block');
+  const onlyPersonalData = detectors.length > 0 && detectors.every(detector => detector === 'pii');
   const reason =
-    (enkryptBlocked ? sanitizeBlockMessage(resultMessage) : null) ?? wording.flaggedReason;
-  return `${wording.blocked} (detected: ${detectors.join(', ')}). ${reason}`;
+    (enkryptBlocked ? sanitizeBlockMessage(resultMessage) : null) ??
+    (onlyPersonalData ? PERSONAL_DATA_REASON : FLAGGED_REASON);
+  return `${BLOCKED} (detected: ${detectors.join(', ')}). ${reason}`;
 }
 
 function attemptDecision(
@@ -440,24 +455,27 @@ export async function scanRequest(
   }
 
   if (config.status === 'invalid') {
-    return failedVerdict([], scope, { error: 'invalid_config', latencyMs: 0 });
+    return failedVerdict([], noTextSent(scope), { error: 'invalid_config', latencyMs: 0 });
   }
 
   if (deps.signal.aborted) {
-    return failedVerdict([], scope, { error: 'client_aborted', latencyMs: 0 });
+    return failedVerdict([], noTextSent(scope), { error: 'client_aborted', latencyMs: 0 });
   }
 
-  if (text.length > ENKRYPT_MAX_SCAN_CHARACTERS) {
-    return failedVerdict([], scope, {
+  if (text.length > deps.maxScanCharacters) {
+    return failedVerdict([], noTextSent(scope), {
       error: 'request_too_large',
       latencyMs: 0,
-      closedVerdict: { action: 'block', message: REQUEST_TOO_LARGE_MESSAGE },
+      closedVerdict: {
+        action: 'block',
+        message: requestTooLargeMessage(deps.maxScanCharacters),
+      },
     });
   }
 
   const apiKey = deps.apiKey;
   if (!apiKey) {
-    return failedVerdict([], scope, { error: 'missing_api_key', latencyMs: 0 });
+    return failedVerdict([], noTextSent(scope), { error: 'missing_api_key', latencyMs: 0 });
   }
 
   const request = {
@@ -477,6 +495,15 @@ export async function scanRequest(
     // debug level rather than adding a warning for every unit of a long conversation.
     const quiet = notStarted === 'timeout' && warnedTimeout(deps.deadline);
     return failedVerdict([], noTextSent(scope), { error: notStarted, latencyMs: 0, quiet });
+  }
+  if (deps.admitCall && !deps.admitCall()) {
+    // The rate limiter warns once a minute when it starts refusing calls, so each refused call
+    // logs at debug level.
+    return failedVerdict([], noTextSent(scope), {
+      error: 'rate_limited',
+      latencyMs: 0,
+      quiet: true,
+    });
   }
   const startedAt = performance.now();
   const requestLog: EnkryptRequestLog | undefined = deps.requestLog
@@ -504,11 +531,13 @@ export async function scanRequest(
       kiloUserId: scan.kiloUserId,
       sessionId: scan.sessionId,
       microdollarUsageId: scan.microdollarUsageId,
-      apiKind: scan.apiKind,
+      requestedModel: scan.requestedModel,
+      projectId: scan.projectId,
+      benchmarkCase: scan.benchmarkCase,
       decision: attemptDecision(attempt, config),
       creditsCost: attempt.creditsCost,
       scannedCharacters: text.length,
-      totalCharacters: coverage.totalCharacters,
+      addedLatencyMs: latencyMs,
       ...(attempt.kind === 'detected' && attempt.firedDetectors.length > 0
         ? { detectorsFired: attempt.firedDetectors }
         : {}),
@@ -543,7 +572,7 @@ export async function scanRequest(
         ? { action: 'allow' }
         : {
             action: 'block',
-            message: guardrailBlockMessage(blocking, attempt.resultMessage, coverage.part),
+            message: guardrailBlockMessage(blocking, attempt.resultMessage),
           },
     usageRecords,
     report,
@@ -676,7 +705,7 @@ function failureDecision(kind: EnkryptScanKind, error: ScanError): EnkryptScanRe
 
 /**
  * A blocking scan that Enkrypt fails, by an error response, a timeout, or a network failure, fails
- * open: the content goes through unscanned. This is a deliberate tradeoff. Failing closed rejects
+ * open, as does a call the Enkrypt rate limit refuses: the content goes through unscanned. This is a deliberate tradeoff. Failing closed rejects
  * every request of every member of the organization for as long as Enkrypt is degraded, which is
  * unreasonable disruption for legitimate use. The failed content's verdict is cached as an allow
  * for only `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS`, so it is rescanned soon anyway, without every

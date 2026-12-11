@@ -3,10 +3,11 @@ import { useFocusEffect } from 'expo-router';
 import { Check } from '@/components/ui/icons';
 import { type ReactNode, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { BackHandler, Pressable, View } from 'react-native';
+import { BackHandler, Pressable, useWindowDimensions, View } from 'react-native';
 
 import { roleLabel } from '@/components/organization/member-row';
 import { getInviteSuccessMessage } from '@/components/organization/invited-member-row-state';
+import { InviteMemberResult } from '@/components/organization/invite-member-result';
 import {
   inviteEmailError,
   inviteEmailErrorMessages,
@@ -52,11 +53,25 @@ import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-in
 // unchanged, so the native child order stays header-then-scroll.
 const PresentedContent = ({ children }: { children?: ReactNode }) => children;
 
+/**
+ * The shortest window whose invite form still opens focused.
+ *
+ * The compact Android cell is 640dp tall, and the software keyboard takes about
+ * 300dp of the full-detent sheet. Under that, the keyboard covers the selected
+ * `Member` row and the `Billing manager` option below it, so the form opens on
+ * a role list whose current choice the reader cannot see. A short window
+ * therefore waits for a tap on the field; a standard window (the 914dp cell)
+ * keeps the focus and the keyboard, which is the faster path when the whole
+ * form still fits above the keys.
+ */
+const INVITE_FORM_FOCUS_MIN_WINDOW_HEIGHT = 700;
+
 export function InviteMemberSheet() {
   const popOnce = usePopOnce();
   // The sheet header takes its top clearance from the one shared rule.
   const modalTopInset = useFormSheetHeaderTopInset();
   const { t, i18n } = useTranslation();
+  const windowHeight = useWindowDimensions().height;
   const colors = useThemeColors();
   const { organizationId, role: myRole, org, isResolving } = useOrgBoundary();
   const mutations = useOrganizationMutations(organizationId ?? '');
@@ -69,6 +84,8 @@ export function InviteMemberSheet() {
   const selectedRole = submittedInviteRole(myRole, role);
   const openedOnceRef = useRef(false);
   const [formEpoch, setFormEpoch] = useState(0);
+  /** The invite link, shown once: the member list stops carrying it after Phase 2. */
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
   const resetInvite = mutations.invite.reset;
   // A rejected invite is rendered in localized copy, never as the server wrote
   // it: a schema rejection is a JSON issue array (internal code, raw pattern,
@@ -113,6 +130,7 @@ export function InviteMemberSheet() {
       setCanSubmit(false);
       setRole('member');
       setFormEpoch(epoch => epoch + 1);
+      setCreatedInviteUrl(null);
       submittedThisOpenRef.current = false;
       if (!invitePendingRef.current) {
         resetInvite();
@@ -148,6 +166,14 @@ export function InviteMemberSheet() {
       };
     }, [])
   );
+
+  if (createdInviteUrl !== null) {
+    return (
+      <PresentedContent>
+        <InviteMemberResult acceptInviteUrl={createdInviteUrl} onDone={popOnce} />
+      </PresentedContent>
+    );
+  }
 
   if (isResolving) {
     return (
@@ -211,12 +237,16 @@ export function InviteMemberSheet() {
     mutations.invite.mutate(
       { email, role: selectedRole },
       {
-        onSuccess: () => {
+        onSuccess: result => {
           captureEvent(ORGANIZATION_MEMBER_INVITED_EVENT, { role: selectedRole });
           announcingToast.success(getInviteSuccessMessage());
-          // The user can leave first (a Back the write outlived, the discard
-          // guard), so the success dismisses this route at most once.
-          popOnce();
+          // Keep the sheet up with the one-time link. Clearing the field and
+          // resetting the role leaves no dirty form, so Back closes cleanly
+          // without a discard confirmation.
+          emailRef.current = '';
+          setCanSubmit(false);
+          setRole('member');
+          setCreatedInviteUrl(result.acceptInviteUrl);
         },
       }
     );
@@ -247,89 +277,95 @@ export function InviteMemberSheet() {
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
       >
-        <FormField
-          key={formEpoch}
-          label={t('common.email')}
-          required
-          validateWhileTyping
-          placeholder={t('organization.inviteMember.emailPlaceholder')}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-          autoComplete="email"
-          textContentType="emailAddress"
-          autoFocus
-          validate={inviteEmailError}
-          alwaysReserve
-          reserveErrorMessages={inviteEmailErrorMessages()}
-          error={visibleInviteError?.field === 'email' ? visibleInviteError.message : undefined}
-          onChangeText={value => {
-            emailRef.current = value;
-            setCanSubmit(inviteEmailError(value) == null);
-            clearInviteError();
-          }}
-        />
+        {/* Email and Role are fields of one form, so they keep the related-item
+            gap a section's blocks keep, not the body's section gap: with the
+            Email field's reserved error line, the section gap left about 50 dp
+            between the field and the Role label. */}
+        <View className="gap-3">
+          <FormField
+            key={formEpoch}
+            label={t('common.email')}
+            required
+            validateWhileTyping
+            placeholder={t('organization.inviteMember.emailPlaceholder')}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            autoFocus={windowHeight >= INVITE_FORM_FOCUS_MIN_WINDOW_HEIGHT}
+            validate={inviteEmailError}
+            alwaysReserve
+            reserveErrorMessages={inviteEmailErrorMessages()}
+            error={visibleInviteError?.field === 'email' ? visibleInviteError.message : undefined}
+            onChangeText={value => {
+              emailRef.current = value;
+              setCanSubmit(inviteEmailError(value) == null);
+              clearInviteError();
+            }}
+          />
 
-        {/* The rejected invite sits under the field it names, above the
-            software keyboard. The mutation has no toast (inline error pattern
-            P2), so the status line is the single announcement owner here: one
-            announcement per platform, visuals preserved (tone error). A plan
-            refusal this reader can end carries the billing step under the
-            copy. */}
-        <RefusalStatus
-          message={visibleInviteError?.field === 'form' ? visibleInviteError.message : null}
-          action={trialRefusalAction}
-          className="text-sm"
-        />
+          {/* The rejected invite sits under the field it names, above the
+              software keyboard. The mutation has no toast (inline error
+              pattern P2), so the status line is the single announcement owner
+              here: one announcement per platform, visuals preserved (tone
+              error). A plan refusal this reader can end carries the billing
+              step under the copy. */}
+          <RefusalStatus
+            message={visibleInviteError?.field === 'form' ? visibleInviteError.message : null}
+            action={trialRefusalAction}
+            className="text-sm"
+          />
 
-        {/* A full organization states why Send is unavailable before the role
-            group, and names the one role that still works when the caller may
-            assign it. */}
-        {seatWarning ? (
-          <View
-            accessible
-            accessibilityRole="alert"
-            className="rounded-lg border border-warn-tile-border bg-warn-tile-bg p-3"
-          >
-            <Text className="text-sm text-warn">{seatWarning}</Text>
-          </View>
-        ) : null}
+          {/* A full organization states why Send is unavailable before the role
+              group, and names the one role that still works when the caller may
+              assign it. */}
+          {seatWarning ? (
+            <View
+              accessible
+              accessibilityRole="alert"
+              className="rounded-lg border border-warn-tile-border bg-warn-tile-bg p-3"
+            >
+              <Text className="text-sm text-warn">{seatWarning}</Text>
+            </View>
+          ) : null}
 
-        {isBillingManager ? (
-          <Text variant="muted">{t('organization.inviteMember.roleMember')}</Text>
-        ) : (
-          <View className="gap-2">
-            {/* The same label the Email field above draws. The two are labels of
-                one form, so the role group does not wear the list-section
-                eyebrow the rest of the app uses for section headings. */}
-            <FormFieldLabel label={t('common.role')} />
-            <RadioGroup label={t('common.role')}>
-              <RowGroup>
-                {roles.map(value => {
-                  const selected = selectedRole === value;
-                  return (
-                    <Pressable
-                      key={value}
-                      className={cn(
-                        ROW_TARGET_CLASS,
-                        'flex-row items-center justify-between gap-3 px-4 py-3 active:opacity-70'
-                      )}
-                      onPress={() => {
-                        setRole(value);
-                      }}
-                      {...radioItemA11y({ label: roleLabel(value), checked: selected })}
-                    >
-                      <Text className="flex-1 text-sm font-medium text-foreground">
-                        {roleLabel(value)}
-                      </Text>
-                      {selected && <Check size={16} color={selectionCheckColor(colors)} />}
-                    </Pressable>
-                  );
-                })}
-              </RowGroup>
-            </RadioGroup>
-          </View>
-        )}
+          {isBillingManager ? (
+            <Text variant="muted">{t('organization.inviteMember.roleMember')}</Text>
+          ) : (
+            <View className="gap-2">
+              {/* The same label the Email field above draws. The two are labels
+                  of one form, so the role group does not wear the list-section
+                  eyebrow the rest of the app uses for section headings. */}
+              <FormFieldLabel label={t('common.role')} />
+              <RadioGroup label={t('common.role')}>
+                <RowGroup>
+                  {roles.map(value => {
+                    const selected = selectedRole === value;
+                    return (
+                      <Pressable
+                        key={value}
+                        className={cn(
+                          ROW_TARGET_CLASS,
+                          'flex-row items-center justify-between gap-3 px-4 py-3 active:opacity-70'
+                        )}
+                        onPress={() => {
+                          setRole(value);
+                        }}
+                        {...radioItemA11y({ label: roleLabel(value), checked: selected })}
+                      >
+                        <Text className="flex-1 text-sm font-medium text-foreground">
+                          {roleLabel(value)}
+                        </Text>
+                        {selected && <Check size={16} color={selectionCheckColor(colors)} />}
+                      </Pressable>
+                    );
+                  })}
+                </RowGroup>
+              </RadioGroup>
+            </View>
+          )}
+        </View>
       </SheetScrollView>
       {dialog}
     </PresentedContent>

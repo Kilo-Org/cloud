@@ -39,10 +39,15 @@ function hostOf(url: string): string | undefined {
  * the one the grant holds for another host. Without one a root clones with no
  * alias, as a launch repository with no grant does.
  */
+export type PrepareCredentials = Pick<
+  ControlPlaneSessionCredentialsPayload,
+  'git' | 'gitCredentials'
+>;
+
 function aliasForHost(
   host: string | undefined,
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): string | undefined {
   if (host === undefined) return undefined;
   if (spec.git && hostOf(spec.git.url) === host) return spec.git.token ?? credentials?.git?.token;
@@ -56,7 +61,7 @@ function aliasForHost(
  */
 export function prepareRoots(
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): PrepareRoot[] {
   // Each root has its own branch and base; the route's belong to the launch repository.
   const {
@@ -68,12 +73,20 @@ export function prepareRoots(
     ...route
   } = spec;
   if (roots === undefined) {
+    // A private repository prepared without `roots` still needs the offered
+    // credential: clone reads `spec.git.token`, so it must be applied here.
+    const single =
+      spec.git !== undefined &&
+      spec.git.token === undefined &&
+      credentials?.git?.token !== undefined
+        ? { ...spec, git: { ...spec.git, token: credentials.git.token } }
+        : spec;
     return [
       {
         directory: spec.directory,
         repoFullName: undefined,
         namesRepositoryInProgress: false,
-        spec,
+        spec: single,
       },
     ];
   }
@@ -131,6 +144,32 @@ export function routeRoots(spec: Pick<ControlPlaneRouteSpec, 'directory' | 'root
   }));
 }
 
+/** Whether two root lists name the same checkout, repository and requested branch in each position. */
+export function sameRoots(a: readonly RouteRoot[], b: readonly RouteRoot[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((root, index) => {
+    const other = b[index];
+    return (
+      other !== undefined &&
+      root.directory === other.directory &&
+      root.repoFullName === other.repoFullName &&
+      root.requestedBranch === other.requestedBranch
+    );
+  });
+}
+
+/**
+ * Whether a re-prepare keeps the repositories the prepared route checked out.
+ * A root the route never prepared is not on disk, so the route is prepared
+ * again and each root is inspected, adopted or cloned.
+ */
+export function sameRouteRoots(
+  stored: Pick<ControlPlaneRouteSpec, 'directory' | 'roots'>,
+  incoming: Pick<ControlPlaneRouteSpec, 'directory' | 'roots'>
+): boolean {
+  return sameRoots(routeRoots(stored), routeRoots(incoming));
+}
+
 /**
  * The one test that tells a V2 root from a V1 one: a V2 root names its repository,
  * the one root of a V1 or no-environment route does not (`routeRoots`).
@@ -165,7 +204,7 @@ export function rootProgressDetail(
 /**
  * The same failure with the repository named in its message, so the log line
  * that ends a preparation says which of several repositories it stopped on. The
- * wire frame keeps its closed step and subtype.
+ * wire frame keeps its closed step, subtype and bounded diagnostics.
  */
 export function nameRepository(root: PrepareRoot, error: unknown): unknown {
   if (!isEnvironmentRoot(root) || !(error instanceof Error)) return error;
@@ -177,6 +216,12 @@ export function nameRepository(root: PrepareRoot, error: unknown): unknown {
     message,
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.gitFailure === undefined ? {} : { gitFailure: error.gitFailure }),
+    ...(error.gitFailureEvidence === undefined
+      ? {}
+      : { gitFailureEvidence: error.gitFailureEvidence }),
+    ...(error.remoteBranchRefCount === undefined
+      ? {}
+      : { remoteBranchRefCount: error.remoteBranchRefCount }),
     retryable: error.retryable,
   });
 }

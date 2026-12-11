@@ -26,14 +26,53 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://token-service.example.com',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateInternalServiceToken: jest.fn(() => 'svc-mock-token'),
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateInternalServiceToken: jest.fn(async () => 'svc-mock-token'),
   TOKEN_EXPIRY: { fiveMinutes: 300 },
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: () => {},
   warnExceptInTest: () => {},
+}));
+
+const mockMintGitForgeToken = jest.fn();
+const mockFallbackEnabled = { value: true };
+const mockLogFallback = jest.fn();
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  mintGitForgeToken: (input: unknown) => mockMintGitForgeToken(input),
+  isUnenrolledGitForgeFallbackEnabled: () => mockFallbackEnabled.value,
+  logUnenrolledGitForgeFallback: (...args: unknown[]) => mockLogFallback(...args),
+  hasForgeGrantMetadataKey: (metadata: unknown, key: string) =>
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key),
+}));
+
+let mockIntegrationRows: unknown[] = [];
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const chain = {
+    select: () => chain,
+    from: () => chain,
+    where: () => chain,
+    limit: async () => mockIntegrationRows,
+  };
+  return { db: chain };
+});
+
+const mockGitTokenServiceAuth = jest.fn();
+jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => ({
+  gitTokenServiceAuth: (...args: unknown[]) => {
+    mockGitTokenServiceAuth(...args);
+    // The wire suites prove the real sender assembly; here the caller token only has to show
+    // whether a UTS bearer rode beside it.
+    return Promise.resolve(
+      args[4] === undefined
+        ? { headers: { Authorization: 'Bearer pinned-caller-token' }, redirect: 'error' }
+        : { headers: { 'x-test-uts': args[4] }, redirect: 'error' }
+    );
+  },
 }));
 
 const ORG_OWNER: BitbucketReviewOwner = {
@@ -96,8 +135,19 @@ async function captureRejection(promise: Promise<unknown>): Promise<BitbucketRev
   throw new Error('Expected the call to reject.');
 }
 
+const WORKSPACE_GRANT_ID = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockIntegrationRows = [
+    {
+      metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID },
+      createdByUserId: 'user_1',
+      member: true,
+    },
+  ];
+  mockFallbackEnabled.value = true;
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-workflow-token' });
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue(connectedStatus());
   mockReadCachedRepositories.mockResolvedValue(cacheAvailable());
   fetchMock = jest.fn();
@@ -211,14 +261,15 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
     expectedWorkspace: WORKSPACE,
   };
 
-  it('mints an internal service token for the workspace-access-token audience', async () => {
+  it('releases with a UTS workflow proof and no legacy authorization', async () => {
     await fetchBitbucketWorkspaceAccessToken(releaseInput);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://token-service.example.com/internal/bitbucket/workspace-access-token');
     expect(init.method).toBe('POST');
-    expect(init.headers.Authorization).toBe('Bearer svc-mock-token');
+    expect(init.headers.Authorization).toBeUndefined();
+    expect(init.headers['x-test-uts']).toBe('uts-workflow-token');
     expect(JSON.parse(init.body)).toEqual({
       integrationId: 'intg_1',
       workspaceUuid: WORKSPACE.uuid,
@@ -310,6 +361,195 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
     expect(BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE).toBe(
       'git-token-service:bitbucket-workspace-access-token'
     );
+  });
+
+  describe('UTS workflow grant release', () => {
+    const grantId = WORKSPACE_GRANT_ID;
+
+    it('mints one token from the stored grant for its connecting member', async () => {
+      const result = await fetchBitbucketWorkspaceAccessToken(releaseInput);
+
+      expect(result.status).toBe('available');
+      expect(mockMintGitForgeToken).toHaveBeenCalledTimes(1);
+      expect(mockMintGitForgeToken).toHaveBeenCalledWith({
+        grantId,
+        scope: 'git-token-service:bitbucket.workspace-access-token',
+        userId: releaseInput.userId,
+        org: 'org_1',
+        destination: 'https://token-service.example.com',
+      });
+      expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
+        '/internal/bitbucket/workspace-access-token',
+        releaseInput.userId,
+        'org_1',
+        expect.any(String),
+        'uts-workflow-token',
+        { unenrolledFallback: false }
+      );
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
+    });
+
+    it.each([
+      ['no integration row', [], undefined, 'reconnect_required'],
+      [
+        'a malformed binding',
+        [
+          {
+            metadata: { displayName: 'Acme', workflowGrantId: 'not-a-grant' },
+            createdByUserId: 'user_1',
+          },
+        ],
+        undefined,
+        'reconnect_required',
+      ],
+      ['a refused mint', undefined, { kind: 'refused' }, 'reconnect_required'],
+      ['an unavailable mint', undefined, { kind: 'unavailable' }, 'temporarily_unavailable'],
+    ] as const)('ends at %s without a legacy release', async (_, rows, mint, status) => {
+      if (rows !== undefined) mockIntegrationRows = [...rows];
+      if (mint !== undefined) mockMintGitForgeToken.mockResolvedValue(mint);
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({ status });
+      expect(mockGitTokenServiceAuth).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('releases an unenrolled workspace through the prefixed fallback path', async () => {
+      // Any member of the owning organization reaches a connection that never enrolled.
+      mockIntegrationRows = [
+        { metadata: { displayName: 'Acme' }, createdByUserId: 'someone-else' },
+      ];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toMatchObject({
+        status: 'available',
+      });
+      expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+      expect(mockLogFallback).toHaveBeenCalledWith({
+        platform: 'bitbucket_workspace',
+        resourceId: 'intg_1',
+      });
+      expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
+        '/internal/bitbucket/workspace-access-token',
+        'user_1',
+        'org_1',
+        expect.any(String),
+        undefined,
+        { unenrolledFallback: true }
+      );
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'https://token-service.example.com/internal/unenrolled/bitbucket/workspace-access-token'
+      );
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer pinned-caller-token');
+      expect(fetchMock.mock.calls[0][1].headers['x-test-uts']).toBeUndefined();
+    });
+
+    it('maps an older worker’s 404 on the fallback route to temporary unavailability', async () => {
+      mockIntegrationRows = [
+        { metadata: { displayName: 'Acme' }, createdByUserId: 'someone-else' },
+      ];
+      fetchMock.mockImplementation(async () => new Response(null, { status: 404 }));
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({
+        status: 'temporarily_unavailable',
+      });
+    });
+
+    it('refuses an unenrolled workspace when the fallback switch is off', async () => {
+      mockIntegrationRows = [{ metadata: { displayName: 'Acme' }, createdByUserId: 'user_1' }];
+      mockFallbackEnabled.value = false;
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({
+        status: 'reconnect_required',
+      });
+      expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+      expect(mockGitTokenServiceAuth).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockLogFallback).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['non-object metadata', 'not-a-metadata-object'],
+      ['array metadata', [{ displayName: 'Acme' }]],
+      ['a null grant tombstone', { displayName: 'Acme', workflowGrantId: null }],
+      ['a subject-only partial binding', { displayName: 'Acme', workflowGrantSubjectId: 'user_1' }],
+    ])('refuses %s instead of falling back', async (_, metadata) => {
+      mockIntegrationRows = [{ metadata, createdByUserId: 'user_1' }];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({
+        status: 'reconnect_required',
+      });
+      expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+      expect(mockGitTokenServiceAuth).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockLogFallback).not.toHaveBeenCalled();
+    });
+
+    it('releases a bound workspace for a non-creator member as the connector subject', async () => {
+      mockIntegrationRows = [
+        {
+          metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID },
+          createdByUserId: 'connector-user',
+          member: true,
+        },
+      ];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toMatchObject({
+        status: 'available',
+      });
+      expect(mockMintGitForgeToken).toHaveBeenCalledWith(
+        expect.objectContaining({ grantId, userId: 'connector-user', org: 'org_1' })
+      );
+      expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
+        '/internal/bitbucket/workspace-access-token',
+        'connector-user',
+        'org_1',
+        expect.any(String),
+        'uts-workflow-token',
+        { unenrolledFallback: false }
+      );
+    });
+
+    it('refuses a bound workspace for a caller outside the organization', async () => {
+      mockIntegrationRows = [
+        {
+          metadata: {
+            displayName: 'Acme',
+            workflowGrantId: WORKSPACE_GRANT_ID,
+            workflowGrantSubjectId: 'subject_2',
+          },
+          createdByUserId: 'connector-user',
+          member: false,
+        },
+      ];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toEqual({
+        status: 'reconnect_required',
+      });
+      expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+      expect(mockGitTokenServiceAuth).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('releases a bound workspace for a manager who recorded the consent subject', async () => {
+      mockIntegrationRows = [
+        {
+          metadata: {
+            displayName: 'Acme',
+            workflowGrantId: WORKSPACE_GRANT_ID,
+            workflowGrantSubjectId: 'user_1',
+          },
+          createdByUserId: 'someone-else',
+          member: true,
+        },
+      ];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toMatchObject({
+        status: 'available',
+      });
+      expect(mockMintGitForgeToken).toHaveBeenCalledWith(
+        expect.objectContaining({ grantId, userId: 'user_1', org: 'org_1' })
+      );
+      expect(fetchMock.mock.calls[0][1].headers['x-test-uts']).toBe('uts-workflow-token');
+    });
   });
 });
 

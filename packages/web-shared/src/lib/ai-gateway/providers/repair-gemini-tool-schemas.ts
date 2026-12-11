@@ -1,8 +1,10 @@
+import { withinSchemaBudget } from '@kilocode/web-shared/lib/ai-gateway/providers/client-schema-budget';
 import {
   forEachChildSchema,
   isRecord,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { forEachToolSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/tool-schema-walk';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 // Gemini allows only these keys beside `anyOf`.
@@ -18,7 +20,7 @@ const NUMERIC_KEYWORDS = [
 ];
 
 // Keywords that constrain a single JSON type. A branch of that type gets only its own.
-const TYPE_KEYWORDS: Record<string, Set<string>> = {
+const TYPE_KEYWORDS = {
   string: new Set([
     'format',
     'pattern',
@@ -52,18 +54,18 @@ const TYPE_KEYWORDS: Record<string, Set<string>> = {
     'dependentRequired',
     'dependentSchemas',
   ]),
-};
+} satisfies Record<string, ReadonlySet<string>>;
+
+type JsonType = keyof typeof TYPE_KEYWORDS;
 
 const TYPED_KEYWORDS = new Set(Object.values(TYPE_KEYWORDS).flatMap(keywords => [...keywords]));
 
-const JSON_TYPES = new Set(Object.keys(TYPE_KEYWORDS));
-
 // Restricting types to the seven JSON types bounds a repaired node to seven branches.
-function isJsonType(type: unknown): type is string {
-  return typeof type === 'string' && JSON_TYPES.has(type);
+function isJsonType(type: unknown): type is JsonType {
+  return typeof type === 'string' && Object.hasOwn(TYPE_KEYWORDS, type);
 }
 
-function matchesType(type: string, value: unknown): boolean {
+function matchesType(type: JsonType, value: unknown): boolean {
   switch (type) {
     case 'null':
       return value === null;
@@ -79,9 +81,9 @@ function matchesType(type: string, value: unknown): boolean {
       return Array.isArray(value);
     case 'object':
       return isRecord(value);
-    default:
-      return true;
   }
+  // Every JSON type is handled above; a new type fails to compile here.
+  return type satisfies never;
 }
 
 /**
@@ -93,12 +95,12 @@ function copyKeywordsForType(
   target: Record<string, unknown>,
   source: Record<string, unknown>,
   keys: string[],
-  type: string
+  type: JsonType
 ): boolean {
   for (const key of keys) {
     if (key in target) continue;
     const value = source[key];
-    if (TYPED_KEYWORDS.has(key) && !TYPE_KEYWORDS[type]?.has(key)) continue;
+    if (TYPED_KEYWORDS.has(key) && !TYPE_KEYWORDS[type].has(key)) continue;
     if ((key === 'enum' || key === 'examples') && Array.isArray(value)) {
       const values = value.filter(item => matchesType(type, item));
       if (key === 'enum' && values.length === 0) return false;
@@ -159,16 +161,17 @@ function lowerMixedTypeArray(node: Record<string, unknown>): boolean {
   if (values.length === 0) return false;
   const keys = Object.keys(node).filter(key => key !== 'type' && key !== 'description');
   if (!movesWithoutCopies(node, keys)) return false;
+  const branchTypes = new Set<JsonType>(types);
   const branches: Record<string, unknown>[] = [];
-  for (const type of new Set(types)) {
+  for (const type of branchTypes) {
     if (type === 'null') continue;
     // Every integer is a number, so the number branch already covers it.
-    if (type === 'integer' && types.includes('number')) continue;
+    if (type === 'integer' && branchTypes.has('number')) continue;
     const branch: Record<string, unknown> = { type };
     if (copyKeywordsForType(branch, node, keys, type)) branches.push(branch);
   }
   if (branches.length < 2) return false;
-  if (types.includes('null') && values.includes(null)) branches.push({ type: 'null' });
+  if (branchTypes.has('null') && values.includes(null)) branches.push({ type: 'null' });
   replaceContents(node, { anyOf: branches, ...descriptionOf(node) });
   return true;
 }
@@ -195,8 +198,8 @@ function distributeAnyOfSiblings(node: Record<string, unknown>): boolean {
   const keys = Object.keys(node).filter(key => !ANY_OF_KEYS.has(key));
   if (keys.length === 0) return false;
   const anyOf = node.anyOf as unknown[];
-  if (anyOf.length > JSON_TYPES.size) return false;
-  const types = anyOf.map(branch =>
+  if (anyOf.length > Object.keys(TYPE_KEYWORDS).length) return false;
+  const types: (JsonType | undefined)[] = anyOf.map(branch =>
     isRecord(branch) && isJsonType(branch.type) ? branch.type : undefined
   );
   if (types.some(type => type === undefined) || new Set(types).size !== types.length) {
@@ -223,7 +226,9 @@ function distributeAnyOfSiblings(node: Record<string, unknown>): boolean {
   const branches: Record<string, unknown>[] = [];
   const seen = new Set<string>();
   for (const branch of anyOf as Record<string, unknown>[]) {
-    let type = branch.type as string;
+    const branchType = branch.type;
+    if (!isJsonType(branchType)) continue;
+    let type = branchType;
     const out: Record<string, unknown> = { ...branch };
     if (stringEnum && (type === 'integer' || type === 'number')) {
       type = 'string';
@@ -248,24 +253,63 @@ function distributeAnyOfSiblings(node: Record<string, unknown>): boolean {
   return true;
 }
 
-// Bounds the walk over a client-supplied schema, like sanitize-json-ref-tool-results.ts.
-const SCHEMA_NODE_BUDGET = 100_000;
-const SCHEMA_MAX_DEPTH = 64;
+// The JSON characters that copies made by `spreadTypedAnyOf` may add to one schema.
+const SPREAD_COPY_BUDGET = 1_000_000;
 
-function withinBudget(schema: unknown): boolean {
-  const pending: { node: unknown; depth: number }[] = [{ node: schema, depth: 0 }];
-  let visited = 0;
-  let overBudget = false;
-  for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
-    if (!isRecord(frame.node)) continue;
-    if (++visited > SCHEMA_NODE_BUDGET || frame.depth > SCHEMA_MAX_DEPTH) return false;
-    const depth = frame.depth + 1;
-    forEachChildSchema(frame.node, child => {
-      if (visited + pending.length >= SCHEMA_NODE_BUDGET) overBudget = true;
-      else pending.push({ node: child, depth });
-    });
-    if (overBudget) return false;
-  }
+/**
+ * Moves the keys beside the `anyOf` of a typed node into every branch:
+ * `A and anyOf(B, C)` equals `anyOf(A and B, A and C)`. Gemini 3 behind Vercel
+ * AI Gateway rejects both the keys beside the `anyOf` and a branch without a
+ * type, so `{ type: "object", properties, anyOf: [{ required: ["a"] }, ...] }`
+ * and the `{ type: "array", anyOf: [...] }` that Kilo CLI versions before
+ * Kilo-Org/kilocode#16540 send for MCP tools both fail there.
+ *
+ * Unlike `distributeAnyOfSiblings`, this copies subschemas such as `properties`
+ * into every branch. `budget` holds the JSON characters all copies may still
+ * add, which bounds the size of a repaired schema. A node is left alone when a
+ * branch sets a moved key to another value or sets `nullable`, since merging
+ * those would change what it accepts. A branch with its own `anyOf` is spread
+ * the same way, because the moved keys would otherwise sit beside it.
+ */
+function spreadTypedAnyOf(node: Record<string, unknown>, budget: { remaining: number }): boolean {
+  if (!isJsonType(node.type) || !Array.isArray(node.anyOf)) return false;
+  const anyOf = node.anyOf as unknown[];
+  if (anyOf.length === 0 || !anyOf.every(isRecord)) return false;
+  const keys = Object.keys(node).filter(key => !ANY_OF_KEYS.has(key));
+  const conflicts = anyOf.some(
+    branch =>
+      'nullable' in branch ||
+      keys.some(key => key in branch && JSON.stringify(branch[key]) !== JSON.stringify(node[key]))
+  );
+  if (conflicts) return false;
+
+  const moved = Object.fromEntries(keys.map(key => [key, node[key]]));
+  // Every branch costs at least one character, so an empty `moved` stays bounded.
+  const cost = (JSON.stringify(moved).length + 1) * anyOf.length;
+  if (cost > budget.remaining) return false;
+  budget.remaining -= cost;
+
+  const branches = anyOf.map(branch => {
+    const merged: Record<string, unknown> = { ...structuredClone(moved), ...branch };
+    spreadTypedAnyOf(merged, budget);
+    return merged;
+  });
+  const nullable = node.nullable === true ? { nullable: true } : {};
+  replaceContents(node, { anyOf: branches, ...nullable, ...descriptionOf(node) });
+  return true;
+}
+
+/**
+ * Gives an array schema without `items` the empty schema, which accepts any
+ * item. Gemini behind Vercel AI Gateway rejects such a node with "items: missing
+ * field", including a typed array beside an `anyOf` or `oneOf`, which Kilo CLI
+ * versions before Kilo-Org/kilocode#16540 send for MCP tools.
+ */
+function addMissingArrayItems(node: Record<string, unknown>): boolean {
+  if ('items' in node) return false;
+  const type = node.type;
+  if (type !== 'array' && !(Array.isArray(type) && type.includes('array'))) return false;
+  node.items = {};
   return true;
 }
 
@@ -276,15 +320,25 @@ function withinBudget(schema: unknown): boolean {
  * of nodes rewritten.
  */
 export function repairGeminiJsonSchema(schema: unknown): number {
-  if (!isRecord(schema) || !withinBudget(schema)) return 0;
+  if (!isRecord(schema) || !withinSchemaBudget(schema)) return 0;
   let repaired = 0;
+  const budget = { remaining: SPREAD_COPY_BUDGET };
   const visit = (node: unknown) => {
     if (!isRecord(node)) return;
     forEachChildSchema(node, visit);
+    if (spreadTypedAnyOf(node, budget)) repaired++;
     if (lowerMixedTypeArray(node)) repaired++;
     if (distributeAnyOfSiblings(node)) repaired++;
   };
   forEachChildSchema(schema, visit);
+  // A separate pass, so that `items` added to a branch does not count as a
+  // conflict when distributing, and the array branches created above get it too.
+  const addItems = (node: unknown) => {
+    if (!isRecord(node)) return;
+    forEachChildSchema(node, addItems);
+    if (addMissingArrayItems(node)) repaired++;
+  };
+  forEachChildSchema(schema, addItems);
   return repaired;
 }
 
@@ -295,23 +349,7 @@ export function repairGeminiToolSchemas(request: GatewayRequest): void {
     if (nodes > 0) repairedTools.push({ name, nodes });
   };
 
-  switch (request.kind) {
-    case 'chat_completions':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type === 'function') repair(tool.function.name, tool.function.parameters);
-      }
-      break;
-    case 'responses':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type === 'function') repair(tool.name, tool.parameters);
-      }
-      break;
-    case 'messages':
-      for (const tool of request.body.tools ?? []) {
-        if ('input_schema' in tool) repair(tool.name, tool.input_schema);
-      }
-      break;
-  }
+  forEachToolSchema(request, repair);
 
   if (repairedTools.length > 0) {
     warnExceptInTest('[repairGeminiToolSchemas] repaired tool schemas Gemini rejects', {

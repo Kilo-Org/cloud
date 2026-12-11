@@ -3,7 +3,9 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
+import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 import type { OpenAI } from 'openai';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 
@@ -77,11 +79,9 @@ export type NotYetCostedUsageStats = {
   responseContent: string;
   hasError: boolean;
   inference_provider: string | null;
-  upstream_id: string | null;
   /** Unvalidated upstream value; `toInsertableDbUsageRecord` records a non-string as null. */
   finish_reason: unknown;
   latency: number | null;
-  moderation_latency: number | null;
   generation_time: number | null;
   streamed: boolean | null;
   cancelled: boolean | null;
@@ -93,12 +93,15 @@ export type NotYetCostedUsageStats = {
 
 export type JustTheCostsUsageStats = {
   cost_mUsd: number;
-  cacheDiscount_mUsd?: number;
-  /** The real cost before any free/BYOK/promo zeroing. Set by processTokenData. */
+  /**
+   * The real cost before any free/BYOK/promo zeroing. Set by processTokenData.
+   * In microdollars, the same unit as `cost_mUsd`; the row stores it in `market_cost`.
+   */
   market_cost?: number;
   /**
    * The part of `cost_mUsd` the gateway charged on top of BYOK inference, such as
    * server tools, plugins and PDF parsing. Absent when not reported separately.
+   * The row stores it in `non_inference_cost`.
    */
   nonInferenceCost_mUsd?: number;
   inputTokens: number;
@@ -111,37 +114,21 @@ export type JustTheCostsUsageStats = {
 export type MicrodollarUsageStats = NotYetCostedUsageStats & JustTheCostsUsageStats;
 
 export type PromptInfo = {
-  system_prompt_prefix: string;
   system_prompt_length: number;
-  user_prompt_prefix: string;
+  /** The client guessed from the full system prompt; null when unsure. */
+  system_prompt_kind: SystemPromptKind | null;
 };
 
-export type MicrodollarUsageContext = {
-  api_kind: GatewayApiKind;
-  kiloUserId: string;
-  fraudHeaders: FraudDetectionHeaders;
-  organizationId?: Organization['id'];
-  provider: ProviderType;
-  requested_model: string;
-  readonly is_free: boolean;
-  /** The requested custom LLM's pricing, which takes precedence over custom pricing. */
-  custom_llm_pricing: CustomPricingTiers | null;
-  promptInfo: PromptInfo;
+/**
+ * The fields a usage context and the persisted `microdollar_usage_metadata` row
+ * carry with the same name and type. Both shapes extend this alias, so a change
+ * cannot land in one shape only.
+ */
+export type SharedUsageRecordFields = {
   max_tokens: number | null;
-  has_middle_out_transform: boolean | null;
-  isStreaming: boolean;
-  prior_microdollar_usage: number;
-  /** User email for authenticated users - used as PostHog distinctId. Undefined for anonymous users. */
-  posthog_distinct_id?: string;
-  project_id: string | null;
   status_code: number | null;
   editor_name: string | null;
   machine_id: string | null;
-  /** True if user/org is using their own API key - cost should be zeroed out */
-  user_byok: boolean;
-  has_tools: boolean;
-  /** Which product feature generated this API call. NULL if header not sent. */
-  feature: FeatureValue | null;
   /** Client session/task identifier from X-KiloCode-TaskId header. */
   session_id: string | null;
   /** Client mode from x-kilocode-mode header (e.g. 'code', 'build', 'architect'). */
@@ -152,6 +139,35 @@ export type MicrodollarUsageContext = {
   reasoning_setting: string | null;
   /** The Vercel AI Gateway inference region the request was pinned to, or null for global routing. */
   inference_region: string | null;
+};
+
+export type MicrodollarUsageContext = SharedUsageRecordFields & {
+  /** Context always knows the kind; the row column is nullable. */
+  api_kind: GatewayApiKind;
+  kiloUserId: string;
+  fraudHeaders: FraudDetectionHeaders;
+  organizationId?: Organization['id'];
+  provider: ProviderType;
+  requested_model: string;
+  /** Context is immutable and always known; the row column is nullable. */
+  readonly is_free: boolean;
+  /** The requested custom LLM's pricing, which takes precedence over custom pricing. */
+  custom_llm_pricing: CustomPricingTiers | null;
+  promptInfo: PromptInfo;
+  /** The row stores the same fact as `streamed`. */
+  isStreaming: boolean;
+  prior_microdollar_usage: number;
+  /** User email for authenticated users - used as PostHog distinctId. Undefined for anonymous users. */
+  posthog_distinct_id?: string;
+  project_id: string | null;
+  // The row stores the same fact as `is_user_byok`.
+  /** True if user/org is using their own API key - cost should be zeroed out */
+  user_byok: boolean;
+  /** Context always decides this; the row column is nullable for older senders. */
+  has_tools: boolean;
+  // Context carries the validated feature value; the row stores it as plain text.
+  /** Which product feature generated this API call. NULL if header not sent. */
+  feature: FeatureValue | null;
   /**
    * Time until the upstream response headers arrived, in milliseconds. Stored as
    * `latency` only when the usage stats do not carry a measured latency.
@@ -181,7 +197,17 @@ export type MicrodollarUsageContext = {
    */
   usageId?: string;
   providerMetadataCapture?: AiProviderMetadataCapture;
+  /** Client parent session id from `X-KiloCode-Parent-TaskId`; null for root sessions. */
+  parent_session_id?: string | null;
+  /**
+   * The Auto Efficient or Frontier decision behind this answer and the route that served it. Set
+   * only on the answer's usage, never on classifier rows; each field is validated on its own.
+   */
+  routing_usage?: AnswerRoutingUsage | null;
 };
+
+/** Routing usage fields for one answer: every routing field except the client parent session. */
+export type AnswerRoutingUsage = Omit<RoutingUsageMetadata, 'parent_session_id'>;
 
 /**
  * Bouncer telemetry for the usage event. The decide verdict can reject a request before upstream;
@@ -217,8 +243,11 @@ export type BouncerUsageContext = {
   spendWatch?: boolean;
 };
 
+/** A `microdollar_usage` row as usage accounting records it, without the obsolete `cache_discount`. */
+export type CoreUsage = Omit<MicrodollarUsage, 'cache_discount'>;
+
 export type CoreUsageWithMetaData = {
-  core: MicrodollarUsage;
+  core: CoreUsage;
   metadata: UsageMetaData;
 };
 
@@ -246,7 +275,11 @@ export type UsageRecordInsertResult = {
  * side: the wire contract intentionally does not carry it, because every side
  * effect is decided where the write runs.
  */
-export type UsageRecordWriteOutcome = UsageRecordInsertResult & { wasRedelivery: boolean };
+export type UsageRecordWriteOutcome = UsageRecordInsertResult & {
+  wasRedelivery: boolean;
+  /** This write found no earlier usage for the user; always false for a redelivery. */
+  isFirstUsage: boolean;
+};
 
 /** Queued identity is generated by the gateway; it does not promise a committed row. */
 export type UsageAccountingResult = {
@@ -255,45 +288,39 @@ export type UsageAccountingResult = {
   createdAt: string;
 };
 
-export type UsageMetaData = {
-  id: string;
-  message_id: string;
-  created_at: string;
-  http_x_forwarded_for: string | null;
-  http_x_vercel_ip_city: string | null;
-  http_x_vercel_ip_country: string | null;
-  http_x_vercel_ip_latitude: number | null;
-  http_x_vercel_ip_longitude: number | null;
-  http_x_vercel_ja4_digest: string | null;
-  user_prompt_prefix: string | null;
-  system_prompt_prefix: string | null;
-  system_prompt_length: number | null;
-  http_user_agent: string | null;
-  max_tokens: number | null;
-  has_middle_out_transform: boolean | null;
-  status_code: number | null;
-  upstream_id: string | null;
-  finish_reason: string | null;
-  latency: number | null;
-  moderation_latency: number | null;
-  generation_time: number | null;
-  is_byok: boolean | null;
-  is_user_byok: boolean;
-  streamed: boolean | null;
-  cancelled: boolean | null;
-  editor_name: string | null;
-  api_kind: GatewayApiKind | null;
-  has_tools: boolean | null;
-  machine_id: string | null;
-  feature: string | null;
-  session_id: string | null;
-  mode: string | null;
-  auto_model: string | null;
-  reasoning_setting: string | null;
-  inference_region: string | null;
-  market_cost: number | null;
-  non_inference_cost: number | null;
-  is_free: boolean | null;
-  abuse_delay: number | null;
-  abuse_downgraded_from: string | null;
-};
+export type UsageMetaData = SharedUsageRecordFields &
+  RoutingUsageMetadata & {
+    id: string;
+    created_at: string;
+    http_x_forwarded_for: string | null;
+    http_x_vercel_ip_city: string | null;
+    http_x_vercel_ip_country: string | null;
+    http_x_vercel_ja4_digest: string | null;
+    system_prompt_length: number | null;
+    http_user_agent: string | null;
+    finish_reason: string | null;
+    latency: number | null;
+    generation_time: number | null;
+    is_byok: boolean | null;
+    /** Carries the context's `user_byok`. */
+    is_user_byok: boolean;
+    /** Carries the context's `isStreaming`. */
+    streamed: boolean | null;
+    cancelled: boolean | null;
+    /** Widened row column: the context always knows the value, the column is nullable. */
+    api_kind: GatewayApiKind | null;
+    /** Widened row column: the context always decides this, the column is nullable for older senders. */
+    has_tools: boolean | null;
+    /** Widened row column: the context carries the validated value, the column is plain text. */
+    feature: string | null;
+    /** The same microdollar value the stats carry as `market_cost`. */
+    market_cost: number | null;
+    /** The same microdollar value the stats carry as `nonInferenceCost_mUsd`. */
+    non_inference_cost: number | null;
+    /** Widened row column: the context always knows the value, the column is nullable. */
+    is_free: boolean | null;
+    /** Widened row column: the context carries a known kind, the column is plain text. */
+    system_prompt_kind: string | null;
+    /** Carries the context's optional `clientRequestId`; null when the client sent no `x-kilo-request`. */
+    client_request_id: string | null;
+  };

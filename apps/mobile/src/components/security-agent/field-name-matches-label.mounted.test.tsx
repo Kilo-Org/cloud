@@ -34,7 +34,13 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: vi.fn() }),
-  useNavigation: () => ({ dispatch: vi.fn(), goBack: vi.fn() }),
+  useNavigation: () => ({
+    dispatch: vi.fn(),
+    goBack: vi.fn(),
+    // `useSettledReplace` hears the navigator's transition events; this suite's
+    // config is enabled, so the bounce never dispatches.
+    addListener: () => () => undefined,
+  }),
   useFocusEffect: (effect: () => void) => {
     useEffect(effect, [effect]);
   },
@@ -77,6 +83,7 @@ vi.mock('@/lib/hooks/use-security-findings', () => ({
     },
     refetch: vi.fn(),
   }),
+  useRetrySecurityFinding: () => ({ retry: vi.fn(), isRetrying: false }),
   useDismissSecurityFinding: () => ({
     mutate: vi.fn(),
     isPending: false,
@@ -100,6 +107,9 @@ vi.mock('@/lib/hooks/use-security-agent', () => ({
     isLoading: false,
     isFetching: false,
     isError: false,
+    isPending: false,
+    fetchStatus: 'idle',
+    error: null,
     refetch: vi.fn(),
   }),
   useSecurityAgentConfig: () => ({
@@ -170,6 +180,7 @@ vi.mock('@/components/security-agent/settings-save-button', () => ({
 }));
 vi.mock('@/components/tab-screen', () => ({
   TabScreenScrollView: (props: { children?: unknown }) => props.children ?? null,
+  SheetScrollView: (props: { children?: unknown }) => props.children ?? null,
 }));
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;

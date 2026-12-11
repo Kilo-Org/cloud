@@ -2,9 +2,9 @@ import { NextRequest } from 'next/server';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 // Create + reset each run a full 30-day populate step, so a single test case
 // needs more than the default 5s budget.

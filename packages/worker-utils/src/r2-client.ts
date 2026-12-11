@@ -9,7 +9,14 @@ export type R2ClientConfig = {
 export type R2SignedUrlOptions = {
   responseContentDisposition?: string;
   responseContentType?: string;
+  /** Epoch milliseconds the signature is dated with; defaults to the signing moment. */
+  signingTime?: number;
 };
+
+/** The `X-Amz-Date` form aws4fetch accepts: UTC to the second, e.g. `20260809T030320Z`. */
+function signingDatetime(epochMs: number): string {
+  return new Date(epochMs).toISOString().replace(/[-:]|\.\d{3}/g, '');
+}
 
 export type R2Client = {
   getSignedURL: (
@@ -49,7 +56,12 @@ export function createR2Client(config: R2ClientConfig): R2Client {
 
       const signedRequest = await aws.sign(url.toString(), {
         method: 'GET',
-        aws: { signQuery: true },
+        aws: {
+          signQuery: true,
+          ...(options?.signingTime === undefined
+            ? {}
+            : { datetime: signingDatetime(options.signingTime) }),
+        },
       });
 
       return signedRequest.url;

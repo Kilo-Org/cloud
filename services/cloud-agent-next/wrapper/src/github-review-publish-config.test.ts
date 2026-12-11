@@ -218,5 +218,8 @@ describe('github review bash rules', () => {
     }
     expect(config.permission.code_review_publish_review_summary).toBe('allow');
     expect(config.mcp.code_review.command).toEqual(['/tmp/github-review-publish-mcp']);
+    // A Code Mode server's tools stay out of the model's tool list, and both
+    // the review skill and the wrapper's publication check name the listed tool.
+    expect(config.mcp.code_review.codemode).toBe(false);
   });
 });

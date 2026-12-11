@@ -1,0 +1,10 @@
+workload: kwf-forge-relay
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-forge-relay@kilocode.iam.gserviceaccount.com
+  subject: '118267461364605171028'
+secrets:
+  - KWF_FORGE_GITHUB_APP
+  - KWF_FORGE_RELAY_GITLAB_PATH

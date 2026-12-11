@@ -8,6 +8,7 @@ import {
   seedExtensionAuth,
   startFixtureServer,
 } from './extension-context-fixture';
+import { submitAgentMessage } from './agent-composer-e2e-helpers';
 
 const messageRowSelector = 'section[aria-label="Agent conversation"] [data-index]';
 const startConversationGapSampler = (sidePanel: Page): Promise<void> =>
@@ -129,16 +130,20 @@ test('short messages stay compactly spaced while appended', async () => {
     await startConversationGapSampler(sidePanel);
 
     const messageInput = sidePanel.getByLabel('Message agent');
+    const sendButton = sidePanel.getByRole('button', { name: 'Send message' });
 
     await messageInput.fill('Short prompt 0');
+    await expect(sendButton).toBeEnabled();
     await messageInput.press('Enter');
     await expect(sidePanel.getByText('Short reply 0.')).toBeVisible();
 
     await messageInput.fill('Short prompt 1');
+    await expect(sendButton).toBeEnabled();
     await messageInput.press('Enter');
     await expect(sidePanel.getByText('Short reply 1.')).toBeVisible();
 
     await messageInput.fill('Short prompt 2');
+    await expect(sendButton).toBeEnabled();
     await messageInput.press('Enter');
     await expect(sidePanel.getByText('Short reply 2.')).toBeVisible();
 
@@ -208,8 +213,7 @@ test('tool rows stay spaced without overlapping message bubbles', async () => {
     await sidePanel.reload();
     await startConversationGapSampler(sidePanel);
 
-    await sidePanel.getByLabel('Message agent').fill('What do you see?');
-    await sidePanel.getByLabel('Message agent').press('Enter');
+    await submitAgentMessage(sidePanel, 'What do you see?');
 
     await expect(sidePanel.getByText('Take a screenshot completed')).toBeVisible();
     await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeVisible();

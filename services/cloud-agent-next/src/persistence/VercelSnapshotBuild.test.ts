@@ -14,7 +14,11 @@ import {
 import { encodeVercelProviderRef } from '../sandbox-control/vercel-provider.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
 import { RUNTIME_TOOLCHAIN, TOOLCHAIN_TOOLS } from '../shared/runtime-toolchain.js';
-import { GH_STACK_INSTALL_PATH, RUNTIME_DISTRIBUTION } from '../shared/runtime-distribution.js';
+import {
+  BASE_REQUIRED_BINARIES,
+  GH_STACK_INSTALL_PATH,
+  RUNTIME_DISTRIBUTION,
+} from '../shared/runtime-distribution.js';
 import { VERCEL_BASE_VERIFICATION } from '../byoc/vercel-runtime-base.js';
 
 const mocks = vi.hoisted(() => {
@@ -126,13 +130,6 @@ vi.mock('../agent-sandbox/vercel/vercel-sandbox-rest-client.js', () => ({
   },
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: async (
-    getStub: () => unknown,
-    operation: (stub: unknown) => Promise<unknown>
-  ): Promise<unknown> => operation(getStub()),
-}));
-
 vi.mock('../logger.js', () => ({
   logger: {
     withFields: () => ({
@@ -231,6 +228,17 @@ function createStorage(database: DatabaseSync) {
     }),
     deleteAlarm: vi.fn(async () => {
       alarm = null;
+    }),
+    /** Mirrors the SQLite backend: the whole database, tables included, is gone. */
+    deleteAll: vi.fn(async () => {
+      alarm = null;
+      for (const table of database
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()) {
+        const name = table.name;
+        if (typeof name !== 'string' || name.startsWith('sqlite_')) continue;
+        database.exec(`DROP TABLE IF EXISTS "${name}"`);
+      }
     }),
     getAlarm: vi.fn(async () => alarm),
   };
@@ -501,10 +509,14 @@ describe('VercelSnapshotBuild persistence isolation', () => {
       owner_type: 'user',
       credential_id: CREDENTIAL_ID,
     });
-    expect(mocks.fetchCredential).toHaveBeenCalledWith(expect.anything(), {
-      userId: PERSONAL_USER_ID,
-      credentialId: CREDENTIAL_ID,
-    });
+    expect(mocks.fetchCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        userId: PERSONAL_USER_ID,
+        credentialId: CREDENTIAL_ID,
+      },
+      expect.anything()
+    );
 
     await build.cleanup(input);
 
@@ -534,7 +546,8 @@ describe('VercelSnapshotBuild persistence isolation', () => {
         userId: PERSONAL_USER_ID,
         credentialId: CREDENTIAL_ID,
         setupStatus: 'building',
-      })
+      }),
+      expect.anything()
     );
   });
 
@@ -1533,7 +1546,8 @@ describe('VercelSnapshotBuild cleanup', () => {
 
     expect(mocks.projectStatus).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ setupStatus: 'failed' })
+      expect.objectContaining({ setupStatus: 'failed' }),
+      expect.anything()
     );
     expect(mocks.client.stopSession.mock.calls).toEqual([
       ['validator-failed', state.validator_name],
@@ -1587,7 +1601,8 @@ describe('VercelSnapshotBuild cleanup', () => {
 
     expect(mocks.projectStatus).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ setupStatus: 'failed', runtimeSnapshotId: null })
+      expect.objectContaining({ setupStatus: 'failed', runtimeSnapshotId: null }),
+      expect.anything()
     );
     expect(mocks.client.deleteSnapshot).toHaveBeenCalledWith('snapshot-failed');
     expect(storedRow(fixture)).toBeUndefined();
@@ -2172,7 +2187,8 @@ describe('VercelSnapshotBuild runtime preparation', () => {
       expect.objectContaining({
         setupStatus: 'failed',
         setupError: 'runtime_startup_unavailable',
-      })
+      }),
+      expect.anything()
     );
   });
 
@@ -2244,7 +2260,8 @@ describe('VercelSnapshotBuild runtime preparation', () => {
         setupStatus: 'ready',
         runtimeSnapshotId: 'snapshot-ready',
         runtimeDigest: 'digest-test',
-      })
+      }),
+      expect.anything()
     );
     expect(mocks.client.deleteSnapshot).toHaveBeenCalledWith('snapshot-old');
     expect(storedRow(fixture)).toBeUndefined();
@@ -2268,7 +2285,8 @@ describe('VercelSnapshotBuild runtime preparation', () => {
 
       expect(mocks.projectStatus).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ setupStatus: 'ready', runtimeSnapshotId: 'snapshot-ready' })
+        expect.objectContaining({ setupStatus: 'ready', runtimeSnapshotId: 'snapshot-ready' }),
+        expect.anything()
       );
       expect(mocks.client.deleteSnapshot).not.toHaveBeenCalled();
       expect(storedRow(fixture)).toBeUndefined();
@@ -2298,7 +2316,8 @@ describe('VercelSnapshotBuild runtime preparation', () => {
 
       expect(mocks.projectStatus).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ setupStatus: 'ready', runtimeSnapshotId: 'snapshot-ready' })
+        expect.objectContaining({ setupStatus: 'ready', runtimeSnapshotId: 'snapshot-ready' }),
+        expect.anything()
       );
       expect(mocks.client.deleteSnapshot.mock.calls).toEqual([['snapshot-old']]);
       expect(storedRow(fixture)).toBeUndefined();
@@ -2342,7 +2361,8 @@ describe('VercelSnapshotBuild runtime preparation', () => {
     await runNextAlarm(fixture);
     expect(mocks.projectStatus).toHaveBeenLastCalledWith(
       expect.anything(),
-      expect.objectContaining({ setupStatus: 'failed' })
+      expect.objectContaining({ setupStatus: 'failed' }),
+      expect.anything()
     );
     expect(storedRow(fixture)).toBeUndefined();
   });
@@ -2361,7 +2381,8 @@ describe('VercelSnapshotBuild runtime preparation', () => {
 
     expect(mocks.projectStatus).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ setupStatus: 'ready', runtimeSnapshotId: 'snapshot-ready' })
+      expect.objectContaining({ setupStatus: 'ready', runtimeSnapshotId: 'snapshot-ready' }),
+      expect.anything()
     );
     expect(mocks.client.deleteSnapshot).not.toHaveBeenCalled();
     expect(storedRow(fixture)).toBeUndefined();
@@ -2507,9 +2528,7 @@ describe('VercelSnapshotBuild runtime preparation', () => {
     const command = mocks.client.executeCommand.mock.calls[0]?.[1];
     expect(command.args[1]).toContain(RUNTIME_TOOLCHAIN.bun.url);
     expect(command.args[1]).not.toContain('https://registry.npmjs.org/@kilocode/cli/');
-    expect(command.args[1]).toContain(
-      'for binary in bun node npm npx pnpm git git-lfs gh glab rg; do'
-    );
+    expect(command.args[1]).toContain(`for binary in ${BASE_REQUIRED_BINARIES.join(' ')}; do`);
     expect(command.args[1]).not.toContain('kilocode-control-plane-wrapper');
     expect(storedRow(fixture)).toMatchObject({
       step: 'snapshot_builder',

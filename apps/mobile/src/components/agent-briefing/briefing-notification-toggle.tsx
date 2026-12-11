@@ -1,24 +1,25 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { Newspaper } from '@/components/ui/icons';
+import { Bell, Newspaper } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
-import { renderRowTrailing } from '@/components/ui/row-trailing';
+import { RowGroup } from '@/components/ui/row-group';
+import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { type BriefingPreferences, useBriefingPreferences } from '@/lib/agent-briefing';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useTRPC } from '@/lib/trpc';
+import { useBriefingLocale } from './briefing-locale';
 
 function useBriefingNotificationSwitch() {
   const trpc = useTRPC();
   const client = useQueryClient();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
+  const locale = useBriefingLocale();
   const offline = useOfflineBannerState();
   const preferences = useBriefingPreferences();
   const update = useMutation(
@@ -48,6 +49,9 @@ function useBriefingNotificationSwitch() {
   return {
     preferences,
     value: preferences.data?.notificationsEnabled ?? false,
+    // An offline-paused first fetch stays pending forever: the placeholder is a
+    // wait this row cannot own, so connectivity gates it like the screens do.
+    loading: preferences.isPending && !offline,
     pending: update.isPending,
     unavailable: offline || !preferences.data || update.isPending,
     setEnabled: (notificationsEnabled: boolean) => {
@@ -61,7 +65,7 @@ function useBriefingNotificationSwitch() {
         nightStart: current.nightStart,
         morningStart: current.morningStart,
         morningEnd: current.morningEnd,
-        language: i18n.resolvedLanguage ?? i18n.language,
+        language: locale,
       });
     },
   };
@@ -70,24 +74,43 @@ function useBriefingNotificationSwitch() {
 /**
  * The notification switch for the agent brief on its own settings screen, plus
  * the way to the device's notification permission.
+ *
+ * While the preferences read is pending the value is unknown, so the switch
+ * row is the shared row skeleton with its switch slot: the row the value lands
+ * in keeps the height already on screen, and assistive tech never meets a
+ * switch nothing has read yet.
  */
 export function BriefingNotificationToggle() {
   const router = useRouter();
   const { t } = useTranslation();
-  const { preferences, value, unavailable, setEnabled } = useBriefingNotificationSwitch();
+  const { preferences, value, unavailable, loading, setEnabled } = useBriefingNotificationSwitch();
   return (
-    <Card>
-      <View className="flex-row items-center gap-3">
-        <Text className="min-w-0 flex-1">{t('agentBriefing.title')}</Text>
-        {renderRowTrailing({
-          kind: 'switch',
-          accessibilityLabel: t('agentBriefing.title'),
-          value,
-          disabled: unavailable,
-          onValueChange: setEnabled,
-        })}
-      </View>
-      <Text variant="caption">{t('agentBriefing.notificationsHint')}</Text>
+    <>
+      <RowGroup>
+        {loading ? (
+          <RowSkeleton subtitle trailing="switch" />
+        ) : (
+          <PreferenceRow
+            title={t('agentBriefing.title')}
+            subtitle={t('agentBriefing.notificationsHint')}
+            value={value}
+            disabled={unavailable}
+            onValueChange={setEnabled}
+          />
+        )}
+        {/* The permission sentence is a notice, so it is the row's subtitle
+            under a title that names where it leads. As the last button's label
+            it was prose drawn bold and centered, which read as a heading. */}
+        <ConfigureRow
+          icon={Bell}
+          title={t('common.notifications')}
+          subtitle={t('agentBriefing.notificationPermission')}
+          subtitleNumberOfLines={2}
+          onPress={() => {
+            router.push('/(app)/notifications' as Href);
+          }}
+        />
+      </RowGroup>
       {preferences.isError ? (
         <Button
           variant="ghost"
@@ -98,26 +121,22 @@ export function BriefingNotificationToggle() {
           <Text>{t('common.retry')}</Text>
         </Button>
       ) : null}
-      <Button
-        variant="ghost"
-        size="sm"
-        onPress={() => {
-          router.push('/(app)/notifications' as Href);
-        }}
-      >
-        <Text>{t('agentBriefing.notificationPermission')}</Text>
-      </Button>
-    </Card>
+    </>
   );
 }
 
 /**
  * The agent brief as one row of the Notifications categories. `disabled` is the
  * screen's device-notification gate, which disables every category row.
+ *
+ * While the preferences read is pending the row is the shared row skeleton, so
+ * the row that will carry the value is the one already on screen, at the same
+ * height, and assistive tech never meets a switch nothing has read yet.
  */
 export function BriefingNotificationCategoryRow({ disabled }: Readonly<{ disabled: boolean }>) {
   const { t } = useTranslation();
-  const { preferences, value, pending, unavailable, setEnabled } = useBriefingNotificationSwitch();
+  const { preferences, value, pending, loading, unavailable, setEnabled } =
+    useBriefingNotificationSwitch();
   // The screens that stack this row retry their own query, which is not this
   // one: a failed brief read must offer its own retry at the row, or the
   // category is left disabled with no way back short of a screen reload.
@@ -127,6 +146,7 @@ export function BriefingNotificationCategoryRow({ disabled }: Readonly<{ disable
         icon={Newspaper}
         title={t('agentBriefing.title')}
         subtitle={t('agentBriefing.notificationsHint')}
+        subtitleNumberOfLines={2}
         variant="action"
         onPress={() => {
           void preferences.refetch();
@@ -139,6 +159,9 @@ export function BriefingNotificationCategoryRow({ disabled }: Readonly<{ disable
         }
       />
     );
+  }
+  if (loading) {
+    return <RowSkeleton tile subtitle trailing="switch" />;
   }
   return (
     <PreferenceRow

@@ -6,7 +6,11 @@ import type {
   RoutingTable,
   TaxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
-import { RoutingTableSchema, TAXONOMY_ROUTE_KEYS } from '@kilocode/auto-routing-contracts';
+import {
+  RoutingTableSchema,
+  TAXONOMY_ROUTE_KEYS,
+  rankCandidates,
+} from '@kilocode/auto-routing-contracts';
 import {
   buildCustomRoutingTable,
   buildEffortByComplexity,
@@ -34,6 +38,10 @@ function summary(
     routeKey,
     accuracy,
     avgCostUsd,
+    avgInputTokens: null,
+    avgCachedInputTokens: null,
+    avgOutputTokens: null,
+    avgReasoningTokens: null,
     avgLatencyMs: 500,
     p50LatencyMs: 450,
     p95LatencyMs: null,
@@ -380,6 +388,23 @@ describe('production-cost table version', () => {
       })
     ).not.toBe(base);
   });
+
+  it('hashes the accuracy shrink strength only when pooling is on', () => {
+    const contributors = [{ runId: 'synthetic-run', model: 'synthetic/model', variant: null }];
+    const knobs = { minAccuracy: 0.9, switchCostFactor: 3, bestAccuracySwitchThreshold: 0.05 };
+    const base = computeRegistryRoutingTableVersion(contributors, knobs);
+    expect(computeRegistryRoutingTableVersion(contributors, { ...knobs, accuracyShrinkK: 0 })).toBe(
+      base
+    );
+    const pooled = computeRegistryRoutingTableVersion(contributors, {
+      ...knobs,
+      accuracyShrinkK: 30,
+    });
+    expect(pooled).not.toBe(base);
+    expect(
+      computeRegistryRoutingTableVersion(contributors, { ...knobs, accuracyShrinkK: 15 })
+    ).not.toBe(pooled);
+  });
 });
 
 describe('buildRoutingTable', () => {
@@ -652,4 +677,329 @@ describe('buildRoutingTable', () => {
     // The published artifact must satisfy the contract schema (variant field allowed).
     expect(RoutingTableSchema.parse(table)).toEqual(table);
   });
+
+  describe('accuracy shrink', () => {
+    const route = 'implementation/code_generation';
+    const pricing = {
+      promptUsdPerToken: 0.000001,
+      completionUsdPerToken: 0.000002,
+      cacheReadUsdPerToken: null,
+    };
+    // `model/cheap` aces a small sample on one route and is weak on every
+    // other route; `model/value` is 0.9 accurate everywhere.
+    const params = {
+      version: 'synthetic-shrink',
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      minAccuracy: 0.7,
+      switchCostFactor: 3,
+      bestAccuracySwitchThreshold: 0.05,
+      deciderModels: DECIDER_MODELS,
+      prices: new Map([
+        ['model/cheap', pricing],
+        ['model/value', pricing],
+      ]),
+      summaries: TAXONOMY_ROUTE_KEYS.flatMap(routeKey => [
+        routeKey === route
+          ? { ...summary('model/cheap', routeKey, 1, 0.007), cases: 8 }
+          : summary('model/cheap', routeKey, 0.5, 0.007),
+        summary('model/value', routeKey, 0.9, 0.008),
+      ]),
+    };
+
+    it('leaves ranking and published fields unchanged at k = 0', () => {
+      const table = buildRoutingTable({ ...params, accuracyShrinkK: 0 });
+      expect(table).toEqual(buildRoutingTable(params));
+      expect(table.routes[route]?.map(c => [c.model, c.accuracy, c.meetsThreshold])).toEqual([
+        ['model/cheap', 1, true],
+        ['model/value', 0.9, true],
+      ]);
+      for (const candidates of Object.values(table.routes)) {
+        for (const candidate of candidates)
+          expect(candidate).not.toHaveProperty('measuredAccuracy');
+      }
+    });
+
+    it('ranks a lucky sample below a pair accurate across routes at k = 15 and k = 30', () => {
+      const otherRoutes = TAXONOMY_ROUTE_KEYS.length - 1;
+      const pooledCheap = (8 + otherRoutes * 10 * 0.5) / (8 + otherRoutes * 10);
+      for (const k of [15, 30]) {
+        const table = buildRoutingTable({ ...params, accuracyShrinkK: k });
+        const candidates = table.routes[route] ?? [];
+
+        expect(candidates.map(c => c.model)).toEqual(['model/value', 'model/cheap']);
+        expect(candidates[0]?.accuracy).toBe(0.9);
+        expect(candidates[1]?.accuracy).toBeCloseTo(1 + (k / (8 + k)) * (pooledCheap - 1));
+        expect(candidates[0]).not.toHaveProperty('measuredAccuracy');
+        expect(candidates[1]).not.toHaveProperty('measuredAccuracy');
+        expect(RoutingTableSchema.parse(table)).toEqual(table);
+      }
+    });
+
+    it('includes scored unpriced routes in the pair accuracy prior', () => {
+      const unpricedRoute: TaxonomyRouteKey = 'refactoring/code_cleanup';
+      const table = buildRoutingTable({
+        ...params,
+        accuracyShrinkK: 15,
+        summaries: [
+          ...TAXONOMY_ROUTE_KEYS.map(routeKey => summary('model/value', routeKey, 0.9, 0.008)),
+          { ...summary('model/cheap', route, 1, 0.007), cases: 10 },
+          { ...summary('model/cheap', unpricedRoute, 0, 0.007), cases: 90, avgCostUsd: null },
+        ],
+      });
+
+      // Unpriced route is not rankable on its own route...
+      expect(table.routes[unpricedRoute]?.map(c => c.model)).toEqual(['model/value']);
+      // ...but its 0/90 accuracy pulls the pair prior to 0.1 and shrinks 10/10 to 0.46.
+      const cheap = table.routes[route]?.find(c => c.model === 'model/cheap');
+      expect(cheap?.accuracy).toBeCloseTo(1 + (15 / 25) * (0.1 - 1));
+      expect(table.routes[route]?.map(c => c.model)).toEqual(['model/value', 'model/cheap']);
+    });
+
+    it('preserves exact floating-point threshold identity on a single route', () => {
+      const table = buildRoutingTable({
+        ...params,
+        minAccuracy: 0.7,
+        accuracyShrinkK: 30,
+        summaries: [
+          ...TAXONOMY_ROUTE_KEYS.map(routeKey => summary('model/value', routeKey, 0.9, 0.008)),
+          { ...summary('model/cheap', route, 0.7, 0.007), cases: 12 },
+        ],
+      });
+      const cheap = table.routes[route]?.find(c => c.model === 'model/cheap');
+      expect(cheap?.accuracy).toBe(0.7);
+      expect(cheap?.meetsThreshold).toBe(true);
+    });
+
+    it('preserves fallbackRoutes and fallbackEffortByComplexity for held routes', () => {
+      const heldRoute: TaxonomyRouteKey = 'refactoring/code_cleanup';
+      const fallbackHigh = {
+        model: 'model/shared',
+        accuracy: 0.9,
+        cases: 10,
+        avgCostUsd: 0.008,
+        meetsThreshold: true,
+        variant: 'high' as const,
+      };
+      const fallbackLow = {
+        model: 'model/shared',
+        accuracy: 0.75,
+        cases: 10,
+        avgCostUsd: 0.007,
+        meetsThreshold: true,
+        variant: 'low' as const,
+      };
+      const table = buildRoutingTable({
+        ...params,
+        accuracyShrinkK: 15,
+        deciderModels: [
+          ...DECIDER_MODELS,
+          { id: 'model/shared', variant: 'high', reasoningEffort: null },
+          { id: 'model/shared', variant: 'low', reasoningEffort: null },
+        ],
+        summaries: params.summaries.filter(s => s.routeKey !== heldRoute),
+        perCaseResults: [],
+        complexityLabels: {},
+        fallbackRoutes: { [heldRoute]: [fallbackHigh, fallbackLow] },
+        fallbackEffortByComplexity: {
+          [heldRoute]: {
+            'model/shared': { low: 'low', medium: 'low', high: 'low' },
+          },
+        },
+      });
+      expect(table.routes[heldRoute]).toEqual([fallbackHigh, fallbackLow]);
+      expect(table.effortByComplexity?.[heldRoute]?.['model/shared']).toEqual({
+        low: 'low',
+        medium: 'low',
+        high: 'low',
+      });
+      expect(RoutingTableSchema.parse(table)).toEqual(table);
+    });
+
+    it('keeps the pooled order when decide re-ranks for a request size', () => {
+      const pooled = buildRoutingTable({ ...params, accuracyShrinkK: 15 }).routes[route] ?? [];
+      const unpooled = buildRoutingTable({ ...params, accuracyShrinkK: 0 }).routes[route] ?? [];
+      const rerank = (candidates: typeof pooled) =>
+        rankCandidates(
+          candidates.map(c => ({
+            ...c,
+            p50LatencyMs: c.p50LatencyMs ?? null,
+          })),
+          params.minAccuracy,
+          { requestTokens: 20_000, accuracyNoiseBand: 0.05 }
+        ).map(c => c.model);
+
+      expect(rerank(pooled)).toEqual(['model/value', 'model/cheap']);
+      // The unpooled accuracy alone would flip the pick back.
+      expect(rerank(unpooled)).toEqual(['model/cheap', 'model/value']);
+    });
+
+    it('aligns the complexity fallback with the published pooled variant order', () => {
+      const shared = (
+        variant: string,
+        routeKey: TaxonomyRouteKey,
+        accuracy: number,
+        cases: number,
+        avgCostUsd: number
+      ) => ({ ...summary('model/shared', routeKey, accuracy, avgCostUsd), variant, cases });
+      const variantParams = {
+        ...params,
+        deciderModels: ['low', 'high'].map(variant => ({
+          id: 'model/shared',
+          variant,
+          reasoningEffort: null,
+        })),
+        summaries: TAXONOMY_ROUTE_KEYS.flatMap(routeKey => [
+          routeKey === route
+            ? shared('low', routeKey, 1, 8, 0.007)
+            : shared('low', routeKey, 0.5, 10, 0.007),
+          shared('high', routeKey, 0.9, 10, 0.008),
+        ]),
+        // No bucket reaches MIN_COMPLEXITY_CASES, so every bucket falls back to route order.
+        perCaseResults: [],
+        complexityLabels: {},
+      };
+      const measured = buildRoutingTable(variantParams);
+      const pooled = buildRoutingTable({ ...variantParams, accuracyShrinkK: 15 });
+
+      // Pooling demotes the lucky `low` sample below the accuracy floor while
+      // its sibling `high` still passes, and publishes `high` first.
+      expect(pooled.routes[route]?.map(c => [c.variant, c.meetsThreshold])).toEqual([
+        ['high', true],
+        ['low', false],
+      ]);
+      expect(measured.effortByComplexity?.[route]?.['model/shared']).toEqual({
+        low: 'low',
+        medium: 'low',
+        high: 'low',
+      });
+      // The no-bucket fallback must follow that pooled order: pinning the
+      // demoted `low` variant would drop the passing `high` sibling at serve time.
+      expect(pooled.effortByComplexity?.[route]?.['model/shared']).toEqual({
+        low: 'high',
+        medium: 'high',
+        high: 'high',
+      });
+    });
+  });
+});
+
+describe('buildCustomRoutingTable tie order', () => {
+  // Tied fixtures: two models with one null variant that match on every ranking
+  // key, and one model whose two variants match each other. Nothing but the row
+  // order reaching the ranker can separate them, so a shuffle must not move a
+  // single candidate, route key or effort entry.
+  const base = {
+    generatedAt: '2026-01-01T00:00:00.000Z',
+    minAccuracy: 0.7,
+    switchCostFactor: 3,
+    bestAccuracySwitchThreshold: 0.05,
+  };
+  const pairs = [
+    { model: 'vendor/aaa', variant: null },
+    { model: 'vendor/m', variant: 'high' },
+    { model: 'vendor/m', variant: 'low' },
+    { model: 'vendor/zzz', variant: null },
+  ] as const;
+  const routes: TaxonomyRouteKey[] = ['implementation/code_generation', 'debugging/bug_fixing'];
+  const readyEntries = pairs.map(pair => ({ entry: { ...pair }, runId: 'run-tied' }));
+  const summaries = pairs.flatMap(pair =>
+    routes.map(routeKey => ({
+      ...summary(pair.model, routeKey, 0.9, 0.001),
+      variant: pair.variant,
+      runId: 'run-tied',
+    }))
+  );
+  const complexityLabels: ComplexityLabels = Object.fromEntries(
+    ['low', 'high'].flatMap(bucket =>
+      Array.from({ length: MIN_COMPLEXITY_CASES }, (_, i) => [`${bucket}-${i}`, bucket])
+    )
+  ) as ComplexityLabels;
+  const perCaseResults: OfflineSweep['pairs'] = pairs.map(pair => ({
+    model: pair.model,
+    variant: pair.variant,
+    results: routes.flatMap(routeKey =>
+      ['low', 'high'].flatMap(bucket =>
+        Array.from({ length: MIN_COMPLEXITY_CASES }, (_, i) => ({
+          caseId: `${bucket}-${i}`,
+          rep: 0,
+          routeKey,
+          split: 'train' as const,
+          score: 0.9,
+          costUsd: 0.001,
+          graderCostUsd: 0,
+          latencyMs: 100,
+          error: null,
+        }))
+      )
+    ),
+  }));
+
+  const build = (params: {
+    readyEntries: typeof readyEntries;
+    summaries: typeof summaries;
+    perCaseResults: typeof perCaseResults;
+  }) =>
+    buildCustomRoutingTable({
+      ...base,
+      ...params,
+      complexityLabels,
+    });
+
+  const canonical = build({ readyEntries, summaries, perCaseResults });
+  const baseline = JSON.stringify(canonical);
+
+  /** Fisher–Yates over a seeded PRNG so a failure names the seed that broke it. */
+  function shuffle<T>(rows: readonly T[], seed: number): T[] {
+    let state = seed >>> 0;
+    const random = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const out = [...rows];
+    for (let i = out.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+
+  it('orders exactly tied candidates by identity, not by arrival', () => {
+    expect(canonical).not.toBeNull();
+    expect(
+      canonical!.routes['implementation/code_generation']?.map(c => [c.model, c.variant])
+    ).toEqual([
+      ['vendor/aaa', null],
+      ['vendor/m', 'high'],
+      ['vendor/m', 'low'],
+      ['vendor/zzz', null],
+    ]);
+    expect(canonical!.effortByComplexity?.['implementation/code_generation']?.['vendor/m']).toEqual(
+      {
+        low: 'high',
+        medium: 'high',
+        high: 'high',
+      }
+    );
+  });
+
+  it.each([1, 2, 3, 5, 8, 13, 21, 34])(
+    'keeps routes, effort and version for shuffle seed %i',
+    seed => {
+      const table = build({
+        readyEntries: shuffle(readyEntries, seed),
+        summaries: shuffle(summaries, seed + 1),
+        perCaseResults: shuffle(perCaseResults, seed + 2).map(pair => ({
+          ...pair,
+          results: shuffle(pair.results, seed + 3),
+        })),
+      });
+      expect(table?.version).toBe(canonical!.version);
+      expect(table?.routes).toEqual(canonical!.routes);
+      expect(table?.effortByComplexity).toEqual(canonical!.effortByComplexity);
+      expect(JSON.stringify(table)).toBe(baseline);
+    }
+  );
 });

@@ -96,9 +96,40 @@ describe('session event public projection', () => {
     expect(JSON.stringify(projected)).not.toContain('private-provider');
   });
 
+  it.each([undefined, 200, 429])('projects a typed ChatGPT limit with status %s', status => {
+    const projected = publicEventProperties({
+      type: 'conversation.event',
+      properties: {
+        sessionID: 'ses_native',
+        event: {
+          id: 'evt_native',
+          type: 'session.execution.failed',
+          data: {
+            error: { type: 'provider.chatgpt-limit', message: 'fixture provider error', status },
+          },
+        },
+      },
+    });
+
+    expect(projected).toMatchObject({
+      event: {
+        data: {
+          error: {
+            type: 'provider.chatgpt-limit',
+            message: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
+          },
+        },
+      },
+    });
+  });
+
   it.each([
     [
       'Failed to load the Kilo model catalog (HTTP 404). Check your connection and credentials.',
+      'The Kilo model catalog could not be loaded',
+    ],
+    [
+      'Failed to load the Kilo model catalog (network). Check your connection and credentials.',
       'The Kilo model catalog could not be loaded',
     ],
     [
@@ -111,7 +142,7 @@ describe('session event public projection', () => {
     ],
     [
       'Variant unavailable for kilo/nvidia/nemotron-3.5-super-vl:free: instant',
-      'Assistant request was invalid',
+      'The selected model does not support the selected variant',
     ],
     [
       'SessionRunnerModel.ModelUnavailableError: Model unavailable: kilo/example',
@@ -119,7 +150,15 @@ describe('session event public projection', () => {
     ],
     [
       'SessionRunnerModel.VariantUnavailableError: Variant unavailable for kilo/example: instant',
-      'Assistant request was invalid',
+      'The selected model does not support the selected variant',
+    ],
+    [
+      'SessionRunnerModel.ModelUnavailableError: The selected Kilo team is no longer available. Select another team or clear the team selection.',
+      'The organization for this session is not available to this account',
+    ],
+    [
+      'Not signed in to Kilo Gateway. Sign in to load the team model catalog.',
+      'The Kilo model catalog could not be loaded',
     ],
   ])(
     'sanitizes the native no-route error %s on the public execution failure event',

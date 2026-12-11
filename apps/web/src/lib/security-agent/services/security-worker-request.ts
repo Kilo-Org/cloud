@@ -1,14 +1,71 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_AUTO_ANALYSIS_WORKER_URL,
+  SECURITY_SYNC_WORKER_URL,
+} from '@kilocode/web-shared/lib/config.server';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+  type ServiceSenderAuth,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  withinBudget,
 } from '@/lib/bounded-service-fetch';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
 
 /** Security Worker called through this module; used in the client-facing message. */
 export type SecurityWorkerService = 'sync' | 'dismissal' | 'analysis' | 'remediation';
+
+/** One security Worker's credential switch (`service-sender-auth.ts`), resolved once. */
+export type SecurityWorkerSender = { sender: ServiceSenderAuth; variable: string; label: string };
+
+const SECURITY_SYNC_PRODUCTION_ORIGIN = 'https://security-sync.kilosessions.ai';
+/**
+ * Both Security Workers admit only their STS scope in every environment, so these senders always
+ * resolve `sts`: production mints from production STS for its own origin only, and a local
+ * development run from the loopback STS to the loopback Worker.
+ */
+const securitySyncSender = resolveServiceSenderAuth({
+  auth: 'sts',
+  url: SECURITY_SYNC_WORKER_URL,
+  productionOrigin: SECURITY_SYNC_PRODUCTION_ORIGIN,
+  runtime: process.env,
+});
+
+export const SECURITY_SYNC_WORKER_SENDER = {
+  sender: securitySyncSender,
+  variable: 'security sync sender',
+  label: 'security sync worker client',
+  url:
+    securitySyncSender.kind === 'sts' && securitySyncSender.environment === 'production'
+      ? SECURITY_SYNC_PRODUCTION_ORIGIN
+      : SECURITY_SYNC_WORKER_URL,
+} satisfies SecurityWorkerSender & { url: string };
+
+const SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN = 'https://security-auto-analysis.kilosessions.ai';
+const securityAutoAnalysisSender = resolveServiceSenderAuth({
+  auth: 'sts',
+  url: SECURITY_AUTO_ANALYSIS_WORKER_URL,
+  productionOrigin: SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN,
+  runtime: process.env,
+});
+
+export const SECURITY_AUTO_ANALYSIS_WORKER_SENDER = {
+  sender: securityAutoAnalysisSender,
+  variable: 'security auto-analysis sender',
+  label: 'security auto-analysis worker client',
+  url:
+    securityAutoAnalysisSender.kind === 'sts' &&
+    securityAutoAnalysisSender.environment === 'production'
+      ? SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN
+      : SECURITY_AUTO_ANALYSIS_WORKER_URL,
+} satisfies SecurityWorkerSender & { url: string };
 
 /**
  * Stable marker for a Worker this process provably never reached. Mobile maps
@@ -122,25 +179,66 @@ export function isDefinitiveSecurityWorkerRejection(params: {
  * clients map onto "the service is unavailable, try again". The caller's ledger
  * settles the intent `failed`, and the retry is a fresh intent.
  *
+ * The credential comes first, inside the same budget: the Worker's switch picks the internal API
+ * secret or an STS token for `scope`. Nothing is sent without it, so each failure is definitive
+ * and carries a sentence the clients map by exact match: legacy without the secret and a refused
+ * switch are the not-configured precondition; no STS token, or none within the budget, is the
+ * unavailable marker, like a connection that was never established. A failed secret read
+ * propagates as before. An STS token is for the Worker's origin only, so a redirect is an error.
+ *
  * The URL, the internal-service token, the request body and the response body
  * are never attached to the error.
  */
 export async function postSecurityWorkerJson(params: {
   url: string;
   service: SecurityWorkerService;
+  worker: SecurityWorkerSender;
+  /** The route's STS scope; read only under `sts`. */
+  scope: ServiceTokenRequest;
   body: Record<string, unknown>;
 }): Promise<{ response: Response; body: unknown }> {
   const startedAt = Date.now();
+  const { sender, variable, label } = params.worker;
+  let credential: Record<string, string>;
   try {
-    // The shared internal-service budget, one implementation for every caller
-    // (`fetchWithinBudget` defaults to `CONTROL_PLANE_UPSTREAM_BUDGET_MS`).
-    const response = await fetchWithinBudget(params.url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-internal-api-key': INTERNAL_API_SECRET,
-      },
-      body: JSON.stringify(params.body),
+    credential = await withinBudget(
+      serviceSenderHeaders({
+        sender,
+        variable,
+        label,
+        request: params.scope,
+        // Unreachable: both Security Workers admit only STS and have no legacy arm.
+        legacyHeaders: async () => ({}),
+      }),
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    );
+  } catch (error) {
+    // `serviceSenderHeaders` logged a refusal or a token failure; a mint past the budget is
+    // still pending there, so it is logged here.
+    if (error instanceof ServiceFetchTimeoutError) {
+      console.error(`${label}: no STS token within the budget; request refused`, {
+        budgetMs: error.totalBudgetMs,
+      });
+    }
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message:
+        sender.kind === 'refused'
+          ? SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE
+          : SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
+    });
+  }
+  const init: RequestInit = {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...credential },
+    body: JSON.stringify(params.body),
+  };
+  if (sender.kind === 'sts') init.redirect = 'error';
+  try {
+    // The shared internal-service budget, one implementation for every caller,
+    // less what the credential read spent.
+    const response = await fetchWithinBudget(params.url, init, {
+      budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt),
     });
     const body: unknown = await readJsonWithinBudget(
       response,

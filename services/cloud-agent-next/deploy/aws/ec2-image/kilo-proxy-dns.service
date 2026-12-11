@@ -1,0 +1,17 @@
+[Unit]
+Description=Kilo stack proxy DNS sinkhole
+ConditionPathExists=/etc/kilo/proxy.env
+Wants=network-online.target kilo-proxy-claim.service
+Requires=kilo-role.service
+After=network-online.target kilo-role.service kilo-proxy-claim.service
+
+[Service]
+EnvironmentFile=/etc/kilo/proxy.env
+# Every name resolves to the proxy, so sandboxes reach the public network only through it.
+# --bind-dynamic follows Option B claim/reclaim of 10.84.0.10/32 without restarting dnsmasq.
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts --no-poll --bind-dynamic --listen-address=${KILO_PROXY_ADDRESS} --address=/#/${KILO_PROXY_ADDRESS} --cache-size=0
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

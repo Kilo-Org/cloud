@@ -71,6 +71,10 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
     posthog?.capture('sso_setup_initiated', { organizationId });
   };
 
+  const handleDirectorySync = () => {
+    generatePortalLink.mutate({ organizationId, linkType: 'dsync' });
+  };
+
   if (inheritedPolicy) {
     return (
       <Card>
@@ -88,7 +92,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
           <p className="type-body text-muted-foreground">
             Members using{' '}
             <code className="bg-surface-inset rounded-sm px-1.5 py-0.5 font-mono">
-              @{organization.effectiveSsoPolicy.domain}
+              @{organization.effectiveSsoPolicy.domains.join(', @')}
             </code>{' '}
             must authenticate through the parent organization's SSO provider. SSO settings are
             managed by the parent organization.
@@ -122,7 +126,7 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
   if (ssoConfig && typeof ssoConfig === 'object') {
     const isDomainVerified = ssoConfig.isDomainVerified;
     const hasConnection = ssoConfig.hasConnection;
-    const domain = ssoConfig.domain || organization.sso_domain || 'your domain';
+    const domain = ssoConfig.domain || organization.sso_domains[0] || 'your domain';
 
     return (
       <Card>
@@ -174,8 +178,8 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
                         </>
                       )}
                     </div>
-                    {/* Verify Domain Link - only show to owners when domain is not verified */}
-                    {!isDomainVerified && canManageOrganization(role) && (
+                    {/* Verify Domain Link - owners only, on a page outside the shell */}
+                    {!shell && !isDomainVerified && canManageOrganization(role) && (
                       <button
                         onClick={handleDomainVerification}
                         disabled={generatePortalLink.isPending}
@@ -188,20 +192,27 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
 
                   {/* SSO Configuration Status/Button */}
                   {hasConnection ? (
-                    <button
-                      onClick={handleSSOConfiguration}
-                      disabled={generatePortalLink.isPending}
-                      className="bg-muted/50 hover:bg-muted/70 flex w-full cursor-pointer items-center gap-2 rounded-md p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {generatePortalLink.isPending ? (
-                        <Loader2 className="h-5 w-5 animate-spin text-green-600" />
-                      ) : (
+                    shell ? (
+                      <div className="bg-muted/50 flex w-full items-center gap-2 rounded-md p-3 text-left">
                         <CheckCircle className="h-5 w-5 text-green-600" />
-                      )}
-                      <span className="text-muted-foreground text-sm">
-                        {generatePortalLink.isPending ? 'Opening...' : 'SSO Configured'}
-                      </span>
-                    </button>
+                        <span className="text-muted-foreground text-sm">SSO Configured</span>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={handleSSOConfiguration}
+                        disabled={generatePortalLink.isPending}
+                        className="bg-muted/50 hover:bg-muted/70 flex w-full cursor-pointer items-center gap-2 rounded-md p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {generatePortalLink.isPending ? (
+                          <Loader2 className="h-5 w-5 animate-spin text-green-600" />
+                        ) : (
+                          <CheckCircle className="h-5 w-5 text-green-600" />
+                        )}
+                        <span className="text-muted-foreground text-sm">
+                          {generatePortalLink.isPending ? 'Opening...' : 'SSO Configured'}
+                        </span>
+                      </button>
+                    )
                   ) : (
                     <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-md p-3">
                       <div className="flex items-center gap-2">
@@ -210,14 +221,28 @@ export function SSOSignupCard({ organization, role, shell = false }: SSOSignupCa
                           SSO Configuration Pending
                         </span>
                       </div>
-                      {/* Complete Setup Link - only show to owners when domain is verified */}
-                      {isDomainVerified && canManageOrganization(role) && (
+                      {/* Complete Setup Link - owners only, outside the shell */}
+                      {!shell && isDomainVerified && canManageOrganization(role) && (
                         <button
                           onClick={handleSSOConfiguration}
                           disabled={generatePortalLink.isPending}
                           className="cursor-pointer text-sm text-primary underline hover:text-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {generatePortalLink.isPending ? 'Opening...' : 'Complete setup'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {!shell && (
+                    <div className="bg-muted/50 flex items-center justify-between gap-2 rounded-md p-3">
+                      <span className="text-muted-foreground text-sm">Directory Sync</span>
+                      {canManageOrganization(role) && (
+                        <button
+                          onClick={handleDirectorySync}
+                          disabled={generatePortalLink.isPending}
+                          className="cursor-pointer text-sm text-primary underline hover:text-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {generatePortalLink.isPending ? 'Opening...' : 'Set up'}
                         </button>
                       )}
                     </div>

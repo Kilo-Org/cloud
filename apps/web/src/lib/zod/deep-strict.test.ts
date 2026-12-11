@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { z } from 'zod';
+import { CustomPricingConfigSchema } from '@kilocode/db/schema-types';
 import { deepStrict } from './deep-strict';
 
 describe('deepStrict', () => {
@@ -70,6 +71,20 @@ describe('deepStrict', () => {
     expect(schema.safeParse({ by_id: { x: { name: 'a' } } }).success).toBe(true);
   });
 
+  test('keeps enum-keyed partial records sparse', () => {
+    const effort = z.enum(['low', 'high']);
+    const schema = deepStrict(z.object({ map: z.partialRecord(effort, effort) }));
+    expect(schema.safeParse({ map: { high: 'low' } }).success).toBe(true);
+    expect(schema.safeParse({ map: { medium: 'low' } }).success).toBe(false);
+    expect(deepStrict(z.record(effort, effort)).safeParse({ high: 'low' }).success).toBe(false);
+  });
+
+  test('keeps loose records loose', () => {
+    const schema = deepStrict(z.looseRecord(z.string().regex(/^a/), z.object({ n: z.number() })));
+    expect(schema.safeParse({ a1: { n: 1 }, other: 'kept' }).success).toBe(true);
+    expect(schema.safeParse({ a1: { n: 1, typo: 1 } }).success).toBe(false);
+  });
+
   test('rejects unknown keys inside union members', () => {
     const schema = deepStrict(
       z.union([
@@ -80,6 +95,26 @@ describe('deepStrict', () => {
     expect(schema.safeParse({ kind: 'a', foo: 'x', typo: 1 }).success).toBe(false);
     expect(schema.safeParse({ kind: 'a', foo: 'x' }).success).toBe(true);
     expect(schema.safeParse({ kind: 'b', bar: 1 }).success).toBe(true);
+  });
+
+  test('rejects unknown keys inside defaulted values and keeps the default', () => {
+    const schema = deepStrict(
+      z.object({
+        items: z.array(z.object({ id: z.string() })).default([]),
+      })
+    );
+    expect(schema.safeParse({ items: [{ id: 'a', typo: 1 }] }).success).toBe(false);
+    expect(schema.safeParse({ items: [{ id: 'a' }] }).success).toBe(true);
+    const first = schema.parse({});
+    const second = schema.parse({});
+    expect(first).toEqual({ items: [] });
+    expect(first.items).not.toBe(second.items);
+  });
+
+  test('accepts the custom pricing config schema', () => {
+    const schema = deepStrict(CustomPricingConfigSchema);
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse({ free_models: ['a/b'], typo: 1 }).success).toBe(false);
   });
 
   test('rejects deeply nested unknown keys', () => {

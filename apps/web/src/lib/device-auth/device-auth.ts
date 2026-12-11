@@ -1,50 +1,68 @@
 import 'server-only';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_auth_requests, device_sessions, kilocode_users } from '@kilocode/db/schema';
-import { eq, and, gt, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
-import { randomInt, randomBytes } from 'node:crypto';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  device_auth_requests,
+  device_sessions,
+  kilocode_users,
+  legacy_device_auth_issuance,
+} from '@kilocode/db/schema';
+import { eq, and, gt, inArray, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { createHash, randomInt, randomBytes } from 'node:crypto';
 import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { requestingClientOfRow, type RequestingClient } from './requesting-client';
+import {
+  requestingClientColumns,
+  requestingClientOfRow,
+  type RequestingClient,
+} from './requesting-client';
 import {
   getLivePendingLinkByHash,
   hashPendingLinkSecret,
   resolveStoredPendingLinkForUser,
   type PendingLinkResult,
 } from '@/lib/auth/pending-link';
+import { consumeSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
+import { markAuthAuditLockout } from '@/lib/auth/auth-audit';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import {
+  DEVICE_AUTH_PENDING_LIMIT_MESSAGE,
+  DEVICE_AUTH_REFUSAL_CODES,
+  DeviceAuthRefusalError,
+} from './refusal-codes';
+import { normalizeDeviceAuthUserCode } from './user-code';
+import { recordDesktopPollTokenProvenance } from './desktop-poll-token-provenance';
 
 export type { RequestingClient } from './requesting-client';
-
-/**
- * Refusal when the approval does not confirm the client the request names. The
- * approval page shows the client, the approver confirms that exact client, and
- * a request that names one is never approved without it.
- */
-export const DEVICE_AUTH_CLIENT_CONFIRMATION_MESSAGE =
-  'Device authorization client confirmation does not match';
-
-/**
- * Refusal when an approval for a request carrying a live pending link does
- * not say whether to attach it. The approval page offers both choices and
- * preselects neither, so an approval without the choice is incomplete.
- */
-export const DEVICE_AUTH_PENDING_LINK_CHOICE_MESSAGE =
-  'Device authorization pending link choice is required';
+export {
+  DEVICE_AUTH_PENDING_LIMIT_MESSAGE,
+  DEVICE_AUTH_REFUSAL_CODES,
+  DeviceAuthRefusalError,
+  deviceAuthRefusalCopy,
+  refusalCopyFor,
+  type DeviceAuthRefusalCode,
+} from './refusal-codes';
+export { normalizeDeviceAuthUserCode } from './user-code';
 
 export type DeviceAuthPendingLink = {
   provider: AuthProviderId;
   email: string;
   displayName: string | null;
+  /**
+   * Whether adding it needs the code emailed to the account. An explicit link
+   * spent its code when it started; a link to an existing account did not.
+   */
+  needsEmailedCode: boolean;
 };
 
-/** The live pending link a device request carries, for the approval page. */
-export async function getDeviceAuthPendingLink(
-  userCode: string
+/** The live pending link an already-loaded request row carries, without a second request read. */
+export async function getDeviceAuthPendingLinkForRequest(
+  request:
+    | Pick<DeviceAuthRequestRow, 'status' | 'expires_at' | 'pending_link_secret_hash'>
+    | null
+    | undefined
 ): Promise<DeviceAuthPendingLink | null> {
-  const request = await getDeviceAuthRequest(userCode);
   if (
     !request ||
     request.status !== 'pending' ||
@@ -59,7 +77,61 @@ export async function getDeviceAuthPendingLink(
     provider: pending.provider,
     email: pending.email,
     displayName: pending.display_name,
+    needsEmailedCode: pending.kind === 'existing_account',
   };
+}
+
+/**
+ * What the approver presents to add a pending link: the emailed code for that
+ * link, bound to the approving browser session.
+ */
+export type DeviceAuthPendingLinkProof = {
+  email: string;
+  webSessionId: string | undefined;
+  code?: string;
+  challengeId?: string;
+};
+
+/**
+ * Spends the emailed code that authorizes adding a pending link to an existing
+ * account. A device approval comes from a browser session, and a session
+ * cookie alone does not prove the mailbox, so it is held to the same code as a
+ * link started from Connected accounts.
+ */
+async function spendPendingLinkCode(
+  tx: DrizzleTransaction,
+  requestId: string,
+  userId: string,
+  provider: AuthProviderId,
+  proof: DeviceAuthPendingLinkProof | undefined
+): Promise<DeviceAuthRefusalError | undefined> {
+  if (!proof?.webSessionId) {
+    throw new DeviceAuthRefusalError(
+      DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired,
+      requestId
+    );
+  }
+  if (!proof.code || !proof.challengeId) {
+    throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid, requestId);
+  }
+  const result = await consumeSignInMethodChangeCode(
+    { userId, email: proof.email, change: 'link', provider, webSessionId: proof.webSessionId },
+    proof.code,
+    proof.challengeId,
+    tx
+  );
+  if (result === 'invalid') {
+    return new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid, requestId);
+  }
+  if (result === 'locked_now') {
+    return markAuthAuditLockout(
+      new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeLocked, requestId)
+    );
+  }
+  if (result === 'locked') {
+    return new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeLocked, requestId);
+  }
+  return undefined;
 }
 
 const CODE_LENGTH = 8;
@@ -81,19 +153,6 @@ const PENDING_LIMIT_LOCK_NAMESPACE = 'device_auth_request_pending';
 export const DEVICE_AUTH_PENDING_LOCK_WAIT_MS = 5_000;
 /** SQLSTATE of a statement cancelled because it waited for a lock too long. */
 const LOCK_NOT_AVAILABLE = '55P03';
-
-/**
- * The stable machine-readable codes the clients match on the device-auth
- * refusals. A code never changes meaning; copy is carried separately.
- */
-export const DEVICE_AUTH_REFUSAL_CODES = {
-  invalidRequestingClient: 'INVALID_REQUESTING_CLIENT',
-  pendingLinkExpired: 'PENDING_LINK_EXPIRED',
-  rateLimited: 'RATE_LIMITED',
-} as const;
-
-export const DEVICE_AUTH_PENDING_LIMIT_MESSAGE =
-  'Too many sign-in attempts from this network. Try again later.';
 
 /** Rate-limit error thrown when an IP has too many live pending requests. */
 export class DeviceAuthPendingLimitError extends Error {
@@ -134,9 +193,6 @@ export function generateUserCode(): string {
   return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
 
-/** @deprecated — ponytail: remove after all shipped clients migrate to userCode/deviceCode split */
-export const generateDeviceCode = generateUserCode;
-
 /**
  * Generate a high-entropy device secret for polling.
  * 256-bit random value encoded as base64url.
@@ -153,13 +209,28 @@ export function hashDeviceSecret(secret: string): string {
   return hashOpaqueSecret(secret);
 }
 
+function derivePollSecret(deviceSecret: string): string {
+  return createHash('sha256')
+    .update('kilo:device-auth:poll-secret:v2:')
+    .update(deviceSecret)
+    .digest('base64url');
+}
+
+// A poll secret's digest must never match the unprefixed POST lookup for older rows.
+function hashPollSecret(pollSecret: string): string {
+  return `v2:${hashDeviceSecret(pollSecret)}`;
+}
+
+function legacyPollIdentity(pollSecret: string): SQL {
+  return sql`(${eq(device_auth_requests.device_code_hash, hashPollSecret(pollSecret))} OR ${eq(device_auth_requests.code, pollSecret)})`;
+}
+
 /**
  * Create a new device authorization request.
  *
- * `code` is a high-entropy poll secret kept by the requesting client, while
- * `user_code` is the short code shown to the user and typed into the approval
- * page. `device_code_hash` covers the device secret used by the newer
- * device-code flow.
+ * The client keeps two secrets: `code` for legacy GET polling/cancel and `deviceCode`
+ * for POST redemption (which can mint a refresh session). The short `user_code` is
+ * only for the approval page. A GET secret cannot be used to recover the POST secret.
  *
  * A request that already has `MAX_PENDING_REQUESTS_PER_IP` live pending rows from
  * the same address is refused before any row is written, with a
@@ -178,6 +249,8 @@ export async function createDeviceAuthRequest(params: {
   requestingClient?: RequestingClient;
   pendingLinkToken?: string;
 }): Promise<{
+  /** The row id, for the audit row; never shown to the device. */
+  requestId: string;
   code: string;
   userCode: string;
   deviceCode: string;
@@ -191,9 +264,10 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
-  const pollSecret = generateDeviceSecret();
+  const hashOnly = process.env.DEVICE_AUTH_POLL_SECRET_STORAGE === 'hash_only';
   const deviceSecret = generateDeviceSecret();
-  const deviceCodeHash = hashDeviceSecret(deviceSecret);
+  const pollSecret = hashOnly ? derivePollSecret(deviceSecret) : generateDeviceSecret();
+  const deviceCodeHash = hashOnly ? hashPollSecret(pollSecret) : hashDeviceSecret(deviceSecret);
   const expiresAt = new Date(Date.now() + CODE_EXPIRATION_MINUTES * 60 * 1000);
 
   try {
@@ -243,7 +317,7 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
-            code: pollSecret,
+            code: hashOnly ? null : pollSecret,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',
@@ -263,6 +337,7 @@ export async function createDeviceAuthRequest(params: {
 
         if (inserted) {
           return {
+            requestId: inserted.id,
             code: pollSecret,
             userCode,
             deviceCode: deviceSecret,
@@ -298,26 +373,17 @@ function isLockWaitTimeout(error: unknown): boolean {
   return false;
 }
 
-function requestingClientColumns(client: RequestingClient | null): {
-  requesting_client_id: string | null;
-  requesting_client_name: string | null;
-  requesting_redirect_origin: string | null;
-} {
-  return {
-    requesting_client_id: client?.clientId ?? null,
-    requesting_client_name: client?.clientName ?? null,
-    requesting_redirect_origin: client?.redirectOrigin ?? null,
-  };
-}
-
 /**
  * Get a device auth request by its displayed user code (approval side).
+ *
+ * The argument is normalized here, so every approval-side lookup accepts a code
+ * as a person typed it.
  */
 export async function getDeviceAuthRequest(userCode: string) {
   const [request] = await db
     .select()
     .from(device_auth_requests)
-    .where(eq(device_auth_requests.user_code, userCode))
+    .where(eq(device_auth_requests.user_code, normalizeDeviceAuthUserCode(userCode)))
     .limit(1);
 
   return request;
@@ -359,155 +425,217 @@ export function isDeviceAuthRequestExpired(
   return request.status === 'expired' || isExpiredAt(request.expires_at, now);
 }
 
+/** The approved request as its approval notice describes the requester. */
+export type ApprovedDeviceAuthRequest = {
+  id: string;
+  requestingClientName: string | null;
+  userAgent: string | null;
+  ipAddress: string | null;
+};
+
+export class LegacyDeviceApprovalRetiredError extends Error {}
+
 /**
- * Approve a device authorization request by its displayed user code.
+ * Approve a device authorization request by its displayed user code. Returns
+ * the request only to the call whose conditional update approved it; a refusal
+ * names the row it refused when one matched.
  */
 export async function approveDeviceAuthRequest(
   userCode: string,
   userId: string,
-  options: { confirmedClientId?: string; addPendingLink?: boolean } = {}
-): Promise<void> {
-  const now = new Date().toISOString();
-  const existing = await getDeviceAuthRequest(userCode);
-  const requestingClientId = existing?.requesting_client_id ?? null;
-  const actionable = existing?.status === 'pending' && !isDeviceAuthRequestExpired(existing, now);
-  // An actionable row that names a client requires its confirmation before any
-  // other outcome is considered; an expired row reports its expiry below.
-  const confirmed =
-    requestingClientId !== null && actionable
-      ? confirmRequestingClient(requestingClientId, options.confirmedClientId)
-      : false;
+  options: {
+    confirmedClientId?: string;
+    addPendingLink?: boolean;
+    /** Required to add a pending link to an existing account. */
+    pendingLinkProof?: DeviceAuthPendingLinkProof;
+  } = {}
+): Promise<ApprovedDeviceAuthRequest> {
+  const code = normalizeDeviceAuthUserCode(userCode);
+  const outcome = await db.transaction(async tx => {
+    // Hold the shared lock through commit. The cutover UPDATE must wait for
+    // existing approvals; approvals queued behind it see the retired row.
+    const [barrier] = await tx
+      .select({ retired: legacy_device_auth_issuance.retired })
+      .from(legacy_device_auth_issuance)
+      .where(eq(legacy_device_auth_issuance.id, 1))
+      .for('share');
+    if (!barrier) throw new Error('Legacy device issuance barrier is missing');
+    if (barrier.retired) throw new LegacyDeviceApprovalRetiredError();
 
-  // A live pending link must never attach silently: an actionable row that
-  // carries one requires the approver's explicit choice. Declining clears
-  // the stored hash so consumption cannot attach it later.
-  let clearPendingLink = false;
-  if (actionable && existing && existing.pending_link_secret_hash) {
-    const livePending = await getLivePendingLinkByHash(existing.pending_link_secret_hash);
-    if (livePending) {
-      if (options.addPendingLink === undefined) {
-        throw new Error(DEVICE_AUTH_PENDING_LINK_CHOICE_MESSAGE);
-      }
-      clearPendingLink = options.addPendingLink === false;
+    // Account anonymization locks the user before touching device and proof rows.
+    const [approver] = await tx
+      .select({
+        blocked_at: kilocode_users.blocked_at,
+        blocked_reason: kilocode_users.blocked_reason,
+        email: kilocode_users.google_user_email,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('share');
+    if (!approver || isBlockedAccount(approver)) {
+      throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.approverUnavailable);
     }
-  }
 
-  const [approved] = await db
-    .update(device_auth_requests)
-    .set({
-      status: 'approved',
-      kilo_user_id: userId,
-      approved_at: now,
-      ...(confirmed ? { client_confirmed_at: now } : {}),
-      ...(clearPendingLink ? { pending_link_secret_hash: null } : {}),
-    })
-    .where(
-      and(
-        eq(device_auth_requests.user_code, userCode),
-        eq(device_auth_requests.status, 'pending'),
-        requestIsLiveAt(now)
-      )
-    )
-    .returning({ id: device_auth_requests.id });
+    const [existing] = await tx
+      .select()
+      .from(device_auth_requests)
+      .where(eq(device_auth_requests.user_code, code))
+      .for('no key update');
+    if (!existing) throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotFound);
+    if (existing.status !== 'pending') {
+      throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotPending, existing.id);
+    }
 
-  if (approved) {
-    return;
-  }
+    const now = new Date().toISOString();
+    const requestId = eq(device_auth_requests.id, existing.id);
+    if (isDeviceAuthRequestExpired(existing, now)) {
+      await tx.update(device_auth_requests).set({ status: 'expired' }).where(requestId);
+      return new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestExpired, existing.id);
+    }
 
-  const request = await getDeviceAuthRequest(userCode);
+    const confirmed =
+      existing.requesting_client_id !== null &&
+      confirmRequestingClient(
+        existing.id,
+        existing.requesting_client_id,
+        options.confirmedClientId
+      );
 
-  if (!request) {
-    throw new Error('Device authorization request not found');
-  }
+    let clearPendingLink = false;
+    if (existing.pending_link_secret_hash) {
+      const livePending = await getLivePendingLinkByHash(existing.pending_link_secret_hash, tx);
+      if (livePending) {
+        if (options.addPendingLink === undefined) {
+          throw new DeviceAuthRefusalError(
+            DEVICE_AUTH_REFUSAL_CODES.pendingLinkChoiceRequired,
+            existing.id
+          );
+        }
+        clearPendingLink = options.addPendingLink === false;
+        if (options.addPendingLink && livePending.kind === 'existing_account') {
+          if (options.pendingLinkProof && options.pendingLinkProof.email !== approver.email) {
+            throw new DeviceAuthRefusalError(
+              DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired,
+              existing.id
+            );
+          }
+          const refusal = await spendPendingLinkCode(
+            tx,
+            existing.id,
+            userId,
+            livePending.provider,
+            options.pendingLinkProof
+          );
+          // Commit wrong-code attempt accounting but never approve on a refusal.
+          if (refusal) return refusal;
+        }
+      }
+    }
 
-  if (request.status !== 'pending') {
-    throw new Error('Device authorization request is not pending');
-  }
+    await tx
+      .update(device_auth_requests)
+      .set({
+        status: 'approved',
+        kilo_user_id: userId,
+        approved_at: now,
+        ...(confirmed ? { client_confirmed_at: now } : {}),
+        ...(clearPendingLink ? { pending_link_secret_hash: null } : {}),
+      })
+      .where(requestId);
 
-  const [expired] = await db
-    .update(device_auth_requests)
-    .set({ status: 'expired' })
-    .where(
-      and(
-        eq(device_auth_requests.user_code, userCode),
-        eq(device_auth_requests.status, 'pending'),
-        not(requestIsLiveAt(now))
-      )
-    )
-    .returning({ id: device_auth_requests.id });
+    return {
+      id: existing.id,
+      requestingClientName: existing.requesting_client_name,
+      userAgent: existing.user_agent,
+      ipAddress: existing.ip_address,
+    };
+  });
 
-  if (!expired) {
-    throw new Error('Device authorization request is not pending');
-  }
-  throw new Error('Device authorization request has expired');
+  if (outcome instanceof DeviceAuthRefusalError) throw outcome;
+  return outcome;
 }
 
-function confirmRequestingClient(requestingClientId: string, confirmedClientId?: string): true {
+function confirmRequestingClient(
+  requestId: string,
+  requestingClientId: string,
+  confirmedClientId?: string
+): true {
   if (confirmedClientId !== requestingClientId) {
-    throw new Error(DEVICE_AUTH_CLIENT_CONFIRMATION_MESSAGE);
+    throw new DeviceAuthRefusalError(
+      DEVICE_AUTH_REFUSAL_CODES.clientConfirmationMismatch,
+      requestId
+    );
   }
   return true;
 }
 
 /**
- * Deny a device authorization request by its displayed user code.
+ * Deny a device authorization request by its displayed user code. Returns the
+ * denied row's id; a refusal names the row it refused when one matched.
  */
-export async function denyDeviceAuthRequest(userCode: string): Promise<void> {
-  const request = await getDeviceAuthRequest(userCode);
+export async function denyDeviceAuthRequest(userCode: string): Promise<{ requestId: string }> {
+  const code = normalizeDeviceAuthUserCode(userCode);
+  const request = await getDeviceAuthRequest(code);
 
   if (!request) {
-    throw new Error('Device authorization request not found');
+    throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotFound);
   }
 
   if (request.status !== 'pending') {
-    throw new Error('Device authorization request is not pending');
+    throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotPending, request.id);
   }
 
   const [denied] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
     .where(
-      and(eq(device_auth_requests.user_code, userCode), eq(device_auth_requests.status, 'pending'))
+      and(eq(device_auth_requests.user_code, code), eq(device_auth_requests.status, 'pending'))
     )
     .returning({ id: device_auth_requests.id });
 
   if (!denied) {
-    throw new Error('Device authorization request is not pending');
+    throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotPending, request.id);
   }
+  return { requestId: denied.id };
 }
 
 /**
  * Cancel a request from the device that started it. The poll secret is that
  * device's proof of ownership: it already authorises polling the request and
- * no browser session exists in the client that started it.
+ * no browser session exists in the client that started it. Returns the
+ * cancelled row's id, and whether this call cancelled it (`changed`) or found
+ * it already denied or expired.
  */
-export async function cancelDeviceAuthRequest(code: string): Promise<void> {
+export async function cancelDeviceAuthRequest(
+  code: string
+): Promise<{ requestId: string; changed: boolean }> {
+  const identity = legacyPollIdentity(code);
   const [cancelled] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
-    .where(and(eq(device_auth_requests.code, code), eq(device_auth_requests.status, 'pending')))
+    .where(and(identity, eq(device_auth_requests.status, 'pending')))
     .returning({ id: device_auth_requests.id });
 
   if (cancelled) {
-    return;
+    return { requestId: cancelled.id, changed: true };
   }
 
   const [request] = await db
-    .select({ status: device_auth_requests.status })
+    .select({ id: device_auth_requests.id, status: device_auth_requests.status })
     .from(device_auth_requests)
-    .where(eq(device_auth_requests.code, code))
+    .where(identity)
     .limit(1);
 
   if (!request) {
-    throw new Error('Device authorization request not found');
+    throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotFound);
   }
 
   // A request the approver denied, or that already expired, is cancelled.
   if (request.status === 'denied' || request.status === 'expired') {
-    return;
+    return { requestId: request.id, changed: false };
   }
 
-  throw new Error('Device authorization request is not pending');
+  throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotPending, request.id);
 }
 
 /**
@@ -521,8 +649,8 @@ type RedeemOutcome<TCredentials> =
       request: DeviceAuthRequestRow;
       pendingLink?: PendingLinkResult;
     }
-  | { outcome: 'denied' }
-  | { outcome: 'not-redeemed'; status: DeviceAuthRequestStatus };
+  | { outcome: 'denied'; requestId: string; userId: string }
+  | { outcome: 'not-redeemed'; status: DeviceAuthRequestStatus; requestId?: string };
 
 /**
  * The current status of a request a caller could not consume. A request past
@@ -535,7 +663,7 @@ async function describeNotRedeemed(identity: SQL): Promise<RedeemOutcome<never>>
   if (!request) return { outcome: 'not-redeemed', status: 'expired' };
 
   if (!isDeviceAuthRequestExpired(request)) {
-    return { outcome: 'not-redeemed', status: request.status };
+    return { outcome: 'not-redeemed', status: request.status, requestId: request.id };
   }
 
   if (request.status !== 'expired') {
@@ -544,7 +672,7 @@ async function describeNotRedeemed(identity: SQL): Promise<RedeemOutcome<never>>
       .set({ status: 'expired' })
       .where(eq(device_auth_requests.id, request.id));
   }
-  return { outcome: 'not-redeemed', status: 'expired' };
+  return { outcome: 'not-redeemed', status: 'expired', requestId: request.id };
 }
 
 /**
@@ -607,7 +735,7 @@ async function redeemApprovedRequest<TCredentials>(params: {
         .update(device_auth_requests)
         .set({ status: 'denied' })
         .where(eq(device_auth_requests.id, consumed.id));
-      return { outcome: 'denied' };
+      return { outcome: 'denied', requestId: consumed.id, userId: user.id };
     }
 
     const credentials = await params.mint({ user, request: consumed });
@@ -651,6 +779,8 @@ export async function consumeDeviceAuthByDeviceCode(
   options?: { supportsRefresh?: boolean }
 ): Promise<{
   status: 'pending' | 'approved' | 'denied' | 'expired' | 'consumed';
+  /** The redeemed or refused row's id, when one matched; for the audit row only. */
+  requestId?: string;
   token?: string;
   refreshToken?: string;
   expiresIn?: number;
@@ -659,6 +789,7 @@ export async function consumeDeviceAuthByDeviceCode(
   pendingLink?: PendingLinkResult;
 }> {
   let sessionId: string | undefined;
+  const pollSecret = derivePollSecret(deviceCode);
 
   const outcome = await redeemApprovedRequest<{
     token: string;
@@ -667,11 +798,18 @@ export async function consumeDeviceAuthByDeviceCode(
     userId: string;
     userEmail: string;
   }>({
-    identity: eq(device_auth_requests.device_code_hash, hashDeviceSecret(deviceCode)),
+    identity: inArray(device_auth_requests.device_code_hash, [
+      hashDeviceSecret(deviceCode),
+      hashPollSecret(pollSecret),
+    ]),
     mint: async ({ user, request }) => {
       if (!options?.supportsRefresh) {
         return {
-          token: generateApiToken(user, { deviceAuthRequestCode: request.code }),
+          token: await generateApiToken(
+            user,
+            { deviceAuthRequestCode: request.code ?? pollSecret },
+            { expiresIn: TOKEN_EXPIRY.thirtyDays }
+          ),
           userId: user.id,
           userEmail: user.google_user_email,
         };
@@ -702,24 +840,27 @@ export async function consumeDeviceAuthByDeviceCode(
     case 'redeemed':
       return {
         status: 'approved',
+        requestId: outcome.request.id,
         ...outcome.credentials,
         ...(outcome.pendingLink ? { pendingLink: outcome.pendingLink } : {}),
       };
     case 'denied':
-      return { status: 'denied' };
+      return { status: 'denied', requestId: outcome.requestId, userId: outcome.userId };
     case 'not-redeemed':
-      return { status: outcome.status };
+      return { status: outcome.status, requestId: outcome.requestId };
   }
 }
 
 /**
  * Poll for device authorization status and return token if approved.
- * Legacy path — keyed on the high-entropy poll secret stored in `code`.
+ * Legacy path — matches the poll secret's digest or the raw `code` of an older row.
  * Redeems through the shared pipeline, which consumes atomically to prevent
  * double-spend and restores the row to `approved` when minting fails.
  */
 export async function pollDeviceAuthRequest(code: string): Promise<{
   status: 'pending' | 'approved' | 'denied' | 'expired';
+  /** The redeemed or refused row's id, when one matched; for the audit row only. */
+  requestId?: string;
   token?: string;
   userId?: string;
   userEmail?: string;
@@ -729,34 +870,50 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
   clientConfirmed?: boolean;
   pendingLink?: PendingLinkResult;
 }> {
+  let recordProvenance = false;
   const outcome = await redeemApprovedRequest<{
     token: string;
     userId: string;
     userEmail: string;
   }>({
-    identity: eq(device_auth_requests.code, code),
+    identity: legacyPollIdentity(code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
-    mint: async ({ user, request }) => ({
-      token: generateApiToken(user, { deviceAuthRequestCode: request.code }),
-      userId: user.id,
-      userEmail: user.google_user_email,
-    }),
+    mint: async ({ user }) => {
+      const token = await generateApiToken(
+        user,
+        { deviceAuthRequestCode: code },
+        { expiresIn: TOKEN_EXPIRY.thirtyDays }
+      );
+      recordProvenance =
+        process.env.UTS_DESKTOP_BRIDGE_PROVENANCE === 'on' &&
+        !user.is_bot &&
+        !user.personal_account_disabled &&
+        user.account_deletion_requested_at === null;
+      return { token, userId: user.id, userEmail: user.google_user_email };
+    },
   });
 
   switch (outcome.outcome) {
     case 'redeemed':
+      if (recordProvenance) {
+        await recordDesktopPollTokenProvenance(outcome.request, outcome.credentials.token);
+      }
       return {
         status: 'approved',
+        requestId: outcome.request.id,
         ...outcome.credentials,
         requestingClient: requestingClientOfRow(outcome.request),
         clientConfirmed: outcome.request.client_confirmed_at !== null,
         ...(outcome.pendingLink ? { pendingLink: outcome.pendingLink } : {}),
       };
     case 'denied':
-      return { status: 'denied' };
+      return { status: 'denied', requestId: outcome.requestId, userId: outcome.userId };
     case 'not-redeemed':
       // A consumed request is spent, so the legacy response reports it expired.
-      return { status: outcome.status === 'consumed' ? 'expired' : outcome.status };
+      return {
+        status: outcome.status === 'consumed' ? 'expired' : outcome.status,
+        requestId: outcome.requestId,
+      };
   }
 }
 

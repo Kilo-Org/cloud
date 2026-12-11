@@ -8,7 +8,6 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
-import { connectNoticeKey } from '@/components/code-reviewer/connect-notice-key';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -44,8 +43,9 @@ import {
   useSaveReviewConfig,
   useToggleReviewer,
 } from '@/lib/hooks/use-code-reviewer';
-import { useCouncilUiEnabled } from '@/lib/hooks/use-reviewer-council';
+import { useCouncilEntryAvailable } from '@/lib/hooks/use-reviewer-council';
 import { useReviewerModels } from '@/lib/hooks/use-reviewer-models';
+import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 export function PlatformOverviewScreen({
@@ -54,6 +54,7 @@ export function PlatformOverviewScreen({
 }: Readonly<{ scope: string; platform: ReviewerPlatform }>) {
   const pushOnce = useSinglePushRoute();
   const { t } = useTranslation();
+  const scopeTitle = useReviewerScopeTitle(scope);
   const colors = useThemeColors();
   const capabilities = PLATFORM_CAPABILITIES[platform];
   const githubStatus = useGitHubStatus(scope);
@@ -65,7 +66,7 @@ export function PlatformOverviewScreen({
   const canEdit = permission.status === 'ready' && permission.canEdit;
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
-  const councilUiEnabled = useCouncilUiEnabled(scope);
+  const councilEntryAvailable = useCouncilEntryAvailable(scope);
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
   // error with retry, or a loading state. Bitbucket renders its own overview,
@@ -76,7 +77,7 @@ export function PlatformOverviewScreen({
     return (
       <ReviewerErrorScreen
         title={capabilities.label}
-        eyebrow={t('common.codeReviewer')}
+        subtitle={scopeTitle}
         onRetry={() => {
           permission.refetch();
         }}
@@ -112,7 +113,7 @@ export function PlatformOverviewScreen({
     return (
       <ReviewerErrorScreen
         title={capabilities.label}
-        eyebrow={t('common.codeReviewer')}
+        subtitle={scopeTitle}
         variant={providerState.variant}
         // A permission/not-found error can't be fixed by retrying — hide retry.
         onRetry={
@@ -142,7 +143,7 @@ export function PlatformOverviewScreen({
     return (
       <ReviewerErrorScreen
         title={capabilities.label}
-        eyebrow={t('common.codeReviewer')}
+        subtitle={scopeTitle}
         variant={configBody.body.status === 'error' ? configBody.body.variant : 'server'}
         onRetry={configBody.body.status === 'error' ? configBody.body.refetch : configBody.retry}
         isRetrying={config.isFetching}
@@ -159,13 +160,11 @@ export function PlatformOverviewScreen({
     const canConnect = canConnectProvider(platform, permission);
     return (
       <View className="flex-1 bg-background">
-        <ReviewerHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
+        <ReviewerHeader title={capabilities.label} subtitle={scopeTitle} />
         <ProviderConnectState
           scope={scope}
           platform={platform}
-          notice={
-            canConnect ? undefined : t(connectNoticeKey(platform), { platform: capabilities.label })
-          }
+          refused={!canConnect}
           onConnected={handleConnected}
         />
       </View>
@@ -217,7 +216,7 @@ export function PlatformOverviewScreen({
                 }
               : undefined,
           onOpenCouncil:
-            capabilities.council && councilUiEnabled
+            capabilities.council && councilEntryAvailable
               ? () => {
                   pushField('council');
                 }
@@ -226,7 +225,7 @@ export function PlatformOverviewScreen({
 
   return (
     <View className="flex-1 bg-background">
-      <ReviewerHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
+      <ReviewerHeader title={capabilities.label} subtitle={scopeTitle} />
       <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
         <Animated.View layout={LinearTransition}>
           {/* Every read state paints something: while connectivity is unsettled a
@@ -325,6 +324,8 @@ export function PlatformOverviewScreen({
                     icon={row.icon}
                     title={row.title}
                     subtitle={row.subtitle}
+                    // Focus areas is a comma list; short values like "Set" stay on one line.
+                    subtitleNumberOfLines={2}
                     onPress={resolveRowOnPress(row, canEdit, pushField)}
                   />
                 ))}

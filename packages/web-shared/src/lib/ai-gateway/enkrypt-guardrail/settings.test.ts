@@ -5,14 +5,15 @@ import { captureMessage } from '@sentry/nextjs';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
+  ENKRYPT_CREDENTIAL_ENTITIES,
+  ENKRYPT_PERSONAL_DATA_ENTITIES,
   type EnkryptDetectRequestDetectors,
 } from './detectors';
 import {
   enkryptInputGuardrailAppliesTo,
   enkryptInputGuardrailGroupId,
   resolveEnkryptInputGuardrail,
-  resolveEnkryptOutputGuardrail,
   splitEnkryptInputGuardrail,
   type EnkryptGuardrailConfig,
 } from './settings';
@@ -53,7 +54,7 @@ describe('resolveEnkryptInputGuardrail', () => {
     expect(resolve(settings)).toBeNull();
   });
 
-  it('applies Kilo Default, logging prompt injection, and scans tool results when no detectors were saved', () => {
+  it('applies the defaults, logging prompt injection, and scans tool results when no detectors were saved', () => {
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true } } })).toEqual({
       status: 'ready',
       detectors: {
@@ -64,15 +65,9 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('uses the saved configurable detectors and scans tool results even if a save turned them off', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
-    detectors.policy_violation = {
-      enabled: true,
-      action: 'block',
-      format: 'policy_text',
-      policy_text: 'Never share customer records.',
-      rules: [],
-    };
+    detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
 
     expect(
       resolve({
@@ -82,69 +77,99 @@ describe('resolveEnkryptInputGuardrail', () => {
       status: 'ready',
       detectors: {
         injection_attack: { enabled: true, need_explanation: false },
-        policy_violation: {
+        pii: {
           enabled: true,
-          need_explanation: false,
-          policy_text: 'Never share customer records.',
+          entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES],
         },
       },
-      blockingDetectors: ['injection_attack', 'policy_violation'],
+      blockingDetectors: ['injection_attack', 'pii'],
     });
   });
 
-  it('keeps blocking configurable detectors saved before they had an action', () => {
-    const { injection_attack, policy_violation, ...others } =
-      createKiloDefaultEnkryptInputDetectors();
-    const detectors = {
-      ...others,
-      injection_attack: { enabled: injection_attack.enabled },
-      policy_violation: {
-        enabled: true,
-        format: 'policy_text',
-        policy_text: 'Never share customer records.',
-        rules: policy_violation.rules,
+  it('blocks on PII detection set to block, sending only the selectable entities', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.pii = { enabled: true, action: 'block', entities: ['secrets', 'ip_address', 'url'] };
+
+    const config = resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
+    expect(config).toEqual({
+      status: 'ready',
+      detectors: {
+        injection_attack: { enabled: true, need_explanation: false },
+        pii: { enabled: true, entities: [...ENKRYPT_CREDENTIAL_ENTITIES] },
       },
-    };
+      blockingDetectors: ['pii'],
+    });
+    if (config?.status !== 'ready') throw new Error('Expected a ready guardrail');
+    expect(splitEnkryptInputGuardrail(config)).toEqual({
+      blocking: {
+        status: 'ready',
+        detectors: { pii: { enabled: true, entities: [...ENKRYPT_CREDENTIAL_ENTITIES] } },
+        blockingDetectors: ['pii'],
+      },
+      logOnly: {
+        status: 'ready',
+        detectors: { injection_attack: { enabled: true, need_explanation: false } },
+        blockingDetectors: [],
+      },
+    });
+  });
+
+  it('does not scan for PII when only entities that are no longer offered were saved', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'url'] };
+
+    expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toEqual({
+      status: 'ready',
+      detectors: { injection_attack: { enabled: true, need_explanation: false } },
+      blockingDetectors: [],
+    });
+  });
+
+  it('keeps blocking prompt injection saved before it had an action', () => {
+    const { injection_attack, ...others } = createDefaultEnkryptInputDetectors();
+    const detectors = { ...others, injection_attack: { enabled: injection_attack.enabled } };
 
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toMatchObject({
       status: 'ready',
-      blockingDetectors: ['injection_attack', 'policy_violation'],
+      blockingDetectors: ['injection_attack'],
     });
   });
 
-  it('scans log only configurable detectors in the log only call, never the blocking one', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
-    detectors.policy_violation = {
-      enabled: true,
-      action: 'log',
-      format: 'policy_text',
-      policy_text: 'Never share customer records.',
-      rules: [],
-    };
+  it('scans log only PII detection in the log only call, never the blocking one', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.injection_attack.action = 'block';
+    detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
     const config = resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
     if (config?.status !== 'ready') throw new Error('Expected a ready guardrail');
 
-    expect(config.blockingDetectors).toEqual([]);
+    expect(config.blockingDetectors).toEqual(['injection_attack']);
     const { blocking, logOnly } = splitEnkryptInputGuardrail(config);
-    expect(blocking).toBeNull();
+    expect(blocking).toEqual({
+      ...config,
+      detectors: { injection_attack: { enabled: true, need_explanation: false } },
+    });
     expect(logOnly).toEqual({
       ...config,
       blockingDetectors: [],
       detectors: {
-        injection_attack: { enabled: true, need_explanation: false },
-        policy_violation: {
+        pii: {
           enabled: true,
-          need_explanation: false,
-          policy_text: 'Never share customer records.',
+          entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES],
         },
       },
     });
   });
 
-  it('ignores saved detectors that are not configurable', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+  it('ignores saved detectors that are not configurable, including policy violation', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
-    detectors.pii = { enabled: true, action: 'block', entities: ['secrets', 'url'] };
+    detectors.policy_violation = {
+      enabled: true,
+      action: 'block',
+      format: 'policy_text',
+      policy_text: 'Never share customer records.',
+      rules: [],
+    };
     detectors.nsfw.enabled = true;
     detectors.keyword_detector = { enabled: true, action: 'block', banned_keywords: ['Phoenix'] };
     detectors.toxicity.enabled = true;
@@ -157,9 +182,15 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('is off when only detectors that are not configurable were saved as enabled', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.enabled = false;
-    detectors.pii.enabled = true;
+    detectors.policy_violation = {
+      enabled: true,
+      action: 'block',
+      format: 'policy_text',
+      policy_text: 'Never share customer records.',
+      rules: [],
+    };
     detectors.nsfw.enabled = true;
 
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toBeNull();
@@ -173,8 +204,8 @@ describe('resolveEnkryptInputGuardrail', () => {
     ).toEqual({ status: 'invalid' });
   });
 
-  it('logs prompt injection without blocking when Kilo Default was saved', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+  it('logs prompt injection without blocking when the defaults were saved', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
 
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toEqual({
       status: 'ready',
@@ -254,7 +285,7 @@ describe('enkryptInputGuardrailAppliesTo', () => {
 describe('splitEnkryptInputGuardrail', () => {
   const detectors = {
     injection_attack: { enabled: true, need_explanation: false },
-    pii: { enabled: true, entities: ['secrets'] },
+    pii: { enabled: true, entities: ['api_key'] },
     bias: { enabled: true },
   } satisfies EnkryptDetectRequestDetectors;
 
@@ -306,109 +337,20 @@ describe('splitEnkryptInputGuardrail', () => {
   });
 });
 
-describe('resolveEnkryptOutputGuardrail', () => {
-  function resolveOutput(settings: OrganizationSettings) {
-    return resolveEnkryptOutputGuardrail(organizationId, { kilo_encrypt: true, ...settings });
-  }
-
-  function savedOutputDetectors() {
+describe('output guardrail settings', () => {
+  it('are ignored, so a saved output guardrail never scans or changes the input guardrail', () => {
     const detectors = createEmptyEnkryptOutputDetectors();
-    detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
-    detectors.keyword_detector = { enabled: true, action: 'log', banned_keywords: ['Phoenix'] };
-    detectors.topic_detector = { enabled: true, action: 'block', topic: ['weapons'] };
     detectors.toxicity = { enabled: true, action: 'block' };
-    detectors.nsfw = { enabled: true, action: 'log' };
-    return detectors;
-  }
 
-  it.each([
-    ['no settings', {}],
-    ['no output guardrail setting', { enkrypt: {} }],
-    ['only an input guardrail', { enkrypt: { input_guardrail: { enabled: true } } }],
-    [
-      'a disabled output guardrail',
-      { enkrypt: { output_guardrail: { enabled: false, detectors: savedOutputDetectors() } } },
-    ],
-    [
-      'an invalid output guardrail',
-      { enkrypt: { output_guardrail: { enabled: 'yes' } } } as unknown as OrganizationSettings,
-    ],
-  ] satisfies [string, OrganizationSettings][])('is off for %s', (_name, settings) => {
-    expect(resolveOutput(settings)).toBeNull();
-  });
-
-  it.each([
-    ['not granted', undefined],
-    ['revoked', false],
-  ] as const)('is off when kilo_encrypt is %s', (_name, kiloEncrypt) => {
+    expect(resolve({ enkrypt: { output_guardrail: { enabled: true, detectors } } })).toBeNull();
     expect(
-      resolveEnkryptOutputGuardrail(organizationId, {
-        kilo_encrypt: kiloEncrypt,
-        enkrypt: { output_guardrail: { enabled: true, detectors: savedOutputDetectors() } },
-      })
-    ).toBeNull();
-  });
-
-  it('applies no default preset when no detectors were saved', () => {
-    expect(resolveOutput({ enkrypt: { output_guardrail: { enabled: true } } })).toBeNull();
-  });
-
-  it('is off when the saved detectors enable none', () => {
-    expect(
-      resolveOutput({
+      resolve({
         enkrypt: {
-          output_guardrail: { enabled: true, detectors: createEmptyEnkryptOutputDetectors() },
+          input_guardrail: { enabled: true },
+          output_guardrail: { enabled: true, detectors },
         },
       })
-    ).toBeNull();
-  });
-
-  it('reports invalid saved detectors instead of disabling the guardrail', () => {
-    expect(
-      resolveOutput({ enkrypt: { output_guardrail: { enabled: true, detectors: { pii: 'bad' } } } })
-    ).toEqual({ status: 'invalid' });
-  });
-
-  it('maps the saved detectors to the Enkrypt request and blocks only on block actions', () => {
-    expect(
-      resolveOutput({
-        enkrypt: { output_guardrail: { enabled: true, detectors: savedOutputDetectors() } },
-      })
-    ).toEqual({
-      status: 'ready',
-      detectors: {
-        pii: { enabled: true, entities: ['secrets'] },
-        keyword_detector: { enabled: true, banned_keywords: ['Phoenix'] },
-        topic_detector: { enabled: true, topic: ['weapons'] },
-        toxicity: { enabled: true },
-        nsfw: { enabled: true },
-      },
-      blockingDetectors: ['pii', 'topic_detector', 'toxicity'],
-    });
-  });
-
-  it('is unaffected by the input guardrail settings', () => {
-    const outputGuardrail = { enabled: true, detectors: savedOutputDetectors() };
-
-    expect(
-      resolveOutput({
-        enkrypt: {
-          input_guardrail: { enabled: true, detectors: { injection_attack: true } },
-          output_guardrail: outputGuardrail,
-        },
-      })
-    ).toEqual(resolveOutput({ enkrypt: { output_guardrail: outputGuardrail } }));
-  });
-
-  it.each(['block', 'log'] as const)('keeps the saved NSFW output action %s', action => {
-    const detectors = createEmptyEnkryptOutputDetectors();
-    detectors.nsfw = { enabled: true, action };
-
-    expect(resolveOutput({ enkrypt: { output_guardrail: { enabled: true, detectors } } })).toEqual({
-      status: 'ready',
-      detectors: { nsfw: { enabled: true } },
-      blockingDetectors: action === 'block' ? ['nsfw'] : [],
-    });
+    ).toEqual(resolve({ enkrypt: { input_guardrail: { enabled: true } } }));
   });
 });
 
@@ -439,24 +381,15 @@ describe('invalid guardrail settings reporting', () => {
     expect(JSON.stringify(mockCaptureMessage.mock.calls)).not.toContain('yes');
   });
 
-  it('reports an invalid output section with the output guardrail tag', () => {
-    const reportingOrganizationId = '00000000-0000-4000-8000-000000000006';
-
+  it('reports nothing for an invalid output section, which is ignored', () => {
     expect(
-      resolveEnkryptOutputGuardrail(reportingOrganizationId, {
+      resolveEnkryptInputGuardrail('00000000-0000-4000-8000-000000000006', {
         kilo_encrypt: true,
         enkrypt: { output_guardrail: { enabled: 'yes' } },
       } as unknown as OrganizationSettings)
     ).toBeNull();
 
-    expect(mockCaptureMessage).toHaveBeenCalledWith(
-      '[enkrypt-guardrail] invalid organization settings; guardrail disabled',
-      {
-        level: 'error',
-        tags: { source: 'enkrypt_guardrail_settings', guardrail: 'output' },
-        extra: { organization_id: reportingOrganizationId, issues: ['enabled'] },
-      }
-    );
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
   });
 
   it('reports for a second organization while the window suppresses a repeat', () => {

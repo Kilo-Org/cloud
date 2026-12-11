@@ -68,7 +68,23 @@ export function hashStepUpBinding(
   return createHash('sha256').update(stepUpBindingValue(actionClass, operation)).digest('hex');
 }
 
-async function countPasskeys(userId: string, fromDb: typeof db): Promise<number> {
+/** The stored fields a refusal explanation reads. */
+type StoredProofRefusal = {
+  verified_at: string;
+  revoked_at: string | null;
+};
+
+/**
+ * How a stored proof that did not authorize this request explains itself when
+ * it was revoked or has aged out. Both action classes share one projection, so
+ * the two refusal explanations cannot drift apart.
+ */
+function storedProofRefusalState(proof: StoredProofRefusal): AdminStepUpState {
+  const verifiedAt = new Date(proof.verified_at).toISOString();
+  return proof.revoked_at ? { status: 'revoked', verifiedAt } : { status: 'expired', verifiedAt };
+}
+
+async function countPasskeys(userId: string, fromDb: DrizzleConnection): Promise<number> {
   const [row] = await fromDb
     .select({ count: sql<number>`count(*)::int` })
     .from(passkey_credentials)
@@ -88,23 +104,32 @@ async function countPasskeys(userId: string, fromDb: typeof db): Promise<number>
  */
 export async function evaluateStepUp(
   params: StepUpEvaluationParams,
-  fromDb: typeof db = db
+  fromDb: DrizzleConnection = db
 ): Promise<StepUpEvaluation> {
   if (!params.webSessionId) {
     return { state: { status: 'session_unbound' }, proof: null, passkeyCount: 0 };
   }
 
+  const passkeyCount = await countPasskeys(params.userId, fromDb);
+  // Read the clock after the passkey count: a slow count must not let a proof that expired
+  // during it pass the expiry and recency checks below.
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
   const sessionIdHash = hashWebSessionId(params.webSessionId);
   const policy = stepUpPolicyFor(params.actionClass);
   const operationClass = isOperationStepUpClass(params.actionClass);
-  const passkeyCount = await countPasskeys(params.userId, fromDb);
 
-  const proofFilters = [
+  // The three session-binding predicates every proof read shares. The
+  // latestProof fallback below reuses them on purpose: it must see proofs in
+  // any state (revoked, consumed, expired) to explain a refusal, so it omits
+  // the freshness filters of proofFilters.
+  const proofIdentity = [
     eq(session_step_up_proofs.kilo_user_id, params.userId),
     eq(session_step_up_proofs.session_id_hash, sessionIdHash),
     eq(session_step_up_proofs.purpose, policy.purpose),
+  ];
+  const proofFilters = [
+    ...proofIdentity,
     isNull(session_step_up_proofs.revoked_at),
     isNull(session_step_up_proofs.consumed_at),
     gt(session_step_up_proofs.expires_at, nowIso),
@@ -179,43 +204,24 @@ export async function evaluateStepUp(
       revoked_at: session_step_up_proofs.revoked_at,
     })
     .from(session_step_up_proofs)
-    .where(
-      and(
-        eq(session_step_up_proofs.kilo_user_id, params.userId),
-        eq(session_step_up_proofs.session_id_hash, sessionIdHash),
-        eq(session_step_up_proofs.purpose, policy.purpose)
-      )
-    )
+    .where(and(...proofIdentity))
     .orderBy(desc(session_step_up_proofs.verified_at))
     .limit(1);
 
-  if (latestProof && operationClass) {
+  if (latestProof) {
     // A spent proof, a fresh proof bound to a different operation, and a
     // missing binding all read as "verify for this operation now". Only an
-    // expired one keeps the expiry explanation.
-    const spent = latestProof.consumed_at !== null;
+    // operation-class proof gets that explanation, because only it is bound to
+    // one operation; a session proof is refused for its own age. A revoked or
+    // expired proof explains itself the same way for both classes.
+    const verifyForOperation =
+      operationClass &&
+      latestProof.revoked_at === null &&
+      (latestProof.consumed_at !== null || !latestProof.stale);
     return {
-      state: latestProof.revoked_at
-        ? { status: 'revoked', verifiedAt: new Date(latestProof.verified_at).toISOString() }
-        : spent || !latestProof.stale
-          ? { status: passkeyCount === 0 ? 'not_enrolled' : 'required' }
-          : { status: 'expired', verifiedAt: new Date(latestProof.verified_at).toISOString() },
-      proof: null,
-      passkeyCount,
-    };
-  }
-
-  if (latestProof) {
-    return {
-      state: latestProof.revoked_at
-        ? {
-            status: 'revoked',
-            verifiedAt: new Date(latestProof.verified_at).toISOString(),
-          }
-        : {
-            status: 'expired',
-            verifiedAt: new Date(latestProof.verified_at).toISOString(),
-          },
+      state: verifyForOperation
+        ? { status: passkeyCount === 0 ? 'not_enrolled' : 'required' }
+        : storedProofRefusalState(latestProof),
       proof: null,
       passkeyCount,
     };
@@ -234,7 +240,7 @@ export async function evaluateStepUp(
  * intake. Safe to call inside an existing transaction.
  */
 export async function revokeStepUpProofs(
-  userId: string,
+  users: string | readonly string[],
   reason: string,
   fromDb: DrizzleConnection = db,
   now: Date = new Date()
@@ -244,7 +250,9 @@ export async function revokeStepUpProofs(
     .set({ revoked_at: now.toISOString(), revoked_reason: reason })
     .where(
       and(
-        eq(session_step_up_proofs.kilo_user_id, userId),
+        typeof users === 'string'
+          ? eq(session_step_up_proofs.kilo_user_id, users)
+          : inArray(session_step_up_proofs.kilo_user_id, users),
         isNull(session_step_up_proofs.revoked_at)
       )
     )

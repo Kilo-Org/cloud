@@ -1,3 +1,4 @@
+/* eslint-disable sort-keys -- option and tool-context objects are listed in the order the runner forwards them */
 /* eslint-disable import/max-dependencies -- The safe turn runner wires every safe-mode tool family: browser tools, workflows, remote MCP, and web search. */
 import type {
   AgentConversationEvent,
@@ -10,7 +11,7 @@ import { createSafeToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { runLlmTurn } from '@/src/shared/agent-llm-turn-runner-core';
 import type { OnTurnUsage } from '@/src/shared/agent-llm-turn-runner-core';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
-import type { FetchLike } from '@/src/shared/auth';
+import type { FetchLike } from '@/src/shared/kilo-api-url';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type {
   KiloGatewayToolCallRequest,
@@ -60,7 +61,8 @@ interface RunSafeLlmTurnOptions {
   readonly signal?: AbortSignal | undefined;
   readonly supportsImages?: boolean;
   readonly thinkingEffort?: string | undefined;
-  readonly token: string;
+  readonly getGatewayToken: () => Promise<string>;
+  readonly getWebSearchToken: () => Promise<string>;
   readonly updateAssistantMessage: (eventId: string, text: string) => void;
   readonly updateThinkingBlock: (eventId: string, text: string) => void;
   readonly onAssistantStreaming?: ((eventId: string | undefined) => void) | undefined;
@@ -90,14 +92,14 @@ export const runSafeLlmTurn = ({
   ...options
 }: RunSafeLlmTurnOptions): Promise<void> => {
   // One executor per turn: a fresh unchanged-snapshot memory, so a new conversation's first snapshot is served in full.
-  const executeSafeToolCall = createSafeToolExecutor(browserCaller);
+  const executeSafeToolCall = createSafeToolExecutor(browserCaller, options.signal);
   // One executor per turn: it carries the abort signal and caps the searches this turn may bill.
   const runWebSearch = createWebSearchExecutor({
     apiBaseUrl: options.apiBaseUrl,
     fetch: options.fetch,
     organizationId: options.organizationId,
     signal: options.signal,
-    token: options.token,
+    getToken: options.getWebSearchToken,
   });
 
   // The fixed tool set never changes within a turn; WebMCP page tools are appended per-request by prepareTools.
@@ -107,10 +109,16 @@ export const runSafeLlmTurn = ({
 
   return runLlmTurn<SafeRunToolCallEvent>({
     ...options,
+    getToken: options.getGatewayToken,
     // eslint-disable-next-line require-await -- async normalizes the sync no-executor error branch into the Promise<EvalTabResult> the runner expects.
     executeToolCall: async (toolCall): Promise<EvalTabResult> => {
       if (isKiloBrowserToolCallEvent(toolCall)) {
-        return executeKiloBrowserToolCall(toolCall, browserCaller);
+        // Safe mode exposes only the read-only tools, so a dialog answer it cannot call is not offered.
+        return executeKiloBrowserToolCall(
+          toolCall,
+          { caller: browserCaller, safeMode: true },
+          options.signal
+        );
       }
 
       if (isWebMcpToolCallEvent(toolCall)) {

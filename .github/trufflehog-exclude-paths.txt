@@ -15,6 +15,13 @@ apps/web/src/lib/cloud-agent/preview-link\.test\.ts
 # fail the scan.
 packages/db/src/database-url\.test\.ts
 
+# Database pool fixtures. client.test.ts builds connection strings with a
+# placeholder user and password to assert which pool settings stay authoritative.
+# The first commit on the branch used literal URLs and a later commit assembles
+# them from parts, but that commit stays in branch history. Exclude the fixture
+# path so the synthetic credential URI does not fail the scan.
+packages/db/src/client\.test\.ts
+
 # Git remote fixtures. git-credentials.test.ts asserts which remote forms the
 # platform rewrites to a canonical URL, so it lists synthetic credential URLs.
 # Exclude the fixture path so the scan does not read them as real credentials.
@@ -46,6 +53,95 @@ apps/web/src/app/api/organizations/\[id\]/guardrails/mcp-connections/route\.test
 # fixture path so the synthetic URI does not fail the scan.
 dev/seed/lib/db\.test\.ts
 
+# BYOK private provider fixtures. schema-types.test.ts asserts that a private provider base URL
+# with embedded credentials ("user:pass@llm.acme.example") is rejected. Exclude
+# the fixture path so the synthetic credential URLs do not fail the scan.
+packages/db/src/schema-types\.test\.ts
+
+# Generated MCP catalog. catalog.json holds the JSON schemas of procedure inputs.
+# The BYOK private provider credentials schema lists the field names of a Google service
+# account key ("type": "service_account", "private_key", ...) without values, which
+# the GCP detector reports. The file is generated from code and holds no values.
+services/kilo-mcp/catalog\.json
+
 # Sentry privacy fixtures use synthetic URL credentials to test sanitization.
 # Exclude this fixture path because the literal URI remains in branch history.
 services/cloud-agent-next/src/shared/sentry\.test\.ts
+
+# Database reset target fixtures. reset-target.test.ts builds connection strings to
+# assert which pairs name one database. An earlier commit on the branch used a
+# literal placeholder URI, and that commit stays in branch history; the same file
+# carried a different name then, so both paths are listed. Exclude the fixture
+# paths so the historical commit does not fail the scan.
+apps/web/src/db/require-reset-target\.test\.ts
+apps/web/src/db/reset-target\.test\.ts
+
+# URL refusal fixtures. mcp-settings-state-remote-servers.test.ts asserts which
+# copy key a refused MCP server address maps to, so it lists synthetic credential
+# URLs. The earlier commit on the branch used a literal URI and a later commit
+# assembles it from parts, but that commit stays in branch history. Exclude the
+# fixture path so the historical commit does not fail the scan.
+apps/mobile/src/components/chat/mcp-settings-state-remote-servers\.test\.ts
+
+# STS replica-sweep fixtures. replica-sweep.test.ts gives each fake replica a
+# synthetic Hyperdrive connection string on an .invalid host, so the test can
+# tell which replica the sweep called. The commit that added them stays in branch
+# history. Exclude the fixture path so the placeholder credential URIs do not
+# fail the scan.
+services/sts/test/worker/replica-sweep\.test\.ts
+
+# UTS connection-policy fixtures. operator-connection.test.ts asserts which
+# operator and test-admin URLs the identity-store scripts refuse, so it lists
+# synthetic credential URLs for a remote example host. Earlier commits on the
+# branch used literal URIs and a later commit assembles them from parts, but
+# those commits stay in branch history. Exclude the fixture path so the
+# historical commits do not fail the scan.
+services/uts/test/db/operator-connection\.test\.ts
+
+# UTS PAT lookup fixtures. pat.test.ts points a lookup at a TEST-NET-1 address
+# that routes nowhere to assert that a hanging connect ends by its deadline. An
+# earlier commit on the branch put a placeholder password in that connection
+# string, and a later commit removed it, but that commit stays in branch
+# history. Exclude the fixture path so the historical commit does not fail the
+# scan.
+services/uts/test/runtime/pat\.test\.ts
+
+# UTS end-to-end database URL fixtures. e2e-database-urls.test.ts asserts which
+# database URLs the end-to-end scripts refuse, so it lists URLs with a login for
+# loopback and remote example hosts. The commit that added the file used literal
+# placeholder passwords and a later commit builds them at run time, but that
+# commit stays in branch history. Exclude the fixture path so the historical
+# commit does not fail the scan.
+services/uts/test/repo/e2e-database-urls\.test\.ts
+
+# UTS migration-gate fixtures use only disposable Postgres containers with synthetic logins.
+# The credential-shaped fixture URLs remain in branch history.
+^services/uts/test/migration-gate\.sh$
+
+# GitLab review fixtures. The GitLab detector reads any 20-22 character word near
+# "gitlab" as a token, so it reports the identifier platformIntegrationId in
+# code-reviews.test.ts and the synthetic webhook secret "fixture-webhook-secret"
+# in validate-link/route.test.ts. Earlier commits on the branch carry both
+# fixtures, so exclude the fixture paths so those commits do not fail the scan.
+^apps/web/src/lib/code-reviews/db/code-reviews\.test\.ts$
+^apps/web/src/app/api/internal/work-grants/validate-link/route\.test\.ts$
+
+# GitLab forge-grant fixtures. The GitLab detector matches a named import as a
+# token. Exclude only this test path because the match is in branch history.
+^apps/web/src/lib/integrations/platforms/gitlab/forge-grant\.test\.ts$
+
+# Enkrypt guardrail e2e fixtures. The script sends a synthetic .env file with a
+# fake database URL ("app:Sup3rS3cretPassw0rd@db.internal.example") to check that
+# the PII/credentials detector blocks it. Exclude the script so the synthetic
+# credential URI does not fail the scan.
+apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
+
+# Internal read proxy SQL-redaction tests assert that synthetic Postgres connection URIs are
+# scrubbed from audit previews. The first commit on the branch held a literal synthetic URI and a
+# later commit builds it from parts, so exclude this test file so history does not fail the scan.
+^services/internal-read-proxy/test/postgres/query-postgres\.test\.ts$
+
+# Internal read proxy upstream redaction tests feed synthetic credentials (a Postgres URI, Sentry
+# DSN, provider-style tokens) through the redactor. An earlier branch commit held a literal URI
+# that is now built from parts, so exclude this test file so history does not fail the scan.
+^services/internal-read-proxy/test/worker/upstream\.test\.ts$

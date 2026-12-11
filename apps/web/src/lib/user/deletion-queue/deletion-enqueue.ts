@@ -34,6 +34,14 @@ import {
   type DeletionRefusalCode as RefusalCode,
 } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import {
+  enqueueUserAuthority,
+  holdsWebAuthority,
+  userAuthorityActor,
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export type EnqueueActor = {
   kiloUserId: string | null;
@@ -110,7 +118,7 @@ async function enqueueOneTarget(params: {
         sql`SELECT pg_advisory_xact_lock(${deletionAdvisoryLockKey(email).toString()}::int8)`
       );
 
-      const writeHmac = hmacDeletionEmail(email);
+      const writeHmac = await hmacDeletionEmail(email);
       const active = await findActiveRequest(tx, email);
       if (active) {
         return { status: 'already_active' as const, requestId: active.id };
@@ -255,7 +263,7 @@ async function enqueueTicketOnlyTarget(params: {
         requestId: request.id,
         eventType: UserDeletionAuditEventType.RequestCreated,
         actorKiloUserId: params.actor.kiloUserId,
-        targetEmailHmac: deletionRequestAuditHmac({ pylonTicketRef: params.ticket }),
+        targetEmailHmac: await deletionRequestAuditHmac({ pylonTicketRef: params.ticket }),
         subjectKey: 'request',
         details: { catalog_version: params.catalogVersion },
       });
@@ -303,7 +311,8 @@ export async function cancelPendingDeletionRequest(params: {
   requestId: string;
   actorKiloUserId: string;
 }): Promise<{ cancelled: true } | { cancelled: false; code: 'not_pending' | 'not_found' }> {
-  return db.transaction(async tx => {
+  const authority = webAuthorityEnabled();
+  const cancel = async (tx: DrizzleTransaction) => {
     const [request] = await tx
       .select()
       .from(user_deletion_requests)
@@ -326,7 +335,7 @@ export async function cancelPendingDeletionRequest(params: {
       requestId: request.id,
       eventType: UserDeletionAuditEventType.Cancelled,
       actorKiloUserId: params.actorKiloUserId,
-      targetEmailHmac: deletionRequestAuditHmac({
+      targetEmailHmac: await deletionRequestAuditHmac({
         targetEmailHmac: request.target_email_hmac,
         pylonTicketRef: request.pylon_ticket_ref,
       }),
@@ -334,8 +343,30 @@ export async function cancelPendingDeletionRequest(params: {
     });
 
     await scrubControlPlanePii(tx, request.id, UserDeletionRequestStatus.Cancelled);
+    // A sign-in that raced this request may have blocked the account's UTS copy. A cancelled
+    // deletion lifts that block, unless Web itself still blocks the account. Repeating it is safe.
+    if (authority && request.user_id) {
+      const [user] = await tx
+        .select({
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, request.user_id))
+        .for('update');
+      if (user && !isBlockedAccount(user) && !(await holdsWebAuthority(tx, request.user_id))) {
+        await enqueueUserAuthority(tx, request.user_id, {
+          kind: 'unblock',
+          body: {
+            actor: userAuthorityActor(params.actorKiloUserId, 'account-deletion'),
+            reason: 'access_unblock',
+          },
+        });
+      }
+    }
     return { cancelled: true as const };
-  });
+  };
+  return authority ? withWebAuthorityWriter(cancel) : db.transaction(cancel);
 }
 
 export async function scrubControlPlanePii(
@@ -399,7 +430,7 @@ async function writeRefusalAudit(
 }
 
 async function findActiveRequest(tx: DrizzleTransaction, email: string) {
-  const hmac = hmacDeletionEmail(email);
+  const hmac = await hmacDeletionEmail(email);
   const [row] = await tx
     .select({ id: user_deletion_requests.id })
     .from(user_deletion_requests)
@@ -475,7 +506,7 @@ export async function classifyCloudSubject(
     .where(inArray(deleted_user_email_tombstones.normalized_email_hash, tombstoneHashes))
     .limit(1);
 
-  const hmac = hmacDeletionEmail(params.email);
+  const hmac = await hmacDeletionEmail(params.email);
   const [completed] = await tx
     .select({ id: user_deletion_requests.id })
     .from(user_deletion_requests)

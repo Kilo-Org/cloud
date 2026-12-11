@@ -6,9 +6,10 @@ import {
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { sql } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
@@ -16,6 +17,7 @@ import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export async function removeUserFromOrganization(
   organizationId: Organization['id'],
@@ -23,27 +25,19 @@ export async function removeUserFromOrganization(
   removedBy?: User['id'],
   txn?: DrizzleTransaction
 ): Promise<{ rowCount: number | null }> {
+  const memberWhere = and(
+    eq(organization_memberships.organization_id, organizationId),
+    eq(organization_memberships.kilo_user_id, userId)
+  );
   const run = async (tx: DrizzleTransaction) => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
     await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
     const [membership] = await tx
       .select({ role: organization_memberships.role })
       .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.kilo_user_id, userId)
-        )
-      );
+      .where(memberWhere);
 
-    const result = await tx
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.kilo_user_id, userId)
-        )
-      );
+    const result = await tx.delete(organization_memberships).where(memberWhere);
 
     // Record the removal so webhook handlers don't re-add the user (Subscription Lifecycle 2)
     if (membership && (result.rowCount ?? 0) > 0) {
@@ -54,6 +48,19 @@ export async function removeUserFromOrganization(
           and(
             eq(cli_sessions_v2.kilo_user_id, userId),
             eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        );
+
+      // Public links are also recorded in the share table, so removal revokes them in the same
+      // transaction. A later rejoin must not restore a link the removed member had published.
+      await tx
+        .update(shared_cloud_agent_sessions)
+        .set({ revoked_at: sql`now()` })
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+            eq(shared_cloud_agent_sessions.organization_id, organizationId),
+            isNull(shared_cloud_agent_sessions.revoked_at)
           )
         );
 
@@ -130,7 +137,7 @@ export async function removeUserFromOrganization(
     return result;
   };
 
-  const result = txn ? await run(txn) : await db.transaction(run);
+  const result = txn ? await run(txn) : await withWebAuthorityWriter(run);
 
   // Session access invalidation is a best-effort network call and must not run
   // inside a caller-provided transaction; the caller handles it after commit.

@@ -1,33 +1,32 @@
 process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 
-const mockEnsureOrganizationAccess = jest.fn();
+const mockEnsureMemberOrganizationAccess = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn();
 const mockUpsertSlackInstallation = jest.fn();
 const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'test-nextauth-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+  ensureMemberOrganizationAccess: (...args: unknown[]) =>
+    mockEnsureMemberOrganizationAccess(...args),
 }));
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
   captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => {}),
     getAdapter: () => ({
       getInstallation: jest.fn(async () => null),
       setInstallation: jest.fn(async () => {}),
       deleteInstallation: jest.fn(async () => {}),
     }),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
 }));
@@ -73,7 +72,7 @@ async function callCallback(
   owner: string,
   statePurpose: 'provider_install' | null = 'provider_install'
 ) {
-  const state = createOAuthState(owner, USER_ID, undefined, {
+  const state = await createOAuthState(owner, USER_ID, undefined, {
     provider: 'slack',
     ...(statePurpose ? { purpose: statePurpose } : {}),
   });
@@ -113,14 +112,14 @@ describe('handleSlackOAuthCallback organization authority', () => {
       user: { id: USER_ID, is_admin: false },
       authFailedResponse: null,
     } as never);
-    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockEnsureMemberOrganizationAccess.mockResolvedValue('owner');
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockUpsertSlackInstallation.mockResolvedValue({ id: 'integration-1' });
     mockExchangeSlackOAuthCode.mockResolvedValue({ installationId: 'T123', installation });
   });
 
   it('refuses an organization completion by a plain member', async () => {
-    mockEnsureOrganizationAccess.mockRejectedValue(permissionDeniedError);
+    mockEnsureMemberOrganizationAccess.mockRejectedValue(permissionDeniedError);
 
     const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
 
@@ -128,8 +127,8 @@ describe('handleSlackOAuthCallback organization authority', () => {
     expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
       'permission_required'
     );
-    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
-      { user: expect.objectContaining({ id: USER_ID }) },
+    expect(mockEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
       ORGANIZATION_MANAGE_ROLES
     );
@@ -139,7 +138,7 @@ describe('handleSlackOAuthCallback organization authority', () => {
   });
 
   it('refuses a member completion that carries no install purpose', async () => {
-    mockEnsureOrganizationAccess.mockRejectedValue(permissionDeniedError);
+    mockEnsureMemberOrganizationAccess.mockRejectedValue(permissionDeniedError);
 
     const { response, state } = await callCallback(`org_${ORGANIZATION_ID}`, null);
 
@@ -154,7 +153,7 @@ describe('handleSlackOAuthCallback organization authority', () => {
   });
 
   it('completes an organization installation', async () => {
-    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockEnsureMemberOrganizationAccess.mockResolvedValue('owner');
 
     const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
 
@@ -170,7 +169,7 @@ describe('handleSlackOAuthCallback organization authority', () => {
     expect(new URL(response.headers.get('location') ?? '').searchParams.get('success')).toBe(
       'installed'
     );
-    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
   });
 });
 
@@ -181,14 +180,14 @@ describe('handleSlackOAuthCallback diagnostics', () => {
       user: { id: USER_ID, is_admin: false },
       authFailedResponse: null,
     } as never);
-    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockEnsureMemberOrganizationAccess.mockResolvedValue('owner');
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockUpsertSlackInstallation.mockResolvedValue({ id: 'integration-1' });
     mockExchangeSlackOAuthCode.mockResolvedValue({ installationId: 'T123', installation });
   });
 
   it('reports a provider error with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'slack',
       purpose: 'provider_install',
     });
@@ -207,7 +206,7 @@ describe('handleSlackOAuthCallback diagnostics', () => {
   });
 
   it('reports a missing code with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'slack',
       purpose: 'provider_install',
     });
@@ -223,7 +222,7 @@ describe('handleSlackOAuthCallback diagnostics', () => {
   });
 
   it('reports a rejected state signature with the shared callback context', async () => {
-    const state = createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
       provider: 'slack',
       purpose: 'provider_install',
     });

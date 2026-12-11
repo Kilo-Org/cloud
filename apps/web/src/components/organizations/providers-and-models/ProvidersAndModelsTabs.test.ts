@@ -230,6 +230,7 @@ describe('providers and models tabs', () => {
       onSetModelsAllowed: jest.fn(),
       onOpenModelDetails: jest.fn(),
       showDetails: false,
+      newModelsDisabledByDefault: false,
       ...overrides,
     };
   }
@@ -403,16 +404,15 @@ describe('providers and models tabs', () => {
             provider_allow_list: ['hidden-provider'],
           },
         },
-        isSaving: false,
         onSave: policy => savedPolicies.push(policy),
         onCancel: jest.fn(),
       })
     );
 
     click(button(container, 'Enable all shown (604)'));
-    click(button(container, 'Save policy'));
+    click(button(container, 'Apply'));
     click(button(container, 'Enable all shown (1)'));
-    click(button(container, 'Save policy'));
+    click(button(container, 'Apply'));
 
     expect(savedPolicies).toHaveLength(2);
     for (const [index, policy] of savedPolicies.entries()) {
@@ -442,7 +442,6 @@ describe('providers and models tabs', () => {
             provider_allow_list: ['hidden-provider'],
           },
         },
-        isSaving: false,
         onSave,
         onCancel: jest.fn(),
       })
@@ -452,7 +451,7 @@ describe('providers and models tabs', () => {
     );
     expect(enables).toHaveLength(2);
     enables.forEach(click);
-    click(button(container, 'Save policy'));
+    click(button(container, 'Apply'));
     expect(onSave).toHaveBeenLastCalledWith({
       type: 'model_access',
       data: {
@@ -466,7 +465,7 @@ describe('providers and models tabs', () => {
     );
     expect(disables).toHaveLength(2);
     disables.forEach(click);
-    click(button(container, 'Save policy'));
+    click(button(container, 'Apply'));
     expect(onSave).toHaveBeenLastCalledWith({
       type: 'model_access',
       data: {

@@ -22,7 +22,7 @@ import {
 import { apiKeyUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import syntheticDefinition from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/synthetic';
 import zaiCodingDefinition from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/zai-coding';
-import neuralwattDefinition from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/neurowatt';
+import neuralwattDefinition from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/neuralwatt';
 import {
   getModelGatewayUserByokProviders,
   getModelInferenceUserByokProviders,
@@ -31,7 +31,7 @@ import {
 import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type * as encryptionModule from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
+import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getByokKeyDefaultRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import type * as chatGptRoutingModule from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
@@ -43,7 +43,6 @@ import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/defini
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   byok_api_keys,
@@ -58,7 +57,10 @@ import {
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { insertCustomLlmForTest } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
+import {
+  insertCustomLlmForTest,
+  testCustomLlmCredentialsEnvelope,
+} from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import type { CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
@@ -135,6 +137,8 @@ function request(apiKind: GatewayChatApiKind, ignore?: string[]): GatewayRequest
       return { kind: apiKind, body: { model: MODEL, input: 'hello', provider } };
     case 'messages':
       return { kind: apiKind, body: { model: MODEL, messages: [], max_tokens: 16, provider } };
+    case 'generate_content':
+      return { kind: apiKind, body: { model: MODEL, contents: [] } };
   }
 }
 
@@ -216,8 +220,9 @@ const NO_DIRECT_BYOK_MODEL = {
   reason: 'no-match',
 } as const;
 const CHATGPT_UNAVAILABLE = { step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' } as const;
+const CHATGPT_DISABLED = { step: 'chatgpt', outcome: 'skipped', reason: 'disabled' } as const;
 
-useFakeByokKms();
+const kms = useFakeByokKms();
 
 beforeEach(() => {
   jest.mocked(findDirectByokCatalogModels).mockResolvedValue([]);
@@ -396,6 +401,84 @@ describe('getProvider routing decision', () => {
     });
   });
 
+  describe('with the caller’s stored keys supplied', () => {
+    async function setUpCatalogKey() {
+      const user = await insertTestUser();
+      await insertKeys(user, [{ providerId: 'zai-coding', catalogMode: true }]);
+      jest
+        .mocked(findDirectByokCatalogModels)
+        .mockResolvedValue([catalogModel('zai-coding', ['chat_completions'])]);
+      return user;
+    }
+
+    test('routes from them without reading the keys again', async () => {
+      const user = await setUpCatalogKey();
+      const stored = await jest
+        .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
+        .getStoredByokKeys(db, { type: 'user', id: user.id });
+      jest.mocked(getStoredByokKeys).mockClear();
+      const loadStoredByokKeys = jest.fn(async () => stored);
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: MODEL,
+          request: request('chat_completions'),
+          user,
+          organizationId: undefined,
+          loadStoredByokKeys,
+        })
+      );
+
+      expect(await onlyRoute(result)).toMatchObject({
+        provider: { type: 'direct-byok' },
+        userByok: [{ providerId: 'zai-coding' }],
+      });
+      expect(loadStoredByokKeys).toHaveBeenCalledTimes(1);
+      expect(getStoredByokKeys).not.toHaveBeenCalled();
+    });
+
+    test('routes by the supplied keys, not the stored rows', async () => {
+      const user = await setUpCatalogKey();
+      jest.mocked(getStoredByokKeys).mockClear();
+      const loadStoredByokKeys = jest.fn(async () => ({
+        keys: [],
+        decrypt: async (providerId: UserByokProviderId) => {
+          throw new Error(`No enabled BYOK key for ${providerId}`);
+        },
+      }));
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: MODEL,
+          request: request('chat_completions'),
+          user,
+          organizationId: undefined,
+          loadStoredByokKeys,
+        })
+      );
+
+      expect((await onlyRoute(result)).userByok).toBeNull();
+      expect(getStoredByokKeys).not.toHaveBeenCalled();
+    });
+
+    test('reads the keys itself, once, when none are supplied', async () => {
+      const user = await setUpCatalogKey();
+      jest.mocked(getStoredByokKeys).mockClear();
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: MODEL,
+          request: request('chat_completions'),
+          user,
+          organizationId: undefined,
+        })
+      );
+
+      expect(await onlyRoute(result)).toMatchObject({ userByok: [{ providerId: 'zai-coding' }] });
+      expect(getStoredByokKeys).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test('records a catalog key that serves ahead of a lower-ranked provider key', async () => {
     const user = await insertTestUser();
     await insertKeys(user, [
@@ -417,6 +500,8 @@ describe('getProvider routing decision', () => {
       requested_model: MODEL,
       api_kind: 'chat_completions',
       owner_type: 'user',
+      byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [
         NO_CUSTOM_LLM,
         NO_DIRECT_BYOK_MODEL,
@@ -436,6 +521,86 @@ describe('getProvider routing decision', () => {
       },
     });
     expect(decryptApiKey).toHaveBeenCalledTimes(1);
+  });
+
+  test('records an unreadable key as skipped and fails the request when no other key serves', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'moonshotai', undecryptable: true }]);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('chat_completions'),
+      user,
+      organizationId: undefined,
+    });
+
+    expect(decision.steps).toEqual([
+      NO_CUSTOM_LLM,
+      NO_DIRECT_BYOK_MODEL,
+      { step: 'byok-key', outcome: 'rejected', reason: 'unreadable-credential' },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'refused',
+        reasons: [
+          { route: 'byok-key', provider_id: 'moonshotai', reason: 'unreadable-credential' },
+        ],
+      },
+    ]);
+    expect(decision.byok_candidates).toEqual([
+      candidate('vercel-byok', 'moonshotai', 0, 'skipped', { reason: 'unreadable-credential' }),
+    ]);
+    expect(decision.result).toEqual({ kind: 'byok-key-unreadable' });
+  });
+
+  test('fails the request instead of serving Kilo when every serving key is unreadable', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [
+      { providerId: 'moonshotai', priority: 0, undecryptable: true },
+      { providerId: 'anthropic', priority: 1, undecryptable: true },
+    ]);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: MODEL,
+        request: request('chat_completions'),
+        user,
+        organizationId: undefined,
+      })
+    );
+
+    expect(result).toEqual({ kind: 'byok-key-unreadable' });
+  });
+
+  test('serves the request with the next key when the first serving key is unreadable', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [
+      { providerId: 'moonshotai', priority: 0, undecryptable: true },
+      { providerId: 'anthropic', priority: 1 },
+    ]);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('chat_completions'),
+      user,
+      organizationId: undefined,
+    });
+
+    expect(decision.byok_candidates).toEqual([
+      candidate('vercel-byok', 'moonshotai', 0, 'skipped', {
+        priority: 0,
+        reason: 'unreadable-credential',
+      }),
+      candidate('vercel-byok', 'anthropic', 1, 'selected', { priority: 1 }),
+    ]);
+    expect(decision.result).toMatchObject({
+      kind: 'provider',
+      route: 'vercel-byok',
+      byok_provider_ids: ['anthropic'],
+      payer: 'owner-byok-key',
+    });
   });
 
   test('records a provider key sent through Vercel', async () => {
@@ -575,6 +740,8 @@ describe('getProvider routing decision', () => {
       requested_model: MODEL,
       api_kind: 'responses',
       owner_type: 'user',
+      byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [NO_CUSTOM_LLM, NO_DIRECT_BYOK_MODEL, { step: 'chatgpt', outcome: 'selected' }],
       byok_candidates: [candidate('vercel-byok', 'moonshotai', 0, 'unreached')],
       result: {
@@ -601,11 +768,14 @@ describe('getProvider routing decision', () => {
       organizationId: undefined,
     });
 
-    expect(decision.steps.at(-1)).toEqual({
-      step: 'chatgpt',
-      outcome: 'rejected',
-      reason: 'reconnect',
-    });
+    expect(decision.steps.slice(-2)).toEqual([
+      { step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'refused',
+        reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
+      },
+    ]);
     expect(decision.result).toEqual({ kind: 'chatgpt-reconnect' });
   });
 
@@ -631,6 +801,8 @@ describe('getProvider routing decision', () => {
       requested_model: MODEL,
       api_kind: 'chat_completions',
       owner_type: 'organization',
+      byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [
         NO_CUSTOM_LLM,
         NO_DIRECT_BYOK_MODEL,
@@ -657,6 +829,43 @@ describe('getProvider routing decision', () => {
       expect.objectContaining({ requestedModel: MODEL, boundedSpending: true }),
       expect.any(Function)
     );
+  });
+
+  test('records the Kilo route of a managed-routes-only call that passes over the owner keys', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'moonshotai' }]);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('chat_completions'),
+      user,
+      organizationId: undefined,
+      managedRoutesOnly: true,
+      kiloIgnoredProviders: ['deepinfra'],
+    });
+
+    expect(decision.steps).toEqual([
+      NO_CUSTOM_LLM,
+      { step: 'managed-routes-only' },
+      {
+        step: 'kilo',
+        outcome: 'selected',
+        gateway: 'vercel',
+        bounded_spending: false,
+        kilo_ignored_providers: ['deepinfra'],
+      },
+    ]);
+    expect(decision.byok_candidates).toEqual([]);
+    expect(decision.result).toEqual({
+      kind: 'provider',
+      route: 'kilo',
+      provider_type: 'vercel',
+      byok_provider_ids: [],
+      payer: 'kilo',
+      is_free: false,
+    });
+    expect(checkOpenAiChatGptByok).not.toHaveBeenCalled();
   });
 
   test('tells the Vercel routing decision that OpenRouter is disabled', async () => {
@@ -724,13 +933,18 @@ describe('getProvider routing decision', () => {
     expect(decision.byok_candidates).toEqual([
       candidate('direct-byok', 'synthetic', 0, 'selected', { reason: 'unsupported-api-kind' }),
     ]);
-    expect(decision.steps.slice(-2)).toEqual([
+    expect(decision.steps.slice(-3)).toEqual([
       { step: 'byok-key', outcome: 'skipped', reason: 'none-served' },
       {
         step: 'unsupported-api-kind',
         outcome: 'selected',
         provider_id: 'synthetic',
         supported_api_kinds: ['chat_completions'],
+      },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'refused',
+        reasons: [{ route: 'byok-key', provider_id: 'synthetic', reason: 'unsupported-api-kind' }],
       },
     ]);
     expect(decision.result).toMatchObject({
@@ -802,7 +1016,7 @@ describe('getProvider routing decision', () => {
       model: { ...model, id: 'kimi-k2.6-free' },
     });
     const requestedModel = 'zai-coding/kimi-k2.6-free';
-    expect(isFreeModel(requestedModel)).toBe(true);
+    await expect(isFreeModel(requestedModel)).resolves.toBe(true);
     const decisions: ProviderRoutingDecision[] = [];
 
     const result = await getProvider(
@@ -1053,6 +1267,30 @@ describe('getProvider route order with a ChatGPT connection', () => {
     expect(checkOpenAiChatGptByok).toHaveBeenCalledTimes(1);
   });
 
+  test('records a turned-off ChatGPT connection as disabled and takes the next route', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'zai-coding', catalogMode: true, priority: 0 }]);
+    jest
+      .mocked(findDirectByokCatalogModels)
+      .mockResolvedValue([catalogModel('zai-coding', ['chat_completions', 'responses'])]);
+    jest
+      .mocked(checkOpenAiChatGptByok)
+      .mockResolvedValue({ kind: 'unservable', reason: 'disabled' });
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('responses'),
+      user,
+      organizationId: undefined,
+    });
+
+    expect(decision.result).toMatchObject({ route: 'direct-byok', payer: 'owner-byok-key' });
+    expect(decision.steps.slice(2)).toEqual([
+      CHATGPT_DISABLED,
+      { step: 'byok-key', outcome: 'selected', route: 'direct-byok', provider_id: 'zai-coding' },
+    ]);
+  });
+
   test.each([
     { chatGpt: 'connected', route: 'chatgpt' },
     { chatGpt: 'unavailable', route: 'direct-byok' },
@@ -1198,7 +1436,7 @@ describe('getProvider BYOK failover candidates', () => {
   async function failoverProviderIds(result: GetProviderProviderResult) {
     const providerIds = [];
     for (const resolveRoute of result.routes.slice(1)) {
-      providerIds.push((await resolveRoute()).userByok?.[0]?.providerId);
+      providerIds.push((await resolveRoute())?.userByok?.[0]?.providerId);
     }
     return providerIds;
   }
@@ -1269,7 +1507,7 @@ describe('getProvider BYOK failover candidates', () => {
     expect(decryptApiKey).toHaveBeenCalledTimes(3);
   });
 
-  test('lists a key that cannot be decrypted as a route that rejects, followed by the next key', async () => {
+  test('lists a key that cannot be decrypted as a route that resolves null, followed by the next key', async () => {
     const user = await insertTestUser();
     await insertKeys(user, [
       { providerId: 'moonshotai', priority: 0 },
@@ -1287,14 +1525,14 @@ describe('getProvider BYOK failover candidates', () => {
     expect(await byokProviderIds(result)).toEqual(['moonshotai']);
     const [, resolveOpenrouterRoute, resolveAnthropicRoute, ...rest] = result.routes;
     expect(rest).toEqual([]);
-    await expect(resolveOpenrouterRoute?.()).rejects.toThrow();
+    await expect(resolveOpenrouterRoute?.()).resolves.toBeNull();
     expect(await resolveAnthropicRoute?.()).toMatchObject({
       provider: { type: 'vercel' },
       userByok: [{ providerId: 'anthropic', decryptedAPIKey: 'anthropic-secret' }],
     });
   });
 
-  test('lists an undecryptable last key as a route that rejects', async () => {
+  test('lists an undecryptable last key as a route that resolves null', async () => {
     const user = await insertTestUser();
     await insertKeys(user, [
       { providerId: 'moonshotai', priority: 0 },
@@ -1310,7 +1548,7 @@ describe('getProvider BYOK failover candidates', () => {
 
     expect(await byokProviderIds(result)).toEqual(['moonshotai']);
     expect(result.routes).toHaveLength(2);
-    await expect(result.routes[1]?.()).rejects.toThrow();
+    await expect(result.routes[1]?.()).resolves.toBeNull();
   });
 
   test('resolves a catalog-mode key to its direct BYOK provider', async () => {
@@ -1415,41 +1653,59 @@ describe('getProvider BYOK failover candidates', () => {
     expect(result.routes).toHaveLength(1);
   });
 
-  test('gives Kilo-paid routing no failover route', async () => {
-    const user = await insertTestUser();
-    await insertKeys(user, [{ providerId: 'moonshotai', isEnabled: false }]);
-    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+  test.each([
+    { label: 'no key', keys: [], byokKiloCreditsFallback: false },
+    { label: 'no key and falling back on', keys: [], byokKiloCreditsFallback: true },
+    {
+      label: 'a disabled key and falling back on',
+      keys: [{ providerId: 'moonshotai' as const, isEnabled: false }],
+      byokKiloCreditsFallback: true,
+    },
+  ])(
+    'gives Kilo-paid routing no failover route with $label',
+    async ({ keys, byokKiloCreditsFallback }) => {
+      const user = await insertTestUser();
+      await insertKeys(user, keys);
+      jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
 
-    const result = await routeProvider({
-      requestedModel: MODEL,
-      request: request('chat_completions'),
-      user,
-      organizationId: undefined,
-    });
+      const result = await routeProvider({
+        requestedModel: MODEL,
+        request: request('chat_completions'),
+        user,
+        organizationId: undefined,
+        byokKiloCreditsFallback,
+      });
 
-    expect(await result.routes[0]()).toMatchObject({
-      provider: { type: 'openrouter' },
-      userByok: null,
-    });
-    expect(result.routes).toHaveLength(1);
-  });
+      expect(await result.routes[0]()).toMatchObject({
+        provider: { type: 'openrouter' },
+        userByok: null,
+      });
+      expect(result.routes).toHaveLength(1);
+    }
+  );
 
-  test('gives a catalog key served over another API kind no failover route', async () => {
+  test('answers a catalog key served over another API kind with the mismatch, not a route', async () => {
     const user = await insertTestUser();
     await insertKeys(user, [{ providerId: 'synthetic', catalogMode: true }]);
     jest
       .mocked(findDirectByokCatalogModels)
       .mockResolvedValue([catalogModel('synthetic', ['chat_completions'])]);
 
-    const result = await routeProvider({
-      requestedModel: MODEL,
-      request: request('responses'),
-      user,
-      organizationId: undefined,
-    });
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: MODEL,
+        request: request('responses'),
+        user,
+        organizationId: undefined,
+      })
+    );
 
-    expect(await byokProviderIds(result)).toEqual(['synthetic']);
-    expect(result.routes).toHaveLength(1);
+    expect(result).toEqual({
+      kind: 'direct-byok-unsupported-api-kind',
+      providerId: 'synthetic',
+      keyLabel: 'Synthetic key',
+      supportedApiKinds: ['chat_completions'],
+    });
   });
 
   test('gives a provider model id served by its own key no failover route', async () => {
@@ -1491,7 +1747,7 @@ describe('getProvider routing decision for custom LLMs', () => {
     await insertCustomLlmForTest(
       publicId,
       definition,
-      encryptApiKey(credentials, BYOK_ENCRYPTION_KEY)
+      testCustomLlmCredentialsEnvelope(credentials)
     );
     return routeAndRecord({
       requestedModel: publicId,
@@ -1531,5 +1787,40 @@ describe('getProvider routing decision for custom LLMs', () => {
       { step: 'custom-llm', outcome: 'rejected', visibility: 'private', reason },
     ]);
     expect(decision.result).toEqual({ kind: 'custom-llm-unavailable' });
+  });
+
+  test.each([
+    { reason: 'country-denied', options: { countryCode: 'KP' } },
+    { reason: 'not-eligible', options: { member: false } },
+  ] as const)(
+    'rejects a custom LLM as $reason without decrypting it while the KMS service is down',
+    async ({ reason, options }) => {
+      kms.fail('/decrypt', 503);
+
+      const decision = await routeCustomLlm(options);
+
+      expect(decision.steps).toEqual([
+        { step: 'custom-llm', outcome: 'rejected', visibility: 'private', reason },
+      ]);
+      expect(decision.result).toEqual({ kind: 'custom-llm-unavailable' });
+      expect(kms.requests.filter(request => request.path === '/decrypt')).toEqual([]);
+    }
+  );
+
+  test('fails a custom LLM whose credentials the KMS service does not open', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    kms.fail('/decrypt', 503);
+
+    const decision = await routeCustomLlm();
+
+    expect(decision.steps).toEqual([
+      {
+        step: 'custom-llm',
+        outcome: 'rejected',
+        visibility: 'private',
+        reason: 'unreadable-credential',
+      },
+    ]);
+    expect(decision.result).toEqual({ kind: 'custom-llm-credential-unreadable' });
   });
 });

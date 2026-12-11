@@ -26,6 +26,7 @@ import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
+import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { PERSONAL_SCOPE, reviewerPlatformLabel } from '@/lib/code-reviewer-config';
 import { reviewerScopeTitle } from '@/lib/code-reviewer-scope-title';
 import { useReviewerScopeName } from '@/lib/hooks/use-reviewer-scope-title';
@@ -51,7 +52,7 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   // The organization's own name for the header, and the row a denial titles
   // itself with. The route already rejected the personal scope, so this read
   // always has an organization to look up.
-  const organizations = useQuery(trpc.organizations.list.queryOptions());
+  const organizations = useOrganizationsList();
   // The name this app last showed stands in once the reader loses the
   // membership, so the denial below still names the organization it is about.
   const knownScopeName = useReviewerScopeName(scope, organizations.data);
@@ -107,11 +108,11 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   if (access !== 'granted') {
     return (
       <ScopeAccessDeniedScreen
-        title={scopeTitle}
+        title={t('codeReviewer.analytics.title')}
         // The denied header carries the granted header's identity: this
         // screen's own name over the organization, so a lost membership still
         // reads as the analytics screen the reader tried to open.
-        eyebrow={t('codeReviewer.analytics.title')}
+        subtitle={scopeTitle}
         backFallback={CODE_REVIEWER_HOME_PATH}
         kind={access}
         onRetry={() => {
@@ -267,22 +268,25 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   return (
     <View className="flex-1 bg-background">
       <ReviewerHeader
-        title={scopeTitle}
-        // One line, like the review list this scope also opens: the name arrives
-        // with the membership read and a longer one tail-truncates inside the
-        // same line instead of growing the header. The eyebrow keeps the
-        // screen's own name there, since the organization name is user prose.
-        titleNumberOfLines={1}
-        eyebrow={t('codeReviewer.analytics.title')}
+        title={t('codeReviewer.analytics.title')}
+        // The scope sits on the subtitle line: the name arrives with the
+        // membership read and a longer one tail-truncates inside that line
+        // instead of growing the header.
+        subtitle={scopeTitle}
       />
       <TabScreenScrollView className="flex-1" contentContainerClassName={SCREEN_BODY_CLASS}>
-        <View className="gap-2">
+        {/* Two segmented controls of the same face, one under the other, read
+            as one control; each takes its own section label and the body's
+            section gap. */}
+        <Section label={t('common.platform')}>
           <SegmentedControl
             options={PLATFORM_OPTIONS}
             value={platform}
             accessibilityLabel={t('common.platform')}
             onChange={setPlatform}
           />
+        </Section>
+        <Section label={t('usage.rangePicker')}>
           <SegmentedControl
             options={periodOptions}
             value={String(period)}
@@ -294,7 +298,7 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
               }
             }}
           />
-        </View>
+        </Section>
         {body}
       </TabScreenScrollView>
     </View>

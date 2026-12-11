@@ -25,7 +25,12 @@ import {
   hasMRNoteWithMarker,
   setCommitStatus,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import { getGitLabInstanceUrl, resolveGitLabAccessToken } from './platform/gitlab-access';
+import {
+  ensureGitLabReviewInstance,
+  getGitLabInstanceUrl,
+  resolveGitLabAccessToken,
+} from './platform/gitlab-access';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 
 /** Identifies the billing notice comment Kilo posts on a pull request. */
 export const CODE_REVIEW_BILLING_NOTICE_MARKER = '<!-- kilo-billing-notice -->';
@@ -63,7 +68,7 @@ const CODE_REVIEW_BILLING_NOTICE_BODY = `${CODE_REVIEW_BILLING_NOTICE_MARKER}
 
 type BillingNoticeReview = Pick<
   CloudAgentCodeReview,
-  'platform' | 'repo_full_name' | 'pr_number' | 'platform_project_id'
+  'platform' | 'repo_full_name' | 'pr_number' | 'platform_project_id' | 'gitlab_instance_url'
 >;
 
 /**
@@ -107,7 +112,11 @@ export async function postCodeReviewBillingNotice(
     const instanceUrl = getGitLabInstanceUrl(integration);
     const accessToken =
       options.gitlabAccessToken ??
-      (await resolveGitLabAccessToken(integration, review.platform_project_id));
+      (await resolveGitLabAccessToken(
+        integration,
+        review.platform_project_id,
+        review.gitlab_instance_url
+      ));
     const alreadyPosted = await hasMRNoteWithMarker(
       accessToken,
       review.repo_full_name,
@@ -176,14 +185,27 @@ async function closeProviderGate(
   }
 
   if (review.platform === PLATFORM.GITLAB) {
-    const accessToken = await resolveGitLabAccessToken(integration, review.platform_project_id);
+    const accessToken = await resolveGitLabAccessToken(
+      integration,
+      review.platform_project_id,
+      review.gitlab_instance_url
+    );
+    const instanceUrl = getGitLabInstanceUrl(integration);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'failed',
-      { targetUrl: detailsUrl, description: gate.title },
-      getGitLabInstanceUrl(integration)
+      { targetUrl: detailsUrl, description: gate.title, ref },
+      instanceUrl
     );
   }
 }
@@ -213,8 +235,15 @@ async function finalizeProviderFailure(
   }
   if (!integration) return;
 
+  let providerReview = review;
   try {
-    await closeProviderGate(review, integration, gate);
+    if (review.platform === PLATFORM.GITLAB) {
+      const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+      if (!instanceUrl) return;
+      if (!review.gitlab_instance_url)
+        providerReview = { ...review, gitlab_instance_url: instanceUrl };
+    }
+    await closeProviderGate(providerReview, integration, gate);
   } catch (error) {
     errorExceptInTest(`[${tag}] Failed to close provider gate`, {
       reviewId: review.id,
@@ -229,7 +258,7 @@ async function finalizeProviderFailure(
   if (!notice) return;
 
   try {
-    await postCodeReviewBillingNotice(review, integration);
+    await postCodeReviewBillingNotice(providerReview, integration);
   } catch (error) {
     errorExceptInTest(`[${tag}] Failed to post billing notice`, {
       reviewId: review.id,

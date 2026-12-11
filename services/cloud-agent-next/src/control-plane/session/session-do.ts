@@ -1,11 +1,51 @@
+import {
+  createRuntimeDelegation,
+  delegationMatchesMetadata,
+  renewRuntimeDelegation,
+  revokeRuntimeDelegation,
+  RUNTIME_DELEGATION_KEY,
+  runtimeDelegationCall,
+  runtimeDelegationCustodySchema,
+  runtimeDelegationDeadlineSeconds,
+  runtimeDelegationIdentity,
+  runtimeDelegationReservationSchema,
+  runtimeDelegationSignal,
+  type RuntimeDelegationCustody,
+} from '../../uts/runtime-delegation.js';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import {
   workspaceSnapshotIdentity,
   type WorkspaceSnapshotIdentity,
 } from '../sandbox/workspace-snapshot.js';
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
+import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
-import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
+import { markRetryable } from '../../utils/retryable-registry.js';
+import {
+  cloudWakeupCommandSchema,
+  cloudWakeupInstruction,
+  type CloudWakeup,
+  type CloudWakeupCommand,
+  type CloudWakeupReply,
+} from '../../shared/cloud-wakeup.js';
+import { createCloudWakeups } from './wakeups.js';
+import {
+  ALARM_FAILURE_BACKOFF_MS,
+  SESSION_ALARM_OBLIGATIONS,
+  nextAlarmAfterFailure,
+  pruneExpiredBackoff,
+  type AlarmCandidate,
+  type SessionAlarmObligation,
+} from '../alarm-failure-backoff.js';
+import {
+  firstAlarmAt,
+  MAINTENANCE_ALARM_AT_KEY,
+  runSocketOnlyAlarm,
+  saveMaintenanceAlarmAt,
+} from '../socket-alarm.js';
+import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
+import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
+import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import {
   renewRuntimeAuthorization,
@@ -13,34 +53,101 @@ import {
   RuntimeAuthorizationRevokedError,
   unsealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
-import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { RuntimeAuthorizationSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
+import type {
+  RuntimeAuthorization,
+  RuntimeTokenDestination,
+  RuntimeTokens,
+} from '@kilocode/worker-utils/runtime-authorization-contract';
+import {
+  RuntimeAuthorizationSchema,
+  RuntimeTokenDestinationSchema,
+  RuntimeTokensSchema,
+} from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   isWorkspaceAnchorMetadata,
   workspaceSessionIdForMetadata,
   type WorkspaceAuthoritySeed,
 } from '../../cloud-agent-authority.js';
+import { acceptSidebarParent, replaySidebarParent } from '../../workspace-uts-grants.js';
+import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
 import { sessionCallbackContext } from './callback-context.js';
-import { createSessionListStatusOutbox, deriveSessionListStatus } from './list-status.js';
+import {
+  createSessionChainTiming,
+  SESSION_CHAIN_EMIT_FAILED_MESSAGE,
+  SESSION_CHAIN_SLOW_MESSAGE,
+  type SessionChainTiming,
+  type SessionChainTimingReport,
+} from './chain-timing.js';
+import {
+  createSessionListStatusOutbox,
+  deriveSessionListStatus,
+  nativeSessionTitle,
+  TRANSCRIPT_EVENT_TYPES,
+} from './list-status.js';
+import { createNativeLiveSummary, type NativeLiveSummary } from './native-live-summary.js';
+import { createSessionLiveStatePublisher, isBackgroundActivityEvent } from './live-state.js';
+import { hasBrowserTerminalSocket } from '../../sandbox-session/terminal-bridge.js';
 import { createRuntimeHarnessRecorder } from './runtime-harness-record.js';
+import { readConversationSource } from './conversation-history.js';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
+  createSessionForCloudAgentSchema,
+  type CreateSessionForCloudAgentParams,
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
+  type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
-import { resolveSecret } from '../../auth.js';
+import { SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentNextSecret,
+  secretReadFailure,
+  type SecretReadFailure,
+} from '../../secrets.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
+import { webhookCallbackSenderAuth } from '../../callbacks/callback-auth.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
+import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import {
+  advanceHostedLease,
+  hostedLeaseTransitionId,
+  precreateHostedSession,
+  updateHostedSessionMetadata,
+} from '../../session-sync-hosted-lifecycle.js';
+import {
+  createHostedLeaseCoordinator,
+  HOSTED_LEASE_BIND_MS,
+  HostedLeaseUnavailableError,
+  SESSION_SYNC_LEASE_KEY,
+  uploadLeaseAction,
+  uploadLeaseFromBind,
+  uploadLeaseOwner,
+  type HostedLeaseDecision,
+  type HostedLeaseRead,
+  type SessionSyncLeaseBindResult,
+} from '../../session-sync-hosted-lease.js';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import {
+  botGrantDenied,
+  registerDiscordRunStream,
+  sameBotGrant,
+  type BotGrantBinding,
+  type BotReservation,
+} from '../../bot-work-grant.js';
+import {
+  BOT_LAUNCH_CONSUMED_KEY,
+  createBotSessionRuntime,
+} from '../../session/bot-session-runtime.js';
 import type { WrapperPty } from '../../terminal/types.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
@@ -51,16 +158,58 @@ import {
   type SessionMetadata,
 } from '../../persistence/session-metadata.js';
 import {
+  confirmRuntimeProxyAuthorizationDenial,
   issuePersistedRuntimeProxyGrant,
   resolvePersistedRuntimeProxyCredential,
+  runtimeProxyAuthorizationDenial,
+  type RuntimeProxyAuthorizationDenial,
+  type RuntimeProxyBacking,
+  type RuntimeProxyCredential,
+  type RuntimeProxyGrantIssuance,
+  type RuntimeProxyIssuance,
+  type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
+import {
+  backingTokenGrantScope,
+  isUtsRuntimeHandle,
+  matchesRuntimeProxyGrantHandle,
+  RUNTIME_PROXY_GRANT_KEY,
+  runtimeProxyClaimsMatchFence,
+  runtimeProxyGrantSchema,
+  sameRuntimeProxyGrantFence,
+  verifyRuntimeCredentialProxyHandle,
+  verifyRuntimeCredentialProxyHandleWithSecret,
+} from '../../runtime-credential-proxy.js';
+import {
+  admitSandboxGrant,
+  mintSandboxGrantToken,
+  recordSandboxAttempt,
+  sandboxStateAfterStop,
+  retireSandboxGrants,
+  sandboxGrantRetryAt,
+  sandboxGrantScope,
+  sandboxGrantSelected,
+} from '../../uts-sandbox-grant.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
-import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
+import {
+  SCOPE_BACKING_DENIED,
+  type ScopeBackingAnswer,
+  type ScopeHandleResolution,
+} from '../sandbox/accepted-handles.js';
+import type { AllocationView } from '../sandbox/allocation.js';
 import {
   getRuntimeAuthorizationRecoveryState as readRuntimeAuthorizationRecoveryState,
+  issuedRuntimeTokenAuth,
   RUNTIME_AUTHORIZATION_KEY,
   renewStoredRuntimeAuthorization,
+  runtimeTokenAudienceMode,
 } from '../../session/runtime-authorization-persistence.js';
+import {
+  type HeldRuntimeToken,
+  SessionIngestRuntimeDeniedError,
+  sessionIngestRuntimeToken,
+} from '../../session-ingest-runtime-token.js';
 import { sessionRuntimeLocator } from '../../sandbox-control/worktree-ownership.js';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import { applyControlPlanePreparingEvent } from '../../sandbox-session/control-plane-preparing.js';
@@ -73,44 +222,62 @@ import { handleCommandsAvailable } from '../../session/ingest-handlers/commands-
 import { createMessageId } from '../../session/message-id.js';
 import { generateSessionTitle } from '../../session/generate-session-title.js';
 import type {
-  SafeMessageResultResponse,
   MessageResultRPCResponse,
+  SafeMessageResultResponse,
+  TurnResultRPCResponse,
 } from '../../session/message-result.js';
+import { selectTurnMessage } from '../../session/message-result.js';
 import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
+import {
+  EVENT_PRUNE_BATCH_DELAY_MS,
+  EVENT_PRUNE_NEXT_AT_KEY,
+  EVENT_PRUNE_RETRY_MS,
+  EVENT_PRUNABLE_COUNT_KEY,
+  EVENT_RETENTION_KEEP,
+  eventPruneDue,
+} from './event-pruning.js';
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
 import {
   finalizePreparationAttempt,
   getPreparationSnapshots,
   listPreparationAttempts,
+  readLatestPreparationAttemptForMessage,
   readPreparationAttempt,
   readPreparationSteps,
   type PreparationOutcome,
 } from '../../session/preparation-history.js';
 import type {
+  CloudStatusData,
   CommandsAvailableData,
   PreparationAttempt,
   PreparingStep,
   SessionStatus,
 } from '../../shared/protocol.js';
+import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import {
   CONTROL_PLANE_SETUP_EVENTS,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
+  controlPlaneAdmitAnswerPayloadSchema,
   controlPlaneAnswerPayloadSchema,
   controlPlaneCredentialSourceSchema,
   controlPlaneEventsNotificationSchema,
   controlPlaneNativeOperationSchema,
+  controlPlaneOutcomeDiagnosticSchema,
   controlPlaneOutcomeSchema,
   controlPlanePromptPayloadSchema,
   controlPlaneRegistrationRouteSpecSchema,
-  controlPlaneRouteUpdateSchema,
+  controlPlaneRouteNotificationSchema,
   controlPlaneRouteViewSchema,
   controlPlaneSetupEventSchema,
   controlPlaneWorkspaceStoppedPayloadSchema,
   type ControlPlaneAnswerPayload,
   type ControlPlaneAnswerReply,
+  type ControlPlaneAnswerResult,
+  type ControlPlaneAdmitAnswerPayload,
   type ControlPlaneCancelWorkspacePayload,
   type ControlPlaneCancelWorkspaceResult,
+  type ControlPlaneContinuationAdmissionResult,
   type ControlPlaneControlResult,
   type ControlPlaneDeliverPayload,
   type ControlPlaneDeliverResult,
@@ -122,6 +289,7 @@ import {
   type ControlPlanePreparationStep,
   type ControlPlanePromptPayload,
   type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneSessionRefPayload,
   type ControlPlaneReleasePayload,
@@ -132,6 +300,7 @@ import {
   type ControlPlaneWorktreeCaptureInput,
   type ControlPlaneWorkspaceStoppedPayload,
 } from '../../shared/control-plane-protocol.js';
+import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import {
   worktreeBranchOperationResultSchema,
   type ControlPlaneWorktreeGitInput,
@@ -151,14 +320,16 @@ import {
 const WORKTREE_GIT_PREPARE_TIMEOUT_MS = 90_000;
 const WORKTREE_GIT_PREPARE_POLL_MS = 500;
 import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
-import type { SandboxStatusSnapshot } from '../../shared/sandbox-status.js';
+import {
+  SandboxStatusSnapshotSchema,
+  type SandboxStatusSnapshot,
+} from '../../shared/sandbox-status.js';
 import type {
   WorkspaceBillingProjection,
   WorkspaceRuntimeStatus,
 } from '../../shared/workspace-runtime-status.js';
 import type { SessionId } from '../../types/ids.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { StreamEvent, StoredEvent } from '../../websocket/types.js';
 import {
   createStreamHandler,
@@ -179,6 +350,7 @@ import {
   oldestOpenMessage,
   openMessages,
   queueMessage,
+  queuedBoundReached,
   renderQueuedMessageContent,
   settleAcceptedUpTo,
   settleMessages,
@@ -186,8 +358,31 @@ import {
   type SessionMessage,
   type SessionMessageState,
 } from './messages.js';
-import { answerMessageIntent } from './answers.js';
-import { messageFailureText } from './failure-messages.js';
+import {
+  admittedPayload,
+  answerMessageIntent,
+  answerPromptText,
+  sameContinuationIntent,
+} from './answers.js';
+import {
+  immediateFailureText,
+  messageFailureText,
+  specificWorkspaceSubtypeMessage,
+} from './failure-messages.js';
+import { projectMessageResult } from './message-result-projection.js';
+import {
+  parseMessageSettlement,
+  serializeMessageSettlement,
+  withMessageSettlements,
+  type MessageSettlement,
+} from './message-settlement.js';
+import { setupCommandLabel } from './setup-command-label.js';
+import {
+  nextTransportRecovery,
+  parseTransportRecovery,
+  queuedStatusCheck,
+  type TransportRecovery,
+} from './transport-recovery.js';
 import {
   createControlPlaneWorktreeChanges,
   type ControlPlaneWorktreeChanges,
@@ -203,6 +398,14 @@ import {
   type WorkspaceArtifactsChanged,
 } from '../sandbox/notifications.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminals } from './terminals.js';
+import {
+  checkUtsSocketRevocation,
+  nextUtsSocketAlarm,
+  recheckUtsSockets,
+  setUtsSocketHeaders,
+  utsSocketRecordFromHeaders,
+  type UtsSocketRevocationChecker,
+} from '../../uts-socket-revocation.js';
 import { createControlPlanePreview, type ControlPlanePreview } from './preview.js';
 import type {
   PreviewSandboxScope,
@@ -217,7 +420,16 @@ import {
   reportAnchorForQueue,
   type ControlPlaneReportFacts,
 } from './reports.js';
-import { createMessageCallbacks, type MessageCallbacks } from './callbacks.js';
+import {
+  logOrganizationUnavailableCause,
+  readOrganizationVisibilityFacts,
+  type OrganizationVisibilityFacts,
+} from '../../telemetry/organization-visibility.js';
+import { assistantUnknownSubtypeRecord } from '../../telemetry/assistant-unknown.js';
+import type { AssistantUnknownSubtype } from '../../shared/assistant-unknown-subtype.js';
+import { resolveAssistantProviderOwnership } from '../../shared/assistant-failure.js';
+import { getPgDb } from '../../db/pg.js';
+import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from './callbacks.js';
 import {
   createReportOutbox,
   readReportAnchor,
@@ -262,15 +474,29 @@ import {
 } from './history-hydration.js';
 import { persistSessionEvent, readNativeEventPayload } from './native-events.js';
 import { createPartTextBuffer, type PartTextBuffer } from './part-text-buffer.js';
+import {
+  CHAT_EVENT_MAX_WAITERS,
+  CHAT_EVENT_PAGE_BYTES,
+  chatFeedEpoch,
+  chatFeedStatus,
+  createChatEventWaiters,
+  pollChatEvents,
+  readChatEventPage,
+  type ChatEventPollResult,
+  type ChatFeedCursor,
+} from './chat-event-feed.js';
+import { readToolRef, readTurnDigest, type ToolRefRead } from './turn-reads.js';
 import { readOwnedHistoryLineage, readStoredHistoryLineage } from './history-lineage.js';
 import { parseWipeLocator, runTransactionalWipe, type WipeLocator } from './transactional-wipe.js';
 import {
   buildControlPlaneSessionRegistration,
   controlPlaneSessionCreateInputSchema,
   controlPlaneSessionRegisterInputSchema,
+  registrationBuilderRejectionReason,
   type ControlPlaneSessionCreateInput,
   type ControlPlaneSessionRegisterInput,
 } from './registration.js';
+import type { RegistrationRejectionReason } from './registration-rejection.js';
 import {
   controlPlaneSandboxSelectionSchema,
   type ControlPlanePrepareInputWithSelection,
@@ -279,9 +505,14 @@ import {
 import type {
   ControlRuntimeCredentialProxyFence,
   ControlRuntimeCredentialProxyFenceScope,
+  GitCommitSigningAuthorization,
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
-import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  diagnosticCause,
+  logAlarmSchedule,
+  logControlDiagnostic,
+} from '../../sandbox-control/diagnostics.js';
 import { readSentryIdentity } from '../../sentry-identity.js';
 
 /** Where a committed message transition came from (legacy diagnostic field). */
@@ -290,9 +521,36 @@ type ControlPlaneMessageSource = 'coordinator' | 'wrapper_outcome' | 'operation_
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
 const REGISTRATION_KEY = 'control_plane_session';
+const DELETE_GENERATION_KEY = 'personal_delete_generation';
+const DELETE_RECEIPT_PREFIX = 'personal_delete_receipt:';
+type PersonalSessionDeletionIdentity = {
+  ownerId: string;
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  workspaceId?: string;
+};
+
+type PersonalSessionDeletionReceipt = PersonalSessionDeletionIdentity & {
+  generation: string | null;
+};
+type PersonalSessionDeletionTarget =
+  | { kind: 'deleted'; receipt: PersonalSessionDeletionReceipt }
+  | { kind: 'absent'; receipt: PersonalSessionDeletionReceipt }
+  | { kind: 'live'; receipt: PersonalSessionDeletionReceipt };
 const SESSION_METADATA_KEY = 'session_metadata';
+/** A hosted root whose Session Sync precreate has not succeeded yet; retried by alarm and replay. */
+const HOSTED_PRECREATE_PENDING_KEY = 'hosted_precreate_pending';
+const HOSTED_PRECREATE_RETRY_AT_KEY = 'hosted_precreate_retry_at';
+const HOSTED_PRECREATE_FAILURES_KEY = 'hosted_precreate_failures';
+const HOSTED_PRECREATE_INITIAL_RETRY_MS = 5_000;
+const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
+const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
+const SANDBOX_UNREACHABLE = 'sandbox_unreachable';
+const sandboxUnreachableStatusSchema = z.object({
+  cloudStatus: z.object({ type: z.literal('error'), message: z.literal(SANDBOX_UNREACHABLE) }),
+});
 const PENDING_INTERACTIONS_KEY = 'session_pending_interactions';
 const AVAILABLE_COMMANDS_KEY = 'available_commands';
 const ROOT_STATUS_KEY = 'session_root_status';
@@ -313,6 +571,10 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
  * Receipts outlive the deadline so a late attempt still applies once and its retry cannot repeat it.
  */
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
+/** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
+const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
+/** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
+const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -355,12 +617,6 @@ const SETUP_COMMAND_PHASE_TITLES: Record<SetupCommandKind, string> = {
   session_setup: 'Running session setup',
   start: 'Running start commands',
 };
-const SETUP_COMMAND_LABELS: Record<SetupCommandKind, string> = {
-  build: 'Build command',
-  session_setup: 'Session setup command',
-  start: 'Start command',
-};
-
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
@@ -371,17 +627,6 @@ function setupCommandPhase(kind: SetupCommandKind | undefined): string {
 
 function setupCommandPhaseTitle(kind: SetupCommandKind | undefined): string {
   return kind === undefined ? 'Running setup commands' : SETUP_COMMAND_PHASE_TITLES[kind];
-}
-
-function setupCommandLabel(
-  kind: SetupCommandKind | undefined,
-  command: number,
-  commandText: string | undefined
-): string {
-  const name = kind === undefined ? 'Setup command' : SETUP_COMMAND_LABELS[kind];
-  return commandText === undefined
-    ? `${name} ${command}`
-    : `${name} ${command} · \`${commandText}\``;
 }
 
 /** Public `PreparingStep` for a control-plane route preparation step (spec §10). */
@@ -455,9 +700,22 @@ export const controlPlaneSessionRegistrationSchema = z
     sandboxSelection: controlPlaneSandboxSelectionSchema.optional(),
     /** The admitted repository environment; DO-private, for snapshot selection only. */
     environment: environmentReferenceSchema.optional(),
+    profileId: z.uuid().optional(),
   })
   .strict();
 export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSessionRegistrationSchema>;
+
+/**
+ * A registration read back from storage carries the runtime skills written
+ * under an earlier path rule and runtime agents whose slug the CLI owns; it
+ * keeps the entries the current rules accept so the session still loads its
+ * identity and spec. The registration that arrives from the Worker is parsed
+ * with the strict schema above.
+ */
+const storedControlPlaneSessionRegistrationSchema = z.preprocess(raw => {
+  if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return raw;
+  return { ...raw, spec: projectStoredRouteSpec(raw.spec) };
+}, controlPlaneSessionRegistrationSchema);
 
 function statusWorkspaceIdentity(registration: ControlPlaneSessionRegistration | null) {
   return registration === null
@@ -474,7 +732,10 @@ const LEGACY_CHILD_REGISTRY_EXPORT_LIMIT = 1_000;
 export type ControlPlaneSendResult =
   | { type: 'ok' }
   | { type: 'session-not-found' }
+  | { type: 'bot-runtime-stopped' }
   | { type: 'queue-full' };
+
+export type RuntimeTokenPreflightOutcome = string | null | { type: 'revoked' };
 
 /**
  * Create/register failure in the legacy `AdmissionFailure` shape (M2): the
@@ -496,7 +757,11 @@ export type ControlPlaneSessionCreateResult =
 /** Sibling registration result: no message is admitted, so there is no ack shape. */
 export type ControlPlaneSessionRegisterResult =
   | { success: true }
-  | ControlPlaneSessionCreateFailure;
+  | (ControlPlaneSessionCreateFailure & {
+      rejectionReason: RegistrationRejectionReason;
+      /** Present when the authorization seal could not be read because its secret read failed. */
+      secretFailure?: SecretReadFailure;
+    });
 
 export type ControlPlaneSessionSnapshot =
   | { type: 'session-not-found' }
@@ -530,11 +795,23 @@ export type ControlPlaneSessionMetadataSummary = {
   currentMessage: { messageId: string; state: 'accepted' | 'queued' } | null;
 };
 
+/** One session-level personal commit-signing decision for the facade route. */
+export type SessionGitCommitSigningAuthorization =
+  | GitCommitSigningAuthorization
+  | {
+      type: 'denied';
+      reason: 'handle_invalid' | 'runtime_binding_changed';
+      sandboxId?: string;
+    }
+  | { type: 'unavailable' };
+
 /**
  * Session DO -> Sandbox DO (spec §10). Resolved from the production
  * `SANDBOX_CONTROL` binding; tests may inject a fake through `sandboxPeerFor`.
  */
 export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
+  getAllocationState(): Promise<AllocationView>;
+  endWakeup?(sessionId: string, id: string): Promise<void>;
   status(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneStatusResult>;
   prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView>;
   deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult>;
@@ -543,7 +820,7 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   cancelWorkspace(
     payload: ControlPlaneCancelWorkspacePayload
   ): Promise<ControlPlaneCancelWorkspaceResult>;
-  answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneDispatchResult>;
+  answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneAnswerResult>;
   release(payload: ControlPlaneReleasePayload): Promise<void>;
   /** H4: the Sandbox DO returns the connected allocation fence for a bound handle. */
   getRuntimeCredentialProxyFence(input: {
@@ -552,12 +829,33 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
     kiloSessionId: string;
     directory: string;
     handle: string;
+    /** The platform-added sandbox egress proof, when the request carried one. */
+    originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
+  /** Admits one personal commit-signing attempt behind the strict origin gate. */
+  authorizeGitCommitSigning(input: {
+    sessionId: string;
+    fence: ControlRuntimeCredentialProxyFence;
+    originProof?: string;
+  }): Promise<GitCommitSigningAuthorization>;
   /**
    * Asks the Sandbox DO to serve the handle on behalf of a surviving member of
    * the scope when this Session DO cannot resolve it locally.
    */
-  resolveScopeHandle(input: { handle: string }): Promise<ScopeHandleResolution>;
+  resolveScopeHandle(input: {
+    handle: string;
+    originProof?: string;
+    purpose?: 'presence-runner';
+    /** The service that receives the backing token. */
+    destination?: RuntimeTokenDestination;
+  }): Promise<ScopeHandleResolution>;
+  /**
+   * Binds one chat's Session Sync lease to the Sandbox DO's own current active incarnation and
+   * returns whether it did. The upload authorization asks for this when no lease is bound yet, so
+   * the caller never supplies the incarnation.
+   */
+  ensureSessionSyncLeaseForSession(sessionId: string): Promise<SessionSyncLeaseBindResult>;
   /** The locator a wiped issuer uses to keep resolving through a survivor. */
   getAcceptedHandleIssuerLocator(issuerSessionId: string): Promise<{
     scopeId: string;
@@ -583,6 +881,11 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getStatusSnapshot(identity?: WorkspaceSnapshotIdentity | null): Promise<SandboxStatusSnapshot>;
   /** Passive billing projection for the workspace that owns this sandbox. */
   getWorkspaceBillingProjection(): Promise<WorkspaceBillingProjection | null>;
+  /**
+   * Passive status for a workspace that may have no chat. A workspace placed
+   * before its first chat has no Session DO to read through.
+   */
+  getWorkspaceSandboxStatus(): Promise<{ runtime: WorkspaceRuntimeStatus }>;
   /**
    * Removes the workspace snapshot descriptor for this session's workspace on
    * explicit user action ("Start fresh"). The Sandbox DO only deletes on this
@@ -633,7 +936,21 @@ const MAX_SNAPSHOT_ROWS_BYTES = 256 * 1024;
 
 type SessionMessageRow = typeof controlPlaneMessages.$inferSelect;
 
-type TransportPass = { deadlineAt: number; scheduleRecovery: boolean };
+/**
+ * A bounded transport pass. The alarm pass owns the durable obligation it runs.
+ * `outcome` is `answered` once a Sandbox RPC returns, and `unanswered` once
+ * the pass asks for another recovery pass; `unanswered` is final.
+ */
+type TransportPass = {
+  deadlineAt: number;
+  scheduleRecovery: boolean;
+  recovery?: TransportRecovery;
+  outcome?: 'answered' | 'unanswered';
+};
+
+function markAnswered(pass: TransportPass): void {
+  pass.outcome ??= 'answered';
+}
 
 function parseStoredRunContainer(raw: string | null): CloudAgentRunContainer | undefined {
   if (raw == null) return undefined;
@@ -659,6 +976,7 @@ function rowToMessage(row: SessionMessageRow): SessionMessage {
       ? {}
       : { billingFailure: readCustomerBillingFailure(row.billing_failure) }),
     ...(container === undefined ? {} : { container }),
+    settlement: parseMessageSettlement(row.settlement),
   };
 }
 
@@ -674,6 +992,7 @@ function messageToRow(message: SessionMessage): SessionMessageRow {
     billing_failure:
       message.billingFailure === undefined ? null : JSON.stringify(message.billingFailure),
     container: message.container === undefined ? null : JSON.stringify(message.container),
+    settlement: serializeMessageSettlement(message.settlement),
   };
 }
 
@@ -701,10 +1020,14 @@ function repositoryFingerprint(repository: SessionMetadata['repository']): strin
       return `github:${repository.repo}:${repository.githubIntegrationId ?? ''}:${
         repository.githubAccessPurpose ?? 'workflow'
       }:${repository.allowUserAuthorization === true ? 'user' : 'installation'}`;
-    case 'bitbucket':
-      return `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
+    case 'bitbucket': {
+      const identity = `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
         repository.bitbucketIntegrationId ?? ''
       }`;
+      return repository.reviewTarget
+        ? `${identity}:${repository.reviewTarget.pullRequestId}:${repository.reviewTarget.expectedHeadSha}`
+        : identity;
+    }
     case 'gitlab':
     case 'git':
       return `${repository.type}:${normalizeGitUrl(repository.url)}`;
@@ -758,29 +1081,81 @@ function unavailableStatusSnapshot(): SandboxStatusSnapshot {
 }
 
 export class SandboxSessionV2 extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    markRetryable(
+      this.prototype.getMetadata,
+      this.prototype.getAvailableCommands,
+      this.prototype.exportWorkspaceAuthoritySeed,
+      this.prototype.hasSessionSyncDescendant,
+      this.prototype.getWakeup,
+      this.prototype.getSessionHistorySource,
+      this.prototype.getPreparationAttempts,
+      this.prototype.getLatestPreparationAttempt
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
+
+  /** Retry instants for obligations that failed and have not succeeded since. */
+  private readonly alarmBackoffUntil = new Map<SessionAlarmObligation, number>();
   readonly sessionId: SessionId;
   private readonly db: DrizzleSqliteDODatabase;
+  private readonly wakeups: ReturnType<typeof createCloudWakeups>;
   private readonly eventQueries: SessionEventQueries;
   /** Streamed part text not yet in its row. Flush it before reading stored history. */
   private readonly partText: PartTextBuffer;
+  /** `/v1` event-feed polls waiting for the next change. Memory only. */
+  private readonly chatEventWaiters = createChatEventWaiters({
+    max: CHAT_EVENT_MAX_WAITERS,
+    onEvict: waiting =>
+      logger
+        .withFields({ event: 'cloud_agent_sandbox_v1_event_waiter_evicted', waiting })
+        .warn('Chat event waiter evicted at the per-chat cap'),
+  });
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
+  /** One capped diagnostic line per session per interval (see `chain-timing.ts`). */
+  private readonly chainTiming: SessionChainTiming = createSessionChainTiming({
+    emit: report => this.emitChainTiming(report),
+    emitFailure: error => this.emitChainTimingFailure(error),
+  });
   private registration: ControlPlaneSessionRegistration | null = null;
   private metadata: SessionMetadata | null = null;
   /** Present only after the transactional wipe of an issuer with accepted handles. */
   private wipeLocator: WipeLocator | null = null;
   private runtimeAuthorization: RuntimeAuthorization | undefined;
+  private readonly botRuntime;
   private messages: SessionMessage[] = [];
   private route: ControlPlaneRouteView = { state: 'unknown' };
   private workspaceStop: WorkspaceStopState = { epoch: 0, at: 0, attempts: [] };
-  private transportRecoveryAt: number | null = null;
+  private transportRecovery: TransportRecovery | null = null;
   private pendingInteractions: PendingInteractions | undefined;
   private availableCommands: CommandsAvailableData = { commands: [] };
   private rootStatus: RootStatus | undefined;
+  /**
+   * Latest transcript write, for the list row's activity time. Memory only:
+   * the list status snapshot keeps the last published value across eviction.
+   */
+  private transcriptActivityAt: number | undefined;
+  /** A Kilo v2 rename of the root not yet handed to the list status outbox. */
+  private pendingRootRename: string | undefined;
   private readonly historyHydrations = new Map<string, Promise<void>>();
+  /** The runtime Session Ingest token minted last (session-ingest-runtime-token.ts). */
+  private readonly sessionIngestRuntimeHeld: { current: HeldRuntimeToken } = { current: null };
   /** Report obligations for terminal messages (plan B5); repair is best effort. */
   private readonly reportOutbox: ReportOutbox;
   private readonly listStatusOutbox: ReturnType<typeof createSessionListStatusOutbox>;
+  /** Wakeup, activity and sandbox-status pushes for the browser's user socket. */
+  private readonly liveState: ReturnType<typeof createSessionLiveStatePublisher>;
+  /** The open sandbox status stream this object proxies to the user socket. */
+  private sandboxStatusSubscription: WebSocket | null = null;
+  private sandboxStatusSubscriptionOpening = false;
+  private sandboxStatusRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Settles the reopen task when its timer is cancelled; `false` skips the reopen. */
+  private sandboxStatusRetryResolve: ((fire: boolean) => void) | null = null;
+  private sandboxStatusReopenAttempted = false;
+  /** The Kilo v2 root's session card summary, published with the list status. */
+  private readonly nativeLiveSummary: NativeLiveSummary;
   private readonly runtimeHarnessRecorder: ReturnType<typeof createRuntimeHarnessRecorder>;
   /** Terminal callback outbox (plan B5); one job per drained batch. */
   private readonly messageCallbacks: MessageCallbacks;
@@ -808,14 +1183,56 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * Sandbox-peer factory. The default resolves the production `SANDBOX_CONTROL`
    * binding; tests inject a fake to drive the Session DO without a sandbox.
    */
-  sandboxPeerFor: (sandboxId: string) => ControlPlaneSandboxPeer | null = sandboxId =>
-    this.resolveSandboxPeer(sandboxId);
+  sandboxPeerFor: (
+    sandboxId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ) => ControlPlaneSandboxPeer | null = (sandboxId, options) =>
+    this.resolveSandboxPeer(sandboxId, options);
+
+  /**
+   * Account-profile inputs for a failed `organization_unavailable` turn. The
+   * default reads PostgreSQL through Hyperdrive; tests inject a fake to drive
+   * slow and failed reads without a database.
+   */
+  organizationVisibilityFacts: (input: {
+    userId: string;
+    organizationId: string;
+  }) => Promise<OrganizationVisibilityFacts> = input =>
+    readOrganizationVisibilityFacts(getPgDb(this.env), input);
+
+  /**
+   * The one writer of this session's Session Sync producer lease. Only the Sandbox DO's ordered
+   * `hello`/route bind may advance it; upload authorization only reads it.
+   */
+  private readonly hostedLease = createHostedLeaseCoordinator({
+    key: SESSION_SYNC_LEASE_KEY,
+    storage: this.ctx.storage.kv,
+    transitionId: hostedLeaseTransitionId,
+    advance: async call => {
+      const identity = this.hostedSessionIdentity();
+      if (identity === null) return { ok: false, kind: 'unavailable', code: 'unregistered' };
+      const outcome = await advanceHostedLease(this.env, this.ctx, { ...identity, ...call });
+      return outcome.ok ? outcome : { ok: false, kind: outcome.kind, code: outcome.code };
+    },
+  });
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sessionId = sessionIdFromDoName(ctx.id.name ?? ctx.id.toString()) as SessionId;
+    this.botRuntime = createBotSessionRuntime(ctx, env, this.sessionId);
     this.db = drizzle(ctx.storage, { logger: false });
-    this.eventQueries = createSessionEventQueries(this.db, ctx.storage);
+    this.wakeups = createCloudWakeups(this.db);
+    this.eventQueries = createSessionEventQueries(this.db, ctx.storage, {
+      // A prunable write that overflows the window schedules its own sweep;
+      // nothing else ever arms an alarm for retention.
+      onPrunableOverflow: () => {
+        this.armAlarm().catch(error => {
+          logger
+            .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+            .warn('Failed to arm the event retention alarm');
+        });
+      },
+    });
     this.partText = createPartTextBuffer({
       queries: this.eventQueries,
       onFlushError: error =>
@@ -830,7 +1247,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.listStatusOutbox = createSessionListStatusOutbox({
       storage: ctx.storage,
       publish: update => this.env.SESSION_INGEST.publishCloudAgentSessionStatus(update),
+      publishMetadata: update => this.mirrorHostedMetadata(update),
     });
+    this.liveState = createSessionLiveStatePublisher({
+      storage: ctx.storage,
+      cloudAgentSessionId: this.sessionId,
+      publish: update => {
+        // The registration carries the owner even before metadata is hydrated.
+        const kiloUserId = this.metadata?.identity.userId ?? this.registration?.credentials.userId;
+        if (kiloUserId === undefined)
+          throw new Error('Live-state publication requires a registered session owner');
+        return this.env.SESSION_INGEST.publishCloudAgentSessionLiveState({ kiloUserId, update });
+      },
+      schedule: task => this.ctx.waitUntil(task),
+    });
+    this.nativeLiveSummary = createNativeLiveSummary(ctx.storage);
     this.runtimeHarnessRecorder = createRuntimeHarnessRecorder({
       storage: ctx.storage,
       record: params => this.env.SESSION_INGEST.recordCloudAgentSessionHarness(params),
@@ -839,6 +1270,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: ctx.storage,
       getMetadata: () => this.metadata,
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
+      getWebhookCallbackSenderAuth: () => webhookCallbackSenderAuth(this.env),
       getRecentAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
         this.partText.flush();
         return this.eventQueries.getRecentAssistantAnswersForUserMessage(
@@ -876,6 +1308,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       isRouteReady: () => this.route.state === 'ready',
       getSandboxStatus: () => this.getSandboxStatus(),
       request: (sandboxId, input) => this.terminalRequest(sandboxId, input),
+      checkUtsRevoked: this.utsSocketRevocationChecker(),
+      armUtsSocketAlarm: () => this.armUtsSocketAlarm(),
     });
     this.preview = createControlPlanePreview({
       getMetadata: () => this.metadata,
@@ -917,11 +1351,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer === null) {
       return { status: 'not_running' };
     }
-    return withDORetry(
-      () => this.sandboxPeerFor(sandboxId) ?? peer,
-      stub => stub.previewTarget(scope),
-      'previewTarget'
-    );
+    return peer.previewTarget(scope);
   }
 
   private async currentWrapperId(): Promise<string | undefined> {
@@ -1147,7 +1577,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         .warn('Worktree base adoption produced invalid session metadata');
       return false;
     }
-    await this.enqueue(async () => {
+    await this.enqueue('persistAdoptedBase', async () => {
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
       this.metadata = validated.data;
       if (this.registration !== null) {
@@ -1226,7 +1656,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     await migrate(this.db, migrations);
     const raw = await this.ctx.storage.get<unknown>(REGISTRATION_KEY);
-    const parsed = controlPlaneSessionRegistrationSchema.safeParse(raw);
+    const parsed = storedControlPlaneSessionRegistrationSchema.safeParse(raw);
     this.registration = parsed.success ? parsed.data : null;
     const rawMetadata = await this.ctx.storage.get<unknown>(SESSION_METADATA_KEY);
     if (rawMetadata === undefined) {
@@ -1256,12 +1686,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.workspaceStop = stop.success ? stop.data : { epoch: 0, at: 0, attempts: [] };
     this.messages = await this.loadMessages();
     this.route = await this.loadRoute();
-    const recoveryAt = z
-      .number()
-      .int()
-      .nonnegative()
-      .safeParse(await this.ctx.storage.get<unknown>(TRANSPORT_RECOVERY_KEY));
-    this.transportRecoveryAt = recoveryAt.success ? recoveryAt.data : null;
+    this.transportRecovery = parseTransportRecovery(
+      await this.ctx.storage.get<unknown>(TRANSPORT_RECOVERY_KEY),
+      this.sessionTimers()
+    );
     const parsedLocator = parseWipeLocator(
       await this.ctx.storage.get<unknown>(WIPE_LOCATOR_KEY),
       Date.now()
@@ -1275,6 +1703,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     } else {
       this.wipeLocator = parsedLocator.locator;
     }
+    await this.scheduleOversizedLogPrune();
+  }
+
+  async assertRegisteredSidebarParent(admission: string): Promise<void> {
+    await this.initialized;
+    await replaySidebarParent(
+      this.env,
+      this.ctx,
+      admission,
+      this.metadata,
+      this.runtimeAuthorization,
+      await this.ctx.storage.get('uts_sidebar_parent')
+    );
   }
 
   /**
@@ -1285,19 +1726,37 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * is rejected. Worktree siblings use `registerSessionFromMetadata`.
    */
   async createSessionWithInitialAdmission(
-    input: ControlPlaneSessionCreateInput
+    input: ControlPlaneSessionCreateInput,
+    utsPrepareBearer?: string,
+    sidebarAdmission?: string
   ): Promise<ControlPlaneSessionCreateResult> {
     await this.initialized;
     const parsed = controlPlaneSessionCreateInputSchema.safeParse(input);
     if (!parsed.success) return createFailure('BAD_REQUEST', 'Invalid session create input');
     const { metadata, message, sandboxSelection, runtimeAuthorizationSeal } = parsed.data;
+    if (utsPrepareBearer !== undefined && runtimeAuthorizationSeal !== undefined)
+      return createFailure('BAD_REQUEST', 'Conflicting runtime credentials');
 
     if (this.metadata !== null && this.registration !== null) {
+      const existingUts = await this.readUtsRuntimeDelegation();
+      if (
+        (existingUts !== undefined) !== (utsPrepareBearer !== undefined) ||
+        existingUts?.revoked
+      ) {
+        return createFailure('BAD_REQUEST', 'Registration credential does not match the session');
+      }
+      // A bot session is registered and driven only through the split registration.
+      if (this.metadata.auth.botRuntime || metadata.auth.botRuntime) {
+        return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+      }
       if (!this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)) {
         return createFailure(
           'BAD_REQUEST',
           'Registration does not match the existing session intent'
         );
+      }
+      if (sidebarAdmission !== undefined) {
+        await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
       const sent = await this.send(message);
       // A replay carries the stored initial message id, so the queued bound
@@ -1314,15 +1773,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // pattern after eviction and `getMetadata()` can never return null silently.
     const validated = CurrentSessionMetadataSchema.safeParse(storedMetadata);
     if (!validated.success) return createFailure('BAD_REQUEST', 'Invalid session metadata');
+    // A missing key stays optional: the registration builder fails closed only when a route
+    // actually carries encrypted secrets.
+    const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
+      this.env,
+      'AGENT_ENV_VARS_PRIVATE_KEY',
+      this.ctx
+    ).catch(() => undefined);
     let registration: ControlPlaneSessionRegistration;
     try {
       registration = buildControlPlaneSessionRegistration(
         validated.data,
         sandboxSelection,
-        this.env.AGENT_ENV_VARS_PRIVATE_KEY,
+        agentEnvVarsPrivateKey,
         {
           containmentEnabled: true,
           workerUrl: this.env.WORKER_URL,
+          utsRuntime: utsPrepareBearer !== undefined,
         }
       );
     } catch (error) {
@@ -1330,28 +1797,213 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, validated.data);
     if (sealed.type === 'failure') return sealed.failure;
+    const sidebarParent = await acceptSidebarParent(
+      this.env,
+      this.ctx,
+      sidebarAdmission,
+      validated.data,
+      sealed.authorization
+    );
 
-    await this.enqueue(async () => {
-      if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
-      await this.ctx.storage.put(REGISTRATION_KEY, registration);
-      this.registration = registration;
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
-      this.metadata = validated.data;
-      if (sealed.authorization !== undefined) {
-        await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
+    const registrationFailure = await this.enqueue(
+      'createSessionWithInitialAdmission',
+      async () => {
+        if (this.isRetiredRegistration(validated.data))
+          return createFailure('NOT_FOUND', 'Session was deleted');
+        if (utsPrepareBearer !== undefined) {
+          const registered = await this.registerUtsRuntime(
+            validated.data,
+            registration,
+            utsPrepareBearer,
+            sandboxSelection,
+            message.messageId
+          );
+          return registered ? null : createFailure('BAD_REQUEST', 'Runtime delegation refused');
+        }
+        if (this.metadata !== null && this.registration !== null) {
+          if (this.metadata.auth.botRuntime || metadata.auth.botRuntime) {
+            return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+          }
+          if (this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)) {
+            // A replay also retries a precreate the first registration could not finish.
+            this.announceHostedSession();
+            return null;
+          }
+          return createFailure(
+            'BAD_REQUEST',
+            'Registration does not match the existing session intent'
+          );
+        }
+        // A bot registers only through the split registration, which publishes its Session Ingest
+        // ownership first; this create refuses it before it stores or sends anything.
+        const botRefusal = await this.botRegistrationRefusal(
+          validated.data,
+          runtimeAuthorizationSeal !== undefined,
+          false
+        );
+        if (botRefusal !== null) return botRefusal;
+        if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
+        this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
+        const hostedRoot = validated.data.parentCloudAgentSessionId === undefined;
+        // Arm the recovery before the durable commit: an eviction after the write must still find
+        // the pending precreate. The flag shares that one atomic write.
+        if (hostedRoot) await this.armHostedPrecreateRecovery();
+        await this.ctx.storage.put({
+          [REGISTRATION_KEY]: registration,
+          [SESSION_METADATA_KEY]: serializeSessionMetadata(validated.data),
+          ...(sidebarParent === undefined ? {} : { uts_sidebar_parent: sidebarParent }),
+          ...(sealed.authorization === undefined
+            ? {}
+            : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
+          ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
+        });
+        this.registration = registration;
+        this.metadata = validated.data;
         this.runtimeAuthorization = sealed.authorization;
+        this.announceHostedSession();
+        return null;
       }
-    });
+    );
+    if (registrationFailure !== null) return registrationFailure;
 
     const sent = await this.send(message);
     // A fresh session has an empty queue, so the bound cannot refuse its first
     // message; a refusal is a transport error the caller retries, not a create
     // failure code.
     if (sent.type === 'queue-full') throw new Error('Pending message queue is full');
-    if (sent.type === 'session-not-found') {
+    if (sent.type !== 'ok') {
       return createFailure('INTERNAL', 'Session registration failed');
     }
     return this.admissionAck(message.messageId);
+  }
+
+  /**
+   * The bot invariant every first registration keeps, checked in its queue turn before it commits.
+   * A session holding a stored bot reservation registers only as that bot: the flag, the matching
+   * reservation and live lease, the lease's token and no user seal. A bot registration needs that
+   * reservation. So the flag Stop and Delete read agrees with the stored authority handles read.
+   * Only the split registration, which publishes the bot's Session Ingest ownership, may register
+   * a bot at all. Later metadata writes carry the registered auth forward unchanged.
+   */
+  private async botRegistrationRefusal(
+    metadata: SessionMetadata,
+    userSealed: boolean,
+    botRegistration: boolean
+  ): Promise<ReturnType<typeof createFailure> | null> {
+    if (metadata.auth.botRuntime && !botRegistration) {
+      return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+    }
+    if (!metadata.auth.botRuntime) {
+      return (await this.botRuntime.hasReservation())
+        ? createFailure('BAD_REQUEST', 'Bot runtime reservation denied')
+        : null;
+    }
+    const bot = await this.botRuntime.read();
+    const now = Date.now() / 1000;
+    return !bot ||
+      userSealed ||
+      metadata.identity.sessionId !== this.sessionId ||
+      bot.reservation.binding.subject !== metadata.identity.userId ||
+      bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
+      bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
+      bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
+      bot.reservation.deadline <= now ||
+      bot.lease.state !== 'active' ||
+      bot.lease.expiresAt <= now ||
+      bot.lease.token !== metadata.auth.kilocodeToken
+      ? createFailure('BAD_REQUEST', 'Bot runtime reservation denied')
+      : null;
+  }
+
+  async reserveBotRuntime(reservation: BotReservation, launchToken: string) {
+    await this.initialized;
+    return this.enqueue('reserveBotRuntime', () =>
+      this.botRuntime.reserve(reservation, launchToken, this.metadata !== null)
+    );
+  }
+
+  async hasBotReservation(): Promise<boolean> {
+    await this.initialized;
+    return this.enqueue('hasBotReservation', () => this.botRuntime.hasReservation());
+  }
+
+  async admitDiscordRunStream(initialMessageId: string, binding: BotGrantBinding): Promise<string> {
+    await this.initialized;
+    return this.enqueue('admitDiscordRunStream', async () => {
+      const bot = await this.botRuntime.read();
+      if (
+        !this.metadata?.auth.botRuntime ||
+        !bot ||
+        bot.lease.state !== 'active' ||
+        !('purpose' in bot.reservation.binding) ||
+        bot.reservation.binding.purpose !== 'discord-bot' ||
+        !sameBotGrant(bot.reservation.binding, binding) ||
+        bot.reservation.initialMessageId !== initialMessageId ||
+        this.metadata.initialMessage?.id !== initialMessageId ||
+        bot.reservation.kiloSessionId !== this.metadata.auth.kiloSessionId ||
+        bot.reservation.deadline <= Date.now() / 1000
+      )
+        throw botGrantDenied();
+      return registerDiscordRunStream(this.env, bot.reservation);
+    });
+  }
+
+  async isDiscordRunStreamLive(
+    kiloSessionId: string,
+    organizationId: string | null
+  ): Promise<boolean> {
+    await this.initialized;
+    const bot = await this.botRuntime.read();
+    return (
+      !!this.metadata?.auth.botRuntime &&
+      bot !== null &&
+      bot.lease.state === 'active' &&
+      'purpose' in bot.reservation.binding &&
+      bot.reservation.binding.purpose === 'discord-bot' &&
+      bot.reservation.kiloSessionId === kiloSessionId &&
+      this.metadata.auth.kiloSessionId === kiloSessionId &&
+      bot.reservation.binding.organizationId === organizationId &&
+      bot.reservation.deadline > Date.now() / 1000
+    );
+  }
+
+  async hasLiveBotRuntime(binding: BotGrantBinding): Promise<boolean> {
+    await this.initialized;
+    if (
+      !this.metadata ||
+      !this.metadata.auth.botRuntime ||
+      !(await this.botRuntime.matches(binding))
+    )
+      return false;
+    try {
+      return typeof (await this.botRuntime.getToken()) === 'string';
+    } catch (error) {
+      if (
+        error instanceof RuntimeAuthorizationExpiredError ||
+        error instanceof RuntimeAuthorizationRevokedError
+      )
+        return false;
+      throw error;
+    }
+  }
+
+  private async runtimeProxyBacking(): Promise<RuntimeProxyBacking | null> {
+    if (await this.isReservedBot()) {
+      const bot = await this.botRuntime.read();
+      return (
+        bot && {
+          id: bot.lease.delegationId,
+          resourceId: this.sessionId,
+          userId: bot.reservation.binding.subject,
+          state: bot.lease.state,
+          delegationExpiresAt: new Date(bot.reservation.deadline * 1000).toISOString(),
+        }
+      );
+    }
+    const parsed = RuntimeAuthorizationSchema.safeParse(
+      await this.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY)
+    );
+    return parsed.success ? parsed.data : null;
   }
 
   /**
@@ -1359,54 +2011,381 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * metadata so no caller has to. No message is admitted.
    */
   async registerSessionFromMetadata(
-    input: ControlPlaneSessionRegisterInput
+    input: ControlPlaneSessionRegisterInput,
+    botOwnership?: CreateSessionForCloudAgentParams,
+    utsPrepareBearer?: string,
+    sidebarAdmission?: string
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
-    if (!parsed.success) return createFailure('BAD_REQUEST', 'Invalid session register input');
-    const { metadata, sandboxSelection, runtimeAuthorizationSeal, initialCommands } = parsed.data;
-    // N3: a repeated register (for example a `withDORetry` replay carrying the
+    if (!parsed.success) {
+      return {
+        ...createFailure('BAD_REQUEST', 'Invalid session register input'),
+        rejectionReason: 'invalid_input',
+      };
+    }
+    return this.enqueue('registerSessionFromMetadata', () =>
+      this.registerSplitSession(parsed.data, botOwnership, utsPrepareBearer, sidebarAdmission)
+    );
+  }
+
+  private async registerSplitSession(
+    {
+      metadata,
+      sandboxSelection,
+      runtimeAuthorizationSeal,
+      initialCommands,
+    }: ControlPlaneSessionRegisterInput,
+    botOwnership?: CreateSessionForCloudAgentParams,
+    utsPrepareBearer?: string,
+    sidebarAdmission?: string
+  ): Promise<ControlPlaneSessionRegisterResult> {
+    // N3: a repeated register (for example a native retry replay carrying the
     // seal) must not touch the seal again. Match the stored intent and replay
     // success before unsealing; a different intent is rejected.
     if (this.metadata !== null && this.registration !== null) {
-      if (!this.matchesExistingRegistration(metadata, undefined, sandboxSelection)) {
-        return createFailure(
-          'BAD_REQUEST',
-          'Registration does not match the existing session intent'
-        );
+      const existingUts = await this.readUtsRuntimeDelegation();
+      if (
+        (existingUts !== undefined) !== (utsPrepareBearer !== undefined) ||
+        existingUts?.revoked
+      ) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Registration credential does not match the session'),
+          rejectionReason: 'authorization_invalid',
+        };
       }
+      if (metadata.auth.botRuntime && !(await this.botRuntime.read())) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
+          rejectionReason: 'invalid_input',
+        };
+      }
+      // Auth can renew or be issued per attempt; lifecycle uses Date.now() on each build.
+      // tryUpdate owns callback changes. Rebuilds refilter profile.builtinAgents and can replace
+      // credentials ignored by profileCreateIntent. The keyed ledger owns profile intent.
+      // Base adoption rewrites the base (ignored by repositoryFingerprint) and the stacked line.
+      // The authorization seal and initialCommands catalog are per-attempt values.
+      const sortedJson = (value: unknown) =>
+        JSON.stringify(value, (_key, entry: unknown) =>
+          entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+            ? Object.fromEntries(
+                Object.keys(entry)
+                  .sort()
+                  .map(key => [key, Reflect.get(entry, key)])
+              )
+            : entry
+        );
+      const selectionIntent = ({
+        containment: _containment,
+        ...selection
+      }: ControlPlaneSandboxSelection) => sortedJson(selection);
+      const storedSelection = this.registration.sandboxSelection;
+      const sameSelection =
+        storedSelection === undefined
+          ? getSandboxProviderBinding(this.metadata).kind === sandboxSelection.provider
+          : selectionIntent(storedSelection) === selectionIntent(sandboxSelection);
+      const storedAgent = this.metadata.agent;
+      const incomingAgent = metadata.agent;
+      const storedEnvironment = this.registration.environment ?? this.metadata.environment;
+      if (
+        this.metadata.auth.botRuntime !== metadata.auth.botRuntime ||
+        (metadata.auth.botRuntime &&
+          this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
+        !this.matchesExistingRegistration(
+          metadata,
+          metadata.initialMessage?.id,
+          sandboxSelection
+        ) ||
+        sortedJson(this.metadata.initialMessage) !== sortedJson(metadata.initialMessage) ||
+        storedAgent?.mode !== incomingAgent?.mode ||
+        storedAgent?.model !== incomingAgent?.model ||
+        storedAgent?.variant !== incomingAgent?.variant ||
+        withStackedWorkspaceInstruction(storedAgent?.appendSystemPrompt, undefined, '') !==
+          withStackedWorkspaceInstruction(incomingAgent?.appendSystemPrompt, undefined, '') ||
+        sortedJson(this.metadata.finalization) !== sortedJson(metadata.finalization) ||
+        JSON.stringify(storedEnvironment) !== JSON.stringify(metadata.environment) ||
+        !sameSelection
+      ) {
+        return {
+          ...createFailure(
+            'BAD_REQUEST',
+            'Registration does not match the existing session intent'
+          ),
+          rejectionReason: 'intent_mismatch',
+        };
+      }
+      if (sidebarAdmission !== undefined) {
+        await this.assertRegisteredSidebarParent(sidebarAdmission);
+      }
+      // A sibling registration replay retries a precreate the first attempt could not finish.
+      this.announceHostedSession();
       return { success: true };
     }
+    // A missing key stays optional: the registration builder fails closed only when a route
+    // actually carries encrypted secrets.
+    const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
+      this.env,
+      'AGENT_ENV_VARS_PRIVATE_KEY',
+      this.ctx
+    ).catch(() => undefined);
     let registration: ControlPlaneSessionRegistration;
     try {
       registration = buildControlPlaneSessionRegistration(
         metadata,
         sandboxSelection,
-        this.env.AGENT_ENV_VARS_PRIVATE_KEY,
+        agentEnvVarsPrivateKey,
         {
           containmentEnabled: true,
           workerUrl: this.env.WORKER_URL,
+          utsRuntime: utsPrepareBearer !== undefined,
         }
       );
     } catch (error) {
-      return createFailure('BAD_REQUEST', errorMessage(error));
+      return {
+        ...createFailure('BAD_REQUEST', errorMessage(error)),
+        rejectionReason: registrationBuilderRejectionReason(error),
+      };
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, metadata);
-    if (sealed.type === 'failure') return sealed.failure;
-    await this.enqueue(async () => {
-      // Finish seeding before metadata can make a registration retry return success.
-      if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
-      if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
-      await this.ctx.storage.put(REGISTRATION_KEY, registration);
-      this.registration = registration;
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
-      this.metadata = metadata;
-      if (sealed.authorization !== undefined) {
-        await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
-        this.runtimeAuthorization = sealed.authorization;
+    if (sealed.type === 'failure') {
+      return {
+        ...sealed.failure,
+        rejectionReason: sealed.rejectionReason,
+        ...(sealed.secretFailure === undefined ? {} : { secretFailure: sealed.secretFailure }),
+      };
+    }
+    if (this.isRetiredRegistration(metadata)) {
+      return {
+        ...createFailure('NOT_FOUND', 'Session was deleted'),
+        rejectionReason: 'intent_mismatch',
+      };
+    }
+    const serialized = serializeSessionMetadata(metadata);
+    const botRefusal = await this.botRegistrationRefusal(
+      metadata,
+      runtimeAuthorizationSeal !== undefined,
+      true
+    );
+    if (botRefusal !== null) return { ...botRefusal, rejectionReason: 'intent_mismatch' };
+    if (metadata.auth.botRuntime) {
+      const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
+      if (
+        !ownership.success ||
+        ownership.data.sessionId !== metadata.auth.kiloSessionId ||
+        ownership.data.kiloUserId !== metadata.identity.userId ||
+        ownership.data.organizationId !== metadata.identity.orgId ||
+        ownership.data.cloudAgentSessionId !== this.sessionId ||
+        ownership.data.cloneFromKiloSessionId !== undefined ||
+        ownership.data.cloudAgentWorktreeId !== undefined
+      ) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Invalid bot session ownership'),
+          rejectionReason: 'intent_mismatch',
+        };
       }
+      // The queue turn is the only place this session's ownership is
+      // published, so concurrent registrations cannot publish it twice.
+      const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
+      if (outcome.status !== 'ready') {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot session ownership was not accepted'),
+          rejectionReason: 'intent_mismatch',
+        };
+      }
+    }
+    const sidebarParent = await acceptSidebarParent(
+      this.env,
+      this.ctx,
+      sidebarAdmission,
+      metadata,
+      sealed.authorization
+    );
+    // Finish seeding before metadata can make a registration retry return success.
+    if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
+    if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
+    if (utsPrepareBearer !== undefined) {
+      const registered =
+        runtimeAuthorizationSeal === undefined &&
+        (await this.registerUtsRuntime(metadata, registration, utsPrepareBearer, sandboxSelection));
+      return registered
+        ? { success: true }
+        : {
+            ...createFailure('BAD_REQUEST', 'Runtime delegation refused'),
+            rejectionReason: 'authorization_invalid',
+          };
+    }
+    this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
+    const hostedRoot = metadata.parentCloudAgentSessionId === undefined;
+    if (hostedRoot) await this.armHostedPrecreateRecovery();
+    await this.ctx.storage.put({
+      [REGISTRATION_KEY]: registration,
+      [SESSION_METADATA_KEY]: serialized,
+      ...(sidebarParent === undefined ? {} : { uts_sidebar_parent: sidebarParent }),
+      ...(sealed.authorization === undefined
+        ? {}
+        : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
+      ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
     });
+    this.registration = registration;
+    this.metadata = metadata;
+    this.runtimeAuthorization = sealed.authorization;
+    this.announceHostedSession();
     return { success: true };
+  }
+
+  private utsInference: { authorizationId: string; token: string; usableUntil: number } | undefined;
+  private utsRenewal: { authorizationId: string; promise: Promise<string | null> } | undefined;
+
+  private async readUtsInferenceToken(custody: RuntimeDelegationCustody): Promise<string | null> {
+    const now = Date.now();
+    const cached = this.utsInference;
+    if (cached?.authorizationId === custody.proxyAuthorizationId && cached.usableUntil > now) {
+      return cached.token;
+    }
+    if (this.utsRenewal?.authorizationId === custody.proxyAuthorizationId) {
+      return this.utsRenewal.promise;
+    }
+    const renewal = {
+      authorizationId: custody.proxyAuthorizationId,
+      promise: this.renewUtsInferenceToken(custody, now),
+    };
+    this.utsRenewal = renewal;
+    this.ctx.waitUntil(renewal.promise.catch(() => undefined));
+    try {
+      return await renewal.promise;
+    } finally {
+      if (this.utsRenewal === renewal) this.utsRenewal = undefined;
+    }
+  }
+
+  private async renewUtsInferenceToken(
+    custody: RuntimeDelegationCustody,
+    now: number
+  ): Promise<string | null> {
+    const issued = await renewRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
+      delegationId: custody.delegation_id,
+      signal: runtimeDelegationSignal(),
+    });
+    if (issued.status === 'refused') {
+      if (issued.reason === 'invalid_grant') return null;
+      throw new Error('Runtime inference renewal unavailable');
+    }
+    const current = await this.readUtsRuntimeDelegation();
+    if (
+      current?.proxyAuthorizationId !== custody.proxyAuthorizationId ||
+      current.revoked ||
+      !delegationMatchesMetadata(current, this.metadata)
+    )
+      return null;
+    const usableUntil = Math.min(
+      now + 5_000,
+      now + issued.expiresInSeconds * 1000,
+      custody.deadlineSeconds * 1000
+    );
+    if (usableUntil <= Date.now()) return null;
+    this.utsInference = {
+      authorizationId: custody.proxyAuthorizationId,
+      token: issued.accessToken,
+      usableUntil,
+    };
+    return issued.accessToken;
+  }
+
+  private async readUtsRuntimeDelegation(): Promise<RuntimeDelegationCustody | undefined> {
+    const parsed = runtimeDelegationCustodySchema.safeParse(
+      await this.ctx.storage.get(RUNTIME_DELEGATION_KEY)
+    );
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  private async registerUtsRuntime(
+    metadata: SessionMetadata,
+    registration: ControlPlaneSessionRegistration,
+    bearer: string,
+    sandboxSelection: Parameters<typeof buildControlPlaneSessionRegistration>[1],
+    messageId?: string
+  ): Promise<boolean> {
+    if (this.metadata !== null || this.registration !== null) {
+      const existing = await this.readUtsRuntimeDelegation();
+      return (
+        existing !== undefined &&
+        !existing.revoked &&
+        this.matchesExistingRegistration(metadata, messageId, sandboxSelection)
+      );
+    }
+    const identity = runtimeDelegationIdentity(metadata);
+    if (!identity || metadata.auth.kilocodeToken || metadata.allowSubagentSessions) return false;
+    const call = runtimeDelegationCall(this.env, 'exchange');
+    const pending = await this.ctx.storage.get(RUNTIME_DELEGATION_KEY);
+    if (pending !== undefined) {
+      const abandoned = runtimeDelegationCustodySchema.safeParse(pending);
+      if (abandoned.success && delegationMatchesMetadata(abandoned.data, metadata)) {
+        await this.revokeUtsRuntimeDelegation(abandoned.data);
+        return false;
+      }
+    }
+    const reserved = runtimeDelegationReservationSchema.safeParse(pending);
+    if (
+      pending !== undefined &&
+      (!reserved.success || !delegationMatchesMetadata(reserved.data, metadata))
+    ) {
+      throw new Error('Runtime delegation exchange outcome unavailable');
+    }
+    const deadlineSeconds = reserved.success
+      ? reserved.data.deadlineSeconds
+      : runtimeDelegationDeadlineSeconds(this.env);
+    if (deadlineSeconds * 1000 <= Date.now()) return false;
+    // Uncertain outcomes are never exchanged again within the original issuer lease.
+    if (reserved.success && !reserved.data.retryable)
+      throw new Error('Runtime delegation exchange outcome unavailable');
+    const reservation = { ...identity, deadlineSeconds };
+    await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, reservation);
+    const issued = await createRuntimeDelegation(call, {
+      subjectToken: bearer,
+      deadlineSeconds,
+      signal: runtimeDelegationSignal(),
+    });
+    if (issued.status === 'refused') {
+      if (issued.reason !== 'unavailable' && issued.reason !== 'invalid_response') {
+        await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...reservation, retryable: true });
+      }
+      if (issued.reason === 'invalid_grant') return false;
+      logger.withFields({ reason: issued.reason }).warn('Runtime delegation exchange refused');
+      throw new Error('Runtime delegation exchange unavailable');
+    }
+    if (issued.delegationId === undefined)
+      throw new Error('Runtime delegation exchange unavailable');
+    const custody = runtimeDelegationCustodySchema.parse({
+      ...reservation,
+      delegation_id: issued.delegationId,
+      proxyAuthorizationId: crypto.randomUUID(),
+    });
+    try {
+      await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
+      if (deadlineSeconds * 1000 <= Date.now())
+        throw new Error('Runtime delegation deadline elapsed');
+      metadata = {
+        ...metadata,
+        auth: { ...metadata.auth, runtimeCredentialKind: 'uts-inference' },
+      };
+      if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
+      this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
+      const hostedRoot = metadata.parentCloudAgentSessionId === undefined;
+      if (hostedRoot) await this.armHostedPrecreateRecovery();
+      await this.ctx.storage.put({
+        [RUNTIME_DELEGATION_KEY]: custody,
+        [REGISTRATION_KEY]: registration,
+        [SESSION_METADATA_KEY]: serializeSessionMetadata(metadata),
+        ...(hostedRoot ? { [HOSTED_PRECREATE_PENDING_KEY]: true } : {}),
+      });
+    } catch (error) {
+      await this.revokeUtsRuntimeDelegation({ ...custody, revoked: true });
+      throw error;
+    }
+    this.registration = registration;
+    this.metadata = metadata;
+    this.announceHostedSession();
+    return true;
   }
 
   /** Grouped metadata for the worktree and management handlers (H3). */
@@ -1448,6 +2427,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const authorization = await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY);
     if (authorization === undefined) return null;
+    const sidebarParent = WorkspaceParentBindingSchema.safeParse(
+      await this.ctx.storage.get('uts_sidebar_parent')
+    );
     const children = this.db
       .select({
         cloudAgentSessionId: cloudAgentChildSessions.child_session_id,
@@ -1461,6 +2443,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return {
       metadata,
       authorization,
+      ...(sidebarParent.success ? { sidebarParent: sidebarParent.data } : {}),
       children: children.map(row => ({
         cloudAgentSessionId: row.cloudAgentSessionId,
         ...(row.initialMessageId === null ? {} : { initialMessageId: row.initialMessageId }),
@@ -1472,29 +2455,98 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * H4/R1: mints and persists the runtime credential proxy handle for a connected
    * route. The Sandbox DO reads its own allocation fence and passes it in, so this
-   * never calls back into the Sandbox DO queue. `null` means no active runtime
-   * authorization (or no backing token); the caller fails the route closed.
+   * never calls back into the Sandbox DO queue. `null` means no handle was minted
+   * without a confirmed authorization denial.
    */
   async issueRuntimeCredentialProxyGrant(
-    fence: ControlRuntimeCredentialProxyFence
-  ): Promise<string | null> {
+    fence: ControlRuntimeCredentialProxyFence,
+    issuance?: RuntimeProxyIssuance
+  ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
+    const delegation = await this.readUtsRuntimeDelegation();
+    if (delegation !== undefined) {
+      return issuePersistedRuntimeProxyGrant({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        metadata: this.metadata,
+        authorization: null,
+        fence,
+        token: null,
+        mode: 'contained',
+        delegation,
+        // Delegated-runtime handles have no sandbox grant yet; keep the matched Worker issuer.
+        issuer: 'legacy',
+      });
+    }
+    // A stop that settles while this call is in flight fences it even before its attempt is known.
+    const stopEpoch = this.workspaceStop.epoch;
     // Read the backing token first so metadata/authorization are read after it and
     // reflect the latest state at issuance time (parity with the legacy
-    // `SandboxSession.ts` token-then-fence read order).
-    const token = await this.getRuntimeToken();
-    const metadata = await this.getMetadata();
-    const authorization = RuntimeAuthorizationSchema.safeParse(
-      await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-    );
+    // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
+    // and every destination's token shares it.
+    const botRuntime = await this.isReservedBot();
+    const destination = botRuntime ? 'kilo-gateway' : 'kilo-api';
+    const token = await this.getRuntimeToken(destination).catch((error: unknown) => {
+      const denial = runtimeProxyAuthorizationDenial(error);
+      if (denial) return denial;
+      throw error;
+    });
+    if (token !== null && typeof token !== 'string') return token;
+    let metadata = await this.getMetadata();
+    // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
+    // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
+    let sandboxSessionKey: string | undefined;
+    const grantSelected = !botRuntime && (await this.sandboxGrantSelected());
+    // A UTS handle names its sandbox grant, so the grant gate selects the issuer too: until the
+    // grant routes are deployed, user runtimes keep the Worker-signed handle.
+    const issuer = grantSelected ? 'uts' : 'legacy';
+    if (grantSelected) {
+      const attemptId = issuance?.attemptId;
+      if (attemptId === undefined) return null;
+      const admission = await this.enqueue('issueRuntimeCredentialProxyGrant', async () => {
+        // Checked in the queue after any stop or delete queued ahead of this call: only the
+        // session's current route attempt, with no stop settled since the call began, admits.
+        // A Stop clears the current attempt and a new attempt replaces it, so a frame of any
+        // earlier attempt, even on an allocation a newer attempt shares, admits nothing.
+        if (this.registration === null || this.workspaceStop.epoch !== stopEpoch) {
+          return 'unavailable' as const;
+        }
+        metadata = await this.getMetadata();
+        const authorization = RuntimeAuthorizationSchema.safeParse(
+          await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
+        );
+        if (!authorization.success || metadata === null) return 'unavailable' as const;
+        const outcome = await admitSandboxGrant({
+          env: this.env,
+          ctx: this.ctx,
+          storage: this.ctx.storage,
+          sessionId: metadata.identity.sessionId,
+          authorization: authorization.data,
+          allocationId: fence.allocationId,
+          attemptId,
+        });
+        // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
+        await this.retireSandboxGrantsNow(false);
+        return outcome;
+      });
+      if (admission === 'refused') return { type: 'denied', reason: 'issuer_refused' };
+      if (admission === 'unavailable') return null;
+      sandboxSessionKey = admission.sessionKey;
+    }
+    const authorization = await this.runtimeProxyBacking();
     return issuePersistedRuntimeProxyGrant({
       env: this.env,
+      ctx: this.ctx,
       storage: this.ctx.storage,
       metadata,
-      authorization: authorization.success ? authorization.data : null,
+      authorization,
       fence,
       token,
       mode: 'contained',
+      ...(sandboxSessionKey === undefined ? {} : { sandboxSessionKey }),
+      issuer,
+      botRuntime,
     });
   }
 
@@ -1503,32 +2555,509 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * proxy endpoint. The handle is minted and bound by the Sandbox DO when it
    * sends `session.prepare` on a connected socket (R1).
    */
-  async resolveRuntimeCredentialProxyGrant(handle: string): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView?: ScopeGrantView;
-  } | null> {
+  async resolveRuntimeCredentialProxyGrant(
+    handle: string,
+    originProof?: string,
+    destination?: RuntimeTokenDestination | 'ingest-binding',
+    allowUtsInference = false,
+    /** The kilo session being uploaded, which may belong to a sibling root of the same scope. */
+    uploadSessionID?: string,
+    /** Set only by the Session Sync upload authorization; legacy ingest and export omit it. */
+    uploadIntent?: 'session-sync'
+  ): Promise<RuntimeProxyGrantResolution> {
+    // A receipt records the decision, never the handle, the origin proof or the credential.
+    const startedAt = Date.now();
+    const receipt = async (
+      outcome: 'allowed' | 'denied' | 'error',
+      decision: 'grant_returned' | 'grant_denied' | 'resolution_error'
+    ): Promise<void> => {
+      await logRuntimeProxyReceipt({
+        operation: 'resolveRuntimeCredentialProxyGrant',
+        outcome,
+        caller: destination === 'ingest-binding' ? 'session-ingest' : 'runtime-credential-proxy',
+        decision,
+        sessionId: this.metadata?.identity.sessionId,
+        sandboxId: this.metadata?.workspace?.sandboxId,
+        startedAt,
+      });
+    };
+    try {
+      const resolution = await this.resolveRuntimeProxyGrant(
+        handle,
+        originProof,
+        destination,
+        allowUtsInference,
+        undefined,
+        uploadSessionID,
+        uploadIntent
+      );
+      const denied = resolution === null || ('type' in resolution && resolution.type === 'denied');
+      await receipt(denied ? 'denied' : 'allowed', denied ? 'grant_denied' : 'grant_returned');
+      return resolution;
+    } catch (error) {
+      await receipt('error', 'resolution_error');
+      throw error;
+    }
+  }
+
+  async resolvePresenceRunnerGrant(handle: string, originProof: string) {
+    const credential = await this.resolveRuntimeProxyGrant(
+      handle,
+      originProof,
+      'ingest-binding',
+      false,
+      'presence-runner'
+    );
+    if (!credential || 'type' in credential || !credential.verifiedAllocationId) return null;
+    return {
+      userId: credential.runtimeAuthorization.userId,
+      organizationId: credential.organizationId,
+      verifiedAllocationId: credential.verifiedAllocationId,
+    };
+  }
+
+  /**
+   * Authorizes one personal commit-signing attempt for a handle the Worker
+   * facade already verified. The handle must match this session's persisted
+   * runtime grant, and the Sandbox DO must still see a live binding for the
+   * routed session; that DO then applies its strict origin, wrapper, workspace
+   * unanimity and daily quota gates.
+   */
+  async authorizeGitCommitSigning(
+    handle: string,
+    originProof?: string
+  ): Promise<SessionGitCommitSigningAuthorization> {
     await this.initialized;
-    let local: {
-      token: string;
-      organizationId?: string;
-      runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    } | null = null;
+    const metadata = await this.getMetadata();
+    const sandboxId = metadata?.workspace?.sandboxId;
+    const kiloSessionId = metadata?.auth.kiloSessionId;
+    const directory = this.registration?.spec.directory ?? metadata?.workspace?.workspacePath;
+    if (
+      metadata === null ||
+      sandboxId === undefined ||
+      kiloSessionId === undefined ||
+      directory === undefined
+    ) {
+      return {
+        type: 'denied',
+        reason: 'handle_invalid',
+        ...(sandboxId === undefined ? {} : { sandboxId }),
+      };
+    }
+    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
+      () => null
+    );
+    const issuer = await this.runtimeHandleIssuer();
+    const claims =
+      issuer === 'uts'
+        ? isUtsRuntimeHandle(handle)
+          ? await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
+          : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle)
+        : verifyRuntimeCredentialProxyHandleWithSecret(secret, handle);
+    const [storedGrant, authorization, delegation] = await Promise.all([
+      this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+      this.runtimeProxyBacking(),
+      this.readUtsRuntimeDelegation(),
+    ]);
+    const stored = runtimeProxyGrantSchema.safeParse(storedGrant);
+    const now = Date.now();
+    // A reissued or revoked authorization mints a new id, and the grant it
+    // replaced can no longer sign even while its route and SCM grant stay live.
+    // A delegated runtime binds the same grant to its custody instead.
+    const grantAuthorizationId = stored.success ? stored.data.authorizationId : null;
+    const authorizationLive =
+      authorization !== null &&
+      authorization.state === 'active' &&
+      Date.parse(authorization.delegationExpiresAt) > now;
+    const delegationLive =
+      delegation !== undefined &&
+      !delegation.revoked &&
+      delegation.deadlineSeconds * 1000 > now &&
+      delegationMatchesMetadata(delegation, metadata);
+    if (
+      secret === null ||
+      claims === null ||
+      !('sessionId' in claims) ||
+      claims.sessionId !== this.sessionId ||
+      claims.userId !== metadata.identity.userId ||
+      claims.kiloSessionId !== kiloSessionId ||
+      !stored.success ||
+      !(
+        (authorizationLive && authorization.id === grantAuthorizationId) ||
+        (delegationLive && delegation.proxyAuthorizationId === grantAuthorizationId)
+      ) ||
+      !matchesRuntimeProxyGrantHandle(stored.data, claims)
+    ) {
+      return { type: 'denied', reason: 'handle_invalid', sandboxId };
+    }
+    if (this.sandboxPeerFor(sandboxId) === null) return { type: 'unavailable' };
+    let fence: Awaited<ReturnType<typeof readRuntimeProxyFence>>;
+    try {
+      fence = await readRuntimeProxyFence({
+        getPeer: () => this.sandboxPeerFor(sandboxId),
+        request: {
+          ownerId: metadata.identity.userId,
+          sessionId: metadata.identity.sessionId,
+          kiloSessionId,
+          directory,
+          handle,
+          ...(originProof === undefined ? {} : { originProof }),
+        },
+        correlation: {
+          sessionId: metadata.identity.sessionId,
+          kiloSessionId,
+          sandboxId,
+        },
+      });
+    } catch (error) {
+      return classifyRuntimeProxyFenceError(error) === 'deny'
+        ? { type: 'denied', reason: 'runtime_binding_changed', sandboxId }
+        : { type: 'unavailable' };
+    }
+    if (fence === null) return { type: 'denied', reason: 'runtime_binding_changed', sandboxId };
+    // A UTS handle names the connection it was minted for; a reconnect before
+    // this call makes it stale. A Worker-signed handle keeps its grant binding.
+    if ('fence' in claims && !runtimeProxyClaimsMatchFence(claims, fence.fence)) {
+      return { type: 'denied', reason: 'runtime_binding_changed', sandboxId };
+    }
+    // The stored grant carries the physical binding for a Worker-signed handle,
+    // whose claims name no fence. An allocation that was replaced cannot sign.
+    if (!sameRuntimeProxyGrantFence(stored.data, fence.fence)) {
+      return { type: 'denied', reason: 'runtime_binding_changed', sandboxId };
+    }
+    const peer = this.sandboxPeerFor(sandboxId);
+    if (peer === null) return { type: 'unavailable' };
+    try {
+      return await withTimeout(
+        peer.authorizeGitCommitSigning({
+          sessionId: this.sessionId,
+          fence: fence.fence,
+          ...(originProof === undefined ? {} : { originProof }),
+        }),
+        this.sessionTimers().scopeResolutionMs,
+        'Personal commit signing authorization timed out'
+      );
+    } catch {
+      return { type: 'unavailable' };
+    }
+  }
+
+  /**
+   * The Sandbox DO's ordered lease bind: the only writer of Session Sync's producer lease. The
+   * incoming `incarnationSeq` is strictly monotonic at the Sandbox DO, so a resumed caller from an
+   * older incarnation is refused without any Session Sync call.
+   */
+  async ensureHostedLease(input: unknown): Promise<HostedLeaseDecision> {
+    await this.initialized;
+    const parsed = z
+      .strictObject({
+        allocationID: z.string().min(1).max(256),
+        wrapperInstanceID: z.string().min(1).max(256),
+        incarnationSeq: z.number().int().nonnegative(),
+      })
+      .safeParse(input);
+    if (!parsed.success) return { kind: 'stale_incarnation' };
+    this.announceHostedSession();
+    return await this.hostedLease.bind(parsed.data);
+  }
+
+  /**
+   * A read-only view of this session's committed lease for one verified runtime incarnation. It
+   * never advances the lease; an upload authorization is not an ordering authority.
+   */
+  async readHostedProducer(input: unknown): Promise<HostedLeaseRead> {
+    await this.initialized;
+    const parsed = z
+      .strictObject({
+        allocationID: z.string().min(1).max(256),
+        wrapperInstanceID: z.string().min(1).max(256),
+      })
+      .safeParse(input);
+    if (!parsed.success) return { kind: 'none' };
+    this.announceHostedSession();
+    return this.hostedLease.readVerified(parsed.data);
+  }
+
+  /**
+   * The Session Sync identity of this session, or null before it is registered. A subagent child
+   * is not a workspace chat: it stays a native `idle_90d` session, is never precreated as hosted,
+   * and has no producer lease of its own.
+   */
+  private hostedSessionIdentity(): {
+    kiloSessionId: string;
+    cloudAgentSessionId: string;
+    userId: string;
+    organizationId: string | null;
+  } | null {
+    const metadata = this.metadata;
+    const registration = this.registration;
+    if (metadata === null || registration === null) return null;
+    if (metadata.parentCloudAgentSessionId !== undefined) return null;
+    return {
+      kiloSessionId: registration.spec.kiloSessionId,
+      cloudAgentSessionId: this.sessionId,
+      userId: metadata.identity.userId,
+      organizationId: metadata.identity.orgId ?? null,
+    };
+  }
+
+  /**
+   * Mirrors one committed list-status snapshot into the hosted summary. Status and activity only.
+   * The snapshot's `rename` is the CLI's generated title, which must never replace the user's.
+   */
+  private mirrorHostedMetadata(update: PublishCloudAgentSessionStatusParams): Promise<unknown> {
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) return Promise.resolve();
+    const activityAt =
+      update.lastActivityAt === undefined ? undefined : Date.parse(update.lastActivityAt);
+    return updateHostedSessionMetadata(this.env, this.ctx, {
+      ...identity,
+      status: update.status,
+      ...(activityAt === undefined || !Number.isFinite(activityAt) ? {} : { activityAt }),
+    });
+  }
+
+  /**
+   * The hosted producer for one upload authorization. It is read-only: a stored lease bound to the
+   * verified incarnation attaches directly. Otherwise it asks the Sandbox DO to bind its own
+   * current incarnation, never the caller's possibly paused pair. That covers a first bind and a
+   * restart whose bind was skipped or failed: a matching answer attaches, an answer for another
+   * pair denies the stale caller, and an unreachable bind throws so Session Sync answers a
+   * retryable 503.
+   */
+  private async hostedProducerForUpload(input: {
+    uploadSessionID: string | undefined;
+    verified: { allocationID: string; wrapperInstanceID: string };
+    scopeView: ScopeGrantView | undefined;
+    userId: string;
+    peer: ControlPlaneSandboxPeer | null;
+  }): Promise<HostedProducer | 'deny' | undefined> {
+    const identity = this.hostedSessionIdentity();
+    // A wiped handle owner has no identity of its own, but a surviving sibling chat can still be
+    // resolved from the scope view. Without an explicit uploaded session there is nothing to map.
+    if (identity === null && input.uploadSessionID === undefined) return undefined;
+    const owner = uploadLeaseOwner({
+      kiloSessionId: input.uploadSessionID,
+      // The DO's own session id is always known, even when the hosted identity is not. It makes
+      // the session's own member root in its sandbox grant classify as self, never as its sibling.
+      selfKiloSessionId: identity?.kiloSessionId ?? '',
+      selfCloudAgentSessionId: this.sessionId,
+      memberRoots: input.scopeView?.memberRoots ?? [],
+    });
+    // A subagent child is a native `idle_90d` session, never a precreated hosted session.
+    if (owner.kind === 'descendant') return undefined;
+    // Only a confirmed subagent child uploads without a producer. A self root whose hosted
+    // identity is unreadable (an unreadable registration or a wiped owner) still resolves its own
+    // verified lease: Session Sync refuses a write that omits a producer it already committed.
+    if (
+      owner.kind === 'self' &&
+      identity === null &&
+      this.metadata?.parentCloudAgentSessionId !== undefined
+    ) {
+      return undefined;
+    }
+    const ownerCloudAgentSessionId =
+      owner.kind === 'self' ? this.sessionId : owner.cloudAgentSessionId;
+    const read = async (): Promise<HostedLeaseRead> =>
+      owner.kind === 'self'
+        ? this.hostedLease.readVerified(input.verified)
+        : await this.readRemoteHostedProducer(
+            input.userId,
+            ownerCloudAgentSessionId,
+            input.verified
+          );
+    const lease = await read();
+    const action = uploadLeaseAction(lease);
+    if (action.kind === 'attach')
+      return { allocationID: input.verified.allocationID, producerEpoch: action.producerEpoch };
+    if (action.kind === 'omit') return undefined;
+    // Nothing bound for this incarnation, or a cached pair from an earlier one: the Sandbox DO
+    // checks with its own current incarnation. A confirmed non-hosted session uploads without a
+    // producer; a stale caller is denied; a configured deployment retries instead of answering a
+    // non-retryable 403.
+    const bind = await this.ensureHostedLeaseFromSandbox(input.peer, ownerCloudAgentSessionId);
+    const bound = uploadLeaseFromBind({
+      verified: input.verified,
+      result: bind,
+      leaseConfigured: this.env.SESSION_SYNC !== undefined && this.env.STS !== undefined,
+    });
+    if (bound.kind === 'attach')
+      return { allocationID: input.verified.allocationID, producerEpoch: bound.producerEpoch };
+    if (bound.kind === 'omit') return undefined;
+    if (bound.kind === 'deny') return 'deny';
+    throw new HostedLeaseUnavailableError('lease_unbound');
+  }
+
+  /**
+   * Adds the hosted producer to a resolved credential when the grant is for Session Sync uploads.
+   * A stale caller is denied; a missing committed lease asks the Sandbox DO to bind and then
+   * re-reads. A transient failure throws a retryable error instead of omitting the producer, so
+   * Session Sync answers 503 rather than a non-retryable 403.
+   */
+  private async attachHostedProducer(
+    credential: RuntimeProxyCredential,
+    input: {
+      ingestDestination: boolean;
+      uploadSessionID: string | undefined;
+      verified: { allocationID: string; wrapperInstanceID: string } | undefined;
+      scopeView: ScopeGrantView | undefined;
+    }
+  ): Promise<RuntimeProxyCredential | 'deny'> {
+    if (!input.ingestDestination) return credential;
+    if (input.verified === undefined) {
+      // A served grant always carries its verified fence. Without one the caller cannot be
+      // matched to a lease; a session that has a committed lease must retry with a fresh handle.
+      if (this.hostedLease.hasCommittedLease()) {
+        throw new HostedLeaseUnavailableError('lease_unverified');
+      }
+      return credential;
+    }
+    // A wiped handle owner has no metadata, but its scope locator still reaches the sandbox peer,
+    // so a surviving sibling's lease can be read and bound through the same fallback.
+    const sandboxId = this.metadata?.workspace?.sandboxId ?? null;
+    const peer = sandboxId === null ? this.scopeResolutionPeer() : this.sandboxPeerFor(sandboxId);
+    const producer = await this.hostedProducerForUpload({
+      uploadSessionID: input.uploadSessionID,
+      verified: input.verified,
+      scopeView: input.scopeView,
+      userId: credential.runtimeAuthorization.userId,
+      peer,
+    });
+    if (producer === 'deny') return 'deny';
+    return producer === undefined ? credential : { ...credential, hostedProducer: producer };
+  }
+
+  private async readRemoteHostedProducer(
+    userId: string,
+    cloudAgentSessionId: string,
+    verified: { allocationID: string; wrapperInstanceID: string }
+  ): Promise<HostedLeaseRead> {
+    const deadlineAt = Date.now() + HOSTED_LEASE_BIND_MS;
+    return await withCallScope<HostedLeaseRead>({ deadlineAt }, () =>
+      getSandboxSessionStub(this.env, userId, cloudAgentSessionId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      }).readHostedProducer(verified)
+    );
+  }
+
+  private async ensureHostedLeaseFromSandbox(
+    peer: ControlPlaneSandboxPeer | null,
+    cloudAgentSessionId: string
+  ): Promise<SessionSyncLeaseBindResult> {
+    if (peer === null) return { kind: 'unavailable' };
+    try {
+      return await withTimeout(
+        peer.ensureSessionSyncLeaseForSession(cloudAgentSessionId),
+        HOSTED_LEASE_BIND_MS,
+        'Session Sync lease bind timed out'
+      );
+    } catch {
+      return { kind: 'unavailable' };
+    }
+  }
+
+  /** The one precreate call, replaceable in tests without a module mock. */
+  private hostedPrecreate = precreateHostedSession;
+
+  private hostedPrecreatePending(): boolean {
+    return this.ctx.storage.kv.get<boolean>(HOSTED_PRECREATE_PENDING_KEY) === true;
+  }
+
+  private clearHostedPrecreatePending(): void {
+    this.ctx.storage.kv.delete(HOSTED_PRECREATE_PENDING_KEY);
+    this.ctx.storage.kv.delete(HOSTED_PRECREATE_RETRY_AT_KEY);
+    this.ctx.storage.kv.delete(HOSTED_PRECREATE_FAILURES_KEY);
+  }
+
+  /** Arms the recovery without ever delaying an alarm another obligation already set earlier. */
+  private async armHostedPrecreateRecovery(
+    at = Date.now() + HOSTED_PRECREATE_INITIAL_RETRY_MS
+  ): Promise<void> {
+    const existing = await this.ctx.storage.getAlarm();
+    const maintenanceAt = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      firstAlarmAt(maintenanceAt === undefined ? existing : maintenanceAt, at)
+    );
+    if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /**
+   * Runs the pending precreate. The flag is written atomically with the registration, so an
+   * eviction between the registration write and this call still recovers. A failure keeps the
+   * flag and backs off; success, an existing hosted row, a tombstone or an unconfigured
+   * deployment clears it.
+   */
+  private async retryHostedPrecreate(): Promise<void> {
+    if (!this.hostedPrecreatePending()) return;
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) {
+      this.clearHostedPrecreatePending();
+      return;
+    }
+    const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
+    if (typeof retryAt === 'number' && retryAt > Date.now()) return;
+    const result = await this.hostedPrecreate(this.env, this.ctx, {
+      ...identity,
+      createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
+    });
+    if (result === 'failed') {
+      const failures = (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_FAILURES_KEY) ?? 0) + 1;
+      const delay = Math.min(
+        HOSTED_PRECREATE_INITIAL_RETRY_MS * 2 ** (failures - 1),
+        HOSTED_PRECREATE_MAX_RETRY_MS
+      );
+      this.ctx.storage.kv.put(HOSTED_PRECREATE_FAILURES_KEY, failures);
+      this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, Date.now() + delay);
+      await this.armHostedPrecreateRecovery(Date.now() + delay);
+      return;
+    }
+    this.clearHostedPrecreatePending();
+  }
+
+  private announceHostedSession(): void {
+    if (!this.hostedPrecreatePending()) return;
+    this.ctx.waitUntil(this.retryHostedPrecreate().catch(() => undefined));
+  }
+
+  private async resolveRuntimeProxyGrant(
+    handle: string,
+    originProof: string | undefined,
+    destination: RuntimeTokenDestination | 'ingest-binding' | undefined,
+    allowUtsInference: boolean,
+    purpose?: 'presence-runner',
+    uploadSessionID?: string,
+    uploadIntent?: 'session-sync'
+  ): Promise<RuntimeProxyGrantResolution> {
+    await this.initialized;
+    const botRuntime = await this.isReservedBot();
+    const target =
+      destination === 'ingest-binding'
+        ? botRuntime
+          ? 'kilo-gateway'
+          : 'session-ingest'
+        : RuntimeTokenDestinationSchema.optional().parse(destination);
+    let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
-    let localError: unknown = null;
+    let verifiedAllocationId: string | undefined;
+    let fenceAllocationID: string | undefined;
+    let fenceWrapperInstanceID: string | undefined;
+    let localDenial: RuntimeProxyAuthorizationDenial | null = null;
+    let admittedSandboxId: string | undefined;
+    const readers = {
+      env: this.env,
+      ctx: this.ctx,
+      storage: this.ctx.storage,
+      handle,
+      metadata: () => this.getMetadata(),
+      authorization: () => this.runtimeProxyBacking(),
+    };
     try {
       local = await resolvePersistedRuntimeProxyCredential({
-        env: this.env,
-        storage: this.ctx.storage,
-        handle,
-        metadata: () => this.getMetadata(),
-        authorization: async () => {
-          const parsed = RuntimeAuthorizationSchema.safeParse(
-            await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-          );
-          return parsed.success ? parsed.data : null;
-        },
+        ...readers,
+        delegation: () => this.readUtsRuntimeDelegation(),
+        allowUtsInference: target === 'kilo-gateway' && allowUtsInference,
+        inferenceToken: custody => this.readUtsInferenceToken(custody),
         fence: async () => {
           const metadata = await this.getMetadata();
           const kiloSessionId = metadata?.auth.kiloSessionId;
@@ -1543,37 +3072,125 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               kiloSessionId,
               directory,
               handle,
+              originProof,
+              ...(purpose === undefined ? {} : { purpose }),
             },
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
           });
+          verifiedAllocationId = result?.verifiedAllocationId;
+          // The fence is the Sandbox DO's authenticated view of the live runtime incarnation: the
+          // presented handle must match it, so its allocation and wrapper ids are the verified pair
+          // the Session Sync lease is bound to.
+          fenceAllocationID = result?.fence.allocationId;
+          fenceWrapperInstanceID = result?.fence.wrapperInstanceId;
+          if (purpose === 'presence-runner' && !verifiedAllocationId) return null;
+          if (result) admittedSandboxId ??= sandboxId;
           localScopeView = result?.scopeView;
           return result?.fence ?? null;
         },
-        token: (secret, beforeRenew) => this.getStoredRuntimeToken(secret, beforeRenew),
+        token: (secret, beforeRenew, issuer) =>
+          this.getStoredRuntimeToken(secret, target, beforeRenew, issuer),
+        mintsPerRequest: (await this.sandboxGrantScope(target)) !== null,
+        issuer: await this.runtimeHandleIssuer(),
       });
     } catch (error) {
       const fenceOutcome = classifyRuntimeProxyFenceError(error);
-      // A stale accepted handle is a 401 denial; never serve the scope view or
-      // fall back. A fence transport failure rethrows the retryable 503.
+      // A stale accepted handle denies. A fence transport failure, and every
+      // other outcome, rethrows so the facade answers its retryable 503.
       if (fenceOutcome === 'deny') return null;
       if (fenceOutcome === 'retry') throw error;
-      // A revoked/expired authorization threw. Fall through to scope resolution
-      // so a surviving member can still serve; if none can, the original outcome
-      // (a 503) is preserved below.
-      localError = error;
+      // A revoked or expired local runtime authorization is the one outcome
+      // that scope resolution serves, through a surviving member.
+      localDenial = fenceOutcome;
     }
-    if (local)
-      return localScopeView === undefined ? local : { ...local, scopeView: localScopeView };
-    if (!this.hasSharedScope()) {
-      // Legacy/non-worktree sessions never have a scope grant, so an ordinary
-      // 401 must not pay for a Sandbox DO round trip.
-      if (localError !== null) throw localError;
-      return null;
+    if (local) {
+      const withProducer = await this.attachHostedProducer(local, {
+        ingestDestination: uploadIntent === 'session-sync',
+        uploadSessionID,
+        verified:
+          fenceAllocationID !== undefined && fenceWrapperInstanceID !== undefined
+            ? { allocationID: fenceAllocationID, wrapperInstanceID: fenceWrapperInstanceID }
+            : undefined,
+        scopeView: localScopeView,
+      });
+      if (withProducer === 'deny') return null;
+      if (!botRuntime && localScopeView === undefined && purpose === undefined) return withProducer;
+      return {
+        ...withProducer,
+        ...(botRuntime ? { botRuntime: true } : {}),
+        ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
+        ...(verifiedAllocationId === undefined ? {} : { verifiedAllocationId }),
+      };
     }
-    const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(handle);
-    if (fromScope) return fromScope;
-    if (localError !== null) throw localError;
-    return null;
+    if (this.metadata?.auth.runtimeCredentialKind === 'uts-inference') return null;
+    if (this.hasSharedScope()) {
+      // A caller without a destination cannot be served under a split issuer
+      // mode, so it never asks the scope members. An invalid mode throws here.
+      if (target === undefined && runtimeTokenAudienceMode() !== 'combined') {
+        logRuntimeAuthorizationDiagnostic(
+          this.metadata?.identity.sessionId,
+          'renewal',
+          'destination_required'
+        );
+        return null;
+      }
+      const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(
+        handle,
+        originProof,
+        target,
+        purpose
+      );
+      if (fromScope === undefined && localDenial !== null) {
+        throw new Error('Runtime credential proxy scope resolution unavailable');
+      }
+      if (fromScope) {
+        const withProducer = await this.attachHostedProducer(fromScope, {
+          ingestDestination: uploadIntent === 'session-sync',
+          uploadSessionID,
+          verified:
+            fromScope.verifiedAllocationId !== undefined &&
+            fromScope.verifiedWrapperInstanceId !== undefined
+              ? {
+                  allocationID: fromScope.verifiedAllocationId,
+                  wrapperInstanceID: fromScope.verifiedWrapperInstanceId,
+                }
+              : undefined,
+          scopeView: fromScope.scopeView,
+        });
+        return withProducer === 'deny' ? null : withProducer;
+      }
+    }
+    if (!localDenial) return null;
+    return confirmRuntimeProxyAuthorizationDenial({
+      ...readers,
+      issuer: await this.runtimeHandleIssuer(),
+      denial: localDenial,
+      admittedSandboxId,
+      allocation: sandboxId =>
+        this.readRuntimeProxyDenialState(sandboxId, 'getAllocationState', peer =>
+          peer.getAllocationState()
+        ),
+      route: async sandboxId =>
+        (
+          await this.readRuntimeProxyDenialState(sandboxId, 'status', peer =>
+            peer.status({ sessionId: this.sessionId })
+          )
+        ).view.state,
+    });
+  }
+
+  private async readRuntimeProxyDenialState<T>(
+    sandboxId: string,
+    operation: 'getAllocationState' | 'status',
+    read: (peer: ControlPlaneSandboxPeer) => Promise<T>
+  ): Promise<T> {
+    const peer = this.sandboxPeerFor(sandboxId);
+    if (!peer) throw new Error('Runtime credential proxy sandbox peer unavailable');
+    return withTimeout(
+      read(peer),
+      this.sessionTimers().scopeResolutionMs,
+      `Runtime credential proxy ${operation} timed out`
+    );
   }
 
   /** Whether this Session DO can have a canonical scope grant in the sandbox. */
@@ -1586,26 +3203,26 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * Asks the Sandbox DO to serve the handle through a surviving member of the
    * canonical scope when this Session DO cannot serve it locally (revoked or
-   * expired grant, no metadata, fence gone, wipe). `denied` is a 401 as today;
-   * any failure to reach a decision within the total bound throws so the facade
-   * returns its existing retryable 503 `Credential unavailable`.
+   * expired grant, no metadata, fence gone, wipe). A denied scope returns null;
+   * no peer returns undefined, and transport or lookup faults throw.
    */
-  private async resolveRuntimeCredentialProxyGrantFromScope(handle: string): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView: ScopeGrantView;
-  } | null> {
+  private async resolveRuntimeCredentialProxyGrantFromScope(
+    handle: string,
+    originProof: string | undefined,
+    destination: RuntimeTokenDestination | undefined,
+    purpose?: 'presence-runner'
+  ): Promise<RuntimeProxyCredential | null | undefined> {
     const peer = this.scopeResolutionPeer();
-    if (peer === null) return null;
+    if (peer === null) return undefined;
     let outcome: ScopeHandleResolution;
     try {
       outcome = await withTimeout(
-        withDORetry(
-          () => this.scopeResolutionPeer() ?? peer,
-          current => current.resolveScopeHandle({ handle }),
-          'resolveScopeHandle'
-        ),
+        (this.scopeResolutionPeer() ?? peer).resolveScopeHandle({
+          handle,
+          originProof,
+          ...(purpose === undefined ? {} : { purpose }),
+          ...(destination === undefined ? {} : { destination }),
+        }),
         this.sessionTimers().scopeResolutionMs,
         'Scope handle resolution timed out'
       );
@@ -1616,11 +3233,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       throw new Error('Runtime credential proxy scope resolution unavailable');
     }
     if (outcome.type === 'denied') return null;
+    if (purpose === 'presence-runner' && !outcome.verifiedAllocationId) return null;
     return {
       token: outcome.token,
       ...(outcome.organizationId === undefined ? {} : { organizationId: outcome.organizationId }),
       runtimeAuthorization: outcome.runtimeAuthorization,
       scopeView: outcome.scopeView,
+      ...(outcome.verifiedAllocationId === undefined
+        ? {}
+        : { verifiedAllocationId: outcome.verifiedAllocationId }),
+      ...(outcome.verifiedWrapperInstanceId === undefined
+        ? {}
+        : { verifiedWrapperInstanceId: outcome.verifiedWrapperInstanceId }),
     };
   }
 
@@ -1633,18 +3257,91 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return readStoredHistoryLineage(this.db, rootKiloSessionId, kiloSessionId) != null;
   }
 
-  /** C1c model preflight: renew and return the backing runtime token. */
-  async getRuntimeToken(): Promise<string | null> {
-    const secret = await resolveSecret(this.env.NEXTAUTH_SECRET);
-    if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
-    return this.getStoredRuntimeToken(secret);
+  /** Only a caller that opts in receives a revoked result. Successful results never change shape. */
+  async getRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null>;
+  async getRuntimeToken(
+    destination: RuntimeTokenDestination,
+    revocation: 'return-revoked'
+  ): Promise<RuntimeTokenPreflightOutcome>;
+  async getRuntimeToken(
+    destination?: RuntimeTokenDestination,
+    revocation?: 'return-revoked'
+  ): Promise<RuntimeTokenPreflightOutcome> {
+    try {
+      return await this.readRuntimeToken(destination);
+    } catch (error) {
+      if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
+        return { type: 'revoked' };
+      }
+      // A refused runtime parent has no token, and no other credential stands in for it.
+      if (error instanceof SessionIngestRuntimeDeniedError) return null;
+      throw error;
+    }
   }
 
-  private async getStoredRuntimeToken(secret: string, beforeRenew?: () => Promise<boolean>) {
+  private async readRuntimeToken(
+    destination?: RuntimeTokenDestination,
+    admittedIssuer?: 'legacy' | 'uts'
+  ): Promise<string | null> {
+    const target = RuntimeTokenDestinationSchema.optional().parse(destination);
+    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
+      () => null
+    );
+    if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
+    return await this.getStoredRuntimeToken(secret, target, undefined, admittedIssuer);
+  }
+
+  private async getStoredRuntimeToken(
+    secret: string,
+    destination: RuntimeTokenDestination | undefined,
+    beforeRenew?: () => Promise<boolean>,
+    admittedIssuer?: 'legacy' | 'uts'
+  ) {
+    // A draining Worker-signed handle has no UTS grant; serve its legacy backing token even
+    // while the session has selected UTS for new handles.
+    const grantScope = backingTokenGrantScope(
+      admittedIssuer,
+      await this.sandboxGrantScope(destination)
+    );
+    if (grantScope !== null) {
+      // A selected destination is served only from the grant: no backing token, no fallback.
+      const [authorization, proxyGrant] = await Promise.all([
+        this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
+        this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+      ]);
+      const parsedAuthorization = RuntimeAuthorizationSchema.safeParse(authorization);
+      const parsedGrant = runtimeProxyGrantSchema.safeParse(proxyGrant);
+      return mintSandboxGrantToken({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        scope: grantScope,
+        authorization: parsedAuthorization.success ? parsedAuthorization.data : null,
+        allocationId: parsedGrant.success ? parsedGrant.data.allocationId : null,
+      });
+    }
     const metadata = await this.getMetadata();
+    if (await this.isReservedBot()) {
+      return destination === 'kilo-gateway' ? this.botRuntime.getToken(beforeRenew) : null;
+    }
+    if (destination === 'session-ingest') {
+      // A runtime lease's own Session Ingest token, minted per destination from its parent;
+      // `undefined` keeps the backing session token for a session without one. A refused parent
+      // throws `SessionIngestRuntimeDeniedError`, which ends the request with no fallback.
+      const runtime = await sessionIngestRuntimeToken({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        held: this.sessionIngestRuntimeHeld,
+        beforeMint: beforeRenew,
+      });
+      if (runtime !== undefined) return runtime;
+    }
     return renewStoredRuntimeAuthorization({
       metadata,
       beforeRenew,
+      audienceMode: () => runtimeTokenAudienceMode(),
+      destination,
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
       putAuthorization: authorization =>
         this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, authorization),
@@ -1653,11 +3350,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(updated));
         this.metadata = updated;
       },
-      renew: authorization =>
+      renew: (authorization, audienceMode) =>
         renewRuntimeAuthorization({
           authorization,
           secret,
           connectionString: this.env.HYPERDRIVE.connectionString,
+          audienceMode,
           onBindingRejected: reason =>
             logRuntimeAuthorizationDiagnostic(
               metadata?.identity.sessionId,
@@ -1697,16 +3395,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     sandboxId: string;
     directory: string;
     kiloSessionId: string;
-  }): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-  } | null> {
+    /** The service that receives the token. Only an earlier Worker version omits it. */
+    destination?: RuntimeTokenDestination;
+    /** How the scope member verified the presented handle. Only an earlier Worker version omits it. */
+    issuer?: 'legacy' | 'uts';
+  }): Promise<ScopeBackingAnswer> {
     await this.initialized;
     if (!this.runtimeProxyScopeMatches(input)) return null;
     let token: string | null;
     try {
-      token = await this.getRuntimeToken();
+      // An earlier Worker version omits the destination. It reads the canonical backend
+      // audience and never a per-destination UTS grant, which it was not issued.
+      const destination = input.destination ?? 'kilo-api';
+      const admittedIssuer = input.destination === undefined ? 'legacy' : input.issuer;
+      token = await this.readRuntimeToken(destination, admittedIssuer);
     } catch (error) {
       // Revoked/expired is a known denial for this member; anything else is a
       // real failure the Sandbox DO treats as `unavailable`.
@@ -1716,6 +3418,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ) {
         return null;
       }
+      // A refused runtime parent denies the whole handle: no other member serves it.
+      if (error instanceof SessionIngestRuntimeDeniedError) return SCOPE_BACKING_DENIED;
       throw error;
     }
     if (!token) return null;
@@ -1795,6 +3499,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       (existing.allowSubagentSessions ?? false) === (metadata.allowSubagentSessions ?? false) &&
       existing.parentCloudAgentSessionId === metadata.parentCloudAgentSessionId &&
       sameRepository(existing.repository, metadata.repository) &&
+      sameHostedGitHubRepositories(
+        existing.hostedGitHubRepositories,
+        metadata.hostedGitHubRepositories
+      ) &&
+      (existing.hostedGitHubRepositories === undefined ||
+        existing.workspace?.generatedBranchName === metadata.workspace?.generatedBranchName) &&
       sameSandboxProviderBinding(
         getSandboxProviderBinding(existing),
         getSandboxProviderBinding(metadata)
@@ -1821,18 +3531,37 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     metadata: SessionMetadata
   ): Promise<
     | { type: 'ok'; authorization: RuntimeAuthorization | undefined }
-    | { type: 'failure'; failure: ControlPlaneSessionCreateFailure }
+    | {
+        type: 'failure';
+        failure: ControlPlaneSessionCreateFailure;
+        rejectionReason: RegistrationRejectionReason;
+        secretFailure?: SecretReadFailure;
+      }
   > {
     if (seal === undefined) return { type: 'ok', authorization: undefined };
     if (this.runtimeAuthorization !== undefined) {
       return {
         type: 'failure',
         failure: createFailure('BAD_REQUEST', 'Runtime authorization already installed'),
+        rejectionReason: 'authorization_already_installed',
       };
     }
-    const secret = await resolveSecret(this.env.NEXTAUTH_SECRET);
+    let secret: string | undefined;
+    let secretFailure: SecretReadFailure | undefined;
+    try {
+      secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
+    } catch (error) {
+      secretFailure = secretReadFailure(error) ?? { reason: 'unclassified', retryable: false };
+    }
     if (!secret) {
-      return { type: 'failure', failure: createFailure('INTERNAL', 'Authentication unavailable') };
+      return {
+        type: 'failure',
+        failure: createFailure('INTERNAL', SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE),
+        // A registration rejection always answers 500 here; the classified read travels
+        // separately, so retryability is not encoded in the rejection reason.
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: secretFailure ?? { reason: 'empty', retryable: false },
+      };
     }
     let authorization: RuntimeAuthorization;
     try {
@@ -1846,25 +3575,121 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return {
         type: 'failure',
         failure: createFailure('BAD_REQUEST', 'Invalid runtime authorization'),
+        rejectionReason: 'authorization_invalid',
       };
     }
     if (authorization.state !== 'active') {
       return {
         type: 'failure',
         failure: createFailure('BAD_REQUEST', 'Runtime authorization revoked'),
+        rejectionReason: 'authorization_revoked',
       };
     }
     return { type: 'ok', authorization };
+  }
+
+  async getWakeup(): Promise<CloudWakeup | null> {
+    await this.initialized;
+    return this.registration === null || !this.cloudWakeupEnabled() ? null : this.wakeups.latest();
+  }
+
+  private cloudWakeupEnabled(): boolean {
+    return isCloudWakeupEnabledForOrg(this.env, this.metadata?.identity.orgId);
+  }
+
+  async changeWakeup(
+    input: CloudWakeupCommand,
+    scope?: {
+      sandboxId: string;
+      kiloSessionId: string;
+      directory: string;
+      capability: 'snapshot' | 'stay-awake';
+    }
+  ): Promise<CloudWakeupReply> {
+    await this.initialized;
+    const command = cloudWakeupCommandSchema.parse(input);
+    return this.enqueue('changeWakeup', async () => {
+      if (this.registration === null || (scope && !this.runtimeProxyScopeMatches(scope))) {
+        logControlDiagnostic('cloud_wakeup_rejected', {
+          sessionId: this.sessionId,
+          reason: this.registration === null ? 'unregistered_chat' : 'scope_mismatch',
+        });
+        return { ok: false, error: 'Cloud wakeups require an active workspace chat.' };
+      }
+      let result: CloudWakeupReply;
+      if (command.action === 'schedule') {
+        if (!this.cloudWakeupEnabled()) {
+          logControlDiagnostic('cloud_wakeup_rejected', {
+            sessionId: this.sessionId,
+            reason: 'organization_disabled',
+          });
+          return { ok: false, error: 'Cloud wakeups are not enabled for this chat.' };
+        }
+        if (scope === undefined) {
+          logControlDiagnostic('cloud_wakeup_rejected', {
+            sessionId: this.sessionId,
+            reason: 'missing_runtime_scope',
+          });
+          return { ok: false, error: 'Schedule wakeups from the workspace chat.' };
+        }
+        result = this.wakeups.schedule(
+          command,
+          Date.now(),
+          await this.wakeupAuthorizationExpiry(),
+          scope.capability
+        );
+      } else {
+        result = this.wakeups.cancel(command.id);
+      }
+      if (result.ok) {
+        await this.armAlarm();
+        if (result.wakeup.state === 'cancelled') this.publishWakeupEnd(result.wakeup.id);
+        this.publishWakeupState();
+      }
+      return result;
+    });
+  }
+
+  /**
+   * A wakeup read trigger for the browser: the authorized `getWakeup` returns
+   * the current wakeup or a null bar, including a prompt the frame never has.
+   */
+  private publishWakeupState(): void {
+    if (this.registration === null) return;
+    this.liveState.publishWakeup();
+  }
+
+  private async wakeupAuthorizationExpiry(): Promise<number | null> {
+    const { data: authorization } = RuntimeAuthorizationSchema.safeParse(
+      await this.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY)
+    );
+    const expiresAt =
+      authorization?.state === 'active' ? Date.parse(authorization.delegationExpiresAt) : NaN;
+    return Number.isFinite(expiresAt) ? expiresAt : null;
+  }
+
+  private publishWakeupEnd(id: string): void {
+    const peer = this.sandboxPeer();
+    const ended = peer?.endWakeup?.(this.sessionId, id);
+    if (!ended) return;
+    this.ctx.waitUntil(
+      ended.catch(() => {
+        logControlDiagnostic('cloud_wakeup_end_failed', { sessionId: this.sessionId, id }, 'warn');
+      })
+    );
   }
 
   async send(intent: ControlPlanePromptPayload): Promise<ControlPlaneSendResult> {
     await this.initialized;
     if (this.registration === null) return { type: 'session-not-found' };
     const parsed = controlPlanePromptPayloadSchema.parse(intent);
-    return this.enqueue(async () => {
+    return this.enqueue('send', async () => {
       // A delete queued ahead of this task made the session not-found; do not
       // persist a queued row against wiped storage.
       if (this.registration === null) return { type: 'session-not-found' };
+      if (await this.isBotStopped()) {
+        return { type: 'bot-runtime-stopped' };
+      }
       const admitted = await this.admitMessage(await this.withSessionCallbackContext(parsed));
       return admitted === 'queue-full' ? { type: 'queue-full' } : { type: 'ok' };
     });
@@ -1909,12 +3734,24 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
+      const { queuedEvents, clearedStatus } = await this.ctx.storage.transaction(async () => {
+        await this.persistMessages(reduction.changed);
+        this.ensureReportAnchor(reduction.changed[0]);
+        // A stored clear, not a deleted row, so a cursor reader also sees the failure end.
+        const clearedStatus =
+          this.readRetainedTransportFailure() === null
+            ? null
+            : this.persistSynthetic('cloud.status', { cloudStatus: null }, CLOUD_STATUS_ENTITY_ID);
+        return {
+          queuedEvents: reduction.changed.map(message => this.persistQueuedEvent(message)),
+          clearedStatus,
+        };
+      });
       this.messages = reduction.messages;
-      await this.persistMessages(reduction.changed);
-      for (const message of reduction.changed) this.emitQueued(message);
-      this.ensureReportAnchor(reduction.changed[0]);
+      if (clearedStatus !== null) this.broadcast(clearedStatus);
+      for (const event of queuedEvents) this.broadcast(event);
       if (this.messages.length === 1 && this.metadata !== null) {
-        this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn));
+        this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn, this.ctx));
       }
     }
     await this.armAlarm();
@@ -1930,72 +3767,138 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return 'ok';
   }
 
-  async stop(): Promise<{ interrupted: boolean }> {
+  async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
-    if (this.registration === null) return { interrupted: false };
-    return this.enqueue(async () => {
-      const open = openMessages(this.messages).map(m => m.messageId);
-      // A user cancel: mark the interruption so the next idle schedules a
-      // capture that shows the cancelled worktree state.
+    return this.enqueue('stop', async () => {
+      const botLaunch =
+        this.metadata?.auth.botRuntime === true ||
+        (this.registration === null && (await this.botRuntime.hasReservation()));
+      return botLaunch ? this.stopBotRuntime() : this.stopRegisteredWork();
+    });
+  }
+
+  /**
+   * Interrupts only the turn that is executing now. Later queued messages stay queued, so an
+   * operator can stop one bad turn without cancelling the work behind it. A chat with nothing
+   * accepted answers `interrupted: false` and changes nothing.
+   */
+  async interrupt(): Promise<{ interrupted: boolean }> {
+    await this.initialized;
+    return this.enqueue('interrupt', async () => {
+      if (this.registration === null) return { interrupted: false };
+      const accepted = this.messages
+        .filter(message => message.state === 'accepted')
+        .map(message => message.messageId);
+      if (accepted.length === 0) return { interrupted: false };
       this.worktreeChanges.markInterrupted();
+      await this.settleMessages(accepted, 'cancelled', 'interrupted');
       const peer = this.sandboxPeer();
-      const pass = this.transportPass();
-      const status = await this.readSandboxStatus(peer, pass);
-      if (status !== null && status.workspaceStopEpoch > this.workspaceStop.epoch) {
-        const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
-        const authoritativeRetired =
-          localAttempt !== undefined &&
-          (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
-        await this.settleWorkspaceStop(
-          status.workspaceStopEpoch,
-          status.workspaceStopAt,
-          authoritativeRetired ? localAttempt : undefined
-        );
-        const newerWork =
-          this.route.state === 'preparing' ||
-          status.workspacePreparing ||
-          openMessages(this.messages).some(message => message.createdAt > status.workspaceStopAt);
-        if (!newerWork) return { interrupted: open.length > 0 };
-      }
-      const workspacePreparing =
-        this.route.state === 'preparing' || status?.workspacePreparing === true;
-      if (workspacePreparing) {
-        const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
-        const current = openMessages(this.messages).map(message => message.messageId);
-        let result: ControlPlaneCancelWorkspaceResult;
-        try {
-          if (peer === null) throw new Error('Sandbox unavailable');
-          result = await withDORetry(
-            () => this.sandboxPeer() ?? peer,
-            current => current.cancelWorkspace({ sessionId: this.sessionId, requestedAt }),
-            'session.cancel_workspace',
-            this.sandboxRpcConfig(this.transportPass())
-          );
-        } catch {
-          throw new Error('Could not stop workspace preparation. Try Stop again.');
-        }
-        await this.settleWorkspaceStop(
-          result.stopEpoch,
-          result.stopAt,
-          this.route.state === 'unknown' ? undefined : this.route.attemptId
-        );
-        return { interrupted: open.length > 0 || current.length > 0 };
-      }
-      await this.settleMessages(open, 'cancelled', 'interrupted');
       if (peer !== null) {
         try {
-          await withDORetry(
-            () => this.sandboxPeer() ?? peer,
-            current => current.abort({ sessionId: this.sessionId }),
-            'session.abort',
-            this.sandboxRpcConfig(this.transportPass())
+          const pass = this.transportPass();
+          await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+            (this.sandboxPeer(pass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
           );
         } catch {
-          // Abort is best effort (spec §5).
+          // Abort is best effort; the cancelled message and the wrapper's own turn close stand.
         }
       }
-      return { interrupted: open.length > 0 };
+      return { interrupted: true };
     });
+  }
+
+  private async stopBotRuntime(): Promise<
+    { interrupted: boolean } | { state: 'workspace-stop-retry' }
+  > {
+    let interrupted = false;
+    const stopped = await this.botRuntime.stop(async workspaceCancellationPending => {
+      const result = await this.stopRegisteredWork({ workspaceCancellationPending });
+      if ('state' in result) return false;
+      interrupted = result.interrupted;
+      return true;
+    });
+    if (stopped === 'retry') return { state: 'workspace-stop-retry' };
+    return { interrupted: interrupted || stopped === 'completed-retry' };
+  }
+
+  private async stopRegisteredWork(bot?: {
+    workspaceCancellationPending: boolean;
+  }): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
+    if (this.registration === null) return { interrupted: false };
+    const open = openMessages(this.messages).map(m => m.messageId);
+    this.worktreeChanges.markInterrupted();
+    // Bot Stop is terminal even while remote revocation is pending.
+    if (bot) await this.settleMessages(open, 'cancelled', 'interrupted');
+    const peer = this.sandboxPeer();
+    const pass = this.transportPass();
+    const status = await this.readSandboxStatus(peer, pass);
+    if (status !== null && status.workspaceStopEpoch > this.workspaceStop.epoch) {
+      const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
+      const authoritativeRetired =
+        localAttempt !== undefined &&
+        (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
+      // The route the status names survived the Stop: it keeps its attempt and grant.
+      await this.settleWorkspaceStop(
+        status.workspaceStopEpoch,
+        status.workspaceStopAt,
+        authoritativeRetired ? localAttempt : undefined,
+        status.view.state === 'unknown' ? undefined : status.view.attemptId
+      );
+      const newerWork =
+        this.route.state === 'preparing' ||
+        status.workspacePreparing ||
+        openMessages(this.messages).some(message => message.createdAt > status.workspaceStopAt);
+      if (!newerWork && !bot?.workspaceCancellationPending) {
+        return { interrupted: open.length > 0 };
+      }
+    }
+    const workspacePreparing =
+      bot?.workspaceCancellationPending ||
+      this.route.state === 'preparing' ||
+      status?.workspacePreparing === true;
+    if (workspacePreparing) {
+      if (bot && !bot.workspaceCancellationPending) {
+        // The Sandbox may publish a Stop epoch before physical cancellation is confirmed.
+        await this.botRuntime.recordPendingWorkspaceCancellation();
+      }
+      const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
+      const current = openMessages(this.messages).map(message => message.messageId);
+      let result: ControlPlaneCancelWorkspaceResult;
+      const rpcPass = this.transportPass();
+      try {
+        if (peer === null) throw new Error('Sandbox unavailable');
+        result = await withCallScope({ deadlineAt: rpcPass.deadlineAt }, () =>
+          (this.sandboxPeer(rpcPass.deadlineAt) ?? peer).cancelWorkspace({
+            sessionId: this.sessionId,
+            requestedAt,
+          })
+        );
+      } catch {
+        return { state: 'workspace-stop-retry' };
+      }
+      await this.settleWorkspaceStop(
+        result.stopEpoch,
+        result.stopAt,
+        this.route.state === 'unknown' ? undefined : this.route.attemptId
+      );
+      return { interrupted: open.length > 0 || current.length > 0 };
+    }
+    if (!bot) await this.settleMessages(open, 'cancelled', 'interrupted');
+    if (peer !== null) {
+      try {
+        const rpcPass = this.transportPass();
+        await withCallScope({ deadlineAt: rpcPass.deadlineAt }, () =>
+          (this.sandboxPeer(rpcPass.deadlineAt) ?? peer).abort({ sessionId: this.sessionId })
+        );
+      } catch {
+        // Abort is best effort (spec §5).
+      }
+    }
+    return { interrupted: open.length > 0 };
+  }
+
+  private async isBotStopped(): Promise<boolean> {
+    return this.metadata?.auth.botRuntime === true && (await this.botRuntime.isStopped());
   }
 
   private async readSandboxStatus(
@@ -2004,11 +3907,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneStatusResult | null> {
     if (peer === null) return null;
     try {
-      return await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        current => current.status({ sessionId: this.sessionId }),
-        'session.status',
-        this.sandboxRpcConfig(pass)
+      return await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).status({ sessionId: this.sessionId })
       );
     } catch {
       return null;
@@ -2022,26 +3922,105 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async settleWorkspaceStop(
     stopEpoch: number,
     stopAt: number,
-    retiredAttemptId?: string
+    retiredAttemptId?: string,
+    survivingAttemptId?: string
   ): Promise<boolean> {
-    if (stopEpoch <= this.workspaceStop.epoch) return false;
+    if (stopEpoch <= this.workspaceStop.epoch) {
+      // A replay, or a later notice naming the attempt, finishes whatever is still open. Only a
+      // named attempt is closed here: an unnamed replay must not close a newer attempt.
+      const replayed =
+        retiredAttemptId === undefined
+          ? null
+          : await sandboxStateAfterStop(this.ctx.storage, retiredAttemptId, Date.now());
+      if (replayed !== null) await this.ctx.storage.put(replayed.key, replayed.value);
+      await this.retireSandboxGrantsNow(false);
+      return false;
+    }
+    // The stop's C5 transition: its attempt (or, unnamed, the current one) closes, and that
+    // attempt's grant becomes an owed end.
+    const sandbox = await sandboxStateAfterStop(
+      this.ctx.storage,
+      retiredAttemptId,
+      Date.now(),
+      survivingAttemptId
+    );
     const newerIntent = openMessages(this.messages).some(message => message.createdAt > stopAt);
     this.workspaceStop = {
       epoch: stopEpoch,
       at: Math.max(this.workspaceStop.at, stopAt),
       attempts: this.workspaceStop.attempts,
     };
-    await this.ctx.storage.put(WORKSPACE_STOP_STATE_KEY, this.workspaceStop);
+    // The stop epoch, the closed attempt and the grant end it owes are written together.
+    await this.ctx.storage.put({
+      [WORKSPACE_STOP_STATE_KEY]: this.workspaceStop,
+      ...(sandbox === null ? {} : { [sandbox.key]: sandbox.value }),
+    });
     const cancel = openMessages(this.messages)
       .filter(message => message.createdAt <= stopAt)
       .map(message => message.messageId);
     if (cancel.length > 0) await this.settleMessages(cancel, 'cancelled', 'interrupted');
+    // The stopped attempt's grant ends even when newer work will prepare another one.
+    await this.retireSandboxGrantsNow(false);
     if (newerIntent) {
       await this.armAlarm();
       return true;
     }
     await this.settleCancelledRoute(retiredAttemptId);
     return true;
+  }
+
+  /**
+   * The session is a bot runtime exactly when its stored reservation and lease match its
+   * registered identity, as registration itself checks. The metadata flag takes no part.
+   */
+  private async isReservedBot(): Promise<boolean> {
+    const metadata = this.metadata;
+    if (metadata === null) return false;
+    const bot = await this.botRuntime.read();
+    return (
+      bot !== null &&
+      metadata.identity.sessionId === this.sessionId &&
+      bot.reservation.binding.subject === metadata.identity.userId &&
+      bot.reservation.binding.organizationId === (metadata.identity.orgId ?? null) &&
+      bot.reservation.kiloSessionId === metadata.auth.kiloSessionId &&
+      bot.reservation.initialMessageId === metadata.initialMessage?.id
+    );
+  }
+
+  /**
+   * The handle issuer by runtime kind, never as a fallback: the selected UTS issuer serves user
+   * runtimes through their sandbox grant, and a reserved bot keeps its lease-backed handle.
+   */
+  private async runtimeHandleIssuer(): Promise<'legacy' | 'uts'> {
+    if (await this.isReservedBot()) return 'legacy';
+    // Delegated-runtime handles have no sandbox grant yet; verify with the matched Worker issuer.
+    if ((await this.readUtsRuntimeDelegation()) !== undefined) return 'legacy';
+    return (await this.sandboxGrantSelected()) ? 'uts' : 'legacy';
+  }
+
+  /** C5 serves user runtimes; a reserved bot has no runtime authorization and keeps its lease. */
+  private async sandboxGrantSelected(): Promise<boolean> {
+    const issuer = localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+    // An unset or explicit `legacy` issuer keeps the Worker handle; any other value is a
+    // misconfiguration and must not silently fall back to a legacy issuance.
+    if (issuer === null) throw new Error('RUNTIME_HANDLE_ISSUER has an invalid value');
+    return issuer === 'uts' && sandboxGrantSelected(this.env) && !(await this.isReservedBot());
+  }
+
+  private async sandboxGrantScope(destination: RuntimeTokenDestination | undefined) {
+    return (await this.sandboxGrantSelected()) ? sandboxGrantScope(this.env, destination) : null;
+  }
+
+  /** Ends superseded (or with `all`, every) sandbox grant; pending ends retry from the alarm. */
+  private async retireSandboxGrantsNow(all: boolean): Promise<number | null> {
+    const retryAt = await retireSandboxGrants({
+      env: this.env,
+      ctx: this.ctx,
+      storage: this.ctx.storage,
+      all,
+    });
+    if (retryAt !== null) await this.armAlarm();
+    return retryAt;
   }
 
   private async rememberStoppedAttempt(attemptId: string): Promise<void> {
@@ -2074,16 +4053,41 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.initialized;
     if (this.registration === null) return;
     const parsed = controlPlaneWorkspaceStoppedPayloadSchema.parse(payload);
-    await this.enqueue(async () => {
+    await this.enqueue('onWorkspaceStopped', async () => {
       if (this.registration === null) return;
       await this.settleWorkspaceStop(parsed.stopEpoch, parsed.requestedAt, parsed.attemptId);
+    });
+  }
+
+  /**
+   * A wrapper restart replaced the ready attempt `lostAttemptId` with `view`'s attempt. The
+   * Sandbox DO calls this before it dispatches the new attempt, so the attempt is current here
+   * before its first handle request. It never calls back into the Sandbox DO.
+   */
+  async onRestartedAttempt(input: {
+    lostAttemptId: string;
+    view: ControlPlaneRouteView;
+    /** This session's stop epoch as the Sandbox DO saw it when it published the attempt. */
+    stopEpoch: number;
+  }): Promise<void> {
+    await this.initialized;
+    if (this.registration === null) return;
+    const view = controlPlaneRouteViewSchema.parse(input.view);
+    if (view.state === 'unknown') return;
+    await this.enqueue('onRestartedAttempt', async () => {
+      if (this.registration === null) return;
+      // Any Stop settled since the Sandbox DO published the attempt refuses it.
+      if (this.workspaceStop.epoch !== input.stopEpoch) return;
+      const current = this.currentAttemptId();
+      if (current !== null && current !== input.lostAttemptId) return;
+      await this.persistRoute(view);
     });
   }
 
   async cancelQueuedMessage(messageId: string): Promise<{ dropped: boolean }> {
     await this.initialized;
     if (this.registration === null) return { dropped: false };
-    return this.enqueue(async () => {
+    return this.enqueue('cancelQueuedMessage', async () => {
       const message = this.messages.find(item => item.messageId === messageId);
       if (message === undefined || message.state !== 'queued') return { dropped: false };
       await this.settleMessages([messageId], 'cancelled', 'interrupted');
@@ -2091,31 +4095,36 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
-  async answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneDispatchResult> {
+  async answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneAnswerResult> {
     await this.initialized;
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
-    return this.enqueue(async () => {
+    return this.enqueue('answer', async () => {
+      if (await this.isBotStopped()) return 'not_connected';
       const target = pendingInteractionTarget(parsed.reply);
       if (!this.hasPendingInteraction(target.collection, target.id)) return 'not_connected';
       // A live turn takes the answer directly (spec §5). The route is named by
       // this DO, never by the caller, so a wrong id cannot reach a sibling.
       if (this.messages.some(message => message.state === 'accepted')) {
-        const peer = this.sandboxPeer();
-        if (peer === null) return 'not_connected';
-        let result: ControlPlaneDispatchResult;
-        try {
-          result = await peer.answer({ sessionId: this.sessionId, reply: parsed.reply });
-        } catch {
-          return 'not_connected';
-        }
-        if (result === 'sent') await this.resolvePendingInteraction(parsed.reply);
-        return result;
+        const forwarded = await this.forwardToLiveTurn(parsed.reply);
+        if (forwarded === 'sent') return 'sent';
+        // The forward resolves the interaction only when it succeeds, so a
+        // refusal while the interaction still waits is retryable, exactly as
+        // `admitAnswerContinuation` reports it.
+        return this.hasPendingInteraction(target.collection, target.id) ? 'retry' : 'not_connected';
       }
-      // The asking turn already settled: the answer becomes a new message that
-      // continues the chat (spec §5), admitted through the send path. Only a
-      // question/permission this session still waits on may do so, so a retry,
-      // an unknown id or an already-answered one cannot admit another turn.
+      // The asking turn already settled: the answer would become a new message
+      // that continues the chat (spec §5). A new message costs a turn, so this
+      // call only builds the intent; the Worker runs the same balance and model
+      // preflight every prompt mutation runs, then admits it through
+      // `admitAnswerContinuation`. Only a question/permission this session still
+      // waits on may do so, so a retry, an unknown id or an already-answered one
+      // cannot admit another turn.
+      //
+      // A reply with no text is its own result. It queues nothing, so capacity
+      // cannot be the cause, and the interaction still waits, so it is not the
+      // terminal refusal. The user can send a different reply instead.
+      if (answerPromptText(parsed.reply) === null) return 'invalid';
       const intent = answerMessageIntent(
         this.messages,
         parsed.reply,
@@ -2123,11 +4132,139 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.metadata?.agent?.model
       );
       if (intent === null) return 'not_connected';
-      const admitted = await this.admitMessage(intent);
-      if (admitted === 'queue-full') return 'not_connected';
+      // A session that cannot queue the new turn refuses it for capacity here,
+      // before the caller reads the payer balance, so the retryable capacity
+      // error is what the user sees rather than a payment error.
+      if (queuedBoundReached(this.messages)) return { result: 'queue-full' };
+      return { result: 'continuation', intent };
+    });
+  }
+
+  /**
+   * Admits the continuation a settled answer preflighted. The caller returns the
+   * exact intent `answer` produced; this call rebuilds it from the session's
+   * current state and refuses when the two differ, so the admitted turn is always
+   * the one that passed the preflight.
+   *
+   * The admitting call resolves its interaction, so a message that already exists
+   * for this id proves that interaction was resolved. When the reply still names
+   * a pending interaction of the same kind, that is a different interaction whose
+   * rendered text happens to match, and the replay is refused rather than
+   * resolving it. A live turn that appeared after the preflight takes the reply
+   * through the wrapper, exactly like a live answer. A queue that filled after
+   * the preflight refuses the continuation for capacity and keeps the
+   * interaction pending.
+   *
+   * A refusal only proves the reply is dead when the session no longer waits on
+   * the interaction or the caller's own reply disagrees with the intent it sent;
+   * a session that merely moved on (newer last turn, or a live forward that
+   * nothing took) reports `retry`, because the same reply is still admissible
+   * once the session settles again.
+   */
+  async admitAnswerContinuation(
+    payload: ControlPlaneAdmitAnswerPayload
+  ): Promise<ControlPlaneContinuationAdmissionResult> {
+    await this.initialized;
+    if (this.registration === null) return 'not_connected';
+    const parsed = controlPlaneAdmitAnswerPayloadSchema.parse(payload);
+    return this.enqueue('admitAnswerContinuation', async () => {
+      if (await this.isBotStopped()) {
+        return 'not_connected';
+      }
+      const target = pendingInteractionTarget(parsed.reply);
+      const pending = this.hasPendingInteraction(target.collection, target.id);
+      const existing = this.messages.find(message => message.messageId === parsed.intent.messageId);
+      if (existing !== undefined) {
+        if (!sameContinuationIntent(existing.intent, parsed.intent)) return 'not_connected';
+        return pending ? 'not_connected' : 'sent';
+      }
+      if (!pending) return 'not_connected';
+      const rebuilt = answerMessageIntent(
+        this.messages,
+        parsed.reply,
+        parsed.intent.messageId,
+        this.metadata?.agent?.model
+      );
+      if (rebuilt === null) return 'not_connected';
+      if (!sameContinuationIntent(rebuilt, parsed.intent)) {
+        // The session's last turn changed since `answer` built this intent (a
+        // prompt with a different model queued from another tab, a newer
+        // finalization). When the caller's reply still renders the text it
+        // preflighted, the caller is consistent and only the session moved on:
+        // the interaction is still pending, so the same reply can be admitted
+        // once the session settles again instead of reading as gone.
+        return answerPromptText(parsed.reply) === parsed.intent.turn.prompt
+          ? 'retry'
+          : 'not_connected';
+      }
+      if (this.messages.some(message => message.state === 'accepted')) {
+        const forwarded = await this.forwardToLiveTurn(parsed.reply);
+        if (forwarded !== 'not_connected') return forwarded;
+        // The live turn did not take the reply, but the interaction is still
+        // pending, so this refusal is retryable rather than terminal. A forward
+        // that resolved the interaction reports `sent` above.
+        return this.hasPendingInteraction(target.collection, target.id) ? 'retry' : 'not_connected';
+      }
+      // Same callback context `send` injects, so a subagent the continuation
+      // spawns can route its completion back to this chat.
+      const admitted = await this.admitMessage(
+        await this.withSessionCallbackContext(admittedPayload(parsed.intent))
+      );
+      if (admitted === 'queue-full') return 'queue-full';
       await this.resolvePendingInteraction(parsed.reply);
       return 'sent';
     });
+  }
+
+  /**
+   * Hands a reply to the live turn that now owns it (spec §5). It only reports
+   * whether the route took the reply; the caller decides whether a failure is
+   * retryable, because the caller knows the interaction it named.
+   *
+   * A refusal is reported as retryable, so a reply that can never be delivered
+   * would otherwise show up only as repeated client retries. Each failure is
+   * logged once here, with the interaction it named and the cause; the reply
+   * text is never logged.
+   */
+  private async forwardToLiveTurn(
+    reply: ControlPlaneAnswerReply
+  ): Promise<'sent' | 'not_connected'> {
+    const target = pendingInteractionTarget(reply);
+    const logRefusal = (reason: 'no_peer' | 'rpc_failed' | 'refused', error?: unknown) => {
+      logger
+        .withFields({
+          sessionId: this.sessionId,
+          interaction: `${target.collection}:${target.id}`,
+          forwardReason: reason,
+          ...(error === undefined
+            ? {}
+            : {
+                errorName: error instanceof Error ? error.name : typeof error,
+                error: errorMessage(error),
+              }),
+        })
+        .warn('Live answer forward was not taken');
+    };
+    const peer = this.sandboxPeer();
+    if (peer === null) {
+      logRefusal('no_peer');
+      return 'not_connected';
+    }
+    let result: ControlPlaneAnswerResult;
+    try {
+      result = await peer.answer({ sessionId: this.sessionId, reply });
+    } catch (error) {
+      logRefusal('rpc_failed', error);
+      return 'not_connected';
+    }
+    // The Sandbox DO only answers a live turn, so it cannot report capacity or
+    // build a continuation.
+    if (result !== 'sent') {
+      logRefusal('refused');
+      return 'not_connected';
+    }
+    await this.resolvePendingInteraction(reply);
+    return 'sent';
   }
 
   /**
@@ -2264,6 +4401,74 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /** The pending questions and permissions this session waits on (C1 adapter). */
+  /**
+   * The `/v1` chat event long-poll. It runs outside the serial mutation queue, writes no
+   * transcript state and never wakes compute.
+   */
+  async pollChatEvents(input: {
+    cursor: ChatFeedCursor | null;
+    waitMs: number;
+    limit: number;
+  }): Promise<ChatEventPollResult> {
+    await this.initialized;
+    return pollChatEvents(
+      {
+        exists: () => this.registration !== null,
+        epoch: () => chatFeedEpoch(this.ctx.storage.kv),
+        updateCursor: () => this.eventQueries.getUpdateCursor(),
+        prunedThrough: () => this.eventQueries.getPrunedThrough(),
+        hasCursor: cursor => this.eventQueries.hasCursor(cursor),
+        flush: () => this.partText.flush(),
+        read: (after, limit) =>
+          readChatEventPage(this.db, this.ctx.storage, {
+            after,
+            limit,
+            maxBytes: CHAT_EVENT_PAGE_BYTES,
+          }),
+        status: () => chatFeedStatus(this.messages, this.pendingInteractions),
+        waiters: this.chatEventWaiters,
+        now: () => Date.now(),
+      },
+      input
+    );
+  }
+
+  /** The text digest of one message's turn. Reads only; it never wakes compute. */
+  async readTurnDigest(input: {
+    messageId: string;
+    max: number;
+  }): Promise<{ type: 'found'; text: string; truncated: boolean } | { type: 'not-found' }> {
+    await this.initialized;
+    const index = this.messages.findIndex(message => message.messageId === input.messageId);
+    const message = this.messages[index];
+    if (this.registration === null || message === undefined) return { type: 'not-found' };
+    this.partText.flush();
+    const digest = readTurnDigest({
+      db: this.db,
+      storage: this.ctx.storage,
+      queries: this.eventQueries,
+      sessionId: this.sessionId,
+      kiloSessionId: this.registration.spec.kiloSessionId,
+      message,
+      laterMessageIds: this.messages.slice(index + 1).map(later => later.messageId),
+      max: input.max,
+    });
+    return { type: 'found', ...digest };
+  }
+
+  /** The stored output of one root tool call, by its digest ref. */
+  async readToolRef(ref: string): Promise<ToolRefRead> {
+    await this.initialized;
+    if (this.registration === null) return { kind: 'not_found' };
+    this.partText.flush();
+    return readToolRef({
+      queries: this.eventQueries,
+      sessionId: this.sessionId,
+      kiloSessionId: this.registration.spec.kiloSessionId,
+      ref,
+    });
+  }
+
   async getPendingInteractions(): Promise<{ questions: unknown[]; permissions: unknown[] }> {
     await this.initialized;
     return this.readPendingInteractions() ?? { questions: [], permissions: [] };
@@ -2285,6 +4490,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
     this.pendingInteractions = next;
     await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
+    this.chatEventWaiters.wake('changed');
   }
 
   private hasPendingInteraction(collection: PendingInteractionCollection, id: string): boolean {
@@ -2303,16 +4509,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (next !== undefined && next !== this.pendingInteractions) {
       this.pendingInteractions = next;
       await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
+      this.chatEventWaiters.wake('changed');
     }
   }
 
-  async onRoute(update: ControlPlaneRouteUpdate): Promise<void> {
+  async onRoute(update: ControlPlaneRouteNotification): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
-    const parsed = controlPlaneRouteUpdateSchema.parse(update);
-    await this.enqueue(async () => {
+    const parsed = controlPlaneRouteNotificationSchema.parse(update);
+    await this.enqueue('onRoute', async () => {
       // A delete queued ahead of this notification wiped the session.
       if (this.registration === null) return;
+      if (parsed.state === 'workspace-preparation-settled') {
+        this.emitSynthetic(
+          'cloud.workspace.preparation.settled',
+          {},
+          'workspace-preparation-settled'
+        );
+        return;
+      }
       // Retired attempts must not revive a route that is now `unknown`.
       if (parsed.state !== 'unknown' && this.workspaceStop.attempts.includes(parsed.attemptId)) {
         return;
@@ -2338,13 +4553,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (
         this.messages.some(message => message.state === 'queued') &&
         (this.route.state === 'failed' ||
-          this.transportRecoveryAt !== null ||
+          this.transportRecovery?.since !== undefined ||
           (this.route.state === 'preparing' &&
             parsed.state !== 'unknown' &&
             (parsed.attemptId !== this.route.attemptId || parsed.state !== 'preparing')))
       ) {
         const pass = this.transportPass();
-        pass.scheduleRecovery = this.transportRecoveryAt !== null;
+        pass.scheduleRecovery = this.transportRecovery?.since !== undefined;
         await this.recoverQueued(pass, parsed);
         await this.armAlarm();
         return;
@@ -2352,6 +4567,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const pass = this.transportPass();
       if (parsed.state === 'unknown') {
         await this.applyView(parsed, pass);
+        await this.armAlarm();
         return;
       }
       // A notification names its route attempt. Ignore one for an older or
@@ -2385,7 +4601,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.initialized;
     if (this.registration === null) return;
     const parsed = controlPlaneEventsNotificationSchema.parse(notification);
-    await this.enqueue(async () => {
+    await this.enqueue('onEvents', async () => {
       // A delete queued ahead of this notification wiped the session.
       if (this.registration === null) return;
       const delivery = parsed.delivery;
@@ -2414,6 +4630,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               .int()
               .nonnegative()
               .parse(this.ctx.storage.kv.get(receiptKey) ?? 0);
+      let recordedActivityChange = false;
       for (const [index, event] of parsed.events.entries()) {
         if (index < nextEvent) continue;
         if (event.type === 'commands.available') {
@@ -2429,13 +4646,30 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           if (setupEvent.success) this.recordSetupEvent(setupEvent.data);
           continue;
         }
+        if (await this.rejectUnattendedInteraction(event)) {
+          if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
+          continue;
+        }
         const next = applyPendingInteractionEvent(this.pendingInteractions, event);
         if (next !== undefined && next !== this.pendingInteractions) {
+          const questionId = event.properties.id;
+          const notify =
+            event.type === 'question.asked' &&
+            typeof questionId === 'string' &&
+            !this.hasPendingInteraction('questions', questionId) &&
+            this.messageCallbacks.persistQuestionCallback(event.properties);
           this.pendingInteractions = next;
           await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
+          if (notify) await this.armAlarm();
+        }
+        if (isBackgroundActivityEvent(event)) {
+          this.liveState.recordActivityChange();
+          recordedActivityChange = true;
         }
         await this.recordRootStatus(event);
+        const rootRename = this.nativeRootRename(event);
         // A retried batch can be partially applied; commit its receipt with the row mutation.
+        let buffered = false;
         const stored = this.partText.transaction(() =>
           this.ctx.storage.transactionSync(() => {
             const persisted = persistSessionEvent({
@@ -2443,12 +4677,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               event,
               queries: this.eventQueries,
               partText: this.partText,
+              onBuffered: () => {
+                buffered = true;
+              },
             });
+            if (persisted !== null && persisted.id !== 0 && this.registration !== null)
+              this.nativeLiveSummary.observe(event, this.registration.spec.kiloSessionId);
             if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
             return persisted;
           })
         );
-        if (stored !== null) this.broadcast(stored);
+        if (stored !== null && stored.id !== 0 && TRANSCRIPT_EVENT_TYPES.has(event.type))
+          this.transcriptActivityAt = Date.now();
+        if (rootRename !== undefined) this.pendingRootRename = rootRename;
+        if (stored !== null) this.broadcast(stored, buffered);
         if (event.type === 'session.created' && this.registration !== null) {
           const info = z
             .object({ id: z.string(), parentID: z.string() })
@@ -2461,14 +4703,49 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
         this.worktreeChanges.onEvent(event.type, event.properties);
       }
+      // A coalesced activity change is delivered by the alarm at the window
+      // deadline; arm it here as well so the trailing edge cannot depend on the
+      // caller's finalization path.
+      if (recordedActivityChange) await this.armAlarm();
     });
   }
 
-  async onOutcome(outcome: ControlPlaneOutcome): Promise<void> {
+  private async rejectUnattendedInteraction(event: {
+    type: string;
+    properties: Record<string, unknown>;
+  }): Promise<boolean> {
+    if (event.type !== 'question.asked' && event.type !== 'permission.asked') return false;
+    const message = this.messages.find(item => item.state === 'accepted');
+    if (message?.intent.unattendedMode !== 'fail' || typeof event.properties.id !== 'string')
+      return false;
+    const id = event.properties.id;
+    const reply: ControlPlaneAnswerReply =
+      event.type === 'question.asked'
+        ? { action: 'reject', questionId: id }
+        : { action: 'permission', permissionId: id, response: 'reject' };
+    if ((await this.forwardToLiveTurn(reply)) !== 'sent') {
+      await this.settleMessages([message.messageId], 'failed', 'unattended_interaction');
+      await this.sandboxPeer()
+        ?.abort({ sessionId: this.sessionId })
+        .catch(() => undefined);
+    }
+    return true;
+  }
+
+  /**
+   * Settles one wrapper outcome. `diagnostic` is the optional second argument
+   * carrying the bounded native subtype; it is validated loosely and can never
+   * block settlement.
+   */
+  async onOutcome(outcome: ControlPlaneOutcome, diagnostic?: unknown): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
     const parsed = controlPlaneOutcomeSchema.parse(outcome);
-    await this.enqueue(async () => {
+    const parsedDiagnostic = controlPlaneOutcomeDiagnosticSchema.safeParse(diagnostic);
+    const assistantUnknownSubtype = parsedDiagnostic.success
+      ? parsedDiagnostic.data.assistantUnknownSubtype
+      : undefined;
+    await this.enqueue('onOutcome', async () => {
       // A delete queued ahead of this outcome wiped the session.
       if (this.registration === null) return;
       const reduction = settleAcceptedUpTo(
@@ -2489,7 +4766,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             : { providerOwnership: parsed.providerOwnership }),
           ...(parsed.gateResult === undefined ? {} : { gateResult: parsed.gateResult }),
         },
-        'wrapper_outcome'
+        'wrapper_outcome',
+        assistantUnknownSubtype
       );
       // The turn ended: the route is ready for the next one (spec §10).
       if (reduction.changed.length > 0) this.emitCloudStatus({ type: 'ready' });
@@ -2502,7 +4780,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async onWorktreeChangesReady(notification: WorktreeChangesReady): Promise<boolean> {
     await this.initialized;
     const parsed = worktreeChangesReadySchema.parse(notification);
-    return this.enqueue(async () => {
+    return this.enqueue('onWorktreeChangesReady', async () => {
       if (this.metadata?.workspace?.worktreeId !== parsed.worktreeId) return false;
       this.worktreeChanges.ready(parsed.revision);
       return true;
@@ -2512,7 +4790,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async onWorkspaceArtifactsChanged(notification: WorkspaceArtifactsChanged): Promise<void> {
     await this.initialized;
     const parsed = workspaceArtifactsChangedSchema.parse(notification);
-    return this.enqueue(async () => {
+    return this.enqueue('onWorkspaceArtifactsChanged', async () => {
       const payload = JSON.stringify({ revision: parsed.revision });
       const timestamp = Date.now();
       const id = this.eventQueries.insertUnique({
@@ -2557,44 +4835,227 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    if (this.registration === null) return;
-    await this.enqueue(async () => {
-      // The alarm can wake an evicted instance; storage is authoritative.
-      this.messages = await this.loadMessages();
-      // Retry any report/callback obligation a previous attempt could not send.
-      await this.repairOutboxes();
-      const now = Date.now();
-      let due = dueBackstopMessages(this.messages, now, this.sessionTimers());
-      let reconciled = false;
-      if (due.length > 0) {
-        // Reconcile a dropped workspace_stopped before applying backstop failure.
-        const epochBefore = this.workspaceStop.epoch;
-        await this.readSandboxView(this.transportPass(false));
-        reconciled = this.workspaceStop.epoch > epochBefore;
-        due = dueBackstopMessages(this.messages, now, this.sessionTimers());
-      }
-      if (due.length > 0) {
-        if (due.some(entry => entry.message.state === 'queued')) {
-          await this.captureQueuedRouteContainer(this.route);
+    if (
+      await runSocketOnlyAlarm(
+        this.ctx.storage,
+        () => this.utsSocketAlarmAt(),
+        () => this.recheckUtsSocketLiveness()
+      )
+    ) {
+      return;
+    }
+    await this.enqueue('alarm', async () => {
+      try {
+        await this.recheckUtsSocketLiveness();
+        // The alarm can wake an evicted instance; storage is authoritative.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.loadMessages, async () => {
+          this.messages = await this.loadMessages();
+        });
+        // Retention does not depend on a live registration: a deleted session
+        // still holds rows until a sweep deletes them.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.pruneEvents, () =>
+          this.pruneEventRetention()
+        );
+        if (this.registration === null) return;
+        // A registration whose precreate failed keeps a pending flag; the alarm finishes it.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.hostedPrecreate, () =>
+          this.retryHostedPrecreate()
+        );
+        // Retry any report/callback obligation a previous attempt could not send.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.repairOutboxes, () =>
+          this.repairOutboxes()
+        );
+        // The trailing half of the background-activity coalescing window.
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.backgroundActivity, async () =>
+          this.liveState.publishActivityIfDue()
+        );
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.retireSandboxGrants, async () => {
+          if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
+            await this.retireSandboxGrantsNow(false);
+          }
+        });
+        const now = Date.now();
+        let due = dueBackstopMessages(this.messages, now, this.sessionTimers());
+        let reconciled = false;
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.messageBackstops, async () => {
+          if (due.length > 0) {
+            // Reconcile a dropped workspace_stopped before applying backstop failure.
+            const epochBefore = this.workspaceStop.epoch;
+            await this.readSandboxView(this.transportPass(false));
+            reconciled = this.workspaceStop.epoch > epochBefore;
+            due = dueBackstopMessages(this.messages, now, this.sessionTimers());
+          }
+          if (due.length > 0) {
+            if (due.some(entry => entry.message.state === 'queued')) {
+              await this.captureQueuedRouteContainer(this.route);
+            }
+            const byReason = new Map<string, string[]>();
+            for (const entry of due) {
+              const ids = byReason.get(entry.reason) ?? [];
+              ids.push(entry.message.messageId);
+              byReason.set(entry.reason, ids);
+            }
+            for (const [reason, ids] of byReason) {
+              await this.settleMessages(ids, 'failed', reason);
+            }
+          }
+        });
+        await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.transportRecovery, async () => {
+          const recovery = this.transportRecovery;
+          if (recovery !== null && recovery.dueAt <= now) {
+            // A reset during the Sandbox RPC must retry this obligation with the same window.
+            const pass: TransportPass = { ...this.transportPass(), recovery };
+            await this.recoverQueued(pass);
+            if (this.transportRecovery === recovery) await this.clearTransportRecovery();
+            if (recovery.since !== undefined && pass.outcome === 'answered') {
+              logControlDiagnostic('session_transport_recovery', {
+                sessionId: this.sessionId,
+                outcome: 'answered',
+                unansweredMs: Math.max(0, Date.now() - recovery.since),
+              });
+            }
+          } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
+            await this.recoverQueued(this.transportPass(false));
+          }
+        });
+        if (this.wakeups.nextAt() !== null && !this.cloudWakeupEnabled()) {
+          await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.cloudWakeups, async () => {
+            const pending = this.wakeups.latest();
+            if (pending?.state === 'pending') {
+              this.wakeups.cancel(pending.id);
+              logControlDiagnostic('cloud_wakeup_cancelled', {
+                sessionId: this.sessionId,
+                reason: 'organization_disabled',
+              });
+              this.publishWakeupEnd(pending.id);
+              this.publishWakeupState();
+            }
+          });
         }
-        const byReason = new Map<string, string[]>();
-        for (const entry of due) {
-          const ids = byReason.get(entry.reason) ?? [];
-          ids.push(entry.message.messageId);
-          byReason.set(entry.reason, ids);
+        const wakeupAt = this.wakeups.nextAt();
+        if (wakeupAt !== null && wakeupAt <= Date.now()) {
+          await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.cloudWakeups, async () => {
+            const wakeup = await this.wakeups.fire({
+              now: Date.now(),
+              expiresAt:
+                this.wakeups.nextAt() === null ? null : await this.wakeupAuthorizationExpiry(),
+              isAdmitted: messageId =>
+                this.db
+                  .select({ id: controlPlaneMessages.message_id })
+                  .from(controlPlaneMessages)
+                  .where(eq(controlPlaneMessages.message_id, messageId))
+                  .get() !== undefined,
+              admit: async (messageId, prompt) => {
+                const intent = this.messages.findLast(
+                  message => message.intent.turn.type === 'prompt'
+                )?.intent;
+                const agent = intent?.agent;
+                if (intent === undefined || agent?.model === undefined) return false;
+                return (
+                  (await this.admitMessage(
+                    await this.withSessionCallbackContext({
+                      messageId,
+                      turn: { type: 'prompt', prompt },
+                      agent: { ...agent, model: agent.model },
+                      ...(intent.finalization === undefined
+                        ? {}
+                        : { finalization: intent.finalization }),
+                    })
+                  )) === 'ok'
+                );
+              },
+            });
+            if (wakeup) {
+              this.publishWakeupEnd(wakeup.id);
+              this.publishWakeupState();
+            }
+          });
         }
-        for (const [reason, ids] of byReason) {
-          await this.settleMessages(ids, 'failed', reason);
-        }
+      } finally {
+        await this.armAlarm();
       }
-      if (this.transportRecoveryAt !== null && this.transportRecoveryAt <= now) {
-        await this.clearTransportRecovery();
-        await this.recoverQueued(this.transportPass(false));
-      } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
-        await this.recoverQueued(this.transportPass(false));
-      }
-      await this.armAlarm();
     });
+  }
+
+  /**
+   * Bounded event-log retention. Runs only while `event_prune_next_at` is due;
+   * an over-window batch schedules the next one shortly, a caught-up batch
+   * clears the deadline, and a failure keeps the alarm armed on a retry delay.
+   */
+  private async pruneEventRetention(now = Date.now()): Promise<void> {
+    if (!eventPruneDue(this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY), now)) {
+      return;
+    }
+    try {
+      const { deleted, hasMore } = this.eventQueries.pruneBeyondRetention();
+      this.ctx.storage.kv.put(
+        EVENT_PRUNE_NEXT_AT_KEY,
+        hasMore ? now + EVENT_PRUNE_BATCH_DELAY_MS : null
+      );
+      if (deleted > 0) {
+        logControlDiagnostic('session_event_prune', {
+          sessionId: this.sessionId,
+          deleted,
+          hasMore,
+        });
+      }
+    } catch (error) {
+      this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_RETRY_MS);
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Session event retention sweep failed');
+    }
+  }
+
+  /**
+   * Heal retention scheduling after a wake. A persisted deadline with no alarm
+   * (an arm that failed before) is re-armed; a log that grew without a deadline
+   * gets one. Below the window nothing is scheduled at all.
+   */
+  private async scheduleOversizedLogPrune(now = Date.now()): Promise<void> {
+    try {
+      // A Worker rollback/roll-forward can insert rows without updating the
+      // cached count; the high-water mark makes this wake recount once.
+      this.eventQueries.revalidatePrunableCount();
+      const storedDeadline = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
+      if (typeof storedDeadline === 'number') {
+        const currentAlarm = await this.ctx.storage.getAlarm();
+        if (currentAlarm === null || currentAlarm > storedDeadline) await this.armAlarm();
+        return;
+      }
+      if ((this.eventQueries.getLatestEventId() ?? 0) <= EVENT_RETENTION_KEEP) return;
+      if (!this.eventQueries.hasPrunableOverflow(EVENT_RETENTION_KEEP)) return;
+      this.ctx.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, now + EVENT_PRUNE_BATCH_DELAY_MS);
+      await this.armAlarm();
+    } catch (error) {
+      // Initialization must not fail over a retention alarm; the deadline is
+      // stored and the next alarm pass arms it.
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Failed to schedule the event retention alarm');
+    }
+  }
+
+  /** One obligation failing must not leave the remaining work unscheduled. */
+  private async runAlarmObligation(
+    obligation: SessionAlarmObligation,
+    task: () => Promise<unknown> | void
+  ): Promise<void> {
+    const retryAt = this.alarmBackoffUntil.get(obligation);
+    if (retryAt !== undefined && Date.now() < retryAt) return;
+    try {
+      await task();
+      this.alarmBackoffUntil.delete(obligation);
+    } catch (error) {
+      this.alarmBackoffUntil.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
+      logger
+        .withFields({
+          sessionId: this.sessionId,
+          obligation,
+          error: errorMessage(error),
+        })
+        .error('Session alarm obligation failed');
+    }
   }
 
   /**
@@ -2620,14 +5081,32 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         // Registration alone is not a transition. Native work may start without
         // a Cloud message, so do not gate those updates on message admission.
         if (this.messages.length > 0 || nativeStatus !== undefined || status !== 'idle') {
+          const liveSummary = this.nativeLiveSummary.settled(status);
           this.listStatusOutbox.record(
             {
               sessionId: this.registration.spec.kiloSessionId,
               kiloUserId: this.metadata.identity.userId,
               cloudAgentSessionId: this.sessionId,
             },
-            status
+            status,
+            Date.now(),
+            {
+              activityAt: this.transcriptActivityAt,
+              title: this.pendingRootRename,
+              // Kilo v1 reports its summary and cost through its own ingest client.
+              transcript:
+                liveSummary === undefined
+                  ? undefined
+                  : {
+                      liveSummary,
+                      totalCostMicrodollars: this.eventQueries.getTotalCostMicrodollars(
+                        this.sessionId,
+                        this.registration.spec.kiloSessionId
+                      ),
+                    },
+            }
           );
+          this.pendingRootRename = undefined;
         }
         statusDueAt = this.listStatusOutbox.nextDueAt();
       }
@@ -2638,21 +5117,83 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     if (!this.messages.some(message => message.state === 'queued')) {
       await this.clearTransportRecovery();
+    } else if (this.transportRecovery === null) {
+      // Queued work always has a check: a lost notification is found within a minute.
+      const check = queuedStatusCheck(Date.now(), this.sessionTimers());
+      await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, check);
+      this.transportRecovery = check;
     }
+    const now = Date.now();
+    pruneExpiredBackoff(this.alarmBackoffUntil, now);
     const harnessDueAt = this.runtimeHarnessRecorder.nextDueAt();
-    const candidates = [
-      this.transportRecoveryAt,
-      nextBackstopAt(this.messages, this.sessionTimers()),
-      this.reportOutbox.nextDueAt() ?? null,
-      this.messageCallbacks.nextCallbackDueAt() ?? null,
-      statusDueAt,
-      harnessDueAt,
-    ].filter((value): value is number => value !== null);
-    if (candidates.length === 0) {
-      await this.ctx.storage.deleteAlarm();
+    const storedPruneNextAt = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
+    const eventPruneNextAt = typeof storedPruneNextAt === 'number' ? storedPruneNextAt : null;
+    const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.hostedPrecreate],
+        at: this.hostedPrecreatePending()
+          ? (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY) ?? Date.now())
+          : null,
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
+        at: this.transportRecovery?.dueAt ?? null,
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.messageBackstops],
+        at: nextBackstopAt(this.messages, this.sessionTimers()),
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes],
+        at: this.reportOutbox.nextDueAt() ?? null,
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes],
+        at: this.messageCallbacks.nextCallbackDueAt() ?? null,
+      },
+      { obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes], at: statusDueAt },
+      { obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes], at: harnessDueAt },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.retireSandboxGrants],
+        at: (await sandboxGrantRetryAt(this.ctx.storage)) ?? null,
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.cloudWakeups],
+        at: this.wakeups.nextAt(),
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.backgroundActivity],
+        // Without a registration the alarm returns before publishing the due
+        // window; a candidate here would re-arm its past deadline forever.
+        at: this.registration === null ? null : this.liveState.activityPublishDueAt(),
+      },
+      {
+        obligations: [SESSION_ALARM_OBLIGATIONS.pruneEvents],
+        at: eventPruneNextAt,
+      },
+    ];
+    // A write replaces the pending alarm, and the runtime cancels a delivery
+    // whose alarm was replaced ("alarm handler canceled with
+    // requestScheduledAlarm"). Write only when the instant changes; `getAlarm`
+    // is null inside the handler, so its re-arm still runs.
+    const existing = await this.ctx.storage.getAlarm();
+    const maintenanceAt = nextAlarmAfterFailure(candidates, this.alarmBackoffUntil, now);
+    saveMaintenanceAlarmAt(this.ctx.storage, maintenanceAt);
+    const nextAt = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
+    if (nextAt === null) {
+      if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    await this.ctx.storage.setAlarm(Math.min(...candidates));
+    if (existing !== nextAt) {
+      await this.ctx.storage.setAlarm(nextAt);
+      logAlarmSchedule({
+        entrypoint: 'SandboxSession',
+        objectName: this.sessionId,
+        source: 'arm',
+        alarmAt: nextAt,
+        replacedAt: existing,
+      });
+    }
     if (
       (statusDueAt !== null && statusDueAt <= Date.now()) ||
       (harnessDueAt !== null && harnessDueAt <= Date.now())
@@ -2661,7 +5202,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.ctx.waitUntil(
         Promise.all([this.listStatusOutbox.repair(), this.runtimeHarnessRecorder.repair()])
           .then(() =>
-            this.enqueue(async () => {
+            this.enqueue('metadataFinalize', async () => {
               // The serialized finalizer re-arms the alarm after publication.
             })
           )
@@ -2729,6 +5270,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ),
       ...(info.success && info.data.title !== undefined ? { title: info.data.title } : {}),
     };
+  }
+
+  async getSessionHistorySource(expectedRootKiloSessionId: string): Promise<'v1' | 'v2' | null> {
+    await this.initialized;
+    const rootKiloSessionId = this.registration?.spec.kiloSessionId;
+    if (rootKiloSessionId !== undefined && rootKiloSessionId !== expectedRootKiloSessionId)
+      return null;
+    // Legacy ingest history remains readable without a DO registration; the facade resolves ownership first.
+    return (
+      readConversationSource({
+        queries: this.eventQueries,
+        kiloSessionId: expectedRootKiloSessionId,
+      })?.version ?? 'v1'
+    );
   }
 
   async getSessionMessagesPage(
@@ -2880,7 +5435,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     let hydration = this.historyHydrations.get(kiloSessionId);
     if (hydration === undefined) {
       hydration = (async () => {
-        const internalSecret = await resolveSecret(this.env.INTERNAL_API_SECRET_PROD);
         if (this.registration !== registration) return;
         await hydrateSessionHistory({
           db: this.db,
@@ -2892,7 +5446,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           kiloSessionId,
           rootKiloSessionId: registration.spec.kiloSessionId,
           userId: metadata.identity.userId,
-          internalSecret: internalSecret ?? '',
           isCurrent: () => this.registration === registration,
           broadcast: event => this.broadcast(event),
         });
@@ -2924,6 +5477,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const sandboxId = this.registration?.sandboxId;
     const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
     if (peer === null) return unavailableStatusSnapshot();
+    // A bootstrap read is also the self-healing point for the pushed snapshot:
+    // if the object was evicted, the status proxy is gone and this restores it.
+    this.ctx.waitUntil(this.openSandboxStatusSubscription());
     try {
       return await peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration));
     } catch {
@@ -2984,26 +5540,89 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return listPreparationAttempts(this.eventQueries);
   }
 
+  /** The most recent preparation attempt, for the session's read model. */
+  async getLatestPreparationAttempt(): Promise<PreparationAttempt | null> {
+    await this.initialized;
+    if (this.registration === null) return null;
+    return listPreparationAttempts(this.eventQueries).at(-1) ?? null;
+  }
+
+  /**
+   * The one message/turn projection. The caller owns how a failed projection
+   * read is logged: the legacy result names the session and message, the hosted
+   * result must not.
+   */
+  private projectStoredMessage(
+    message: SessionMessage,
+    onProjectionFailure: (step: 'assistant' | 'preparation') => void,
+    flushAssistantText: () => void
+  ): SafeMessageResultResponse {
+    return projectMessageResult({
+      cloudAgentSessionId: this.sessionId,
+      message,
+      readAssistantText: assistantMessageId => {
+        try {
+          flushAssistantText();
+          return this.eventQueries.getAssistantAnswerByMessageId(this.sessionId, assistantMessageId)
+            ?.text;
+        } catch {
+          onProjectionFailure('assistant');
+          return undefined;
+        }
+      },
+      readPreparation: () => {
+        try {
+          return readLatestPreparationAttemptForMessage(this.eventQueries, message.messageId);
+        } catch {
+          onProjectionFailure('preparation');
+          return undefined;
+        }
+      },
+    });
+  }
+
   async getMessageResult(messageId: string): Promise<MessageResultRPCResponse> {
     await this.initialized;
     if (this.registration === null) return { type: 'session-not-found' };
     const message = this.messages.find(item => item.messageId === messageId);
     if (message === undefined) return { type: 'message-not-found' };
-    const result: SafeMessageResultResponse = {
-      messageId: message.messageId,
-      status:
-        message.state === 'queued'
-          ? 'queued'
-          : message.state === 'accepted'
-            ? 'running'
-            : message.state === 'cancelled'
-              ? 'interrupted'
-              : message.state,
-      createdAt: message.createdAt,
-      ...(message.acceptedAt === null ? {} : { acceptedAt: message.acceptedAt }),
-      ...(message.settledAt === null ? {} : { terminalAt: message.settledAt }),
-      cloudAgentSessionId: this.sessionId,
+    const result = this.projectStoredMessage(
+      message,
+      step => {
+        logger
+          .withFields({ sessionId: this.sessionId, messageId })
+          .warn(
+            step === 'assistant'
+              ? 'Unable to read the assistant answer for the message result'
+              : 'Unable to read preparation for the message result'
+          );
+      },
+      () => this.partText.flush()
+    );
+    return { type: 'found', result };
+  }
+
+  /**
+   * The hosted status/result read: the exact submitted message when one is
+   * named, otherwise the latest durably submitted turn. It shares the
+   * projection with `getMessageResult` but logs fixed, identifier-free failures.
+   */
+  async getTurnResult(messageId?: string): Promise<TurnResultRPCResponse> {
+    await this.initialized;
+    if (this.registration === null) return { type: 'session-not-found' };
+    const selection = selectTurnMessage(this.messages, messageId);
+    if (selection.type !== 'selected') return selection;
+    const onProjectionFailure = (step: 'assistant' | 'preparation') => {
+      logger
+        .withFields({
+          event: 'cloud_agent_next_hosted_turn_result_projection_failed',
+          reason: step === 'assistant' ? 'assistant_unavailable' : 'preparation_unavailable',
+        })
+        .warn('Hosted turn result projection failed');
     };
+    const result = this.projectStoredMessage(selection.message, onProjectionFailure, () =>
+      this.partText.flush(() => onProjectionFailure('assistant'))
+    );
     return { type: 'found', result };
   }
 
@@ -3020,6 +5639,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     workspaceSessionId?: string;
   }> {
     await this.initialized;
+    const custody = await this.readUtsRuntimeDelegation();
+    if (custody) {
+      return {
+        state:
+          custody.revoked || custody.deadlineSeconds * 1000 <= Date.now() ? 'revoked' : 'active',
+      };
+    }
+    if (this.metadata?.auth.runtimeCredentialKind === 'uts-inference') return { state: 'revoked' };
+    if (this.metadata?.auth.botRuntime) {
+      const bot = await this.botRuntime.read();
+      return {
+        state:
+          bot?.lease.state === 'active' && bot.reservation.deadline > Date.now() / 1000
+            ? 'active'
+            : 'revoked',
+      };
+    }
     const status = await readRuntimeAuthorizationRecoveryState({
       metadata: this.metadata,
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
@@ -3041,15 +5677,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     ownerId: string;
     expectedOldId: string;
     runtimeAuthorizationSeal: string;
+    /** The `kilo-api` token, or the combined token from an earlier Worker version. */
     runtimeToken: string;
+    runtimeTokens?: RuntimeTokens;
   }): Promise<{ status: 'recovered' | 'not-needed' | 'denied' | 'busy' | 'retry' }> {
     await this.initialized;
-    return this.enqueue(async () => {
+    const runtimeTokens = RuntimeTokensSchema.optional().safeParse(input.runtimeTokens);
+    if (!runtimeTokens.success) return { status: 'denied' };
+    return this.enqueue('recoverExpiredRuntimeAuthorization', async () => {
       const metadata = this.metadata;
       if (metadata === null || metadata.identity.userId !== input.ownerId) {
         return { status: 'denied' as const };
       }
-      const secret = await resolveSecret(this.env.NEXTAUTH_SECRET);
+      const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
+        () => null
+      );
       if (!secret) return { status: 'denied' as const };
       let fresh: RuntimeAuthorization;
       try {
@@ -3101,7 +5743,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, fresh);
       const updated: SessionMetadata = {
         ...latest,
-        auth: { ...latest.auth, kilocodeToken: input.runtimeToken },
+        auth: {
+          ...latest.auth,
+          ...issuedRuntimeTokenAuth({ token: input.runtimeToken, tokens: runtimeTokens.data }),
+        },
       };
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(updated));
       this.metadata = updated;
@@ -3124,20 +5769,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!orgId || orgId !== organizationId) return 0;
     let closed = 0;
     for (const socket of this.ctx.getWebSockets('stream')) {
-      socket.close(1000, 'session access revoked');
+      closeWebSocketQuietly(socket, 1000, 'session access revoked');
       closed++;
     }
     closed += this.terminals.closeBrowserSockets(1000, 'session access revoked');
+    // A server-initiated close delivers no webSocketClose event; release the
+    // outbound status proxy here when this was the last attending socket.
+    this.closeSandboxStatusSubscriptionIfIdle();
     const peer = this.sandboxPeer();
     if (peer !== null) {
       // No route (an unregistered or already released sandbox) makes this a
       // no-op. A failed release stays visible to the caller, which reports the
       // failed revocation close instead of assuming the route is gone.
-      await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        current => current.release({ sessionId: this.sessionId }),
-        'closeOrgStreams.release'
-      );
+      await (this.sandboxPeer() ?? peer).release({ sessionId: this.sessionId });
     }
     return closed;
   }
@@ -3149,7 +5793,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   async tryUpdate(updates: { callbackTarget?: CallbackTarget | null }): Promise<OperationResult> {
     await this.initialized;
-    return this.enqueue(async () => {
+    return this.enqueue('tryUpdate', async () => {
       const metadata = this.metadata;
       if (metadata === null) {
         return { success: false, error: 'Session metadata is not available' };
@@ -3179,33 +5823,173 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Delete the session (legacy `deleteSession`): remove its sandbox route (spec
-   * §6 `release (session deleted)`), then tear the session down. Idempotent: a
-   * second call finds no registration and does nothing. `release` is retried and
-   * a persistent failure aborts before the wipe, so deletion stays retryable.
+   * §6 `release (session deleted)`), then tear the session down. A reserved bot
+   * launch must be revoked even if registration never committed.
    */
-  async deleteSession(): Promise<void> {
+  async deleteSession(): Promise<'deleted' | 'revocation-pending'> {
     await this.initialized;
-    if (this.registration === null) return;
-    await this.enqueue(async () => {
-      if (this.registration === null) return;
-      const peer = this.sandboxPeer();
-      if (peer !== null) {
-        const standalone =
-          this.metadata !== null && this.metadata.workspace?.worktreeId === undefined;
-        await withDORetry(
-          () => peer,
-          current =>
-            current.release(
-              standalone
-                ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
-                : { sessionId: this.sessionId }
-            ),
-          'release'
-        );
+    return this.enqueue('deleteSession', async () => {
+      const botLaunch =
+        this.metadata?.auth.botRuntime === true ||
+        (this.registration === null && (await this.botRuntime.hasReservation()));
+      if (botLaunch && 'state' in (await this.stopBotRuntime())) {
+        return 'revocation-pending';
       }
-      await this.settleWorkspaceAuthorityBeforeDelete();
-      await this.tearDownSession();
+      if (this.registration === null) {
+        if (botLaunch) await this.resetSessionStorage(undefined, true);
+        // A UTS create that never registered can still hold the delegation it was issued.
+        const custody = await this.readUtsRuntimeDelegation();
+        if (custody) await this.revokeUtsRuntimeDelegation(custody);
+        return 'deleted';
+      }
+      await this.deleteRegisteredSession();
+      return 'deleted';
     });
+  }
+
+  async preparePersonalSessionDeletion(
+    identity: PersonalSessionDeletionIdentity
+  ): Promise<PersonalSessionDeletionTarget | null> {
+    await this.initialized;
+    return this.enqueue('preparePersonalSessionDeletion', async () => {
+      const completed = this.completedPersonalDeletion(identity);
+      if (completed !== undefined) return { kind: 'deleted' as const, receipt: completed };
+      if (this.registration === null && this.metadata === null) {
+        // A reservation outlives a reset that dropped the registration, and Cloud Ingest may
+        // already own the session, so it must be revoked before the deletion is acknowledged.
+        const reservation = await this.botRuntime.reservation();
+        if (!this.matchesPersonalDeletionReservation(reservation, identity)) {
+          return { kind: 'absent' as const, receipt: { ...identity, generation: null } };
+        }
+      } else if (!this.matchesPersonalDeletion(identity)) {
+        return null;
+      }
+      let generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
+      if (generation === undefined) {
+        generation = crypto.randomUUID();
+        this.ctx.storage.kv.put(DELETE_GENERATION_KEY, generation);
+      }
+      return {
+        kind: 'live' as const,
+        receipt: { ...identity, workspaceId: this.metadata?.workspace?.worktreeId, generation },
+      };
+    });
+  }
+
+  async deletePersonalSessionIfCurrent(
+    receipt: PersonalSessionDeletionReceipt
+  ): Promise<boolean | 'revocation-pending'> {
+    await this.initialized;
+    return this.enqueue('deletePersonalSessionIfCurrent', async () => {
+      const completed = this.completedPersonalDeletion(receipt);
+      if (completed !== undefined) {
+        return receipt.generation === null || completed.generation === receipt.generation;
+      }
+      // A bot session must revoke its remote runtime before the wipe; an
+      // unconfirmed revocation keeps the session so the delete is retried.
+      const reservation = await this.botRuntime.reservation();
+      const reservationOwnsReceipt = this.matchesPersonalDeletionReservation(reservation, receipt);
+      const revokeBot = async () => {
+        if (this.metadata?.auth.botRuntime !== true && !reservationOwnsReceipt) return true;
+        return !('state' in (await this.stopBotRuntime()));
+      };
+      if (this.registration === null && this.metadata === null && reservationOwnsReceipt) {
+        // Only the reservation identifies this session after a reset; keep the auth and
+        // tenant check, then revoke before writing the receipt and the consumed-launch marker.
+        if (!(await revokeBot())) return 'revocation-pending';
+        await this.resetSessionStorage(receipt, true);
+        return true;
+      }
+      if (receipt.generation === null) {
+        if (
+          this.registration?.spec.kiloSessionId !== receipt.kiloSessionId &&
+          this.metadata?.auth.kiloSessionId !== receipt.kiloSessionId
+        ) {
+          this.ctx.storage.kv.put(DELETE_RECEIPT_PREFIX + receipt.kiloSessionId, receipt);
+          return true;
+        }
+        if (!this.matchesPersonalDeletion(receipt)) return false;
+        if (!(await revokeBot())) return 'revocation-pending';
+        await this.deleteRegisteredSession({
+          ...receipt,
+          generation: this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY) ?? null,
+          workspaceId: this.metadata?.workspace?.worktreeId,
+        });
+        return true;
+      }
+      if (
+        !this.matchesPersonalDeletion(receipt) ||
+        this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY) !== receipt.generation
+      )
+        return false;
+      if (!(await revokeBot())) return 'revocation-pending';
+      await this.deleteRegisteredSession(receipt);
+      return true;
+    });
+  }
+
+  private matchesPersonalDeletionReservation(
+    reservation: BotReservation | null,
+    identity: PersonalSessionDeletionIdentity
+  ): boolean {
+    return (
+      reservation !== null &&
+      reservation.binding.subject === identity.ownerId &&
+      reservation.binding.organizationId === null &&
+      reservation.sessionId === identity.cloudAgentSessionId &&
+      reservation.kiloSessionId === identity.kiloSessionId
+    );
+  }
+
+  private matchesPersonalDeletion(identity: PersonalSessionDeletionIdentity): boolean {
+    const metadata = this.metadata;
+    return (
+      this.registration?.spec.kiloSessionId === identity.kiloSessionId &&
+      metadata?.auth.kiloSessionId === identity.kiloSessionId &&
+      metadata.identity.userId === identity.ownerId &&
+      metadata.identity.sessionId === identity.cloudAgentSessionId &&
+      metadata.identity.orgId === undefined &&
+      (identity.workspaceId === undefined ||
+        metadata.workspace?.worktreeId === identity.workspaceId)
+    );
+  }
+
+  private completedPersonalDeletion(identity: PersonalSessionDeletionIdentity) {
+    const completed = this.ctx.storage.kv.get<PersonalSessionDeletionReceipt>(
+      DELETE_RECEIPT_PREFIX + identity.kiloSessionId
+    );
+    return completed?.ownerId === identity.ownerId &&
+      completed.cloudAgentSessionId === identity.cloudAgentSessionId &&
+      (identity.workspaceId === undefined || completed.workspaceId === identity.workspaceId)
+      ? completed
+      : undefined;
+  }
+
+  private isRetiredRegistration(metadata: SessionMetadata): boolean {
+    const kiloSessionId = metadata.auth.kiloSessionId;
+    return (
+      kiloSessionId !== undefined &&
+      this.completedPersonalDeletion({
+        ownerId: metadata.identity.userId,
+        cloudAgentSessionId: metadata.identity.sessionId,
+        kiloSessionId,
+      }) !== undefined
+    );
+  }
+
+  private async deleteRegisteredSession(receipt?: PersonalSessionDeletionReceipt): Promise<void> {
+    const peer = this.sandboxPeer();
+    if (peer !== null) {
+      const standalone =
+        this.metadata !== null && this.metadata.workspace?.worktreeId === undefined;
+      await peer.release(
+        standalone
+          ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
+          : { sessionId: this.sessionId }
+      );
+    }
+    await this.settleWorkspaceAuthorityBeforeDelete();
+    await this.tearDownSession(receipt);
   }
 
   /**
@@ -3238,7 +6022,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     ) {
       throw new Error('Worktree identity conflict');
     }
-    for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Worktree deleted');
+    for (const socket of this.ctx.getWebSockets())
+      closeWebSocketQuietly(socket, 1001, 'Worktree deleted');
     const location = this.worktreeLocation(metadata);
     const registration = this.registration;
     const children =
@@ -3270,9 +6055,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.metadata !== null && this.metadata.workspace?.worktreeId !== requested) {
       throw new Error('Worktree identity conflict');
     }
-    await this.enqueue(async () => {
+    await this.enqueue('finishWorktreeDeletion', async () => {
       await this.tearDownSession();
     });
+  }
+
+  private async revokeUtsRuntimeDelegation(custody: RuntimeDelegationCustody): Promise<void> {
+    if (custody.deadlineSeconds * 1000 <= Date.now()) return;
+    if (!custody.revoked)
+      await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
+    this.utsInference = undefined;
+    const result = await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
+      delegationId: custody.delegation_id,
+      signal: runtimeDelegationSignal(),
+    });
+    if (result.status !== 'revoked') throw new Error('Runtime delegation revocation unavailable');
   }
 
   /**
@@ -3283,10 +6080,27 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * pending report/callback obligation regardless of backoff, then wipe. Always
    * runs under the serial queue.
    */
-  private async tearDownSession(): Promise<void> {
+  private async tearDownSession(receipt?: PersonalSessionDeletionReceipt): Promise<void> {
+    const custody = await this.readUtsRuntimeDelegation();
+    if (custody) await this.revokeUtsRuntimeDelegation(custody);
+    // The grant must be ended before the storage that records it is gone; a failure retries the
+    // delete, for a session delete and a worktree delete alike.
+    if ((await this.retireSandboxGrantsNow(true)) !== null) {
+      throw new Error('Sandbox grant end unavailable');
+    }
     const parentSessionId = this.metadata?.parentCloudAgentSessionId;
     const ownerId = this.metadata?.identity.userId;
-    for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Session deleted');
+    const wakeup = this.wakeups.latest();
+    if (wakeup?.state === 'pending') {
+      this.wakeups.cancel(wakeup.id);
+      this.publishWakeupEnd(wakeup.id);
+      this.publishWakeupState();
+    }
+    this.cancelSandboxStatusReopen();
+    this.sandboxStatusSubscription?.close(1001, 'Session deleted');
+    this.sandboxStatusSubscription = null;
+    for (const socket of this.ctx.getWebSockets())
+      closeWebSocketQuietly(socket, 1001, 'Session deleted');
     // A late capture after this must not write the deleted worktree's diff.
     this.worktreeChanges.suppress();
     const openIds = openMessages(this.messages).map(message => message.messageId);
@@ -3295,7 +6109,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     await this.repairOutboxes(Number.MAX_SAFE_INTEGER);
     this.logDiscardedObligations();
-    await this.resetSessionStorage();
+    await this.resetSessionStorage(receipt);
     if (
       parentSessionId !== undefined &&
       parentSessionId !== this.sessionId &&
@@ -3317,27 +6131,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const ownerId = metadata.identity.userId;
     const workspaceSessionId = metadata.identity.sessionId;
     if (metadata.workspace?.worktreeId === undefined) {
-      await withDORetry(
-        () => getWorkspaceStub(this.env, ownerId, workspaceSessionId),
-        stub => stub.markDeleted(),
-        'markDeleted'
-      );
+      await getWorkspaceStub(this.env, ownerId, workspaceSessionId).markDeleted();
       return;
     }
-    await withDORetry(
-      () => getWorkspaceStub(this.env, ownerId, workspaceSessionId),
-      stub => stub.describe(),
-      'describe'
-    );
+    await getWorkspaceStub(this.env, ownerId, workspaceSessionId).describe();
   }
 
   private async pruneChildRegistryEntry(ownerId: string, parentSessionId: string): Promise<void> {
     try {
-      await withDORetry(
-        () => getWorkspaceStub(this.env, ownerId, parentSessionId),
-        stub => stub.forgetChild(this.sessionId),
-        'forgetChild'
-      );
+      await getWorkspaceStub(this.env, ownerId, parentSessionId).forgetChild(this.sessionId);
     } catch (error) {
       logger
         .withFields({
@@ -3371,19 +6173,44 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * generation key is restored so a later instance runs the normal V2 init
    * rather than the old-plane wipe.
    *
-   * An issuer whose handle was accepted on a shared scope keeps a locator
-   * tombstone so the facade can still resolve that handle through a survivor;
-   * every other session keeps the original `deleteAll` wipe unchanged.
+   * Retain a locator for an accepted shared handle and a consumed-launch
+   * marker for a bot workspace; other sessions use the original wipe.
    */
-  private async resetSessionStorage(): Promise<void> {
+  private async resetSessionStorage(
+    completed?: PersonalSessionDeletionReceipt,
+    consumedBotLaunch = this.metadata?.auth.botRuntime === true
+  ): Promise<void> {
     const locator = await this.acceptedHandleLocatorForWipe();
     // A later flush must not write buffered text back into wiped storage.
     this.partText.clear();
-    if (locator === null) {
-      await this.resetSessionStorageByDeleteAll();
-      return;
+    const metadata = this.metadata;
+    const generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
+    const kiloSessionId = metadata?.auth.kiloSessionId;
+    const receipt =
+      completed ??
+      (generation !== undefined &&
+      kiloSessionId !== undefined &&
+      metadata !== null &&
+      metadata.identity.orgId === undefined
+        ? {
+            generation,
+            kiloSessionId,
+            ownerId: metadata.identity.userId,
+            cloudAgentSessionId: metadata.identity.sessionId,
+            workspaceId: metadata.workspace?.worktreeId,
+          }
+        : undefined);
+    if (locator === null && receipt === undefined && !consumedBotLaunch) {
+      const [existingReceipt] = this.ctx.storage.kv.list({
+        prefix: DELETE_RECEIPT_PREFIX,
+        limit: 1,
+      });
+      if (existingReceipt === undefined) {
+        await this.resetSessionStorageByDeleteAll();
+        return;
+      }
     }
-    await this.resetSessionStorageWithLocator(locator);
+    await this.resetSessionStorageWithTombstones(locator, consumedBotLaunch, receipt);
   }
 
   private async resetSessionStorageByDeleteAll(): Promise<void> {
@@ -3394,23 +6221,33 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * Tombstone-first transactional wipe: write the locator, delete the
-   * application tables through Drizzle, delete every other KV key, and restore
-   * the generation in one synchronous transaction. The schema and the
-   * `__drizzle_migrations` bookkeeping survive, so no re-migration is needed.
-   * A throw rolls the whole transaction back, leaving the live session intact.
-   * The alarm is cleared outside the transaction after the in-memory reset.
+   * Keep the deletion tombstones and wipe application state atomically.
    */
-  private async resetSessionStorageWithLocator(locator: WipeLocator): Promise<void> {
+  private async resetSessionStorageWithTombstones(
+    locator: WipeLocator | null,
+    consumedBotLaunch: boolean,
+    receipt: PersonalSessionDeletionReceipt | undefined
+  ): Promise<void> {
     runTransactionalWipe({
       storage: this.ctx.storage,
-      locatorKey: WIPE_LOCATOR_KEY,
       generationKey: GENERATION_KEY,
       generation: GENERATION,
+      locatorKey: WIPE_LOCATOR_KEY,
       locator,
+      ...(consumedBotLaunch ? { retained: { [BOT_LAUNCH_CONSUMED_KEY]: true } } : {}),
+      retainKey: key => key.startsWith(DELETE_RECEIPT_PREFIX),
+      writeReceipt:
+        receipt === undefined
+          ? undefined
+          : () => {
+              const key = DELETE_RECEIPT_PREFIX + receipt.kiloSessionId;
+              if (this.ctx.storage.kv.get(key) === undefined) this.ctx.storage.kv.put(key, receipt);
+            },
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
         this.db.delete(events).run();
+        this.ctx.storage.kv.delete(EVENT_PRUNABLE_COUNT_KEY);
+        this.ctx.storage.kv.delete(EVENT_PRUNE_NEXT_AT_KEY);
         this.db.delete(cloudAgentChildSessions).run();
         this.db.delete(historyImport).run();
         this.db.delete(sessionCostTotals).run();
@@ -3436,23 +6273,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sandboxId === undefined) return null;
     const peer = this.sandboxPeerFor(sandboxId);
     if (peer === null) return null;
-    const context = await withDORetry(
-      () => this.sandboxPeerFor(sandboxId) ?? peer,
-      current => current.getAcceptedHandleIssuerLocator(this.sessionId),
-      'getAcceptedHandleIssuerLocator'
-    );
+    const context = await peer.getAcceptedHandleIssuerLocator(this.sessionId);
     if (context === null) return null;
     return { version: 1, sandboxId, ...context };
   }
 
   private clearSessionInMemoryState(): void {
+    this.chatEventWaiters.wake('deleted');
     this.registration = null;
     this.metadata = null;
     this.wipeLocator = null;
     this.runtimeAuthorization = undefined;
+    this.utsInference = undefined;
+    this.utsRenewal = undefined;
     this.messages = [];
     this.route = { state: 'unknown' };
-    this.transportRecoveryAt = null;
+    this.transportRecovery = null;
     this.pendingInteractions = undefined;
     this.availableCommands = { commands: [] };
     this.rootStatus = undefined;
@@ -3483,7 +6319,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async terminalClose(input: { ptyId: string }): Promise<OperationResult<{ success: boolean }>> {
     await this.initialized;
-    return this.terminals.close(input);
+    const result = await this.terminals.close(input);
+    // Closing the PTY also closes its browser socket without a webSocketClose
+    // event; release the status proxy if that was the last attending socket.
+    this.closeSandboxStatusSubscriptionIfIdle();
+    return result;
   }
 
   /**
@@ -3521,11 +6361,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
     const peer = this.sandboxPeerFor(sandboxId);
     if (peer === null) return { services: [], status: 'not_running' };
-    return withDORetry(
-      () => this.sandboxPeerFor(sandboxId) ?? peer,
-      stub => stub.previewServices(scope),
-      'previewServices'
-    );
+    return peer.previewServices(scope);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -3533,7 +6369,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const url = new URL(request.url);
     const pathname = url.pathname;
     if (pathname === '/terminal/browser') {
-      return this.terminals.handleBrowserUpgrade(request);
+      const response = await this.terminals.handleBrowserUpgrade(request);
+      if (response.status === 101) this.ctx.waitUntil(this.openSandboxStatusSubscription());
+      return response;
     }
     if (pathname === '/terminal/wrapper') {
       return this.terminals.handleWrapperUpgrade(request);
@@ -3550,26 +6388,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
         return new Response('Expected WebSocket upgrade', { status: 426 });
       const sandboxId = this.registration.sandboxId;
-      if (this.metadata === null) return new Response('Sandbox unavailable', { status: 503 });
-      const url = new URL('https://sandbox.internal/status-stream');
-      url.searchParams.set('sessionId', this.sessionId);
-      url.searchParams.set('ownerId', this.metadata.identity.userId);
-      const identity = statusWorkspaceIdentity(this.registration);
-      if (identity !== null) {
-        url.searchParams.set('workspaceId', identity.workspaceId);
-        url.searchParams.set('directory', identity.directory);
-        if (identity.orgId !== undefined) url.searchParams.set('orgId', identity.orgId);
-      }
+      const statusRequest = this.sandboxStatusStreamRequest(this.registration);
+      if (statusRequest === null) return new Response('Sandbox unavailable', { status: 503 });
       try {
-        return await withDORetry(
-          () => {
-            const peer = this.sandboxPeerFor(sandboxId);
-            if (peer === null) throw new Error('Sandbox unavailable');
-            return peer;
-          },
-          peer => peer.fetch(new Request(url, { headers: { Upgrade: 'websocket' } })),
-          'sandboxStatusStream'
-        );
+        const sandboxPeer = this.sandboxPeerFor(sandboxId);
+        if (sandboxPeer === null) throw new Error('Sandbox unavailable');
+        const headers = new Headers(statusRequest.headers);
+        const utsSocket = utsSocketRecordFromHeaders(request.headers);
+        if (utsSocket !== null) setUtsSocketHeaders(headers, utsSocket);
+        return await sandboxPeer.fetch(new Request(statusRequest, { headers }));
       } catch {
         return new Response('Sandbox unavailable', { status: 503 });
       }
@@ -3586,7 +6413,220 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return new Response('Session not found', { status: 404 });
     // Replay sends the stored part row; later deltas must extend all text sent before it.
     this.partText.flush();
-    return this.streamHandler().handleStreamRequest(request);
+    const response = this.streamHandler().handleStreamRequest(request);
+    if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket')
+      this.ctx.waitUntil(this.openSandboxStatusSubscription());
+    return response;
+  }
+
+  /** The sandbox DO status-stream upgrade for this session, or null when unavailable. */
+  private sandboxStatusStreamRequest(
+    registration: ControlPlaneSessionRegistration
+  ): Request | null {
+    // The registration carries the owner even before metadata hydration, as the
+    // live-state publication path does.
+    const ownerId = this.metadata?.identity.userId ?? registration.credentials.userId;
+    const url = new URL('https://sandbox.internal/status-stream');
+    url.searchParams.set('sessionId', this.sessionId);
+    url.searchParams.set('ownerId', ownerId);
+    const identity = statusWorkspaceIdentity(registration);
+    if (identity !== null) {
+      url.searchParams.set('workspaceId', identity.workspaceId);
+      url.searchParams.set('directory', identity.directory);
+      if (identity.orgId !== undefined) url.searchParams.set('orgId', identity.orgId);
+    }
+    return new Request(url, { headers: { Upgrade: 'websocket' } });
+  }
+
+  /**
+   * Keeps one status stream open while a browser chat socket exists and
+   * republishes every frame on the user socket. An outbound WebSocket is not
+   * hibernatable, so this exists only while a chat is open: it is closed when
+   * the last stream socket closes and on teardown.
+   */
+  /**
+   * A chat stream socket is the only reason to hold the outbound status proxy:
+   * an outbound WebSocket is not hibernatable, so opening one for a bare
+   * bootstrap read would keep this object active after the user left.
+   */
+  private hasAttendingSandboxSocket(): boolean {
+    return (
+      this.ctx.getWebSockets('stream').some(socket => socket.readyState === WebSocket.OPEN) ||
+      hasBrowserTerminalSocket(this.ctx)
+    );
+  }
+
+  private async openSandboxStatusSubscription(options: { reopen?: boolean } = {}): Promise<void> {
+    if (!this.hasAttendingSandboxSocket()) return;
+    if (this.sandboxStatusSubscription !== null || this.sandboxStatusSubscriptionOpening) return;
+    if (!options.reopen) this.sandboxStatusReopenAttempted = false;
+    const registration = this.registration;
+    if (registration === null) return;
+    const peer = this.sandboxPeerFor(registration.sandboxId);
+    const statusRequest = this.sandboxStatusStreamRequest(registration);
+    if (peer === null || statusRequest === null) return;
+    const controller = new AbortController();
+    const attempt = peer.fetch(new Request(statusRequest, { signal: controller.signal }));
+    this.sandboxStatusSubscriptionOpening = true;
+    try {
+      const response = await withTimeout(
+        attempt,
+        SANDBOX_STATUS_OPEN_DEADLINE_MS,
+        'Sandbox status stream open timed out'
+      );
+      const socket = response.webSocket;
+      if (!socket) {
+        logger
+          .withFields({
+            event: 'cloud_sandbox_status_proxy',
+            outcome: 'unavailable',
+            sessionId: this.sessionId,
+            status: response.status,
+          })
+          .warn('Sandbox status stream unavailable');
+        return;
+      }
+      socket.accept();
+      // The last chat socket can close while the upgrade is in flight; a proxy
+      // that opens after that must not outlive its reason.
+      if (!this.hasAttendingSandboxSocket()) {
+        socket.close(1000, 'No attending workspace client');
+        return;
+      }
+      this.sandboxStatusSubscription = socket;
+      const onMessage = (event: MessageEvent) => this.onSandboxStatusFrame(event.data);
+      const forget = (reason: string) => {
+        socket.removeEventListener('message', onMessage);
+        socket.removeEventListener('close', onClose);
+        socket.removeEventListener('error', onError);
+        const wasCurrent = this.sandboxStatusSubscription === socket;
+        if (wasCurrent) this.sandboxStatusSubscription = null;
+        try {
+          socket.close(1001, reason);
+        } catch {
+          // The peer may already have closed it.
+        }
+        if (wasCurrent) this.scheduleSandboxStatusReopen();
+      };
+      const onClose = () => forget('Status stream closed');
+      const onError = () => forget('Status stream error');
+      socket.addEventListener('message', onMessage);
+      socket.addEventListener('close', onClose);
+      socket.addEventListener('error', onError);
+    } catch {
+      // A timed-out upgrade can still resolve later. Its socket would otherwise
+      // stay open at the Sandbox DO with nobody to accept or close it.
+      controller.abort();
+      void attempt
+        .then(late => {
+          const socket = late.webSocket;
+          if (!socket) return;
+          try {
+            socket.accept();
+          } catch {
+            // The peer may already have closed it.
+          }
+          try {
+            socket.close(1000, 'Status stream open timed out');
+          } catch {
+            // Already closed by the peer.
+          }
+        })
+        .catch(() => undefined);
+      logger
+        .withFields({
+          event: 'cloud_sandbox_status_proxy',
+          outcome: 'open_failed',
+          sessionId: this.sessionId,
+        })
+        .warn('Sandbox status stream open failed');
+    } finally {
+      this.sandboxStatusSubscriptionOpening = false;
+    }
+  }
+
+  /**
+   * One reopen attempt per attendance episode after the proxy closes. A proxy
+   * that keeps closing must not refetch every window; the bootstrap read on
+   * focus, user-socket reconnect or mount converges it after this attempt.
+   */
+  private scheduleSandboxStatusReopen(): void {
+    if (this.sandboxStatusReopenAttempted) return;
+    if (this.sandboxStatusRetryTimer !== null) return;
+    if (!this.hasAttendingSandboxSocket()) return;
+    this.sandboxStatusReopenAttempted = true;
+    const retry = new Promise<boolean>(resolve => {
+      this.sandboxStatusRetryResolve = resolve;
+      this.sandboxStatusRetryTimer = setTimeout(() => {
+        this.sandboxStatusRetryTimer = null;
+        this.sandboxStatusRetryResolve = null;
+        resolve(true);
+      }, SANDBOX_STATUS_REOPEN_DELAY_MS);
+    });
+    this.ctx.waitUntil(
+      retry.then(fire => (fire ? this.openSandboxStatusSubscription({ reopen: true }) : undefined))
+    );
+  }
+
+  /**
+   * Cancels the pending reopen and settles its waitUntil task. The timer is the
+   * only other resolver, so a cleared timer would leave that task pending.
+   */
+  private cancelSandboxStatusReopen(): void {
+    if (this.sandboxStatusRetryTimer === null) return;
+    clearTimeout(this.sandboxStatusRetryTimer);
+    this.sandboxStatusRetryTimer = null;
+    const resolve = this.sandboxStatusRetryResolve;
+    this.sandboxStatusRetryResolve = null;
+    resolve?.(false);
+  }
+
+  private onSandboxStatusFrame(data: unknown): void {
+    if (typeof data !== 'string') return;
+    let frame: unknown;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      logger
+        .withFields({
+          event: 'cloud_sandbox_status_proxy',
+          outcome: 'invalid_frame',
+          sessionId: this.sessionId,
+        })
+        .warn('Sandbox status frame was not JSON');
+      return;
+    }
+    if (
+      typeof frame !== 'object' ||
+      frame === null ||
+      !('streamEventType' in frame) ||
+      frame.streamEventType !== 'cloud.sandbox.status' ||
+      !('data' in frame)
+    )
+      return;
+    const parsed = SandboxStatusSnapshotSchema.safeParse(frame.data);
+    if (!parsed.success) {
+      logger
+        .withFields({
+          event: 'cloud_sandbox_status_proxy',
+          outcome: 'invalid_frame',
+          sessionId: this.sessionId,
+        })
+        .warn('Sandbox status frame failed validation');
+      return;
+    }
+    this.liveState.publishSandboxStatus(
+      parsed.data,
+      statusWorkspaceIdentity(this.registration)?.workspaceId ?? null
+    );
+  }
+
+  private closeSandboxStatusSubscriptionIfIdle(): void {
+    if (this.hasAttendingSandboxSocket()) return;
+    this.cancelSandboxStatusReopen();
+    const socket = this.sandboxStatusSubscription;
+    this.sandboxStatusSubscription = null;
+    socket?.close(1000, 'No attending workspace client');
   }
 
   /**
@@ -3608,11 +6648,44 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<void> {
     await this.initialized;
     await this.terminals.handleClose(ws, code, reason, wasClean);
+    this.closeSandboxStatusSubscriptionIfIdle();
   }
 
   async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
     await this.initialized;
     await this.terminals.handleError(ws, error);
+    this.closeSandboxStatusSubscriptionIfIdle();
+  }
+
+  private utsSocketAlarmAt(): number | null {
+    const at = Math.min(
+      nextUtsSocketAlarm(this.ctx.getWebSockets('stream')) ?? Infinity,
+      nextUtsSocketAlarm(this.ctx.getWebSockets('terminal')) ?? Infinity
+    );
+    return Number.isFinite(at) ? at : null;
+  }
+
+  private async armUtsSocketAlarm(): Promise<void> {
+    const at = this.utsSocketAlarmAt();
+    if (at === null) return;
+    const existing = await this.ctx.storage.getAlarm();
+    if (this.ctx.storage.kv.get(MAINTENANCE_ALARM_AT_KEY) === undefined) {
+      saveMaintenanceAlarmAt(this.ctx.storage, existing);
+    }
+    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at);
+  }
+
+  private async recheckUtsSocketLiveness(): Promise<void> {
+    const check = this.utsSocketRevocationChecker();
+    await Promise.all([
+      recheckUtsSockets(this.ctx.getWebSockets('stream'), check),
+      recheckUtsSockets(this.ctx.getWebSockets('terminal'), check),
+    ]);
+  }
+
+  private utsSocketRevocationChecker(): UtsSocketRevocationChecker {
+    return record =>
+      checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record);
   }
 
   private streamHandler() {
@@ -3625,6 +6698,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
+      checkUtsRevoked: this.utsSocketRevocationChecker(),
+      armUtsSocketAlarm: () => this.armUtsSocketAlarm(),
     });
   }
 
@@ -3679,9 +6754,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           route.attemptId,
           route.state === 'ready'
             ? { status: 'completed' }
-            : { status: 'failed', safeError: route.reason },
+            : { status: 'failed', safeError: immediateFailureText(route.reason) },
           Date.now(),
-          trigger.createdAt
+          trigger.createdAt,
+          undefined,
+          route.state === 'failed' ? route.reason : undefined
         );
       }
     }
@@ -3747,7 +6824,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.deliverQueued(pass);
         return;
       }
-      case 'failed':
+      case 'failed': {
         this.finishWorktreePreparation();
         logger
           .withFields({
@@ -3757,8 +6834,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ...(route.subtype === undefined ? {} : { subtype: route.subtype }),
           })
           .warn('Control-plane workspace preparation failed');
-        this.finalizePreparingRoute(previous, { status: 'failed', safeError: route.reason });
-        this.emitCloudStatus({ type: 'error', message: route.reason });
+        // The reviewed opt-in subtype and the actionable stack-update code
+        // project their copy; every other reason keeps the legacy raw code.
+        const failureText =
+          specificWorkspaceSubtypeMessage(route.subtype) ?? immediateFailureText(route.reason);
+        this.finalizePreparingRoute(
+          previous,
+          { status: 'failed', safeError: failureText },
+          route.reason
+        );
+        this.emitCloudStatus({ type: 'error', message: failureText });
         await this.settleMessages(
           openMessages(this.messages).map(message => message.messageId),
           'failed',
@@ -3768,16 +6853,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           route.billingFailure
         );
         return;
+      }
     }
   }
 
   /** Close the previous route's open preparation row when the route leaves it. */
   private finalizePreparingRoute(
     previous: ControlPlaneRouteView,
-    outcome: PreparationOutcome
+    outcome: PreparationOutcome,
+    diagnosticReason?: string
   ): void {
     if (previous.state !== 'preparing') return;
-    this.finalizeAttempt(previous.attemptId, outcome);
+    this.finalizeAttempt(previous.attemptId, outcome, diagnosticReason);
   }
 
   /** Clears a `preparing` state that did not reach `ready` (spec §10 hooks). */
@@ -3788,6 +6875,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async deliverQueued(pass = this.transportPass()): Promise<void> {
+    // The bot stop read is a storage round trip, so keep it off the non-bot path:
+    // the post-attach capture is scheduled beside this delivery and must not win.
+    if (this.metadata?.auth.botRuntime === true && (await this.isBotStopped())) return;
     if (await this.failRetiredPendingMessages()) return;
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
@@ -3797,25 +6887,40 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     const routeContainer = this.route.state === 'unknown' ? undefined : this.route.container;
+    const wakeup = this.wakeups.latest();
+    const pendingWakeupMessageId =
+      wakeup?.state === 'pending' ? this.wakeups.pendingMessageId() : null;
+    const wakeupInstruction =
+      wakeup?.state === 'pending' && this.cloudWakeupEnabled()
+        ? cloudWakeupInstruction(wakeup)
+        : null;
     let result: ControlPlaneDeliverResult;
     try {
-      result = await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        stub =>
-          stub.deliver({
-            sessionId: this.sessionId,
-            messages: queued.map(message => message.intent),
-            ...(routeContainer?.allocationId === undefined
-              ? {}
-              : { allocationId: routeContainer.allocationId }),
+      result = await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).deliver({
+          sessionId: this.sessionId,
+          messages: queued.map(message => {
+            if (wakeup === null) return message.intent;
+            const firing = this.wakeups.isWakeupMessage(message.messageId);
+            return {
+              ...message.intent,
+              wakeup: {
+                instruction:
+                  message.messageId === pendingWakeupMessageId ? null : wakeupInstruction,
+                ...(firing ? { firing: true as const } : {}),
+              },
+            };
           }),
-        'session.deliver',
-        this.sandboxRpcConfig(pass)
+          ...(routeContainer?.allocationId === undefined
+            ? {}
+            : { allocationId: routeContainer.allocationId }),
+        })
       );
     } catch {
       await this.scheduleTransportRecovery(pass);
       return;
     }
+    markAnswered(pass);
     if (result === 'sent') {
       const now = Date.now();
       const reduction = acceptMessages(
@@ -3841,16 +6946,27 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.armAlarm();
       return;
     }
+    if (result === 'compute_not_entitled') {
+      await this.settleMessages(
+        queued.map(message => message.messageId),
+        'failed',
+        result
+      );
+      await this.endTransportWindow();
+      await this.armAlarm();
+      return;
+    }
     // `not_ready`: keep them queued and act on the view `prepare` returns
     // (spec §5). A `ready` view only updates the stored route and returns: it
     // must not re-enter delivery in this task, or a write that keeps losing to
-    // a ready route would recurse with no exit. The next `send` or `onRoute`
-    // retries, with one transport recovery opportunity if still ready.
+    // a ready route would recurse with no exit. The Sandbox answered, so the
+    // pass ends any open recovery window. The status check, the next `send`
+    // or `onRoute` retries.
     const view = await this.prepareSandbox(pass);
     if (view === null) return;
     if (view.state === 'ready') {
       await this.persistRoute(view);
-      await this.scheduleTransportRecovery(pass);
+      await this.endTransportWindow();
       return;
     }
     await this.applyView(view, pass);
@@ -3914,6 +7030,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async prepareSandbox(pass = this.transportPass()): Promise<ControlPlaneRouteView | null> {
+    if (await this.isBotStopped()) return null;
     if (await this.failRetiredPendingMessages()) return null;
     const peer = this.sandboxPeer();
     const registration = this.registration;
@@ -3925,22 +7042,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // A Stop refuses work created before its wall clock; a later message is new intent.
     const intent = oldestOpenMessage(this.messages, 'queued');
     try {
-      return await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        async stub =>
-          stub.prepare({
-            spec: { ...registration.spec, worktreeRecovery: await this.worktreeChanges.recovery() },
-            credentials: registration.credentials,
-            ...(registration.sandboxSelection
-              ? { sandboxSelection: registration.sandboxSelection }
-              : {}),
-            ...(registration.environment ? { environment: registration.environment } : {}),
-            stopEpoch: this.workspaceStop.epoch,
-            ...(intent === undefined ? {} : { intentAt: intent.createdAt }),
-          }),
-        'session.prepare',
-        this.sandboxRpcConfig(pass)
+      const view = await withCallScope({ deadlineAt: pass.deadlineAt }, async () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).prepare({
+          spec: { ...registration.spec, worktreeRecovery: await this.worktreeChanges.recovery() },
+          credentials: registration.credentials,
+          ...(registration.sandboxSelection
+            ? { sandboxSelection: registration.sandboxSelection }
+            : {}),
+          ...(registration.environment ? { environment: registration.environment } : {}),
+          ...(registration.profileId ? { profileId: registration.profileId } : {}),
+          stopEpoch: this.workspaceStop.epoch,
+          ...(intent === undefined ? {} : { intentAt: intent.createdAt }),
+        })
       );
+      markAnswered(pass);
+      return view;
     } catch {
       // `unknown` must come only from the Sandbox, never from a transport error.
       await this.scheduleTransportRecovery(pass);
@@ -3956,6 +7072,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!this.messages.some(message => message.state === 'queued')) return;
     let view = await this.readSandboxView(pass);
     if (view === null) return;
+    // Without a hint, the same preparing or reconnecting attempt changes nothing.
+    // Applying it again would repeat its status and could lose the step detail.
+    if (
+      ownerHint === undefined &&
+      (view.state === 'preparing' || view.state === 'reconnecting') &&
+      this.route.state === view.state &&
+      this.route.attemptId === view.attemptId
+    ) {
+      return;
+    }
     if (
       ownerHint?.state === 'lost' &&
       ownerHint.attemptId === this.currentAttemptId() &&
@@ -3988,7 +7114,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.route.state === 'failed' &&
         prepared.attemptId === this.route.attemptId
       ) {
-        await this.scheduleTransportRecovery(pass);
+        await this.endTransportWindow();
         return;
       }
       view = prepared;
@@ -4018,21 +7144,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return null;
     }
     try {
-      const status = await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        current => current.status({ sessionId: this.sessionId }),
-        'session.status',
-        this.sandboxRpcConfig(pass)
+      const status = await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
+        (this.sandboxPeer(pass.deadlineAt) ?? peer).status({ sessionId: this.sessionId })
       );
+      markAnswered(pass);
       if (status.workspaceStopEpoch > this.workspaceStop.epoch) {
         const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
         const authoritativeRetired =
           localAttempt !== undefined &&
           (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
+        // The route the status names survived the Stop: it keeps its attempt and grant.
         await this.settleWorkspaceStop(
           status.workspaceStopEpoch,
           status.workspaceStopAt,
-          authoritativeRetired ? localAttempt : undefined
+          authoritativeRetired ? localAttempt : undefined,
+          status.view.state === 'unknown' ? undefined : status.view.attemptId
         );
         return this.messages.some(message => message.state === 'queued')
           ? { state: 'unknown' }
@@ -4049,40 +7175,93 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return { deadlineAt: Date.now() + this.sessionTimers().sandboxRpcDeadlineMs, scheduleRecovery };
   }
 
+  /**
+   * Arms the next recovery pass after a pass that the Sandbox did not answer.
+   * The window of unanswered passes is bounded (spec "Queued transport recovery"):
+   * at its end, queued work fails with a specific reason, not at the backstop.
+   */
   private async scheduleTransportRecovery(pass: TransportPass): Promise<void> {
+    pass.outcome = 'unanswered';
+    const current = this.transportRecovery;
     if (
       !pass.scheduleRecovery ||
-      this.transportRecoveryAt !== null ||
+      (current?.since !== undefined && current !== pass.recovery) ||
       !this.messages.some(message => message.state === 'queued')
     )
       return;
-    const dueAt = Date.now() + this.sessionTimers().transportRecoveryMs;
-    await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, dueAt);
-    this.transportRecoveryAt = dueAt;
+    const now = Date.now();
+    const since = pass.recovery?.since ?? now;
+    const next = nextTransportRecovery(since, now, this.sessionTimers());
+    logControlDiagnostic(
+      'session_transport_recovery',
+      {
+        sessionId: this.sessionId,
+        outcome: next === null ? 'exhausted' : 'scheduled',
+        unansweredMs: now - since,
+        nextDueAt: next?.dueAt,
+      },
+      next === null ? 'warn' : 'info'
+    );
+    if (next === null) {
+      await this.failUnansweredQueued();
+      return;
+    }
+    await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, next);
+    this.transportRecovery = next;
+    await this.armAlarm();
+  }
+
+  /**
+   * Fails queued work when recovery passes stayed unanswered for the whole
+   * window. Accepted work keeps its own backstop: the runtime may still own it.
+   */
+  private async failUnansweredQueued(): Promise<void> {
+    const reason = SANDBOX_UNREACHABLE;
+    if (this.route.state === 'preparing') {
+      this.finalizeAttempt(this.route.attemptId, { status: 'failed', safeError: reason });
+    }
+    this.finishWorktreePreparation();
+    await this.captureQueuedRouteContainer(this.route);
+    // A ready route may still run accepted work, so its status stays ready.
+    if (this.route.state !== 'ready' && this.route.state !== 'reconnecting') {
+      this.emitCloudStatus({ type: 'error', message: reason });
+    }
+    await this.settleMessages(
+      this.messages.filter(message => message.state === 'queued').map(message => message.messageId),
+      'failed',
+      reason
+    );
+  }
+
+  /**
+   * The Sandbox answered, but the pass could not make progress. An answer ends
+   * the window of unanswered passes; queued work keeps the slow status check.
+   */
+  private async endTransportWindow(): Promise<void> {
+    if (this.transportRecovery?.since !== undefined) await this.clearTransportRecovery();
     await this.armAlarm();
   }
 
   private async clearTransportRecovery(): Promise<void> {
-    if (this.transportRecoveryAt === null) return;
+    if (this.transportRecovery === null) return;
     await this.ctx.storage.delete(TRANSPORT_RECOVERY_KEY);
-    this.transportRecoveryAt = null;
+    this.transportRecovery = null;
   }
 
-  private sandboxRpcConfig(pass: TransportPass) {
-    return {
-      ...DEFAULT_DO_RETRY_CONFIG,
-      scope: { deadlineAt: pass.deadlineAt },
-    };
-  }
-
-  private sandboxPeer(): ControlPlaneSandboxPeer | null {
+  private sandboxPeer(deadlineAt?: number): ControlPlaneSandboxPeer | null {
     const sandboxId = this.registration?.sandboxId;
-    return sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
+    if (sandboxId === undefined) return null;
+    const options =
+      deadlineAt === undefined ? undefined : { retry: stubRetryForDeadline(deadlineAt) };
+    return this.sandboxPeerFor(sandboxId, options);
   }
 
-  private resolveSandboxPeer(sandboxId: string): ControlPlaneSandboxPeer | null {
+  private resolveSandboxPeer(
+    sandboxId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ): ControlPlaneSandboxPeer | null {
     const namespace = sandboxControlPeerNamespace<ControlPlaneSandboxPeer>(this.env);
-    return namespace === undefined ? null : namespace.getByName(sandboxId);
+    return namespace === undefined ? null : namespace.getByName(sandboxId, options);
   }
 
   /**
@@ -4220,8 +7399,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  /** Close one route attempt's open row by persisted identity, never by a scan. */
-  private finalizeAttempt(attemptId: string, outcome: PreparationOutcome): void {
+  /**
+   * Close one route attempt's open row by persisted identity, never by a scan.
+   * `diagnosticReason` is the machine reason for `session_startup_finished` when
+   * the attempt's stored copy is a display sentence; it defaults to the outcome's
+   * own `safeError`, which is already the machine reason.
+   */
+  private finalizeAttempt(
+    attemptId: string,
+    outcome: PreparationOutcome,
+    diagnosticReason?: string
+  ): void {
     this.preparationRecorders.delete(attemptId);
     const attempt = readPreparationAttempt(this.eventQueries, attemptId);
     const timestamp = Date.now();
@@ -4231,7 +7419,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
     if (events.length > 0 && attempt !== null) {
       const trigger = this.messages.find(message => message.messageId === attempt.triggerMessageId);
-      this.logStartupFinished(attemptId, outcome, timestamp, trigger?.createdAt, attempt.startedAt);
+      this.logStartupFinished(
+        attemptId,
+        outcome,
+        timestamp,
+        trigger?.createdAt,
+        attempt.startedAt,
+        diagnosticReason
+      );
     }
     for (const event of events) this.broadcast(event);
   }
@@ -4241,13 +7436,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     outcome: PreparationOutcome,
     timestamp: number,
     admittedAt: number | undefined,
-    preparationStartedAt?: number
+    preparationStartedAt?: number,
+    diagnosticReason?: string
   ): void {
     const container =
       this.route.state !== 'unknown' && this.route.attemptId === attemptId
         ? this.route.container
         : undefined;
-    const reason = outcome.status === 'failed' ? outcome.safeError : undefined;
+    // The machine reason is supplied explicitly (or is the outcome's own
+    // `safeError`); it is never inferred from the current route, so a
+    // replacement attempt and this attempt each keep their own reason.
+    const reason =
+      outcome.status === 'failed' ? (diagnosticReason ?? outcome.safeError) : undefined;
     logControlDiagnostic('session_startup_finished', {
       sessionId: this.sessionId,
       sandboxId: this.registration?.sandboxId,
@@ -4292,6 +7492,44 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
   }
 
+  private settlementFor(
+    message: SessionMessage,
+    facts: ControlPlaneReportFacts | undefined,
+    answerPromptId: string
+  ): MessageSettlement {
+    const metadata = this.metadata;
+    const settlement: MessageSettlement = {
+      branch: metadata === null ? undefined : lastSeenBranch(metadata),
+    };
+    if (facts !== undefined) {
+      const { assistantReason, providerOwnership, workspaceSubtype, gateResult } = facts;
+      if (
+        [assistantReason, providerOwnership, workspaceSubtype, gateResult].some(
+          value => value !== undefined
+        )
+      ) {
+        settlement.facts = { assistantReason, providerOwnership, workspaceSubtype, gateResult };
+      }
+    }
+    const kiloSessionId = metadata?.auth.kiloSessionId;
+    if (message.state === 'completed' && message.messageId === answerPromptId && kiloSessionId) {
+      try {
+        this.partText.flush();
+        settlement.assistantMessageId =
+          this.eventQueries.getAssistantAnswerMessageIdForUserMessage(
+            this.sessionId,
+            kiloSessionId,
+            message.messageId
+          ) ?? undefined;
+      } catch {
+        logger
+          .withFields({ sessionId: this.sessionId, messageId: message.messageId })
+          .warn('Unable to include the assistant answer in the message settlement');
+      }
+    }
+    return settlement;
+  }
+
   /**
    * One owner for the side effects of a terminal transition: durable rows,
    * terminal stream events, the `session_message_committed` diagnostic the
@@ -4302,20 +7540,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async applySettlement(
     reduction: MessageReduction,
     facts?: ControlPlaneReportFacts,
-    source: ControlPlaneMessageSource = 'coordinator'
+    source: ControlPlaneMessageSource = 'coordinator',
+    assistantUnknownSubtype?: AssistantUnknownSubtype
   ): Promise<void> {
-    if (reduction.changed.length === 0) {
+    const answerPrompt = reduction.changed.at(-1);
+    if (answerPrompt === undefined) {
       await this.armAlarm();
       return;
     }
     const previousStates = new Map(
       this.messages.map(message => [message.messageId, message.state])
     );
-    this.messages = reduction.messages;
-    await this.persistMessages(reduction.changed);
-    if (reduction.changed.some(message => previousStates.get(message.messageId) === 'accepted'))
+    const { messages, changed } = withMessageSettlements(reduction, message =>
+      this.settlementFor(message, facts, answerPrompt.messageId)
+    );
+    this.messages = messages;
+    await this.persistMessages(changed);
+    if (changed.some(message => previousStates.get(message.messageId) === 'accepted'))
       await this.settleRootStatus();
-    for (const message of reduction.changed) {
+    for (const message of changed) {
       const lifecycleEventInserted = this.emitTerminal(message);
       this.recordReport(message, facts);
       logControlDiagnostic('session_message_committed', {
@@ -4332,9 +7575,90 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     // Persist the callback, attempt delivery now, then arm only what remains:
     // a failed send keeps its due time and is retried by the alarm.
-    this.persistBatchCallback(reduction.changed, facts);
+    this.persistBatchCallback(changed, facts);
     await this.repairOutboxes();
     await this.armAlarm();
+    this.recordOrganizationUnavailableCause(changed, facts);
+    this.recordAssistantUnknownSubtype(changed, facts, assistantUnknownSubtype);
+  }
+
+  /**
+   * Attributes a settled `organization_unavailable` failure to the Cloud-side
+   * state that keeps the organization out of the account profile. Diagnostic
+   * only: it is scheduled with `waitUntil`, so settlement, readiness and the
+   * outcome acknowledgment never wait on PostgreSQL. One batch produces one
+   * observation and one profile read.
+   */
+  private recordOrganizationUnavailableCause(
+    changed: readonly SessionMessage[],
+    facts: ControlPlaneReportFacts | undefined
+  ): void {
+    if (facts?.assistantReason !== 'organization_unavailable') return;
+    const affectedTurns = changed.filter(message => message.state === 'failed').length;
+    if (affectedTurns === 0) return;
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          const metadata = await this.getMetadata();
+          const userId = metadata?.identity.userId;
+          const organizationId = metadata?.identity.orgId;
+          await logOrganizationUnavailableCause({
+            affectedTurns,
+            ...(userId === undefined || organizationId === undefined
+              ? {}
+              : {
+                  readFacts: () => this.organizationVisibilityFacts({ userId, organizationId }),
+                }),
+          });
+        } catch {
+          // Diagnostic only: a failed attribution never fails a settled turn.
+        }
+      })()
+    );
+  }
+
+  /**
+   * Names the native runtime event behind an `assistant_unknown` settlement so
+   * the closed subtype split is countable. One record per settlement batch, no
+   * identifiers, and only when the wrapper supplied the bounded subtype.
+   */
+  private recordAssistantUnknownSubtype(
+    changed: readonly SessionMessage[],
+    facts: ControlPlaneReportFacts | undefined,
+    subtype: AssistantUnknownSubtype | undefined
+  ): void {
+    if (facts?.assistantReason !== 'unknown' || subtype === undefined) return;
+    const failed = changed.filter(message => message.state === 'failed');
+    if (failed.length === 0) return;
+    // Hosted workspace sibling chats can queue their first prompt without
+    // `metadata.initialMessage`; the persisted report anchor names the first
+    // queued message then, so the initial/follow-up role stays correct.
+    const initialMessageId =
+      this.metadata?.initialMessage?.id ?? readReportAnchor(this.ctx.storage)?.initialMessageId;
+    const initialTurns = failed.filter(message => message.messageId === initialMessageId).length;
+    const role =
+      initialTurns === failed.length ? 'initial' : initialTurns === 0 ? 'follow_up' : 'mixed';
+    const identity = this.metadata?.identity;
+    const origin =
+      identity?.billingOrigin === 'code-review' || identity?.createdOnPlatform === 'code-review'
+        ? 'code-review'
+        : 'other';
+    console.log(
+      JSON.stringify(
+        assistantUnknownSubtypeRecord({
+          affectedTurns: failed.length,
+          subtype,
+          role,
+          origin,
+          providerOwnership:
+            resolveAssistantProviderOwnership(
+              facts.providerOwnership,
+              facts.assistantReason,
+              failed.at(-1)?.intent.agent.model
+            ) ?? 'unknown',
+        })
+      )
+    );
   }
 
   /**
@@ -4403,8 +7727,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  private emitQueued(message: SessionMessage): void {
-    this.emitSynthetic(
+  private persistQueuedEvent(message: SessionMessage): StoredEvent {
+    return this.persistSynthetic(
       'cloud.message.queued',
       {
         messageId: message.messageId,
@@ -4457,7 +7781,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
                 : { billingFailure: message.billingFailure }),
               ...(message.reason === null
                 ? {}
-                : { reason: message.reason, error: messageFailureText(message.reason) }),
+                : {
+                    reason: message.reason,
+                    error:
+                      specificWorkspaceSubtypeMessage(
+                        message.settlement?.facts?.workspaceSubtype
+                      ) ?? messageFailureText(message.reason),
+                  }),
             };
     const timestamp = message.settledAt ?? Date.now();
     const id = this.eventQueries.insertUnique({
@@ -4480,21 +7810,26 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
-  private emitCloudStatus(status: {
-    type: 'preparing' | 'ready' | 'finalizing' | 'error';
-    step?: string;
-    message?: string;
-  }): void {
-    this.emitSynthetic('cloud.status', { cloudStatus: status }, 'cloud-status');
+  private emitCloudStatus(status: NonNullable<CloudStatusData['cloudStatus']>): void {
+    this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
   }
 
-  /** One row per entity keeps synthetic state replayable by cursor without unbounded growth. */
   private emitSynthetic(
     streamEventType: StoredEvent['stream_event_type'],
     data: unknown,
     entityId: string,
-    timestamp: number = Date.now()
+    timestamp?: number
   ): void {
+    this.broadcast(this.persistSynthetic(streamEventType, data, entityId, timestamp));
+  }
+
+  /** One row per entity keeps synthetic state replayable by cursor without unbounded growth. */
+  private persistSynthetic(
+    streamEventType: StoredEvent['stream_event_type'],
+    data: unknown,
+    entityId: string,
+    timestamp: number = Date.now()
+  ): StoredEvent {
     const payload = JSON.stringify(data);
     const id = this.eventQueries.upsert({
       executionId: '',
@@ -4504,23 +7839,38 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       timestamp,
       entityId,
     });
-    this.broadcast({
+    return {
       id,
       execution_id: '',
       session_id: this.sessionId,
       stream_event_type: streamEventType,
       payload,
       timestamp,
-    });
+    };
   }
 
-  private broadcast(event: StoredEvent): void {
+  private broadcast(event: StoredEvent, buffered = false): void {
+    // A buffered text delta names the stored row but has not written it, so it is a live
+    // update: the waiters coalesce it instead of flushing the buffer on every token.
+    this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)
         : null;
-    this.streamHandler().broadcastEvent(
-      stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
+    this.ctx.waitUntil(
+      this.streamHandler()
+        .broadcastEvent(
+          stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
+        )
+        .catch((error: unknown) => {
+          logger
+            .withFields({
+              sessionId: this.sessionId,
+              eventId: event.id,
+              error: error instanceof Error ? error.name : 'UnknownError',
+            })
+            .error('Stream broadcast failed');
+        })
     );
   }
 
@@ -4529,6 +7879,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     step?: string;
     message?: string;
   } | null {
+    if (
+      (this.route.state === 'unknown' ||
+        this.route.state === 'preparing' ||
+        this.route.state === 'failed') &&
+      !this.messages.some(message => message.state === 'queued')
+    ) {
+      const failure = this.readRetainedTransportFailure();
+      if (failure !== null) return failure;
+    }
     switch (this.route.state) {
       case 'unknown':
         return null;
@@ -4540,7 +7899,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       case 'reconnecting':
         return { type: 'ready' };
       case 'failed':
-        return { type: 'error', message: this.route.reason };
+        return {
+          type: 'error',
+          message:
+            specificWorkspaceSubtypeMessage(this.route.subtype) ??
+            immediateFailureText(this.route.reason),
+        };
+    }
+  }
+
+  private readRetainedTransportFailure() {
+    const payload = this.eventQueries.findByEntityId(CLOUD_STATUS_ENTITY_ID)?.payload;
+    if (payload === undefined) return null;
+    try {
+      const status = sandboxUnreachableStatusSchema.safeParse(JSON.parse(payload));
+      return status.success ? status.data.cloudStatus : null;
+    } catch {
+      return null;
     }
   }
 
@@ -4550,6 +7925,32 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!parsed.success || parsed.data.sessionID !== this.registration?.spec.kiloSessionId) return;
     this.rootStatus = { type: parsed.data.status.type, settled: false };
     await this.ctx.storage.put(ROOT_STATUS_KEY, this.rootStatus);
+  }
+
+  /** A Kilo v2 rename of the root: its title against the source stored before this event. */
+  private nativeRootRename(event: {
+    type: string;
+    properties: Record<string, unknown>;
+  }): string | undefined {
+    const rootKiloSessionId = this.registration?.spec.kiloSessionId;
+    if (
+      rootKiloSessionId === undefined ||
+      event.type !== 'conversation.source' ||
+      event.properties.sessionID !== rootKiloSessionId
+    )
+      return undefined;
+    // persistConversationEvent drops a source that names another session, so it is no rename.
+    const title = nativeSessionTitle(event.properties.source, rootKiloSessionId);
+    if (title === undefined) return undefined;
+    const stored = this.eventQueries.findByEntityId(`conversation-source/${rootKiloSessionId}`);
+    const previous =
+      stored === null
+        ? undefined
+        : nativeSessionTitle(
+            readNativeEventPayload(stored.payload)?.properties.source,
+            rootKiloSessionId
+          );
+    return title === previous ? undefined : title;
   }
 
   private async settleRootStatus(): Promise<void> {
@@ -4627,7 +8028,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               : { billingFailure: message.billingFailure }),
             ...(message.reason === null
               ? { error: 'The message failed' }
-              : { reason: message.reason, error: messageFailureText(message.reason) }),
+              : {
+                  reason: message.reason,
+                  error:
+                    specificWorkspaceSubtypeMessage(message.settlement?.facts?.workspaceSubtype) ??
+                    messageFailureText(message.reason),
+                }),
             timestamp: message.settledAt ?? timestamp,
           };
         }
@@ -4707,6 +8113,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // runtime: a stale interaction id must not be answerable on the new one.
       await this.clearPendingInteractions();
     }
+    if (view.state !== 'unknown' && (await this.sandboxGrantSelected())) {
+      await recordSandboxAttempt(this.ctx.storage, view.attemptId);
+    }
     await this.ctx.storage.put(ROUTE_KEY, view);
     this.route = view;
   }
@@ -4731,8 +8140,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       .session;
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+  /**
+   * Runs one operation on the session's serialized chain. `queueWaitMs` is the
+   * time this call spent behind earlier chain work; `taskMs` is the time it held
+   * the chain, including alarm finalization. Startup and payload parsing happen
+   * before this point and are not chain time.
+   */
+  private enqueue<T>(operation: string, task: () => Promise<T>): Promise<T> {
+    const enqueuedAt = Date.now();
     const withStatus = async () => {
+      const startedAt = Date.now();
+      const queueWaitMs = Math.max(0, startedAt - enqueuedAt);
       try {
         return await task();
       } finally {
@@ -4743,6 +8161,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             .withFields({ sessionId: this.sessionId })
             .warn('Session alarm finalization failed; the operation result is unchanged');
         }
+        this.chainTiming.record(operation, queueWaitMs, Math.max(0, Date.now() - startedAt));
       }
     };
     const run = this.operations.tail.then(withStatus, withStatus);
@@ -4751,5 +8170,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       () => undefined
     );
     return run;
+  }
+
+  private emitChainTiming(report: SessionChainTimingReport): void {
+    logger
+      .withFields({
+        sessionId: this.sessionId,
+        logTag: 'session_chain_slow',
+        ...report,
+      })
+      .warn(SESSION_CHAIN_SLOW_MESSAGE);
+  }
+
+  private emitChainTimingFailure(error: unknown): void {
+    logger
+      .withFields({
+        sessionId: this.sessionId,
+        logTag: 'session_chain_slow_emit_failed',
+        error: errorMessage(error),
+      })
+      .warn(SESSION_CHAIN_EMIT_FAILED_MESSAGE);
   }
 }

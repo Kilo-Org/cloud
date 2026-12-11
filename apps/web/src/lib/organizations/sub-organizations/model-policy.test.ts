@@ -45,7 +45,10 @@ function organization(params: {
     directory_id: null,
     directory_group_id: null,
     directory_idp_id: null,
+    directory_adopted_at: null,
     external_org_id: null,
+    anthropic_user_profile_id: null,
+    organization_numeric_id: 1,
   };
 }
 
@@ -91,7 +94,7 @@ function defaults(
   organizationId: string,
   mode: 'all' | 'none' | 'selected',
   lists: { models?: string[]; providers?: string[] } = {}
-): OrganizationDefaultPolicyRow {
+) {
   return {
     organizationId,
     policyRevision: 3,
@@ -107,7 +110,7 @@ function defaults(
           }
         : { type: 'model_access', data: { mode } },
     ],
-  };
+  } satisfies OrganizationDefaultPolicyRow;
 }
 
 async function summarize(params: {
@@ -312,10 +315,17 @@ describe('sub-organization model policy summary', () => {
     });
   });
 
-  it('summarizes named groups without including them in default-access divergence', async () => {
+  it('summarizes model access with retired policy entries without including groups in default-access divergence', async () => {
     const baseline = await summarize({ defaultPolicyRows: [defaults(CHILD_ID, 'none')] });
+    const defaultRow = defaults(CHILD_ID, 'none');
+    const retired = {
+      type: 'client_access',
+      data: { schema_version: 1, mode: 'blocklist', clients: [] },
+    };
     const withGroup = await summarize({
-      defaultPolicyRows: [defaults(CHILD_ID, 'none')],
+      defaultPolicyRows: [
+        { ...defaultRow, defaultPolicies: [...defaultRow.defaultPolicies, retired] },
+      ],
       groupRows: [
         {
           organizationId: CHILD_ID,
@@ -330,6 +340,7 @@ describe('sub-organization model policy summary', () => {
                 provider_allow_list: ['openai'],
               },
             },
+            retired,
           ],
         },
       ],

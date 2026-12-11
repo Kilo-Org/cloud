@@ -10,9 +10,7 @@ describe('structured credentials', () => {
   it.each([
     ['azure', 'azure'],
     ['bedrock', 'bedrock'],
-    ['bedrock-byok', 'bedrock'],
     ['vertex', 'vertex'],
-    ['vertex-byok', 'vertex'],
   ] as const)('maps %s to %s JSON credentials', (providerId, kind) => {
     expect(getStructuredCredentialKind(providerId)).toBe(kind);
   });
@@ -82,15 +80,6 @@ describe('validateStructuredCredential', () => {
     ['no region', { apiKey: 'k' }],
   ])('refuses Bedrock with %s', (_case, credential) => {
     expect(validateStructuredCredential('bedrock', credential)).toEqual({ code: 'invalid-auth' });
-  });
-
-  it('applies the same Bedrock rule to the direct provider id', () => {
-    expect(
-      validateStructuredCredential('bedrock-byok', { apiKey: 'k', region: 'us-east-1' })
-    ).toBeNull();
-    expect(validateStructuredCredential('bedrock-byok', { region: 'us-east-1' })).toEqual({
-      code: 'invalid-auth',
-    });
   });
 
   it('accepts a Vertex service account and names the missing part', () => {

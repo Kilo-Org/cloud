@@ -10,11 +10,10 @@
  * --land) pushes it onto a branch.
  *
  * The rewrite is optional. `KILO_CHANGELOG_API_KEY` carries the gateway
- * credential (the release workflow mints a one-hour token for it from the
- * existing `MCP_CATALOG_TOKEN_SECRET` shared secret), and without it - or when
- * the call fails or its answer does not pass `validateCuratedNotes` - `body`
- * prints the deterministic block and warns on stderr. A release never fails
- * because its notes could not be rewritten.
+ * credential (the release workflow mints a one-hour token for it from STS), and
+ * without it - or when the call fails or its answer does not pass
+ * `validateCuratedNotes` - `body` prints the deterministic block and warns on
+ * stderr. A release never fails because its notes could not be rewritten.
  * `KILO_CHANGELOG_BASE_URL` and `KILO_CHANGELOG_TIMEOUT_MS` exist for tests, as
  * does `KILO_CHANGELOG_RETRY_BASE_MS`, which shortens the wait before a
  * rate-limited call (HTTP 429/503) is retried up to three times.

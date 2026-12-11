@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one banner suite drives the connectivity probe, the transport gate, and the settings tree's banner over one harness */
 import { useSyncExternalStore } from 'react';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { onlineManager, QueryClient } from '@tanstack/react-query';
@@ -38,6 +39,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   ActivityIndicator: 'ActivityIndicator',
 }));
+
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeIn: { duration: () => ({}) },
@@ -89,6 +91,11 @@ vi.mock('expo-router', () => ({
 vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
   useSetSecurityAgentEnabled: () => ({ mutate: vi.fn(), isPending: false }),
   useTrackSecurityAgentInteraction: () => ({ mutate: vi.fn() }),
+}));
+// The capability read reaches the hook that owns the shared memberships
+// options, and that hook reads the auth token; only the token matters here.
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
 }));
 vi.mock('@/components/security-agent/audit-report-button', () => ({
   AuditReportButton: 'AuditReportButton',
@@ -292,8 +299,11 @@ describe('OfflineBanner mounted with confirmed connectivity', () => {
       const banner = await mountTree();
       const screen = await mountTree(<SettingsOverviewScreen scope={scope} />);
       const activeQueries = harness.queryClient.getQueryCache().findAll({ type: 'active' });
+      // The capability read settles instead of pausing, so it runs here.
+      const settled = activeQueries.filter(query => query.state.fetchStatus !== 'paused');
+      expect(settled).toHaveLength(scope === 'personal' ? 0 : 1);
+      expect(settled.every(query => query.state.fetchStatus === 'fetching')).toBe(true);
       expect(activeQueries).toHaveLength(scope === 'personal' ? 2 : 3);
-      expect(activeQueries.every(query => query.state.fetchStatus === 'paused')).toBe(true);
       expect(activeQueries.every(query => query.state.data === undefined)).toBe(true);
       // The loading body is the skeleton, not the controls: how many blocks it
       // draws is its own shape, so only their presence matters here.

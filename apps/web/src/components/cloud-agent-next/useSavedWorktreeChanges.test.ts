@@ -1,0 +1,166 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type { useSavedWorktreeChanges as UseSavedWorktreeChanges } from './useSavedWorktreeChanges';
+
+type ReadOptions = { signal?: AbortSignal | null; context?: Record<string, unknown> };
+const readChanges =
+  jest.fn<
+    (
+      input: { cloudAgentSessionId: string; organizationId?: string },
+      options: ReadOptions
+    ) => Promise<GetWorktreeChangesOutput>
+  >();
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useRawTRPCClient: () => ({
+    cloudAgentNext: {
+      getWorktreeChanges: { query: readChanges },
+    },
+    organizations: {
+      cloudAgentNext: {
+        getWorktreeChanges: { query: readChanges },
+      },
+    },
+  }),
+}));
+
+let useSavedWorktreeChanges: typeof UseSavedWorktreeChanges;
+
+beforeAll(async () => {
+  ({ useSavedWorktreeChanges } = await import('./useSavedWorktreeChanges'));
+});
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
+  };
+  const { window, document } = parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  const replacements = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  for (const [name, value] of Object.entries(replacements)) {
+    previous.set(name, globals[name]);
+    globals[name] = value;
+  }
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return { container, cleanup: () => previous.forEach((value, name) => (globals[name] = value)) };
+}
+
+function saved(): GetWorktreeChangesOutput {
+  return {
+    snapshot: {
+      schemaVersion: 2,
+      revision: 1,
+      capturedAt: '2026-12-04T12:00:00.000Z',
+      comparison: {
+        baseRef: 'origin/main',
+        mergeBase: 'a'.repeat(40),
+        head: 'b'.repeat(40),
+      },
+      files: [],
+      truncated: false,
+    },
+  };
+}
+
+describe('useSavedWorktreeChanges', () => {
+  let root: Root;
+  let dom: ReturnType<typeof installDom>;
+  let queryClient: QueryClient;
+  let latest: ReturnType<typeof useSavedWorktreeChanges> | undefined;
+
+  function Probe({
+    cloudAgentSessionId,
+    enabled,
+  }: {
+    cloudAgentSessionId: string;
+    enabled: boolean;
+  }) {
+    latest = useSavedWorktreeChanges({
+      userId: 'user-1',
+      cloudAgentSessionId,
+      enabled,
+    });
+    return null;
+  }
+
+  function render(cloudAgentSessionId: string, enabled = true) {
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Probe, { cloudAgentSessionId, enabled })
+        )
+      )
+    );
+  }
+
+  async function settle() {
+    for (let index = 0; index < 4; index++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  beforeEach(() => {
+    dom = installDom();
+    root = createRoot(dom.container);
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retryDelay: 0 } },
+    });
+    latest = undefined;
+    readChanges.mockReset().mockImplementation(async () => saved());
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    queryClient.clear();
+    dom.cleanup();
+  });
+
+  it('does not read saved changes for a legacy agent session id', async () => {
+    render('agent_12345678-1234-4234-9234-123456789abc');
+    await settle();
+
+    expect(readChanges).not.toHaveBeenCalled();
+    expect(latest?.saved.data).toBeUndefined();
+  });
+
+  it('reads saved changes for a control-plane workspace session id', async () => {
+    const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+    render(cloudAgentSessionId);
+    await settle();
+
+    expect(readChanges).toHaveBeenCalledWith(
+      { cloudAgentSessionId },
+      { signal: expect.any(AbortSignal), context: { skipBatch: true } }
+    );
+    expect(latest?.saved.data).toEqual(saved());
+  });
+
+  it('does not read saved changes when the caller disables the query', async () => {
+    render('workspace_12345678-1234-4234-9234-123456789abc', false);
+    await settle();
+
+    expect(readChanges).not.toHaveBeenCalled();
+  });
+});

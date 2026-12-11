@@ -25,14 +25,38 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import type { CodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { useTRPC } from '@/lib/trpc/utils';
 import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { FOCUS_AREAS, REVIEW_STYLES } from './ReviewConfigForm';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
+import { CodeReviewComputeField } from './CodeReviewComputeField';
+import { GlobalSkipBranchesEditor, type BranchExclusionRepositoryEntry } from './BranchExclusions';
+import {
+  buildRepositoryOverrideCards,
+  buildRepositoryOverridePayload,
+  mergeRepositoryBranchEntries,
+  repositorySelectionChanged,
+  withCurrentRepositoryNames,
+  type RepositoryModelOverrideValue,
+  type RepositoryOverrideCard,
+} from './repository-override-cards';
+import {
+  RepositoryOverrideSection,
+  type RepositoryOverrideCardState,
+} from './RepositoryOverrideCards';
+import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
 
 type ReviewStyle = (typeof REVIEW_STYLES)[number]['value'];
+
+type StoredRepositoryModelOverride = {
+  repositoryId: string;
+  repoFullName: string;
+  modelSlug: string;
+  thinkingEffort: string | null;
+};
 
 type BitbucketReviewConfig = {
   reviewStyle: ReviewStyle;
@@ -41,6 +65,11 @@ type BitbucketReviewConfig = {
   modelSlug: string;
   thinkingEffort: string | null;
   selectedRepositoryIds: string[];
+  repositoryModelOverrides: StoredRepositoryModelOverride[];
+  excludedBaseBranches: string[];
+  repositoryExcludedBaseBranches: BranchExclusionRepositoryEntry[];
+  /** Organization compute choice; null keeps the dedicated Kilo review container. */
+  sandboxAllocation: CodeReviewSandboxAllocation | null;
 };
 
 type BitbucketReviewConfigFormProps = {
@@ -54,6 +83,10 @@ const DEFAULT_CONFIG: BitbucketReviewConfig = {
   modelSlug: PRIMARY_DEFAULT_MODEL,
   thinkingEffort: null,
   selectedRepositoryIds: [],
+  repositoryModelOverrides: [],
+  excludedBaseBranches: [],
+  repositoryExcludedBaseBranches: [],
+  sandboxAllocation: null,
 };
 
 function configFingerprint(config: BitbucketReviewConfig): string {
@@ -61,6 +94,12 @@ function configFingerprint(config: BitbucketReviewConfig): string {
     ...config,
     focusAreas: config.focusAreas.toSorted(),
     selectedRepositoryIds: config.selectedRepositoryIds.toSorted(),
+    excludedBaseBranches: config.excludedBaseBranches.toSorted(),
+    repositoryExcludedBaseBranches: config.repositoryExcludedBaseBranches
+      .map(entry => ({ ...entry, branches: entry.branches.toSorted() }))
+      .toSorted((left, right) =>
+        String(left.repositoryId).localeCompare(String(right.repositoryId))
+      ),
   });
 }
 
@@ -82,6 +121,11 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
   );
   const [draft, setDraft] = useState<BitbucketReviewConfig>(DEFAULT_CONFIG);
   const [baseline, setBaseline] = useState<BitbucketReviewConfig>(DEFAULT_CONFIG);
+  // Repositories added under "Per-repository overrides" in this session. They are
+  // not saved until they carry an override or a skip branch.
+  const [draftRepositories, setDraftRepositories] = useState<
+    Map<string, { id: string; full_name: string }>
+  >(new Map());
   const [validationError, setValidationError] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [manualReviewUrl, setManualReviewUrl] = useState('');
@@ -105,39 +149,190 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       selectedRepositoryIds: configQuery.data.selectedRepositoryIds.filter(
         (repositoryId): repositoryId is string => typeof repositoryId === 'string'
       ),
+      repositoryModelOverrides: (configQuery.data.repositoryModelOverrides ?? []).flatMap(
+        override =>
+          typeof override.repositoryId === 'string'
+            ? [
+                {
+                  repositoryId: override.repositoryId,
+                  repoFullName: override.repoFullName,
+                  modelSlug: override.modelSlug,
+                  thinkingEffort: override.thinkingEffort ?? null,
+                },
+              ]
+            : []
+      ),
+      excludedBaseBranches: configQuery.data.excludedBaseBranches ?? [],
+      repositoryExcludedBaseBranches: configQuery.data.repositoryExcludedBaseBranches ?? [],
+      sandboxAllocation: configQuery.data.sandboxAllocation ?? null,
     };
     setDraft(nextConfig);
     setBaseline(nextConfig);
+    setDraftRepositories(new Map());
   }, [configQuery.data]);
 
-  useEffect(() => {
+  // A stored repository selection or reasoning level that the current cache or
+  // model does not offer is surfaced as a notice. The draft keeps the stored
+  // value, so the form reports saved state until the user applies the change.
+  const listedRepositoryIds = useMemo(() => {
     const repositoryCache = readinessQuery.data?.repositoryCache;
-    if (!configQuery.data || repositoryCache?.status !== 'available') return;
-
-    const cachedRepositoryIds = new Set(
-      repositoryCache.repositories.map(repository => repository.id)
-    );
-    setDraft(current => {
-      const selectedRepositoryIds = current.selectedRepositoryIds.filter(repositoryId =>
-        cachedRepositoryIds.has(repositoryId)
-      );
-      return selectedRepositoryIds.length === current.selectedRepositoryIds.length
-        ? current
-        : { ...current, selectedRepositoryIds };
-    });
-  }, [configQuery.data, readinessQuery.data?.repositoryCache]);
-
-  const availableThinkingEfforts = useMemo(
-    () => modelOptions.find(model => model.id === draft.modelSlug)?.variants ?? [],
+    return new Set(repositoryCache?.repositories.map(repository => repository.id) ?? []);
+  }, [readinessQuery.data]);
+  const repositoryCacheStatus = readinessQuery.data?.repositoryCache.status;
+  const unavailableRepositoryIds = useMemo(
+    () =>
+      repositoryCacheStatus === 'available'
+        ? draft.selectedRepositoryIds.filter(repositoryId => !listedRepositoryIds.has(repositoryId))
+        : [],
+    [draft.selectedRepositoryIds, listedRepositoryIds, repositoryCacheStatus]
+  );
+  const listedSelectedRepositoryIds = useMemo(
+    () => draft.selectedRepositoryIds.filter(repositoryId => listedRepositoryIds.has(repositoryId)),
+    [draft.selectedRepositoryIds, listedRepositoryIds]
+  );
+  const selectedModel = useMemo(
+    () => modelOptions.find(model => model.id === draft.modelSlug),
     [draft.modelSlug, modelOptions]
   );
+  const availableThinkingEfforts = useMemo(() => selectedModel?.variants ?? [], [selectedModel]);
+  const unavailableThinkingEffort =
+    draft.thinkingEffort !== null &&
+    !isLoadingModels &&
+    selectedModel !== undefined &&
+    !(selectedModel.variants ?? []).includes(draft.thinkingEffort)
+      ? draft.thinkingEffort
+      : null;
 
-  useEffect(() => {
-    if (isLoadingModels) return;
-    if (draft.thinkingEffort && !availableThinkingEfforts.includes(draft.thinkingEffort)) {
-      setDraft(current => ({ ...current, thinkingEffort: null }));
-    }
-  }, [availableThinkingEfforts, draft.thinkingEffort, isLoadingModels]);
+  const repositoryOptions = useMemo(
+    () =>
+      (readinessQuery.data?.repositoryCache.repositories ?? []).map(repository => ({
+        id: repository.id,
+        full_name: repository.fullName,
+      })),
+    [readinessQuery.data?.repositoryCache.repositories]
+  );
+
+  // Cards come from the saved per-repository settings plus the repositories added in
+  // this session. The review scope is not an input, so a scope edit can never add
+  // or drop a saved override.
+  const overrideCards = useMemo<RepositoryOverrideCardState[]>(() => {
+    const cards: RepositoryOverrideCard[] = buildRepositoryOverrideCards(
+      {
+        modelOverrides: draft.repositoryModelOverrides.map(override => ({
+          repositoryId: override.repositoryId,
+          repoFullName: override.repoFullName,
+        })),
+        branchEntries: draft.repositoryExcludedBaseBranches,
+        councilRepositoryIds: [],
+        drafts: Array.from(draftRepositories.values()).map(repository => ({
+          repositoryId: repository.id,
+          repoFullName: repository.full_name,
+        })),
+      },
+      {
+        repositories: repositoryOptions,
+        reviewAllRepositories: false,
+        selectedRepositoryIds: draft.selectedRepositoryIds,
+        repositoriesLoaded: readinessQuery.data?.repositoryCache.status === 'available',
+      }
+    );
+
+    const branchEntriesById = new Map(
+      mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches).map(entry => [
+        repositoryIdKey(entry.repositoryId),
+        entry.branches,
+      ])
+    );
+
+    return cards.map((card): RepositoryOverrideCardState => {
+      const override = draft.repositoryModelOverrides.find(
+        candidate => repositoryIdKey(candidate.repositoryId) === repositoryIdKey(card.repositoryId)
+      );
+      return {
+        ...card,
+        override: override ?? null,
+        branches: branchEntriesById.get(repositoryIdKey(card.repositoryId)) ?? [],
+        councilEnabled: false,
+      };
+    });
+  }, [
+    draft.repositoryExcludedBaseBranches,
+    draft.repositoryModelOverrides,
+    draft.selectedRepositoryIds,
+    draftRepositories,
+    readinessQuery.data?.repositoryCache.status,
+    repositoryOptions,
+  ]);
+
+  const repositoryBranchEntryCount = useMemo(
+    () =>
+      mergeRepositoryBranchEntries(draft.repositoryExcludedBaseBranches).filter(
+        entry => entry.branches.length > 0
+      ).length,
+    [draft.repositoryExcludedBaseBranches]
+  );
+
+  const handleAddOverrideRepository = (repository: { id: RepositoryId; full_name: string }) => {
+    const repositoryId = repository.id;
+    if (typeof repositoryId !== 'string') return;
+    setDraftRepositories(prev =>
+      new Map(prev).set(repositoryIdKey(repositoryId), {
+        id: repositoryId,
+        full_name: repository.full_name,
+      })
+    );
+  };
+
+  const handleRemoveOverrideRepository = (repositoryId: RepositoryId) => {
+    if (typeof repositoryId !== 'string') return;
+    setDraft(current => ({
+      ...current,
+      repositoryModelOverrides: current.repositoryModelOverrides.filter(
+        override => repositoryIdKey(override.repositoryId) !== repositoryIdKey(repositoryId)
+      ),
+      repositoryExcludedBaseBranches: current.repositoryExcludedBaseBranches.filter(
+        entry => repositoryIdKey(entry.repositoryId) !== repositoryIdKey(repositoryId)
+      ),
+    }));
+    setDraftRepositories(prev => {
+      const next = new Map(prev);
+      next.delete(repositoryIdKey(repositoryId));
+      return next;
+    });
+  };
+
+  const handleOverrideChange = (
+    repositoryId: RepositoryId,
+    value: RepositoryModelOverrideValue | null
+  ) => {
+    if (typeof repositoryId !== 'string') return;
+    setDraft(current => {
+      const rest = current.repositoryModelOverrides.filter(
+        override => repositoryIdKey(override.repositoryId) !== repositoryIdKey(repositoryId)
+      );
+      return {
+        ...current,
+        repositoryModelOverrides: value ? [...rest, { repositoryId, ...value }] : rest,
+      };
+    });
+  };
+
+  const handleRepositoryBranchesChange = (
+    repositoryId: RepositoryId,
+    repoFullName: string,
+    branches: string[]
+  ) => {
+    setDraft(current => {
+      const rest = current.repositoryExcludedBaseBranches.filter(
+        entry => repositoryIdKey(entry.repositoryId) !== repositoryIdKey(repositoryId)
+      );
+      return {
+        ...current,
+        repositoryExcludedBaseBranches:
+          branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }],
+      };
+    });
+  };
 
   const invalidateBitbucketQueries = async () => {
     await Promise.all([
@@ -159,6 +354,22 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
 
   const saveMutation = useMutation(
     trpc.organizations.reviewAgent.saveReviewConfig.mutationOptions({
+      onSuccess: async () => {
+        setMutationError(null);
+        setValidationError(null);
+        toast.success('Bitbucket Code Reviewer settings saved');
+        await configQuery.refetch();
+      },
+      onError: error => {
+        setMutationError(error.message);
+      },
+    })
+  );
+
+  // Settings-only saves use the field-merge patch, so they never resend the review
+  // scope (an authorization input) or clear settings this form does not show.
+  const patchMutation = useMutation(
+    trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async () => {
         setMutationError(null);
         setValidationError(null);
@@ -261,7 +472,13 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
   const isEnabled = configQuery.data?.isEnabled ?? false;
   const isDirty = configFingerprint(draft) !== configFingerprint(baseline);
   const hasRepositories = draft.selectedRepositoryIds.length > 0;
-  const canEnable = readiness.canManage && readiness.ready && hasRepositories && !isDirty;
+  const hasUnavailableRepositories = unavailableRepositoryIds.length > 0;
+  const canEnable =
+    readiness.canManage &&
+    readiness.ready &&
+    hasRepositories &&
+    !hasUnavailableRepositories &&
+    !isDirty;
   const repositoryCache = readiness.repositoryCache;
   const repositories = repositoryCache.repositories.map(repository => ({
     id: repository.id,
@@ -275,6 +492,9 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     enableHint = 'An organization owner or billing manager can change this setting.';
   } else if (!readiness.ready) {
     enableHint = 'Replace the Workspace Access Token with the required Code Reviewer permissions.';
+  } else if (hasUnavailableRepositories) {
+    enableHint =
+      'Remove the selected repositories that are no longer available before enabling Code Reviewer.';
   } else if (!hasRepositories) {
     enableHint = 'Select at least one repository and save changes before enabling.';
   } else if (isDirty) {
@@ -283,24 +503,61 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
 
   const handleSave = () => {
     setMutationError(null);
-    if (!hasRepositories) {
+    if (hasUnavailableRepositories) {
+      setValidationError(
+        'Remove the selected repositories that are no longer available before saving changes.'
+      );
+      return;
+    }
+    // A scope change is an authorization input: it uses the full save, which also
+    // re-ensures the workspace webhook. A settings-only save uses the field-merge
+    // patch and never resends the review scope.
+    const selectionChanged = repositorySelectionChanged(
+      draft.selectedRepositoryIds,
+      baseline.selectedRepositoryIds
+    );
+    if (selectionChanged && !hasRepositories) {
       setValidationError('Select at least one repository before saving changes.');
       return;
     }
     setValidationError(null);
-    saveMutation.mutate({
+
+    const overridePayload = buildRepositoryOverridePayload({
+      modelOverrides: withCurrentRepositoryNames(draft.repositoryModelOverrides, repositoryOptions),
+      branchEntries: withCurrentRepositoryNames(
+        draft.repositoryExcludedBaseBranches,
+        repositoryOptions
+      ),
+      councilEnabledRepositoryIds: [],
+      includeCouncil: false,
+    });
+    const settings = {
       organizationId,
-      platform: 'bitbucket',
+      platform: 'bitbucket' as const,
       reviewStyle: draft.reviewStyle,
       focusAreas: draft.focusAreas,
-      customInstructions: draft.customInstructions.trim() || undefined,
+      ...(showCustomInstructions ? { customInstructions: draft.customInstructions.trim() } : {}),
       modelSlug: draft.modelSlug,
       thinkingEffort: draft.thinkingEffort,
-      gateThreshold: 'off',
-      repositorySelectionMode: 'selected',
-      selectedRepositoryIds: draft.selectedRepositoryIds,
+      gateThreshold: 'off' as const,
+      excludedBaseBranches: draft.excludedBaseBranches,
+      repositoryModelOverrides: overridePayload.repositoryModelOverrides,
+      repositoryExcludedBaseBranches: overridePayload.repositoryExcludedBaseBranches,
       disableReviewMd: true,
-    });
+      ...(draft.sandboxAllocation !== baseline.sandboxAllocation
+        ? { sandboxAllocation: draft.sandboxAllocation }
+        : {}),
+    };
+
+    if (selectionChanged) {
+      saveMutation.mutate({
+        ...settings,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: draft.selectedRepositoryIds,
+      });
+      return;
+    }
+    patchMutation.mutate(settings);
   };
 
   const handleToggle = (checked: boolean) => {
@@ -353,7 +610,20 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             handleSave();
           }}
         >
-          <CodeReviewComputeNotice organizationId={organizationId} />
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            repositoryType="bitbucket"
+            allocation={draft.sandboxAllocation}
+          />
+          <CodeReviewComputeField
+            organizationId={organizationId}
+            repositoryType="bitbucket"
+            savedAllocation={configQuery.data?.sandboxAllocation ?? null}
+            value={draft.sandboxAllocation}
+            onChange={allocation =>
+              setDraft(current => ({ ...current, sandboxAllocation: allocation }))
+            }
+          />
           <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <Label htmlFor="bitbucket-code-reviewer-enabled" className="type-body-lg font-medium">
@@ -385,17 +655,160 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             </Alert>
           )}
 
-          <div className="space-y-6">
+          {/* Review scope — which repositories get automatic reviews. */}
+          <section
+            aria-labelledby="bitbucket-review-scope-heading"
+            className="space-y-4 rounded-lg border border-border p-4"
+          >
+            <div className="space-y-1">
+              <h3 id="bitbucket-review-scope-heading" className="type-body-lg font-medium">
+                Review scope
+              </h3>
+              <p className="text-muted-foreground text-sm">
+                Choose which repositories get automatic reviews. A repository that leaves the scope
+                keeps its per-repository settings below, and those settings apply again when it
+                returns.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div className="space-y-1">
+                <Label>Repositories</Label>
+                <p className="text-muted-foreground text-sm">
+                  Select the repositories that should trigger automatic reviews.
+                </p>
+                {repositoryCache.syncedAt && (
+                  <p className="text-muted-foreground text-xs">
+                    Last synced{' '}
+                    {formatDistanceToNow(new Date(repositoryCache.syncedAt), { addSuffix: true })}
+                  </p>
+                )}
+              </div>
+              {readiness.integrationId && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={refreshRepositoriesMutation.isPending || !readiness.canManage}
+                  onClick={handleRefreshRepositories}
+                >
+                  <RefreshCw
+                    className={refreshRepositoriesMutation.isPending ? 'animate-spin' : undefined}
+                  />
+                  {refreshRepositoriesMutation.isPending ? 'Refreshing...' : 'Refresh repositories'}
+                </Button>
+              )}
+            </div>
+
+            {hasUnavailableRepositories && (
+              <Alert variant="warning">
+                <AlertCircle />
+                <AlertTitle>
+                  {unavailableRepositoryIds.length === 1
+                    ? '1 selected repository is no longer available'
+                    : `${unavailableRepositoryIds.length} selected repositories are no longer available`}
+                </AlertTitle>
+                <AlertDescription>
+                  <p>
+                    {unavailableRepositoryIds.length === 1
+                      ? 'The Workspace Access Token can no longer see this repository, so it cannot be reviewed. Remove it from the selection to save your changes.'
+                      : 'The Workspace Access Token can no longer see these repositories, so they cannot be reviewed. Remove them from the selection to save your changes.'}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="min-h-11"
+                    disabled={saveMutation.isPending || patchMutation.isPending}
+                    onClick={() => {
+                      setValidationError(null);
+                      setDraft(current => ({
+                        ...current,
+                        selectedRepositoryIds: current.selectedRepositoryIds.filter(repositoryId =>
+                          listedRepositoryIds.has(repositoryId)
+                        ),
+                      }));
+                    }}
+                  >
+                    Remove unavailable repositories
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {repositoryCache.status === 'available' && repositories.length > 0 ? (
+              <RepositoryMultiSelect<string>
+                repositories={repositories}
+                selectedIds={listedSelectedRepositoryIds}
+                onSelectionChange={selectedRepositoryIds => {
+                  setValidationError(null);
+                  setDraft(current => ({
+                    ...current,
+                    selectedRepositoryIds: [
+                      ...selectedRepositoryIds,
+                      ...current.selectedRepositoryIds.filter(
+                        repositoryId => !listedRepositoryIds.has(repositoryId)
+                      ),
+                    ],
+                  }));
+                }}
+              />
+            ) : (
+              <Alert>
+                <AlertCircle />
+                <AlertTitle>No cached repositories</AlertTitle>
+                <AlertDescription>
+                  Refresh repositories after confirming the Workspace Access Token can read this
+                  workspace.
+                </AlertDescription>
+              </Alert>
+            )}
+            {validationError && (
+              <p className="text-destructive text-sm" role="alert">
+                {validationError}
+              </p>
+            )}
+          </section>
+
+          {/* Global defaults — inherited by every repository without an override below. */}
+          <section aria-labelledby="bitbucket-global-defaults-heading" className="space-y-6">
+            <div className="space-y-1 border-t border-border pt-6">
+              <h3 id="bitbucket-global-defaults-heading" className="type-body-lg font-medium">
+                Global defaults
+              </h3>
+              <p className="text-muted-foreground text-sm">
+                Applied to every repository unless a repository overrides them below.
+              </p>
+            </div>
+
             <ModelCombobox
               label="AI model"
               models={modelOptions}
               value={draft.modelSlug}
-              onValueChange={modelSlug => setDraft(current => ({ ...current, modelSlug }))}
+              onValueChange={modelSlug =>
+                setDraft(current => {
+                  // Picking the model that is already selected is not a change:
+                  // a stored reasoning level the model does not list stays until
+                  // the user resets it. Switching model can drop it, and that
+                  // normalization rides the user's own edit so Save never posts
+                  // a pair the model does not offer.
+                  if (modelSlug === current.modelSlug) return current;
+                  const variants =
+                    modelOptions.find(model => model.id === modelSlug)?.variants ?? [];
+                  return {
+                    ...current,
+                    modelSlug,
+                    thinkingEffort:
+                      current.thinkingEffort === null || variants.includes(current.thinkingEffort)
+                        ? current.thinkingEffort
+                        : null,
+                  };
+                })
+              }
               isLoading={isLoadingModels}
               helperText="Choose the model used for Bitbucket pull request reviews."
             />
 
-            {availableThinkingEfforts.length > 0 && (
+            {(availableThinkingEfforts.length > 0 || unavailableThinkingEffort !== null) && (
               <div className="space-y-2">
                 <Label htmlFor="bitbucket-thinking-effort">Thinking effort</Label>
                 <Select
@@ -417,6 +830,11 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
                         {thinkingEffortLabel(effort)}
                       </SelectItem>
                     ))}
+                    {unavailableThinkingEffort !== null && (
+                      <SelectItem value={unavailableThinkingEffort} disabled>
+                        {thinkingEffortLabel(unavailableThinkingEffort)} (unavailable)
+                      </SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
                 <p className="text-muted-foreground text-sm">
@@ -424,64 +842,6 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
                 </p>
               </div>
             )}
-
-            <div className="space-y-3 border-t border-border pt-6">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                <div className="space-y-1">
-                  <Label>Repositories</Label>
-                  <p className="text-muted-foreground text-sm">
-                    Select the repositories that should trigger automatic reviews.
-                  </p>
-                  {repositoryCache.syncedAt && (
-                    <p className="text-muted-foreground text-xs">
-                      Last synced{' '}
-                      {formatDistanceToNow(new Date(repositoryCache.syncedAt), { addSuffix: true })}
-                    </p>
-                  )}
-                </div>
-                {readiness.integrationId && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="min-h-11 sm:min-h-9"
-                    disabled={refreshRepositoriesMutation.isPending || !readiness.canManage}
-                    onClick={handleRefreshRepositories}
-                  >
-                    <RefreshCw
-                      className={refreshRepositoriesMutation.isPending ? 'animate-spin' : undefined}
-                    />
-                    {refreshRepositoriesMutation.isPending
-                      ? 'Refreshing...'
-                      : 'Refresh repositories'}
-                  </Button>
-                )}
-              </div>
-
-              {repositoryCache.status === 'available' && repositories.length > 0 ? (
-                <RepositoryMultiSelect<string>
-                  repositories={repositories}
-                  selectedIds={draft.selectedRepositoryIds}
-                  onSelectionChange={selectedRepositoryIds => {
-                    setValidationError(null);
-                    setDraft(current => ({ ...current, selectedRepositoryIds }));
-                  }}
-                />
-              ) : (
-                <Alert>
-                  <AlertCircle />
-                  <AlertTitle>No cached repositories</AlertTitle>
-                  <AlertDescription>
-                    Refresh repositories after confirming the Workspace Access Token can read this
-                    workspace.
-                  </AlertDescription>
-                </Alert>
-              )}
-              {validationError && (
-                <p className="text-destructive text-sm" role="alert">
-                  {validationError}
-                </p>
-              )}
-            </div>
 
             <div className="space-y-3 border-t border-border pt-6">
               <Label>Review style</Label>
@@ -569,11 +929,38 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
                 </p>
               </div>
             )}
-          </div>
+
+            <div className="border-t border-border pt-6">
+              <GlobalSkipBranchesEditor
+                excludedBaseBranches={draft.excludedBaseBranches}
+                onExcludedBaseBranchesChange={excludedBaseBranches =>
+                  setDraft(current => ({ ...current, excludedBaseBranches }))
+                }
+                repositoryEntryCount={repositoryBranchEntryCount}
+                disabled={!readiness.canManage}
+              />
+            </div>
+          </section>
+
+          <RepositoryOverrideSection
+            cards={overrideCards}
+            repositories={repositoryOptions}
+            inheritedModelSlug={draft.modelSlug}
+            inheritedThinkingEffort={draft.thinkingEffort}
+            models={modelOptions}
+            isLoadingModels={isLoadingModels}
+            councilAvailable={false}
+            disabled={!readiness.canManage}
+            onAddRepository={handleAddOverrideRepository}
+            onRemoveRepository={handleRemoveOverrideRepository}
+            onOverrideChange={handleOverrideChange}
+            onBranchesChange={handleRepositoryBranchesChange}
+            onCouncilChange={() => undefined}
+          />
 
           <div className="flex flex-col gap-3 border-t border-border pt-6 sm:flex-row sm:items-center sm:justify-between">
             <span className="text-muted-foreground text-sm" aria-live="polite">
-              {saveMutation.isPending
+              {saveMutation.isPending || patchMutation.isPending
                 ? 'Saving changes...'
                 : isDirty
                   ? 'Unsaved changes'
@@ -582,10 +969,18 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             <Button
               type="submit"
               className="min-h-11 w-full sm:min-h-9 sm:w-auto"
-              disabled={!isDirty || saveMutation.isPending || !readiness.canManage}
+              disabled={
+                !isDirty ||
+                saveMutation.isPending ||
+                patchMutation.isPending ||
+                !readiness.canManage ||
+                hasUnavailableRepositories
+              }
             >
               <Save />
-              {saveMutation.isPending ? 'Saving changes...' : 'Save changes'}
+              {saveMutation.isPending || patchMutation.isPending
+                ? 'Saving changes...'
+                : 'Save changes'}
             </Button>
           </div>
         </form>

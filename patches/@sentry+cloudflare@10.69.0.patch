@@ -22,3 +22,47 @@ diff --git a/build/cjs/async.js b/build/cjs/async.js
    function getScopes() {
      const scopes = asyncStorage.getStore();
      if (scopes) {
+diff --git a/build/esm/wrapMethodWithSentry.js b/build/esm/wrapMethodWithSentry.js
+--- a/build/esm/wrapMethodWithSentry.js
++++ b/build/esm/wrapMethodWithSentry.js
+@@ -60,10 +60,16 @@
+           const onRejected = (e) => {
+             captureException(e, {
+               mechanism: {
+                 type: origin,
+-                handled: false
+-              }
++                handled: false,
++              },
++              ...(wrapperOptions.spanOp === "rpc" ? {
++                data: {
++                  cloudAgentRpcMethod: methodName,
++                  cloudAgentRpcOp: wrapperOptions.spanOp
++                }
++              } : {})
+             });
+             waitUntil?.(teardown());
+             throw e;
+           };
+diff --git a/build/cjs/wrapMethodWithSentry.js b/build/cjs/wrapMethodWithSentry.js
+--- a/build/cjs/wrapMethodWithSentry.js
++++ b/build/cjs/wrapMethodWithSentry.js
+@@ -62,10 +62,16 @@
+           const onRejected = (e) => {
+             core.captureException(e, {
+               mechanism: {
+                 type: origin,
+-                handled: false
+-              }
++                handled: false,
++              },
++              ...(wrapperOptions.spanOp === "rpc" ? {
++                data: {
++                  cloudAgentRpcMethod: methodName,
++                  cloudAgentRpcOp: wrapperOptions.spanOp
++                }
++              } : {})
+             });
+             waitUntil?.(teardown());
+             throw e;
+           };

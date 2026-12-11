@@ -21,6 +21,10 @@ import { createCloudflareContainersProviderAdapter } from './cloudflare-containe
 import { createControlPlaneCredential } from './managed-credential.js';
 import { buildControlNetworkPolicy, type SessionCredentialGrant } from './session-credentials.js';
 import {
+  RUNTIME_PROXY_ORIGIN_HEADER,
+  runtimeProxyOriginProof,
+} from '../runtime-credential-proxy-origin.js';
+import {
   createVercelProviderAdapter,
   decodeVercelProviderRef,
   encodeVercelProviderRef,
@@ -197,29 +201,22 @@ describe('cloudflare-containers creation causes', () => {
     expect(resolveHandle).not.toHaveBeenCalled();
   });
 
-  it('retries billing admission with a fresh handle and unchanged attribution', async () => {
+  it('fails closed after one retryable billing admission error', async () => {
     const error = Object.assign(new Error('Durable Object reset'), { retryable: true });
-    const failed = { ensureBillingAdmission: vi.fn().mockRejectedValue(error) };
-    const recovered = { ensureBillingAdmission: vi.fn().mockResolvedValue({ success: true }) };
-    const resolveHandle = vi.fn().mockReturnValueOnce(failed).mockReturnValue(recovered);
+    const handle = { ensureBillingAdmission: vi.fn().mockRejectedValue(error) };
+    const resolveHandle = vi.fn().mockReturnValue(handle);
 
-    await expect(providerWith(resolveHandle).create(intent)).resolves.toMatchObject({
-      providerRef: expect.any(String),
+    await expect(providerWith(resolveHandle).create(intent)).rejects.toMatchObject({
+      code: 'meter_unavailable',
     });
 
-    expect(resolveHandle).toHaveBeenCalledTimes(2);
-    expect(recovered.ensureBillingAdmission.mock.calls[0]).toEqual(
-      failed.ensureBillingAdmission.mock.calls[0]
-    );
+    expect(resolveHandle).toHaveBeenCalledOnce();
+    expect(handle.ensureBillingAdmission).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { flags: { retryable: true }, attempts: 3 },
-    { flags: { retryable: false }, attempts: 1 },
-    { flags: { overloaded: true }, attempts: 1 },
-  ])(
-    'fails closed when billing admission fails after $attempts attempts: $flags',
-    async ({ flags, attempts }) => {
+  it.each([{ retryable: true }, { retryable: false }, { overloaded: true }])(
+    'fails closed when billing admission fails: %j',
+    async flags => {
       const error = Object.assign(new Error('Billing admission failed'), flags);
       const ensureBillingAdmission = vi.fn().mockRejectedValue(error);
       const resolveHandle = vi.fn(() => ({ ensureBillingAdmission }));
@@ -228,8 +225,8 @@ describe('cloudflare-containers creation causes', () => {
         code: 'meter_unavailable',
       });
 
-      expect(ensureBillingAdmission).toHaveBeenCalledTimes(attempts);
-      expect(resolveHandle).toHaveBeenCalledTimes(attempts);
+      expect(ensureBillingAdmission).toHaveBeenCalledOnce();
+      expect(resolveHandle).toHaveBeenCalledOnce();
     }
   );
 
@@ -588,13 +585,17 @@ function containedGrantWithProxy(): SessionCredentialGrant {
 }
 
 describe('Vercel contained-credential policy wiring', () => {
-  async function createBodyFor(grants: readonly SessionCredentialGrant[]): Promise<unknown> {
+  async function createBodyFor(
+    grants: readonly SessionCredentialGrant[],
+    env?: { NEXTAUTH_SECRET: string }
+  ): Promise<unknown> {
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValue(new Response('provider error', { status: 500 }));
     vi.stubGlobal('fetch', request);
     const provider = createVercelProviderAdapter({
       sandboxName: SANDBOX_ID,
+      env,
       config,
       readContainedGrants: async () => grants,
     });
@@ -611,6 +612,18 @@ describe('Vercel contained-credential policy wiring', () => {
     const body = (await createBodyFor([grant])) as { networkPolicy: unknown };
     expect(body.networkPolicy).toEqual(buildControlNetworkPolicy([grant]));
     expect(JSON.stringify(body.networkPolicy)).toContain('handle_test');
+  });
+
+  it('injects the logical sandbox origin proof beside the runtime-proxy handle', async () => {
+    const grant = containedGrantWithProxy();
+    const env = { NEXTAUTH_SECRET: 'origin-test-secret' };
+    const proof = await runtimeProxyOriginProof(env, SANDBOX_ID);
+    if (proof === null) throw new Error('missing origin proof');
+    const body = (await createBodyFor([grant], env)) as { networkPolicy: unknown };
+    expect(body.networkPolicy).toEqual(buildControlNetworkPolicy([grant], undefined, {}, proof));
+    expect(JSON.stringify(body.networkPolicy)).toContain(
+      `"${RUNTIME_PROXY_ORIGIN_HEADER}":"${proof}"`
+    );
   });
 
   it('creates with unrestricted egress and no credential injections for an empty grant set', async () => {

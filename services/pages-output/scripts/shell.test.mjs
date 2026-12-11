@@ -28,6 +28,7 @@ test('the shell holds no bindings, variables or secrets', () => {
     'workers_dev',
     'preview_urls',
     'routes',
+    'logpush',
     'observability',
     ...Object.keys(packaged()),
   ];

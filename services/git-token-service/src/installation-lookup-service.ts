@@ -22,6 +22,13 @@ export type FindInstallationParams = {
   accessPurpose?: 'workflow' | 'agent';
 };
 
+export type FindInstallationForRepositoryIdParams = {
+  repositoryId: number;
+  userId: string;
+  orgId?: string;
+  expectedIntegrationId: string;
+};
+
 const InstallationLookupResultSchema = z.object({
   platform_installation_id: z.string(),
   platform_account_login: z.string().nullable(),
@@ -34,6 +41,7 @@ const InstallationRefreshCandidateSchema = InstallationLookupResultSchema.extend
 });
 
 const ManagedInstallationLookupResultSchema = InstallationLookupResultSchema.extend({
+  owned_by_organization_id: z.string().nullable(),
   repository_access: z.string().nullable(),
   repositories: z
     .array(
@@ -87,12 +95,18 @@ export type InstallationRefreshCandidatesResult =
 export type ManagedInstallationLookupSuccess = InstallationLookupSuccess & {
   repoName: string;
   permissions: Record<string, unknown> | null;
+  /** The Kilo organization that owns the selected integration; null for a personal one. */
+  ownedByOrganizationId: string | null;
 };
 
 export type ManagedInstallationLookupResult =
   | ManagedInstallationLookupSuccess
   | InstallationLookupFailure
   | { success: false; reason: 'repository_not_installed' };
+
+export type HostedWorkspaceInstallation = InstallationLookupSuccess & {
+  selectedRepositories: ReadonlySet<string> | null;
+};
 
 export class GitHubInstallationAccessDeniedError extends Error {
   constructor() {
@@ -125,34 +139,35 @@ function buildAuthorizedInstallationsQuery(
               )
             )
         );
-  const exactIntegrationOwner =
-    params.expectedIntegrationId === undefined
-      ? undefined
-      : params.orgId === undefined
-        ? and(
-            eq(platform_integrations.owned_by_user_id, params.userId),
-            isNull(platform_integrations.owned_by_organization_id)
-          )
-        : and(
-            isNotNull(platform_integrations.owned_by_organization_id),
-            eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
-            isNull(platform_integrations.owned_by_user_id),
-            isNotNull(organization_memberships.id)
-          );
-  const legacyAuthorizedOwner =
-    params.expectedIntegrationId === undefined
-      ? or(
-          and(
-            isNotNull(platform_integrations.owned_by_organization_id),
-            eq(platform_integrations.owned_by_organization_id, sql`${params.orgId ?? null}::uuid`),
-            isNotNull(organization_memberships.id)
-          ),
-          and(
-            isNotNull(platform_integrations.owned_by_user_id),
-            eq(platform_integrations.owned_by_user_id, params.userId)
-          )
+  const requireExactOwner =
+    params.expectedIntegrationId !== undefined ||
+    (authorizationMode === 'managed' && params.orgId !== undefined);
+  const exactIntegrationOwner = !requireExactOwner
+    ? undefined
+    : params.orgId === undefined
+      ? and(
+          eq(platform_integrations.owned_by_user_id, params.userId),
+          isNull(platform_integrations.owned_by_organization_id)
         )
-      : undefined;
+      : and(
+          isNotNull(platform_integrations.owned_by_organization_id),
+          eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
+          isNull(platform_integrations.owned_by_user_id),
+          isNotNull(organization_memberships.id)
+        );
+  const legacyAuthorizedOwner = !requireExactOwner
+    ? or(
+        and(
+          isNotNull(platform_integrations.owned_by_organization_id),
+          eq(platform_integrations.owned_by_organization_id, sql`${params.orgId ?? null}::uuid`),
+          isNotNull(organization_memberships.id)
+        ),
+        and(
+          isNotNull(platform_integrations.owned_by_user_id),
+          eq(platform_integrations.owned_by_user_id, params.userId)
+        )
+      )
+    : undefined;
 
   return db
     .select({
@@ -385,6 +400,64 @@ export class InstallationLookupService {
       installationId: selected.platform_installation_id,
       accountLogin: selected.platform_account_login ?? '',
       githubAppType: selected.github_app_type ?? 'standard',
+    };
+  }
+
+  /**
+   * Selects the exact integration for a repository identified by its immutable GitHub ID.
+   * The repository name plays no part: the integration must be the expected one for this
+   * owner, and a selected-repositories installation must list the ID.
+   */
+  async findInstallationForRepositoryId(
+    params: FindInstallationForRepositoryIdParams
+  ): Promise<
+    | (InstallationLookupSuccess & { permissions?: Record<string, unknown> | null })
+    | InstallationLookupFailure
+  > {
+    if (!this.isConfigured()) return { success: false, reason: 'database_not_configured' };
+    if (params.orgId !== undefined && !z.string().uuid().safeParse(params.orgId).success) {
+      return { success: false, reason: 'invalid_org_id' };
+    }
+    if (!z.string().uuid().safeParse(params.expectedIntegrationId).success) {
+      return { success: false, reason: 'integration_mismatch' };
+    }
+    if (!Number.isSafeInteger(params.repositoryId) || params.repositoryId <= 0) {
+      return { success: false, reason: 'invalid_repo_format' };
+    }
+
+    const rows = await buildAuthorizedInstallationsQuery(
+      this.getDb(),
+      { ...params, githubRepo: '' },
+      undefined,
+      'generic'
+    ).limit(1);
+    const selected = ExactManagedInstallationLookupResultSchema.extend({
+      repositories: z.array(z.object({ id: z.number() })).nullable(),
+    }).safeParse(rows[0]);
+    if (
+      !selected.success ||
+      selected.data.id !== params.expectedIntegrationId ||
+      selected.data.integration_status !== 'active' ||
+      (params.orgId === undefined
+        ? selected.data.owned_by_user_id !== params.userId ||
+          selected.data.owned_by_organization_id !== null
+        : selected.data.owned_by_organization_id !== params.orgId ||
+          selected.data.owned_by_user_id !== null)
+    ) {
+      return { success: false, reason: 'integration_mismatch' };
+    }
+    const listed =
+      selected.data.repository_access === 'all' ||
+      (selected.data.repository_access === 'selected' &&
+        Boolean(selected.data.repositories?.some(r => r.id === params.repositoryId)));
+    if (!listed) return { success: false, reason: 'integration_mismatch' };
+
+    return {
+      success: true,
+      installationId: selected.data.platform_installation_id,
+      accountLogin: selected.data.platform_account_login ?? '',
+      githubAppType: selected.data.github_app_type ?? 'standard',
+      permissions: selected.data.permissions,
     };
   }
 
@@ -702,6 +775,7 @@ export class InstallationLookupService {
         githubAppType: selected.data.github_app_type ?? 'standard',
         repoName,
         permissions: selected.data.permissions,
+        ownedByOrganizationId: selected.data.owned_by_organization_id,
       };
     }
 
@@ -739,6 +813,43 @@ export class InstallationLookupService {
       githubAppType: selected.github_app_type ?? 'standard',
       repoName,
       permissions: selected.permissions,
+      ownedByOrganizationId: selected.owned_by_organization_id,
+    };
+  }
+
+  async findHostedWorkspaceInstallation(
+    params: FindInstallationParams & { orgId: string; expectedIntegrationId: string }
+  ): Promise<
+    | HostedWorkspaceInstallation
+    | InstallationLookupFailure
+    | { success: false; reason: 'repository_not_installed' }
+  > {
+    const validationFailure = this.validateParams(params);
+    if (validationFailure) return validationFailure;
+
+    const rows = await buildManagedInstallationLookupQuery(this.getDb(), {
+      ...params,
+      accessPurpose: 'workflow',
+    });
+    const selected = ExactManagedInstallationLookupResultSchema.safeParse(rows[0]);
+    if (!selected.success || !this.matchesExpectedAssociation(selected.data, params)) {
+      return { success: false, reason: 'integration_mismatch' };
+    }
+    if (!this.matchesStoredRepositoryAccess(selected.data, params.githubRepo)) {
+      return { success: false, reason: 'repository_not_installed' };
+    }
+
+    return {
+      success: true,
+      installationId: selected.data.platform_installation_id,
+      accountLogin: selected.data.platform_account_login ?? '',
+      githubAppType: selected.data.github_app_type ?? 'standard',
+      selectedRepositories:
+        selected.data.repository_access === 'all'
+          ? null
+          : new Set(
+              selected.data.repositories?.map(repository => repository.full_name.toLowerCase())
+            ),
     };
   }
 
@@ -746,24 +857,37 @@ export class InstallationLookupService {
     selected: z.infer<typeof ExactManagedInstallationLookupResultSchema>,
     params: FindInstallationParams
   ): boolean {
-    if (
-      selected.id !== params.expectedIntegrationId ||
-      selected.integration_status !== 'active' ||
-      (params.orgId === undefined
-        ? selected.owned_by_user_id !== params.userId || selected.owned_by_organization_id !== null
-        : selected.owned_by_organization_id !== params.orgId ||
-          selected.owned_by_user_id !== null) ||
-      selected.platform_account_login?.toLowerCase() !==
-        params.githubRepo.split('/')[0]?.toLowerCase()
-    ) {
-      return false;
-    }
+    return (
+      this.matchesExpectedAssociation(selected, params) &&
+      this.matchesStoredRepositoryAccess(selected, params.githubRepo)
+    );
+  }
 
+  private matchesExpectedAssociation(
+    selected: z.infer<typeof ExactManagedInstallationLookupResultSchema>,
+    params: FindInstallationParams
+  ): boolean {
+    return (
+      selected.id === params.expectedIntegrationId &&
+      selected.integration_status === 'active' &&
+      (params.orgId === undefined
+        ? selected.owned_by_user_id === params.userId && selected.owned_by_organization_id === null
+        : selected.owned_by_organization_id === params.orgId &&
+          selected.owned_by_user_id === null) &&
+      selected.platform_account_login?.toLowerCase() ===
+        params.githubRepo.split('/')[0]?.toLowerCase()
+    );
+  }
+
+  private matchesStoredRepositoryAccess(
+    selected: z.infer<typeof ExactManagedInstallationLookupResultSchema>,
+    githubRepo: string
+  ): boolean {
     if (selected.repository_access === 'all') return true;
     if (selected.repository_access !== 'selected') return false;
     return Boolean(
       selected.repositories?.some(
-        repository => repository.full_name.toLowerCase() === params.githubRepo.toLowerCase()
+        repository => repository.full_name.toLowerCase() === githubRepo.toLowerCase()
       )
     );
   }

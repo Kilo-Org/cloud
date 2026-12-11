@@ -35,6 +35,9 @@ export type BaseConnectionConfig<T = unknown> = {
   onReplacingConnection?: (() => void) | undefined;
   onError?: ((message: string) => void) | undefined;
   isAuthFailure?: ((event: CloseEvent) => boolean) | undefined;
+  /** Refresh the auth before a connect. A rejection leaves this attempt without
+   *  the auth it was refreshing: the connection reports the loss and retries the
+   *  refresh after backoff instead of opening a socket with the old auth. */
   refreshAuth?: (() => Promise<void>) | undefined;
   shouldRefreshAuthBeforeConnect?: (() => boolean) | undefined;
   onOpen?: ((ws: WebSocket) => void) | undefined;
@@ -56,6 +59,8 @@ export type BaseConnectionConfig<T = unknown> = {
   onReconnectExhaustionChange?: ((exhausted: boolean) => void) | undefined;
 };
 
+export type SocketPhase = 'absent' | 'connecting' | 'open';
+
 export type Connection = {
   connect: () => void;
   disconnect: () => void;
@@ -63,12 +68,18 @@ export type Connection = {
   retryReconnect: () => void;
   recoverAfterSuccessfulMutation: () => void;
   destroy: () => void;
+  /** Phase of the socket this connection holds now: `connecting` while a
+   *  handshake is in flight, `open` when it is usable, `absent` for no socket
+   *  and every closed or closing state. */
+  socketPhase: () => SocketPhase;
 };
 
 export const MAX_RECONNECT_ATTEMPTS = 8;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 30000;
 export const DEFAULT_STALENESS_TIMEOUT_MS = 30_000;
+/** How long a resume trigger joins an in-flight auth refresh before starting over. */
+const REFRESH_JOIN_DEADLINE_MS = 15_000;
 
 function calculateBackoffDelay(attempt: number): number {
   const exponentialDelay = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * Math.pow(2, attempt));
@@ -94,7 +105,9 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
   let hidden = false;
   let paused = false;
   let hiddenPauseTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let preconnectAuthRefreshAttempted = false;
+  // Counted, not boolean: an abandoned refresh must not clear the gate that a
+  // newer refresh owns.
+  let preconnectRefreshes = 0;
   // Coalesce successful mutations into one retry budget at a time. A later mutation may
   // request another bounded cycle after that budget exhausts without any inbound event.
   let mutationRecovery: 'idle' | 'pending' | 'active' = 'idle';
@@ -137,12 +150,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     }
     clearReconnectTimer();
     clearStalenessTimeout();
-    const pausedWs = ws;
-    if (pausedWs !== null) {
-      if (!notifyReplacingConnection()) return;
-      ws = null;
-      pausedWs.close();
-    }
+    if (ws !== null && !closeCurrentSocket()) return;
     if (connected) {
       connected = false;
       config.onDisconnected();
@@ -156,49 +164,110 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     }
   }
 
-  function notifyReplacingConnection(expectedGeneration = generation): boolean {
+  // Tell consumers the current route is going away before its socket is dropped.
+  // Callers notify first and then check the gate, so an aborted replacement still
+  // reports the route loss consumers already saw.
+  function notifyReplacingConnection(): void {
     config.onReplacingConnection?.();
+  }
+
+  function isConnectionReplacementAllowed(expectedGeneration = generation): boolean {
     return !destroyed && !intentionalDisconnect && expectedGeneration === generation;
   }
 
-  async function refreshAuthAndReconnect(expectedGeneration: number) {
-    if (!config.refreshAuth || paused) {
-      return;
+  // Single owner of the replacement order: notify route loss, then drop the
+  // old socket with its reference cleared first so its onclose is ignored.
+  // Callers decide whether the replacement also reports a disconnection.
+  function closeCurrentSocket(expectedGeneration = generation): boolean {
+    notifyReplacingConnection();
+    if (!isConnectionReplacementAllowed(expectedGeneration)) return false;
+    const staleWs = ws;
+    if (staleWs !== null) {
+      ws = null;
+      staleWs.close();
     }
-
-    preconnectAuthRefreshAttempted = true;
-
-    try {
-      await config.refreshAuth();
-      if (destroyed || intentionalDisconnect || expectedGeneration !== generation) {
-        return;
-      }
-      authRefreshAttempted = true;
-      connectInternal(0, expectedGeneration, true);
-    } catch (err) {
-      console.error('[Connection] Failed to refresh auth:', err);
-      if (destroyed || intentionalDisconnect || expectedGeneration !== generation) return;
-      config.onUnexpectedDisconnect?.();
-      scheduleReconnect(reconnectAttempt, expectedGeneration);
-    } finally {
-      if (expectedGeneration === generation) {
-        preconnectAuthRefreshAttempted = false;
-      }
-    }
+    return true;
   }
 
-  async function refreshAndConnect(expectedGeneration: number, attempt = 0): Promise<void> {
-    if (paused) return;
-    preconnectAuthRefreshAttempted = true;
+  // One resume can arrive from several triggers at once (NetInfo online, a
+  // visibility resume, a BFCache restore). The first starts the refresh; the
+  // rest join it, so one resume costs one ticket refresh and one socket.
+  type RefreshAttempt = {
+    generation: number;
+    promise: Promise<void>;
+    startedAt: number;
+    /** Cleared once this attempt gives its gate back, so it can never release another's. */
+    holdingGate: boolean;
+    /** What started this refresh. An auth-classified close owns a stricter failure policy. */
+    trigger: 'resume' | 'auth-close';
+  };
+  let inflightRefresh: RefreshAttempt | null = null;
 
+  async function runRefreshAndConnect(
+    expectedGeneration: number,
+    attempt: number,
+    socketBeforeRefresh: WebSocket | null,
+    entry: RefreshAttempt
+  ): Promise<void> {
     try {
       if (config.refreshAuth) {
         try {
           await config.refreshAuth();
-        } catch {
-          // Continue with existing auth — the old ticket might still work
+        } catch (err) {
+          if (entry.trigger === 'auth-close') {
+            // An auth-classified close must not open a socket with the ticket
+            // that just failed auth. Report the loss and retry with backoff.
+            console.error('[Connection] Failed to refresh auth:', err);
+            if (destroyed || intentionalDisconnect || expectedGeneration !== generation) return;
+            // An abandoned attempt does not own the connection state any more:
+            // reporting its loss or spending the retry budget would disturb the
+            // socket the attempt that replaced it is opening or holding.
+            if (!entry.holdingGate || inflightRefresh !== entry) return;
+            config.onUnexpectedDisconnect?.();
+            scheduleReconnect(reconnectAttempt, expectedGeneration);
+            return;
+          }
+          // The refresh could not mint a replacement credential. The credential
+          // refreshed here is a one-use or expiring ticket, so the old one is
+          // spent or expired: connecting with it is a guaranteed rejection.
+          // Report the loss and spend this attempt's retry on a fresh refresh.
+          if (destroyed || intentionalDisconnect || paused || expectedGeneration !== generation)
+            return;
+          if (!entry.holdingGate || inflightRefresh !== entry) return;
+          // A socket that existed when the refresh started and has since closed
+          // already reported the loss from its own close handler. Its reconnect
+          // may have fired while this refresh held the gate, so keep a retry
+          // scheduled when none is pending; do not report the loss twice. A
+          // terminal stop recorded during the gap stays stopped: only a resume,
+          // online, or explicit retry trigger starts the next attempt.
+          if (socketBeforeRefresh !== null && ws === null) {
+            if (exhaustionReason === null && reconnectTimeoutId === null) {
+              scheduleReconnect(reconnectAttempt, expectedGeneration);
+            }
+            return;
+          }
+          // The async refresh gap can let the in-flight socket finish its
+          // handshake and receive its first message. A socket that became
+          // healthy during the gap is the route this attempt was refreshing
+          // for: keeping it replaces nothing and reports no loss.
+          if (connected && ws !== null && ws.readyState === WebSocket.OPEN) return;
+          // A socket another recovery path opened during the gap is already the
+          // route this generation owns; replacing it would report its loss.
+          if (ws !== null && ws !== socketBeforeRefresh && ws.readyState === WebSocket.CONNECTING)
+            return;
+          config.onUnexpectedDisconnect?.();
+          scheduleReconnect(reconnectAttempt, expectedGeneration);
+          return;
         }
         if (destroyed || intentionalDisconnect || expectedGeneration !== generation) return;
+        // This attempt was abandoned: a newer one owns the connection state and
+        // its ticket, so opening a socket here would replace the socket that
+        // attempt is opening.
+        if (!entry.holdingGate || inflightRefresh !== entry) return;
+        // An auth-classified close spends its one refresh before it checks the
+        // socket, so a second auth close stops retrying instead of refreshing
+        // again.
+        if (entry.trigger === 'auth-close') authRefreshAttempted = true;
         // The async refresh gap can let the in-flight socket finish its
         // handshake and receive its first message. If it did, there is nothing
         // to replace — reconnecting would close a healthy socket and open a
@@ -207,17 +276,80 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
         // socket is still CONNECTING, but the socket establishes before the
         // refresh resolves.
         if (connected && ws !== null && ws.readyState === WebSocket.OPEN) return;
+        // A socket that appeared during the gap belongs to another recovery
+        // path that is already opening it for this generation. Replacing it
+        // would report route loss for a connection this resume never
+        // superseded.
+        if (ws !== null && ws !== socketBeforeRefresh && ws.readyState === WebSocket.CONNECTING)
+          return;
       }
       connectInternal(attempt, expectedGeneration, true);
     } finally {
-      if (expectedGeneration === generation) {
-        preconnectAuthRefreshAttempted = false;
+      // An abandoned attempt already gave its gate back; releasing it again
+      // would open the gate a newer attempt owns.
+      if (entry.holdingGate && expectedGeneration === generation) {
+        entry.holdingGate = false;
+        preconnectRefreshes -= 1;
       }
     }
   }
 
+  /** Give up the in-flight refresh so the next trigger starts a fresh attempt. */
+  function abandonInflightRefresh(): void {
+    const abandoned = inflightRefresh;
+    if (abandoned === null) return;
+    inflightRefresh = null;
+    if (abandoned.holdingGate) {
+      abandoned.holdingGate = false;
+      preconnectRefreshes -= 1;
+    }
+  }
+
+  function refreshAndConnect(
+    expectedGeneration: number,
+    attempt = 0,
+    trigger: 'resume' | 'auth-close' = 'resume'
+  ): Promise<void> {
+    if (paused) return Promise.resolve();
+
+    const joined = inflightRefresh;
+    // A refresh that never settles must not wedge the generation: before this
+    // change every trigger started its own attempt, so a later trigger could
+    // recover from a hung one. Past the window a new trigger starts over.
+    if (
+      joined !== null &&
+      joined.generation === expectedGeneration &&
+      Date.now() - joined.startedAt < REFRESH_JOIN_DEADLINE_MS
+    ) {
+      // An auth-classified close that joins a pending refresh needs that
+      // refresh's auth failure policy: a failed ticket must still stop the
+      // socket open and consume the `authRefreshAttempted` loop bound.
+      if (trigger === 'auth-close') joined.trigger = 'auth-close';
+      return joined.promise;
+    }
+    abandonInflightRefresh();
+
+    const entry: RefreshAttempt = {
+      generation: expectedGeneration,
+      promise: Promise.resolve(),
+      startedAt: Date.now(),
+      holdingGate: true,
+      trigger,
+    };
+    preconnectRefreshes += 1;
+    inflightRefresh = entry;
+    entry.promise = runRefreshAndConnect(expectedGeneration, attempt, ws, entry).finally(() => {
+      if (inflightRefresh === entry) inflightRefresh = null;
+    });
+    return entry.promise;
+  }
+
   function scheduleReconnect(attempt: number, expectedGeneration: number) {
     if (destroyed || intentionalDisconnect || paused || expectedGeneration !== generation) return;
+    // One pending timer owns the next attempt for this generation. A socket
+    // close can schedule it while a resume refresh is still pending; the
+    // refresh's rejection must not schedule a second timer and lose the first.
+    if (reconnectTimeoutId !== null) return;
 
     if (attempt >= maxReconnectAttempts) {
       if (mutationRecovery === 'pending') {
@@ -250,7 +382,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     // A pre-connect refresh is in flight: its completion opens the socket with
     // the refreshed ticket. Connecting now would present the pre-refresh
     // ticket that the refresh is replacing.
-    if (config.refreshAuth && !skipAuthRefresh && preconnectAuthRefreshAttempted) return;
+    if (config.refreshAuth && !skipAuthRefresh && preconnectRefreshes > 0) return;
 
     if (
       config.refreshAuth &&
@@ -269,12 +401,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
 
     // Close existing socket - clear reference first so onclose ignores it.
     // Notify route loss because onOpen consumers may already have sent commands.
-    const oldWs = ws;
-    if (oldWs !== null) {
-      if (!notifyReplacingConnection(expectedGeneration)) return;
-      ws = null;
-      oldWs.close();
-    }
+    if (ws !== null && !closeCurrentSocket(expectedGeneration)) return;
 
     const url = config.buildUrl();
 
@@ -361,8 +488,9 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
       const isAuthFailure = config.isAuthFailure?.(event) ?? false;
 
       if (isAuthFailure && !authRefreshAttempted && config.refreshAuth) {
-        if (!notifyReplacingConnection(expectedGeneration)) return;
-        void refreshAuthAndReconnect(expectedGeneration);
+        notifyReplacingConnection();
+        if (!isConnectionReplacementAllowed(expectedGeneration)) return;
+        void refreshAndConnect(expectedGeneration, 0, 'auth-close');
         return;
       }
 
@@ -370,7 +498,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
       // The current physical route is gone even though no new socket follows.
       if (isAuthFailure && authRefreshAttempted) {
         mutationRecovery = 'idle';
-        notifyReplacingConnection(expectedGeneration);
+        notifyReplacingConnection();
         if (exhaustionReason === null) {
           exhaustionReason = 'auth-failure';
           config.onReconnectExhaustionChange?.(true);
@@ -388,17 +516,12 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     };
   }
 
-  // Single owner of the replacement order: notify route loss, close the old
-  // socket, report the disconnection, then re-auth and open a fresh connection.
-  // Callers reset only the state that is specific to their recovery path.
+  // Notify route loss, report the disconnection, then re-auth and open a fresh
+  // connection. Callers reset only the state that is specific to their
+  // recovery path.
   function replaceSocketAndReconnect(expectedGeneration: number): void {
     if (destroyed || intentionalDisconnect || expectedGeneration !== generation) return;
-    if (!notifyReplacingConnection(expectedGeneration)) return;
-    const staleWs = ws;
-    if (staleWs !== null) {
-      ws = null;
-      staleWs.close();
-    }
+    if (!closeCurrentSocket(expectedGeneration)) return;
     if (connected) {
       connected = false;
       config.onDisconnected();
@@ -507,7 +630,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     intentionalDisconnect = false;
     destroyed = false;
     authRefreshAttempted = false;
-    preconnectAuthRefreshAttempted = false;
+    preconnectRefreshes = 0;
     mutationRecovery = 'idle';
     connected = false;
     reconnectAttempt = 0;
@@ -515,6 +638,8 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     hasConnectedOnce = false;
     lastMessageTime = 0;
     generation += 1;
+    // A promise from the previous generation must never be joined by this one.
+    inflightRefresh = null;
     clearReconnectTimer();
     clearStalenessTimeout();
     clearHiddenPause();
@@ -525,7 +650,8 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
   function disconnect() {
     intentionalDisconnect = true;
     generation += 1;
-    preconnectAuthRefreshAttempted = false;
+    preconnectRefreshes = 0;
+    inflightRefresh = null;
     mutationRecovery = 'idle';
 
     clearReconnectTimer();
@@ -560,6 +686,9 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     clearReconnectTimer();
     reconnectAttempt = 0;
     clearExhausted();
+    // An explicit retry is the escape from a refresh that never settled. It
+    // starts a fresh attempt instead of joining the one it is escaping.
+    abandonInflightRefresh();
     void refreshAndConnect(generation);
   }
 
@@ -583,7 +712,8 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
   function destroy() {
     destroyed = true;
     generation += 1;
-    preconnectAuthRefreshAttempted = false;
+    preconnectRefreshes = 0;
+    inflightRefresh = null;
     mutationRecovery = 'idle';
 
     clearReconnectTimer();
@@ -600,6 +730,13 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     connected = false;
   }
 
+  function socketPhase(): SocketPhase {
+    if (ws === null) return 'absent';
+    if (ws.readyState === WebSocket.OPEN) return 'open';
+    if (ws.readyState === WebSocket.CONNECTING) return 'connecting';
+    return 'absent';
+  }
+
   return {
     connect,
     disconnect,
@@ -607,6 +744,7 @@ export function createBaseConnection<T>(config: BaseConnectionConfig<T>): Connec
     retryReconnect,
     recoverAfterSuccessfulMutation,
     destroy,
+    socketPhase,
   };
 }
 

@@ -13,6 +13,10 @@ import type { ComposerFocusRequest } from './useSessionComposerFocus';
 
 Object.assign(globalThis, { React });
 
+jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
+  useEnvironmentSetupRunBySession: () => ({ data: null }),
+}));
+
 let mockSessionId: string | null = 'ses_b';
 let mockAtParam: string | null = null;
 let mockWorktreeId: string | null = null;
@@ -100,7 +104,11 @@ jest.mock('jotai', () => ({
       : (mockAtomValues[key] ?? null),
   useSetAtom: () => mockSetAtom,
 }));
+jest.mock('./chat-stream-ticket', () => ({
+  useStreamTicketAuthRequired: () => false,
+}));
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/cloud/chat',
   useSearchParams: () =>
     new URLSearchParams({
       ...(mockSessionId ? { sessionId: mockSessionId } : {}),
@@ -135,6 +143,7 @@ jest.mock('./use-preview', () => ({
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useCloudAgent: () => ({}),
+  useUserWebConnection: () => null,
 }));
 jest.mock('./resume-anchor', () => ({
   planResumeAttempt: () => mockPlanResumeAttempt(),
@@ -152,6 +161,7 @@ jest.mock('./CloudSidebarLayout', () => ({
     selectedWorktreeId: mockWorktreeId,
     composerFocusRequest: mockComposerFocusRequest,
     worktreeChats: [],
+    workspaceControlChats: [],
     openWorktreeChats: [],
     closedWorktreeChats: [],
     deletingSessionIds: [],
@@ -245,6 +255,7 @@ jest.mock('./assistant-ui/CloudThread', () => ({
 }));
 jest.mock('./OlderMessagesHeader', () => ({ OlderMessagesHeader: () => null }));
 jest.mock('./ChildSessionDrawer', () => ({ ChildSessionDrawer: () => null }));
+jest.mock('./AgentBoardDrawer', () => ({ SessionAgentBoard: () => null }));
 jest.mock('./PreparationDrawer', () => ({ PreparationDrawer: () => null }));
 jest.mock('./SessionContinuationPanel', () => ({ SessionContinuationPanel: () => null }));
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
@@ -408,6 +419,7 @@ describe('CloudChatPage route-aware transcript phase', () => {
       supersededInFlightMessageIds: new Set(),
       preparationAttempts: [],
       commits: [],
+      unreadableQuestions: [],
       unreadablePermissions: [],
       chatUI: { shouldAutoScroll: true },
       isLoading: true,
@@ -1000,6 +1012,27 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(
       Array.from(notice?.querySelectorAll('button') ?? []).map(button => button.textContent)
     ).toEqual(['View details']);
+  });
+
+  it('shows the Stop retry prompt and enables retry in a ready chat when a sibling is preparing', () => {
+    const message = 'Could not stop workspace preparation. Try Stop again.';
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.cloudStatus = { type: 'ready' };
+    mockAtomValues.statusIndicator = { type: 'error', message };
+    mockAtomValues.isStreaming = false;
+    mockAtomValues.isLoading = false;
+    mockAtomValues.canInterrupt = true;
+
+    render();
+
+    expect(alert()?.textContent).toContain(message);
+    expect(mockChatInput).toMatchObject({
+      isStreaming: false,
+      isPreparing: false,
+      canInterrupt: true,
+      canRetryStop: true,
+    });
   });
 
   it('does not resume the ?at= anchor until the requested session owns the transcript', () => {

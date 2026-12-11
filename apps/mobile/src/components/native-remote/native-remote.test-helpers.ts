@@ -28,7 +28,7 @@ export const readySession: NativeSessionState = {
       seq: 1,
     },
   ],
-  pending: { permissions: [], questions: [], unreadablePermissions: [] },
+  pending: { permissions: [], questions: [], unreadableQuestions: [], unreadablePermissions: [] },
   events: [],
   commands: {},
 };
@@ -62,6 +62,9 @@ function sessionConnection() {
     getCommandStatus: vi
       .fn<NativeSessionConnection['getCommandStatus']>()
       .mockResolvedValue('delivered'),
+    requestRecovery: vi
+      .fn<NativeSessionConnection['requestRecovery']>()
+      .mockResolvedValue(undefined),
     clear: vi.fn(),
     refresh: vi.fn(),
     close: vi.fn(),

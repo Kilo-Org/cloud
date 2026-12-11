@@ -79,8 +79,8 @@ const createPendingAgreement =
 const bindProviderSeatAddOnItem = jest.fn();
 const endAgreementAfterPassItemRemoved = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: { retrieve, update },
     invoicePayments: { list: invoicePaymentsList },
     invoiceItems: { create: invoiceItemCreate, del: invoiceItemDel },
@@ -91,8 +91,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
       retrieve: scheduleRetrieve,
       release: scheduleRelease,
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 jest.mock('@kilocode/web-shared/lib/utils.server', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server');
   return {
@@ -117,6 +118,11 @@ jest.mock('./service', () => ({
   createPendingAgreement,
   endAgreementAfterPassItemRemoved,
   suspendAgreementForPaymentReview: jest.fn(),
+}));
+jest.mock('@/lib/organizations/organization-billing', () => ({
+  getOrganizationPaymentTrustMetadata: async (organizationId: string) => ({
+    rootOrganizationId: organizationId,
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server', () => ({
   getKnownStripePriceIdsForKiloPass: () => ['price_pass'],
@@ -2086,6 +2092,7 @@ describe('organization Kilo Pass Stripe adapter', () => {
         }),
       })
     );
+    expect(update.mock.calls[0]?.[1].metadata).toMatchObject({ rootOrganizationId: 'org_1' });
     expect(update.mock.calls[0]?.[1].metadata).not.toHaveProperty('serviceFeeAssessmentKey');
     expect(update.mock.calls[0]?.[1].metadata).not.toHaveProperty('serviceFeeFlow');
   });

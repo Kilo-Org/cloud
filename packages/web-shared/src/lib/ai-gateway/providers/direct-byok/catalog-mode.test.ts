@@ -11,13 +11,16 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   createDirectByokReferenceResolver,
+  findDirectByokProvider,
   getDirectByokCatalogModelId,
-  listDirectByokCatalogModels,
+  listCatalogModelsOfProvider,
   offersCatalogMode,
   findDirectByokCatalogModels,
   getDirectByokCatalogModelIds,
+  getDirectByokCatalogServing,
   getDirectByokModelsForUser,
   supportsCatalogMode,
+  type DirectByokPolicyTarget,
 } from './index';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {} }));
@@ -28,6 +31,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   isValidOpenRouterModelId: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
+  getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/model-settings', () => ({
   getAiSdkProvider: jest.fn(),
@@ -58,9 +62,8 @@ function mockModel(id: string, catalog_model_id?: string): DirectByokTypes.Direc
 
 const FREE_CATALOG_MODEL_ID = 'vendor/free-model:free';
 
-jest.mock('./direct-byok-definitions', () => ({
-  __esModule: true,
-  default: [
+jest.mock('./direct-byok-definitions', () => {
+  const providers = [
     mockProvider('synthetic', 'synthetic', [
       mockModel('hf:moonshotai/Kimi-K2.6', 'moonshotai/kimi-k2.6'),
       mockModel('hf:moonshotai/Kimi-K2.6-fast', 'moonshotai/kimi-k2.6'),
@@ -84,8 +87,9 @@ jest.mock('./direct-byok-definitions', () => ({
     ]),
     mockProvider('morph-byok', 'morph', [mockModel('morph-v3-fast')]),
     mockProvider('chutes-byok', 'chutes', [mockModel('moonshotai/retired', 'moonshotai/retired')]),
-  ],
-}));
+  ];
+  return { __esModule: true, default: providers, directByokProviderList: providers };
+});
 
 const mockedKeys = jest.mocked(getEnabledByokProviders);
 const mockedIsValid = jest.mocked(isValidOpenRouterModelId);
@@ -98,6 +102,12 @@ const ALIAS_TARGETS: Record<string, string> = {
   '~moonshotai/retired-latest': 'moonshotai/retired',
   '~example/unknown-latest': 'example/unknown',
 };
+
+function provider(id: string) {
+  const found = findDirectByokProvider(id);
+  if (!found) throw new Error(`no provider ${id}`);
+  return found;
+}
 
 function keys(entries: Record<string, boolean>): EnabledByokProvider[] {
   return Object.entries(entries).map(([providerId, serveCatalogModels]) => ({
@@ -119,16 +129,16 @@ beforeEach(() => {
 
 describe('catalog mode support', () => {
   test('requires a models.dev id and at least one current catalog mapping', async () => {
-    expect(supportsCatalogMode('synthetic')).toBe(true);
-    expect(supportsCatalogMode('kimi-coding')).toBe(false);
-    await expect(offersCatalogMode('synthetic')).resolves.toBe(true);
-    await expect(offersCatalogMode('morph-byok')).resolves.toBe(false);
-    await expect(offersCatalogMode('chutes-byok')).resolves.toBe(false);
-    await expect(offersCatalogMode('kimi-coding')).resolves.toBe(false);
+    expect(supportsCatalogMode(provider('synthetic'))).toBe(true);
+    expect(supportsCatalogMode(provider('kimi-coding'))).toBe(false);
+    await expect(offersCatalogMode(provider('synthetic'))).resolves.toBe(true);
+    await expect(offersCatalogMode(provider('morph-byok'))).resolves.toBe(false);
+    await expect(offersCatalogMode(provider('chutes-byok'))).resolves.toBe(false);
+    await expect(offersCatalogMode(provider('kimi-coding'))).resolves.toBe(false);
   });
 
   test('lists the current catalog ids a provider serves with their primary model', async () => {
-    const entries = await listDirectByokCatalogModels('synthetic');
+    const entries = await listCatalogModelsOfProvider(provider('synthetic'));
 
     expect(entries.map(({ catalogModelId, model }) => [catalogModelId, model.id])).toEqual([
       ['moonshotai/kimi-k2.6', 'hf:moonshotai/Kimi-K2.6'],
@@ -138,7 +148,7 @@ describe('catalog mode support', () => {
 
 describe('free models in catalog mode', () => {
   test('does not list a free catalog id or the auto small free model', async () => {
-    const entries = await listDirectByokCatalogModels('synthetic');
+    const entries = await listCatalogModelsOfProvider(provider('synthetic'));
 
     expect(entries.map(({ catalogModelId }) => catalogModelId)).toEqual(['moonshotai/kimi-k2.6']);
   });
@@ -194,6 +204,16 @@ describe('direct BYOK model lists in catalog mode', () => {
     expect([...catalogIds]).toEqual(['moonshotai/kimi-k2.6', '~moonshotai/kimi-latest']);
   });
 
+  test('lists the APIs of each key serving a catalog id, aliases included', async () => {
+    mockedKeys.mockResolvedValueOnce(keys({ synthetic: true, 'zai-coding': true }));
+    const chatCompletions = { chatApis: ['chat_completions'], clientApi: 'chat_completions' };
+
+    const serving = await getDirectByokCatalogServing({ type: 'user', id: 'user-id' });
+
+    expect(serving.get('moonshotai/kimi-k2.6')).toEqual([chatCompletions, chatCompletions]);
+    expect(serving.get('~moonshotai/kimi-latest')).toEqual([chatCompletions, chatCompletions]);
+  });
+
   test('omits latest aliases that left the catalog', async () => {
     mockedKeys.mockResolvedValueOnce(keys({ synthetic: true }));
     mockedIsValid.mockImplementation(
@@ -216,8 +236,8 @@ describe('direct BYOK model lists in catalog mode', () => {
     async (allowedProviderId, expected) => {
       mockedKeys.mockResolvedValueOnce(keys({ synthetic: true, 'zai-coding': true }));
       const isServingAllowed = jest.fn(
-        async (_catalogModelId: string, policyProviderId: string) =>
-          policyProviderId === allowedProviderId
+        async (_catalogModelId: string, target: DirectByokPolicyTarget) =>
+          target.kind === 'provider' && target.providerSlug === allowedProviderId
       );
 
       const catalogIds = await getDirectByokCatalogModelIds(
@@ -226,8 +246,14 @@ describe('direct BYOK model lists in catalog mode', () => {
       );
 
       expect([...catalogIds]).toEqual(expected);
-      expect(isServingAllowed).toHaveBeenCalledWith('moonshotai/kimi-k2.6', 'synthetic');
-      expect(isServingAllowed).toHaveBeenCalledWith('~z-ai/glm-latest', 'z-ai');
+      expect(isServingAllowed).toHaveBeenCalledWith('moonshotai/kimi-k2.6', {
+        kind: 'provider',
+        providerSlug: 'synthetic',
+      });
+      expect(isServingAllowed).toHaveBeenCalledWith('~z-ai/glm-latest', {
+        kind: 'provider',
+        providerSlug: 'z-ai',
+      });
     }
   );
 
@@ -279,8 +305,9 @@ describe('findDirectByokCatalogModels', () => {
 
 describe('createDirectByokReferenceResolver', () => {
   test('translates bespoke ids of catalog-mode keys and leaves other ids unchanged', async () => {
-    mockedKeys.mockResolvedValueOnce(keys({ synthetic: true, 'zai-coding': false }));
-    const resolve = await createDirectByokReferenceResolver({ type: 'organization', id: 'org' });
+    const resolve = createDirectByokReferenceResolver(
+      keys({ synthetic: true, 'zai-coding': false })
+    );
 
     await expect(resolve('synthetic/hf:moonshotai/kimi-k2.6-fast')).resolves.toBe(
       'moonshotai/kimi-k2.6'
@@ -288,6 +315,75 @@ describe('createDirectByokReferenceResolver', () => {
     await expect(resolve('synthetic/hf:example/finetune')).resolves.toBeNull();
     await expect(resolve('zai-coding/glm-5.2')).resolves.toBe('zai-coding/glm-5.2');
     await expect(resolve('openai/gpt-5')).resolves.toBe('openai/gpt-5');
-    expect(mockedKeys).toHaveBeenCalledWith(expect.anything(), { type: 'organization', id: 'org' });
+    expect(mockedKeys).not.toHaveBeenCalled();
+  });
+});
+
+describe('private provider models with their own catalog mode', () => {
+  const PRIVATE_PROVIDER_ID = 'private-a1b2c3d4e5';
+  const model = (id: string, serve_catalog_models?: boolean) => ({
+    id,
+    internal_id: id,
+    context_length: 4096,
+    max_completion_tokens: 1024,
+    ...(serve_catalog_models !== undefined && { serve_catalog_models }),
+  });
+  const privateKey = (serveCatalogModels: boolean): EnabledByokProvider => ({
+    providerId: PRIVATE_PROVIDER_ID,
+    serveCatalogModels,
+    privateProvider: {
+      type: 'standard',
+      credentials_type: 'api_key',
+      name: 'Acme',
+      base_url: 'https://llm.acme.example/v1',
+      api_kinds: ['chat_completions'],
+      client_api: 'chat_completions',
+      reasoning_format: 'reasoning-details',
+      send_prompt_cache_key: false,
+      disable_url_suffix: false,
+      send_max_completion_tokens: false,
+      models: [
+        model('moonshotai/kimi-k2.6', true),
+        model('z-ai/glm-5.2'),
+        model('acme/coder', false),
+      ],
+    },
+  });
+
+  test('serve only the catalog ids of the models in catalog mode', async () => {
+    mockedKeys.mockResolvedValueOnce([privateKey(false)]);
+    const offKey = await getDirectByokCatalogModelIds({ type: 'organization', id: 'org' });
+    mockedKeys.mockResolvedValueOnce([privateKey(true)]);
+    const onKey = await getDirectByokCatalogModelIds({ type: 'organization', id: 'org' });
+
+    expect([...offKey]).toEqual(['moonshotai/kimi-k2.6', '~moonshotai/kimi-latest']);
+    expect([...onKey]).toEqual([
+      'moonshotai/kimi-k2.6',
+      'z-ai/glm-5.2',
+      '~moonshotai/kimi-latest',
+      '~z-ai/glm-latest',
+    ]);
+  });
+
+  test('resolve the bespoke ids of models in catalog mode only', async () => {
+    const resolve = createDirectByokReferenceResolver([privateKey(false)]);
+
+    await expect(resolve(`${PRIVATE_PROVIDER_ID}/moonshotai/kimi-k2.6`)).resolves.toBe(
+      'moonshotai/kimi-k2.6'
+    );
+    await expect(resolve(`${PRIVATE_PROVIDER_ID}/z-ai/glm-5.2`)).resolves.toBe(
+      `${PRIVATE_PROVIDER_ID}/z-ai/glm-5.2`
+    );
+    await expect(resolve(`${PRIVATE_PROVIDER_ID}/acme/coder`)).resolves.toBe(
+      `${PRIVATE_PROVIDER_ID}/acme/coder`
+    );
+  });
+
+  test('list the other models under their bespoke ids', async () => {
+    mockedKeys.mockResolvedValueOnce([privateKey(true)]);
+
+    const models = await getDirectByokModelsForUser('user-id');
+
+    expect(models.map(entry => entry.id)).toEqual([`${PRIVATE_PROVIDER_ID}/acme/coder`]);
   });
 });

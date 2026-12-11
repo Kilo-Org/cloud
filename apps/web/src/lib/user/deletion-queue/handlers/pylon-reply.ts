@@ -305,7 +305,7 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
   const emailOrOutcome = requireTargetEmail(request);
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
 
-  const config = pylonConfig();
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
   const issueId = normalizePylonTicket(request.pylon_ticket_ref);
@@ -347,7 +347,7 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
         errorCode: issue.requesterEmail
           ? 'pylon_issue_identity_mismatch'
           : 'pylon_issue_requester_missing',
-        resourceHmac: resourceHmac(issue.id),
+        resourceHmac: await resourceHmac(issue.id),
       };
     }
 

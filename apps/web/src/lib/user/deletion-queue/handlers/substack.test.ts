@@ -30,7 +30,7 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   getEnvVariable: (name: string) => process.env[name] ?? '',
 }));
 jest.mock('@/lib/user/deletion-queue/deletion-crypto', () => ({
-  decryptDeletionCredential: () => 'substack.sid=test-cookie',
+  decryptDeletionCredential: async () => 'substack.sid=test-cookie',
   DeletionCryptoError: class extends Error {},
 }));
 jest.mock('@/lib/user/deletion-queue/deletion-substack-credential', () => ({

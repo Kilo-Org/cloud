@@ -82,12 +82,13 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isFeatureFlagEnabledOrDevelopment: () => Promise.resolve(true),
 }));
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     incr: () => Promise.resolve(1),
     expire: () => Promise.resolve(1),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/models', () => ({
   PRIMARY_DEFAULT_MODEL: 'test/primary-default-model',

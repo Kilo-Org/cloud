@@ -19,6 +19,7 @@ import {
   getOwnerFromInstallation,
   getModel,
 } from '@/lib/integrations/discord-service';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { runBot } from '@/lib/bots/core/run-bot';
 import {
   formatGitHubRepositoriesForPrompt,
@@ -39,9 +40,11 @@ import { buildDiscordMessageLink } from '@/lib/discord-bot/discord-utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { formatPlatformConversationContext } from '@/lib/bot/platforms/shared';
 import type { PlatformIntegration } from '@kilocode/db';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
-import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
+import {
+  botCloudAgentToken,
+  BotCloudAgentReconnectRequired,
+} from '@/lib/bot/cloud-agent-authorization';
+import { discordBotConsentUrl } from '@/lib/discord-bot/discord-bot-consent';
 
 // Version string for API requests
 const DISCORD_BOT_VERSION = '5.0.0';
@@ -178,9 +181,14 @@ async function spawnCloudAgentSession(
   owner: Owner,
   model: string,
   ticketUserId: string,
-  sessionRequester: { discordUserId: string; kiloUserId: string },
+  sessionRequester: {
+    discordUserId: string;
+    kiloUserId: string;
+    integrationId: string;
+    guildId: string;
+  },
   requesterInfo?: DiscordRequesterInfo
-): Promise<{ response: string; sessionId?: string }> {
+): Promise<{ response: string; sessionId?: string; direct?: boolean }> {
   console.log(
     '[DiscordBot] spawnCloudAgentSession called with args:',
     JSON.stringify(args, null, 2)
@@ -217,17 +225,39 @@ async function spawnCloudAgentSession(
     githubToken = await getGitHubTokenForUser(owner.id);
   }
 
-  const user = await findUserById(ticketUserId);
-  if (!user) {
-    return { response: 'Error: The Discord integration account is unavailable.' };
+  let authToken: string;
+  try {
+    authToken = await botCloudAgentToken({
+      platform: 'discord',
+      integrationId: sessionRequester.integrationId,
+      providerAccountId: sessionRequester.discordUserId,
+      subject: sessionRequester.kiloUserId,
+      organizationId: kilocodeOrganizationId ?? null,
+      operation: 'launch',
+    });
+  } catch (error) {
+    if (error instanceof BotCloudAgentReconnectRequired) {
+      try {
+        const consentUrl = await discordBotConsentUrl({
+          guildId: sessionRequester.guildId,
+          integrationId: sessionRequester.integrationId,
+          organizationId: kilocodeOrganizationId ?? null,
+          subject: sessionRequester.kiloUserId,
+          providerAccountId: sessionRequester.discordUserId,
+        });
+        // The link is one-time: it goes back as the handler's own reply,
+        // never through the model, which could drop or rewrite it.
+        return {
+          response: `Reconnect your Kilo account for this Discord server: ${consentUrl}\nThen mention Kilo again.`,
+          direct: true,
+        };
+      } catch (consentError) {
+        console.error('[DiscordBot] Failed to issue the bot consent link:', consentError);
+        return { response: DISCORD_SESSION_DENIAL_MESSAGES.unlinked_account };
+      }
+    }
+    throw error;
   }
-  const authToken = generateCloudAgentWorkflowToken(await prepareCloudAgentWorkflowUser(user), {
-    organizationId: kilocodeOrganizationId,
-    tokenSource: 'discord-bot',
-    botId: owner.type === 'org' ? 'discord-bot' : undefined,
-    createdOnPlatform: 'discord',
-    expiresIn: TOKEN_EXPIRY.oneHour,
-  });
 
   const promptWithSignature = requesterInfo
     ? args.prompt + buildPrSignature(requesterInfo)
@@ -265,10 +295,6 @@ async function spawnCloudAgentSession(
       kilocodeOrganizationId,
       createdOnPlatform: 'discord',
     },
-    ticketPayload: {
-      userId: ticketUserId,
-      organizationId: owner.type === 'org' ? owner.id : undefined,
-    },
     logPrefix: '[DiscordBot]',
   });
 
@@ -297,6 +323,22 @@ export async function processDiscordBotMessage(
       toolCallsMade: [],
       error: 'No Discord installation found',
       installation: null,
+    };
+  }
+
+  // A suspended connection keeps its row, so the message must not reach the model.
+  if (!isPlatformIntegrationActive(installation)) {
+    console.log('[DiscordBot] Refused message for inactive installation', {
+      guildId,
+      integrationStatus: installation.integration_status,
+      suspendedAt: installation.suspended_at,
+    });
+    return {
+      response: '',
+      modelUsed: '',
+      toolCallsMade: [],
+      error: 'installation_not_active',
+      installation,
     };
   }
 
@@ -417,7 +459,12 @@ export async function processDiscordBotMessage(
         owner,
         selectedModel,
         authUserId,
-        { discordUserId: authorization.discordUserId, kiloUserId: authorization.kiloUserId },
+        {
+          discordUserId: authorization.discordUserId,
+          kiloUserId: authorization.kiloUserId,
+          integrationId: installation.id,
+          guildId,
+        },
         requesterInfo
       );
 
@@ -425,7 +472,9 @@ export async function processDiscordBotMessage(
         cloudAgentSessionId = toolResult.sessionId;
       }
 
-      return { content: toolResult.response };
+      return toolResult.direct
+        ? { content: '', directResponse: toolResult.response }
+        : { content: toolResult.response };
     },
   });
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import {
   startAuthentication,
@@ -9,7 +9,10 @@ import {
 } from '@simplewebauthn/browser';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { PasskeyRegistrationError, registerNewPasskey } from '@/components/profile/PasskeysCard';
+import {
+  PasskeyEnrollmentSteps,
+  usePasskeyEnrollment,
+} from '@/components/profile/PasskeyEnrollment';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   stepUpDialogDescription,
@@ -18,6 +21,17 @@ import {
 } from './step-up-error';
 import { runStepUpCeremony, type StepUpOptions } from './step-up-ceremony';
 import { StepUpSignInAgainButton } from './StepUpSignInAgainButton';
+import {
+  buildUtsPasskeyStepUpUrl,
+  currentAdminReturnPath,
+  navigateToUtsStepUp,
+} from './UtsStepUpButton';
+import {
+  ADMIN_NETWORK_DENIED_CODE,
+  ADMIN_NETWORK_DENIED_MESSAGE,
+  ADMIN_NETWORK_NOT_CONFIGURED_CODE,
+  ADMIN_NETWORK_NOT_CONFIGURED_MESSAGE,
+} from '@kilocode/web-shared/lib/admin/admin-network-messages';
 
 function requestBody(
   action: 'options' | 'verify',
@@ -68,6 +82,11 @@ async function submitAssertion(
   return verify.ok;
 }
 
+/** The enrollment step's description. The dialog's own description already names the dialog. */
+function StepDescription({ children }: { children: React.ReactNode }) {
+  return <p className="text-sm text-muted-foreground">{children}</p>;
+}
+
 function errorMessage(code?: string): string {
   switch (code) {
     case 'NOT_ENROLLED':
@@ -83,6 +102,10 @@ function errorMessage(code?: string): string {
       return 'That verification was for a different action. Retry the action to verify again.';
     case 'STEP_UP_UNAVAILABLE':
       return 'Verification is temporarily unavailable. Try again shortly.';
+    case ADMIN_NETWORK_DENIED_CODE:
+      return ADMIN_NETWORK_DENIED_MESSAGE;
+    case ADMIN_NETWORK_NOT_CONFIGURED_CODE:
+      return ADMIN_NETWORK_NOT_CONFIGURED_MESSAGE;
     default:
       return 'Could not verify with a passkey. Try again.';
   }
@@ -110,64 +133,107 @@ export function StepUpCeremonyContent({
   onRunningChange?: (running: boolean) => void;
 }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [isRunning, setIsRunning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [reauthRequired, setReauthRequired] = useState(false);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const statusQueryOptions = trpc.stepUp.getStatus.queryOptions();
   const statusQuery = useQuery({
-    ...trpc.stepUp.getStatus.queryOptions(),
+    ...statusQueryOptions,
     staleTime: 0,
   });
   const current = requirement ?? { code: 'MFA_REQUIRED' as const };
   const statusKnown = statusQuery.isSuccess;
   const statusFailed = statusQuery.isError;
   const unavailable = statusQuery.data?.unavailable === true;
+  const sessionUnbound =
+    current.code === 'SESSION_UNBOUND' || (statusKnown && statusQuery.data?.sessionBound === false);
   const needsSignIn =
-    current.code === 'SESSION_UNBOUND' ||
-    current.code === 'BEARER_NOT_ALLOWED' ||
-    current.code === 'REAUTH_REQUIRED' ||
-    (statusKnown && statusQuery.data?.sessionBound === false);
+    sessionUnbound || current.code === 'BEARER_NOT_ALLOWED' || current.code === 'REAUTH_REQUIRED';
+  const description = sessionUnbound
+    ? stepUpDialogDescription({ code: 'SESSION_UNBOUND' })
+    : stepUpDialogDescription(current);
+
+  // An account without a passkey adds one first, with a code from its email,
+  // then verifies with it. The dialog stays busy from the enrollment through
+  // the status refresh, so its button can not send a second code meanwhile.
+  const enrollment = usePasskeyEnrollment(async () => {
+    setIsRunning(true);
+    setError(null);
+    try {
+      // Registration just confirmed a passkey: publish that fact to the status cache so the
+      // verification below runs against the enrolled state without a status round-trip.
+      // Cancel any in-flight status fetch first, so a delayed pre-enrollment response cannot
+      // overwrite the enrolled fact this publish records.
+      await queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
+      queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
+        prev !== undefined
+          ? { ...prev, enrolled: true, passkeyCount: Math.max(1, prev.passkeyCount ?? 1) }
+          : prev
+      );
+      await verifyWithPasskey();
+    } finally {
+      setIsRunning(false);
+    }
+  });
+  const enrolling = enrollment.phase.step !== 'idle';
+
+  const utsStepUp = requirement?.binding == null ? (statusQuery.data?.utsStepUp ?? null) : null;
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setIsRunning(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   async function runCeremony() {
     if (isRunning) return;
+    if (utsStepUp !== null) {
+      setIsRunning(true);
+      setError(null);
+      try {
+        navigateToUtsStepUp(
+          buildUtsPasskeyStepUpUrl(utsStepUp.issuer, currentAdminReturnPath(), utsStepUp.sessionId)
+        );
+      } catch {
+        setIsRunning(false);
+        setError('Could not open passkey verification. Try again.');
+      }
+      return;
+    }
     setIsRunning(true);
     setError(null);
-    setReauthRequired(false);
+    try {
+      await verifyWithPasskey();
+    } finally {
+      setIsRunning(false);
+    }
+  }
 
+  async function verifyWithPasskey() {
     try {
       const result = await runStepUpCeremony({
         requestOptions: () => requestOptions(requirement),
         startAuthentication: options => startAuthentication({ optionsJSON: options }),
         submitAssertion: (challengeId, response) =>
           submitAssertion(requirement, challengeId, response),
-        enroll: registerNewPasskey,
       });
       if (result.ok) {
         onVerified();
         return;
       }
-      if (result.code === 'CANCELLED') {
+      if (result.code === 'NOT_ENROLLED') {
+        enrollment.start();
+      } else if (result.code === 'CANCELLED') {
         setError('Passkey verification was cancelled. No verification was recorded.');
       } else {
         setError(errorMessage(result.code));
       }
-    } catch (caught) {
-      if (caught instanceof PasskeyRegistrationError && caught.failure === 'cancelled') {
-        setError('Passkey creation was cancelled. No passkey was added.');
-      } else if (
-        caught instanceof PasskeyRegistrationError &&
-        caught.failure === 'reauth_required'
-      ) {
-        setReauthRequired(true);
-        setError(
-          'Sign in again before adding a passkey to an admin account. Signing out signs you out of every browser.'
-        );
-      } else {
-        setError('Passkey verification did not complete. Try again.');
-      }
-    } finally {
-      setIsRunning(false);
+    } catch {
+      setError('Passkey verification did not complete. Try again.');
     }
   }
 
@@ -175,9 +241,10 @@ export function StepUpCeremonyContent({
     if (error) errorRef.current?.focus();
   }, [error]);
 
+  const running = isRunning || enrollment.phase.step === 'registering';
   useEffect(() => {
-    onRunningChange?.(isRunning);
-  }, [isRunning, onRunningChange]);
+    onRunningChange?.(running);
+  }, [running, onRunningChange]);
 
   async function retryStatus() {
     if (isRetrying) return;
@@ -225,9 +292,9 @@ export function StepUpCeremonyContent({
         )}
       </div>
       {headings === 'dialog' ? (
-        <DialogDescription>{stepUpDialogDescription(current)}</DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
       ) : (
-        <p className="text-sm text-muted-foreground">{stepUpDialogDescription(current)}</p>
+        <p className="text-sm text-muted-foreground">{description}</p>
       )}
 
       {!statusKnown && !statusFailed ? (
@@ -246,30 +313,53 @@ export function StepUpCeremonyContent({
         </p>
       ) : null}
 
-      <div className="mt-6 flex flex-wrap justify-end gap-2">
-        {needsSignIn || reauthRequired ? (
-          <StepUpSignInAgainButton size="default" />
-        ) : (
-          <Button
-            onClick={() => (statusFailed || unavailable ? void retryStatus() : void runCeremony())}
-            disabled={actionDisabled}
-          >
-            {isRunning || retrying ? (
-              <>
-                <Loader2 className="mr-2 size-4 animate-spin" />
-                {retrying ? 'Checking...' : 'Waiting for your passkey...'}
-              </>
-            ) : (
-              actionLabel
-            )}
-          </Button>
-        )}
-        {dismissible ? (
-          <Button variant="outline" onClick={onCancel} disabled={isRunning}>
-            Cancel
-          </Button>
-        ) : null}
-      </div>
+      {enrolling ? (
+        <div className="mt-6">
+          <PasskeyEnrollmentSteps enrollment={enrollment} Description={StepDescription} />
+        </div>
+      ) : (
+        <div className="mt-6 flex flex-wrap justify-end gap-2">
+          {needsSignIn ? (
+            <StepUpSignInAgainButton size="default" revokeAllBrowsers={sessionUnbound} />
+          ) : (
+            <>
+              {utsStepUp !== null && !enrolled && statusKnown && !unavailable ? (
+                <Button
+                  variant="outline"
+                  onClick={() => void runCeremony()}
+                  disabled={actionDisabled}
+                >
+                  Verify with existing passkey
+                </Button>
+              ) : null}
+              <Button
+                onClick={() =>
+                  statusFailed || unavailable
+                    ? void retryStatus()
+                    : enrolled
+                      ? void runCeremony()
+                      : enrollment.start()
+                }
+                disabled={actionDisabled}
+              >
+                {isRunning || retrying ? (
+                  <>
+                    <Loader2 className="mr-2 size-4 animate-spin" />
+                    {retrying ? 'Checking...' : 'Waiting for your passkey...'}
+                  </>
+                ) : (
+                  actionLabel
+                )}
+              </Button>
+            </>
+          )}
+          {dismissible ? (
+            <Button variant="outline" onClick={onCancel} disabled={isRunning}>
+              Cancel
+            </Button>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

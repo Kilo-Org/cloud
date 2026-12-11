@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
@@ -70,13 +70,15 @@ describe('sales demo admin list', () => {
       createSalesDemoOrganization({ targetUser: target, adminUser: admin, txn })
     );
 
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
+    // Browse without a search: a search ignores the paying mode, so it would not
+    // exercise the sales-demo exception.
     const result = await caller.organizations.admin.list({
       mode: 'paying',
       stripe_status: 'active',
-      search: demoOrg.name,
+      search: '',
       page: 1,
-      limit: 25,
+      limit: 100_000,
       sortBy: 'name',
       sortOrder: 'desc',
     });

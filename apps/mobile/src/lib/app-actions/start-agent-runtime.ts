@@ -11,13 +11,12 @@
 
 import * as Crypto from 'expo-crypto';
 
+import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+
 import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
-import { formatGitUrlProject } from '@/components/agents/session-list-helpers';
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { i18n } from '@/i18n';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
 import {
   type ModelOption,
   OpenRouterModelsResponseSchema,
@@ -69,7 +68,7 @@ export type StartAgentOutbox = {
     fingerprint: string;
     input: unknown;
   }) => Promise<void>;
-  removeOutboxRow: (fingerprint: string) => Promise<void>;
+  removeOutboxRow: (fingerprint: string) => Promise<boolean>;
 };
 
 // ── Operation key ─────────────────────────────────────────────────────
@@ -133,13 +132,10 @@ export async function storedModelPreferenceRaw(): Promise<string | null> {
  */
 export async function modelCatalog(): Promise<ModelOption[] | null> {
   try {
-    const token = await getAuthTokenForRequest();
-    const response = await fetch(`${API_BASE_URL}/api/openrouter/models`, {
-      headers: {
-        Accept: 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+    // Loading the gateway adapter also loads the native UTS credential store; this headless
+    // module must not pull it in at import time.
+    const { fetchPersonalGatewayModels } = await import('@/lib/auth/uts-gateway');
+    const response = await fetchPersonalGatewayModels();
     if (!response.ok) {
       return null;
     }
@@ -223,8 +219,8 @@ export function createOutbox(userId: string): StartAgentOutbox {
       const operationKey = storedKeyFor(rows, row.fingerprint) ?? row.operationKey;
       await writeOutboxRow(userId, { ...row, operationKey, taxonomy: 'safe-retry' });
     },
-    async removeOutboxRow(fingerprint): Promise<void> {
-      await removeStoredOutboxRow(userId, fingerprint);
+    removeOutboxRow(fingerprint: string): Promise<boolean> {
+      return removeStoredOutboxRow(userId, fingerprint);
     },
   };
 }

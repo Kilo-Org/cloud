@@ -1,4 +1,5 @@
 import { STANDARD_OAUTH_PLATFORMS } from '@/lib/integrations/oauth/paths';
+import { APP_SHELL_HANDOFF_START_PATH, appShellTargetSchema } from '@/lib/app-shell/shell-paths';
 
 const CALLBACK_PATH_REGEX = /^\/(users\/)?[-a-zA-Z0-9]+\/?(\?.*)?(#.*)?$/;
 const PLACEHOLDER_ORIGIN = 'https://placeholder.invalid';
@@ -18,6 +19,15 @@ export function isValidCallbackPath(path: string): boolean {
   if (path === '/api/auth/pending-link/complete') {
     return true;
   }
+  // The one admin destination a sign-in may return to: Web's step-up re-auth and the
+  // UTS secret-CRUD confirmation recovery both land the operator back on the admin
+  // secrets page. Exact path only — no other /admin/* path is a sign-in destination.
+  if (path === '/admin/secrets' || path === '/admin/secrets?tab=production') {
+    return true;
+  }
+  if (isAppShellHandoffStartCallback(path)) {
+    return true;
+  }
   if (
     path.startsWith('/users/accept-invite') ||
     path.startsWith('/get-started') ||
@@ -29,6 +39,8 @@ export function isValidCallbackPath(path: string): boolean {
     path === '/subscriptions/kilo-pass' ||
     path.startsWith('/subscriptions/kilo-pass/') ||
     path.startsWith('/integrations/') ||
+    // Custom LLM data consent; the page validates the model id.
+    path.startsWith('/consent/') ||
     // Admin-managed URL bonus campaigns. Stricter shape enforcement
     // (slug format, prefix-match guard) happens in
     // `isCreditCampaignCallback`; this check only decides whether the
@@ -41,6 +53,29 @@ export function isValidCallbackPath(path: string): boolean {
     return true;
   }
   return CALLBACK_PATH_REGEX.test(path);
+}
+
+/**
+ * The one `/app-shell` callback a full-web sign-in may return to: the hand-off
+ * start route with a target the route itself parses. Nothing else under the
+ * shell prefix is a sign-in destination — the shell has its own sign-in page —
+ * so a crafted `/app-shell/...` path stays dropped.
+ */
+function isAppShellHandoffStartCallback(path: string): boolean {
+  if (!path.startsWith(`${APP_SHELL_HANDOFF_START_PATH}?`)) return false;
+  let url: URL;
+  try {
+    url = new URL(path, PLACEHOLDER_ORIGIN);
+  } catch {
+    return false;
+  }
+  if (url.origin !== PLACEHOLDER_ORIGIN || url.pathname !== APP_SHELL_HANDOFF_START_PATH) {
+    return false;
+  }
+  if (url.hash) return false;
+  const keys = [...url.searchParams.keys()];
+  if (new Set(keys).size !== keys.length) return false;
+  return appShellTargetSchema.safeParse(Object.fromEntries(url.searchParams)).success;
 }
 
 function isValidIntegrationOAuthConnectCallbackPath(path: string): boolean {

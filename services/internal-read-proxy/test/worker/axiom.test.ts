@@ -1,0 +1,543 @@
+import {
+  AuditEventSchema,
+  INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyAxiomAplResultSchema,
+  InternalReadProxyManageResultSchema,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+  isInternalReadProxyAuditEvent,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { handleRequest } from '../../src/index';
+import { sha256Hex } from '../../src/token-ledger';
+import { fakeAuthDeps } from './fake-auth';
+
+const APL_PATH = INTERNAL_READ_PROXY_PATHS.axiomApl;
+const TEST_TOKEN = ['xaat', '-fixture'].join('');
+const BODY = {
+  apl: "['vercel'] | project message",
+  startTime: '2025-01-01T00:00:00.000Z',
+  endTime: '2025-01-01T01:00:00.000Z',
+};
+
+function binding(hasSecret: boolean): NonNullable<Env['STS']> {
+  return {
+    mintTokens: vi.fn(),
+    async getBundle() {
+      const secrets: Record<string, { value: string; version: number }> = {};
+      if (hasSecret) secrets.IRP_AXIOM_QUERY_TOKEN = { value: TEST_TOKEN, version: 1 };
+      return {
+        status: 'ok',
+        workload: 'internal-read-proxy-local',
+        environment: 'development',
+        stale: false,
+        etag: '"0123456789abcdef"',
+        fetchedAt: new Date().toISOString(),
+        secrets,
+        missing: hasSecret ? [] : ['IRP_AXIOM_QUERY_TOKEN'],
+      };
+    },
+  };
+}
+
+async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true) {
+  const subject = `axiom-${crypto.randomUUID()}`;
+  const testEnv = { ...env, STS: binding(hasSecret) };
+
+  const authDeps = fakeAuthDeps({}, subject);
+  const ctx = createExecutionContext();
+  const mintResponse = await handleRequest(
+    new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer fixture-sts',
+        [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fixture-uts',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ service: 'axiom', name: 'Axiom test', permissionGeneration: 1 }),
+    }),
+    testEnv,
+    ctx,
+    { authDeps: () => authDeps }
+  );
+  const minted = InternalReadProxyManageResultSchema.parse(await mintResponse.json());
+  if (minted.status !== 'minted') throw new Error(`expected minted, got ${minted.status}`);
+  const response = await handleRequest(
+    new Request(`https://internal-read-proxy.test${APL_PATH}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${minted.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }),
+    testEnv,
+    ctx,
+    { authDeps: () => authDeps, fetch: fetchImpl }
+  );
+  const text = await response.text();
+  await waitOnExecutionContext(ctx);
+  return {
+    status: response.status,
+    result: InternalReadProxyAxiomAplResultSchema.parse(JSON.parse(text)),
+    bytes: new TextEncoder().encode(text).byteLength,
+    tokenId: minted.summary.tokenId,
+  };
+}
+
+async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
+  const config = readConfig(env);
+  const events: AuditEvent[] = [];
+  for (const shard of [0, 1, 2, 3] as const) {
+    const rows = await runInDurableObject(auditShardStub(env, config, shard), (_instance, state) =>
+      state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+    );
+    for (const row of rows) {
+      const event = AuditEventSchema.parse(JSON.parse(row.event));
+      if (event.data.attributes.tokenId === tokenId) events.push(event);
+    }
+  }
+  return events;
+}
+
+describe('Axiom APL query route', () => {
+  it('strips comments, queries allowed datasets, transposes and redacts cells, and audits the result', async () => {
+    const apl = [
+      '/* audit comment body */ vercel',
+      "| union withsource=source (['cloudflare-logpush'] | project id, message), ['kilo-audit']",
+      "| join kind=inner (['vercel'] | project id) on id",
+      "| where message == @'externaldata | union * // text ''inside''' // comment",
+      '| project id, message',
+    ].join('\n');
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel', 'cloudflare-logpush'],
+        status: { rowsMatched: 3, isPartial: true, isEstimate: true },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }, { name: 'cloudflare-logpush' }],
+            fields: [
+              { name: 'id', type: 'int' },
+              { name: 'message', type: 'dynamic' },
+            ],
+            columns: [
+              [1, 2, 3],
+              [
+                `seen ${TEST_TOKEN} from 203.0.113.1`,
+                { context: ['2001:db8::1', ['sntryu', '_fixture'].join('')] },
+                'extra row',
+              ],
+            ],
+          },
+        ],
+      })
+    );
+    const { status, result, tokenId, bytes } = await postApl(
+      { ...BODY, apl, maxRows: 2 },
+      fetchImpl
+    );
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      columns: [
+        { name: 'id', type: 'int' },
+        { name: 'message', type: 'dynamic' },
+      ],
+      rows: [
+        [1, 'seen [secret] from [ip]'],
+        [2, { context: ['[ip]', '[secret]'] }],
+      ],
+      rowCount: 2,
+      truncated: true,
+      isPartial: true,
+      isEstimate: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(url).toBe('https://us-east-1.aws.edge.axiom.co/v1/query/_apl?format=tabular');
+    expect(init).toMatchObject({
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        authorization: `Bearer ${TEST_TOKEN}`,
+        'content-type': 'application/json',
+        'user-agent': 'kilo-internal-read-proxy/1.0',
+      },
+      signal: expect.any(AbortSignal),
+    });
+    const rawBody = typeof init?.body === 'string' ? init.body : '';
+    const upstreamBody: unknown = JSON.parse(rawBody);
+    expect(upstreamBody).toMatchObject({
+      startTime: BODY.startTime,
+      endTime: BODY.endTime,
+      apl: expect.stringMatching(/\| take 3$/),
+    });
+    expect(rawBody).not.toContain('audit comment body');
+    expect(rawBody).toContain('externaldata | union * // text');
+
+    const events = await auditEvents(tokenId);
+    expect(events.map(event => event.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+    const metadata = {
+      tokenId,
+      service: 'axiom',
+      operation: 'apl',
+      target: 'vercel',
+      requestSha256: await sha256Hex(apl),
+      requestLength: apl.length,
+      requestPreview: `datasets=[cloudflare-logpush,kilo-audit,vercel] ${BODY.startTime}..${BODY.endTime} vercel | union withsource=source ([?] | project id, message), [?] | join kind=inner ([?] | project id) on id | where message == ? | project id, message`,
+    };
+    for (const event of events) {
+      expect(isInternalReadProxyAuditEvent(event)).toBe(true);
+      expect(event.data.attributes).toMatchObject(metadata);
+    }
+    expect(events[1]?.data.attributes).toMatchObject({
+      bytesOut: bytes,
+      truncated: true,
+      rowCount: 2,
+    });
+  });
+
+  it.each([
+    "['vercel'] | join (externaldata(id:string)[]) on id",
+    "['supabase-production'] | count",
+    "['vercel'] | union ['cloudflare-logpush'], ['supabase-production']",
+    "['vercel'] | join kind=inner (['supabase-production'] | project id) on id",
+    "['vercel'] | lookup ['supabase-production'] on id",
+    "['vercel'] | lookup ['cloudflare-logpush'] on id",
+    "['vercel'] | union (['kilo-audit'] | union ['supabase-production'])",
+    "['*'] | count",
+    "['vercel'] | union *",
+    "['vercel'] | union withsource=source vercel*",
+    "['vercel'] | where id in (['supabase-production'])",
+    "['vercel'] | count; ['supabase-production'] | count",
+    `['vercel'] | count // ${TEST_TOKEN}`,
+    "['vercel'] | make-series count() on _time step 1h",
+    "['vercel'] | mv-expand message",
+    "['vercel'] | extend value = toscalar(1)",
+    "['vercel'] | extend value = abs(1-foo-toscalar(2))",
+    "['vercel'] | extend value = abs(1-foo-make-series(2))",
+    "['vercel'] | extend value = abs(1-foo-mv-expand(2))",
+  ])('refuses disallowed query syntax before contacting Axiom (case %#)', async apl => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+    expect(status).toBe(400);
+    expect(result.status).toBe('invalid_request');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['over seven days', BODY.startTime, '2025-01-08T00:00:00.001Z'],
+    [
+      'ending in the future',
+      new Date().toISOString(),
+      new Date(Date.now() + 3_600_000).toISOString(),
+    ],
+  ])('refuses a range %s', async (_label, startTime, endTime) => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl({ ...BODY, startTime, endTime }, fetchImpl);
+    expect(status).toBe(400);
+    expect(result.status).toBe('invalid_request');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('does not mark an aggregation as truncated when source matches exceed maxRows', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 4, isPartial: false },
+        tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[4]] }],
+      })
+    );
+    const { result } = await postApl({ ...BODY, apl: "['vercel'] | count", maxRows: 2 }, fetchImpl);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [[4]],
+      rowCount: 1,
+      truncated: false,
+      isPartial: false,
+      isEstimate: false,
+    });
+  });
+
+  it('keeps the schema for a successful empty result with null column data', async () => {
+    const columns = [{ name: 'message', type: 'string' }];
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        status: { rowsMatched: 0, isPartial: false },
+        tables: [{ sources: [{ name: 'vercel' }], fields: columns, columns: null }],
+      })
+    );
+    const { result } = await postApl(BODY, fetchImpl);
+    expect(result).toMatchObject({
+      status: 'ok',
+      columns,
+      rows: [],
+      rowCount: 0,
+      truncated: false,
+    });
+  });
+
+  it.each(['datasetNames', 'first table', 'second table'])(
+    'refuses a response reporting a non-allowlisted source in %s',
+    async location => {
+      const datasetNames = location === 'datasetNames' ? ['supabase-production'] : ['vercel'];
+      const table = { fields: [{ name: 'message', type: 'string' }], columns: [['a']] };
+      const disallowed = {
+        ...table,
+        sources: [{ name: 'vercel' }, { name: 'supabase-production' }],
+      };
+      const tables = location === 'first table' ? [disallowed] : [table];
+      if (location === 'second table') tables.push(disallowed);
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({ datasetNames, status: { isPartial: false }, tables })
+      );
+      const { status, result } = await postApl(BODY, fetchImpl);
+      expect(status).toBe(503);
+      expect(result.status).toBe('unavailable');
+    }
+  );
+
+  it.each([
+    ['missing', undefined, undefined],
+    ['empty', [], []],
+    ['not requested in datasetNames', ['vercel', 'kilo-audit'], [{ name: 'vercel' }]],
+    ['not requested in table sources', ['vercel'], [{ name: 'cloudflare-logpush' }]],
+  ])('refuses tabular responses with %s provenance', async (_label, datasetNames, sources) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames,
+        status: { isPartial: false },
+        tables: [{ sources, fields: [{ name: 'message', type: 'string' }], columns: [['a']] }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(503);
+    expect(result.status).toBe('unavailable');
+  });
+
+  it('refuses a response with provenance but no result table', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ datasetNames: ['vercel'], status: { isPartial: true }, tables: [] })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(503);
+    expect(result.status).toBe('unavailable');
+  });
+
+  it.each([
+    [200, 200],
+    [200, 201],
+    [201, 201],
+  ])('validates %i fields against %i upstream columns', async (fieldCount, columnCount) => {
+    const fields = Array.from({ length: fieldCount }, (_, i) => ({
+      name: `field${i}`,
+      type: 'integer',
+    }));
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [{ fields, columns: Array.from({ length: columnCount }, () => [1]) }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    if (columnCount === 200) {
+      expect(status).toBe(200);
+      expect(result).toMatchObject({ status: 'ok', columns: fields, rowCount: 1 });
+    } else {
+      expect(status).toBe(400);
+      expect(result).toMatchObject({ status: 'query_error', code: 'TOO_MANY_COLUMNS' });
+    }
+  });
+
+  it('preserves integer precision inside rows without stringifying safe numbers or floats', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          '{"datasetNames":["vercel"],"status":{"isPartial":false},"tables":[{"fields":[{"name":"data","type":"dynamic"}],"columns":[[[9007199254740993,-9223372036854775808,9007199254740993e0,1.25e400,9007199254740991,1.25]]]}]}'
+        )
+    );
+    const { result } = await postApl(BODY, fetchImpl);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          [
+            '9007199254740993',
+            '-9223372036854775808',
+            '9007199254740993e0',
+            '1.25e400',
+            9007199254740991,
+            1.25,
+          ],
+        ],
+      ],
+    });
+  });
+
+  it.each([
+    [undefined, 123],
+    ['50', 50],
+    ['not a delay', 123],
+    ['1.5', 123],
+    ['Invalid Date', 123],
+  ])('honors Axiom budget Retry-After headers (case %#)', async (retryAfter, retryAfterSeconds) => {
+    const headers = new Headers({ 'x-querylimit-retry-after': '123' });
+    if (retryAfter !== undefined) headers.set('retry-after', retryAfter);
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 429, headers }));
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(503);
+    expect(result).toEqual({ status: 'unavailable', retryAfterSeconds });
+  });
+
+  it('refuses a malformed upstream table instead of returning misaligned rows', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false },
+        tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a'], ['b']] }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(503);
+    expect(result.status).toBe('unavailable');
+  });
+
+  it('returns not_configured when the STS bundle lacks the Axiom token', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(BODY, fetchImpl, false);
+    expect(status).toBe(503);
+    expect(result).toEqual({ status: 'not_configured' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('cancels the upstream stream when it crosses 2 MiB without Content-Length', async () => {
+    const chunk = new Uint8Array(256 * 1024);
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) =>
+      controller.enqueue(chunk)
+    );
+    const cancel = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response(new ReadableStream({ pull, cancel }))
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(413);
+    expect(result).toEqual({ status: 'response_too_large' });
+    expect(pull.mock.calls.length).toBeLessThan(11);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a slow body at the requested deadline even when fetch does not abort it', async () => {
+    const cancel = vi.fn();
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a']] }],
+      })
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      let finish: (() => void) | undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Exercise the runtime body-read deadline independently of the fetch abort signal.
+            const timer = setTimeout(() => {
+              controller.enqueue(payload);
+              controller.close();
+            }, 1_500);
+            finish = () => clearTimeout(timer);
+          },
+          cancel() {
+            finish?.();
+            cancel();
+          },
+        })
+      );
+    });
+    const { status, result } = await postApl({ ...BODY, timeoutMs: 1_000 }, fetchImpl);
+    expect(status).toBe(408);
+    expect(result.status).toBe('timeout');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a result whose JSON exceeds 2 MiB after redaction', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false },
+        tables: [
+          {
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [['Bearer a '.repeat(150_000)]],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(413);
+    expect(result).toEqual({ status: 'response_too_large' });
+  });
+
+  it('selects primary non-_totals table with provenance and preserves floats vs integral numbers', async () => {
+    const raw =
+      '{"status":{"rowsMatched":2,"isPartial":false},"tables":[{"name":"_totals","sources":[{"name":"vercel"}],"fields":[{"name":"c","type":"int"}],"columns":[[99]]},{"name":"0","sources":[{"name":"vercel"}],"fields":[{"name":"small","type":"float"},{"name":"bigDot","type":"int"},{"name":"bigExp","type":"int"}],"columns":[[1e-7],[9007199254740993.0],[90071992547409930e-1]]}]}';
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(raw));
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      columns: [
+        { name: 'small', type: 'float' },
+        { name: 'bigDot', type: 'int' },
+        { name: 'bigExp', type: 'int' },
+      ],
+      rows: [[1e-7, '9007199254740993.0', '90071992547409930e-1']],
+      rowCount: 1,
+    });
+  });
+
+  it('fails closed on _totals-only or multiple non-_totals tables', async () => {
+    for (const tables of [
+      [
+        {
+          name: '_totals',
+          sources: [{ name: 'vercel' }],
+          fields: [{ name: 'c', type: 'int' }],
+          columns: [[1]],
+        },
+      ],
+      [
+        {
+          name: '0',
+          sources: [{ name: 'vercel' }],
+          fields: [{ name: 'a', type: 'int' }],
+          columns: [[1]],
+        },
+        {
+          name: '1',
+          sources: [{ name: 'vercel' }],
+          fields: [{ name: 'b', type: 'int' }],
+          columns: [[2]],
+        },
+      ],
+    ]) {
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({ status: { rowsMatched: 1, isPartial: false }, tables })
+      );
+      const { status, result } = await postApl(BODY, fetchImpl);
+      expect(status).toBe(503);
+      expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+    }
+  });
+});

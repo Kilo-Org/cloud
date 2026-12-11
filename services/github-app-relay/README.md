@@ -1,0 +1,123 @@
+# GitHub App relay
+
+A small Node service on one GCP VM with a fixed public IP on the Kilo-Org GitHub IP allow list.
+Its single purpose is forwarding production Kilo STS's pinned Kilo Maintainer GitHub App token
+calls (installation lookup, token creation, and token revocation) for Cloudflare Workers whose own
+egress the allow list refuses.
+
+STS (`services/sts`) is the only caller. It holds no GitHub private key and stores no token.
+
+## Routes
+
+Three exact paths under `/sts-github-app`, zero query parameters, no dot segments, no encoded
+slashes, and no redirects. Every upstream call goes to the fixed origin `https://api.github.com`:
+
+| Method & Path | Upstream GitHub endpoint | Purpose |
+|---|---|---|
+| `GET /sts-github-app/orgs/Kilo-Org/installation` | `GET /orgs/Kilo-Org/installation` | Look up installation `109297838` for `kilo-maintainer` |
+| `POST /sts-github-app/app/installations/109297838/access_tokens` | `POST /app/installations/109297838/access_tokens` | Mint a scoped installation token (`<= 4 KiB` JSON `{ repositories, permissions }`) |
+| `DELETE /sts-github-app/installation/token` | `DELETE /installation/token` | Revoke an unverified installation token |
+
+`GET /healthz` answers `ok\n` without credentials and without a log line. Any other path returns
+`403 not_allowed` with `x-kilo-relay-error: path_not_allowed`.
+
+## Authentication & provenance
+
+- `Kilo-Relay-Authorization: Bearer <STS token>`: a short-lived production STS service token signed
+  by STS's own `TokenSignerDO` (`workload: sts`, `audience: github-app-relay`,
+  `scope: github-app-relay:sts.github-app-mint`). No external STS policy grants this scope. The
+  relay accepts only `RELAY_STS_ENVIRONMENTS=production` (any other value fails startup) and pins
+  `/sts-github-app/*` exclusively to the **production** STS verifier; non-production tokens are
+  refused with `401`, and if no production verifier is configured every route fails closed with
+  `403 not_allowed`.
+- `Authorization`:
+  - On `GET` and `POST`: a short-lived `RS256` GitHub App JWT (`iss: Iv23liaoCOSZgYYc58tR`,
+    lifetime `<= 600 s`).
+  - On `DELETE`: a GitHub installation token (`token <credential>` or `Bearer <credential>`).
+- **Provenance headers:**
+  - Every GitHub-forwarded response (200/201/204 and passthrough 401/403/404/422/429 errors) is
+    stamped with `x-kilo-relay-upstream: github` and never carries `x-kilo-relay-error`.
+  - Every relay-originated refusal (400/401/403/405/413/502/503) carries `x-kilo-relay-error` and
+    never carries `x-kilo-relay-upstream`.
+- Upstream `200` responses are verified against `id: 109297838`, `app_slug: kilo-maintainer`, and
+  `account.login: Kilo-Org`. Upstream `201` responses are verified for
+  `repository_selection: "selected"`, exact case-insensitive repository match under `Kilo-Org/`,
+  exact permission match (plus implicit `metadata: read`), and `<= 1 h` expiry; an unverified token
+  is revoked best-effort and rejected with `502`.
+
+## Logs
+
+One JSON line per request on stdout (journald): time, method, route name (`sts-installation`,
+`sts-access-tokens`, `sts-revoke`), caller workload, STS environment, status, refusal reason, and
+duration. Never logs a path parameter, query, header, JWT, token, repository list, permission map,
+or body. Caddy keeps no access log.
+
+```sh
+sudo journalctl -u github-app-relay --since -1h
+```
+
+## Configuration
+
+Non-secret environment variables (`deploy/github-app-relay.service`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RELAY_STS_ENVIRONMENTS` | `production` | STS environments configured (only `production` authorizes `/sts-github-app/*`) |
+| `RELAY_PUBLIC_URL` | `https://github-app-relay.kiloapps.io` | Public origin for RFC 9728 challenges |
+| `RELAY_PORT` | `8080` | Loopback port Caddy proxies to |
+
+## Checks
+
+```sh
+pnpm --filter github-app-relay typecheck
+pnpm --filter github-app-relay lint
+pnpm --filter github-app-relay test
+pnpm --filter github-app-relay build   # dist/server.mjs, the one file the host runs
+```
+
+## Deploy
+
+The host is the e2-micro VM `github-relay` in project `kilocode`, zone `us-central1-a`, with
+reserved regional static IP `136.119.16.41` (`migration-proxy-github-relay`, `us-central1`,
+Premium tier) on the Kilo-Org GitHub IP allow list. Debian 12, no service account, Shielded VM,
+OS Login. Caddy terminates TLS on 443 via Let's Encrypt TLS-ALPN-01; the relay listens on
+`127.0.0.1:8080` under systemd `github-app-relay.service` with `DynamicUser`. The host holds no
+secret.
+
+1. **DNS.** `github-app-relay.kiloapps.io A 136.119.16.41` (DNS-only / grey cloud) in the
+   `kiloapps.io` Cloudflare zone so Caddy terminates TLS directly. The legacy
+   `github-relay.kiloapps.io` A record stays until cutover is proven, then remove it as a
+   follow-up.
+2. **Automated CI deploy (before STS).** Merges to `main` deploy automatically via the
+   `deploy-github-app-relay` job in `.github/workflows/deploy-production.yml` whenever
+   `services/github-app-relay`, `packages/sts-contracts`, or `packages/verify` changes, strictly
+   before `deploy-workers` (so the relay is live before `services/sts` rolls out). CI authenticates
+   keyless via GCP Workload Identity Federation (environment `production-github-app-relay`,
+   main-only branch policy, `can_admins_bypass=false`) to
+   `github-relay-deploy@kilocode.iam.gserviceaccount.com`, whose IAM grants IAP SSH (port 22) and
+   OS Admin Login only on the `github-relay` instance.
+3. **Manual deploy.** To run the same idempotent deploy by hand (build, SHA-256 verification on
+   the VM, Caddyfile validation, `.previous` backup, atomic swap, legacy `github-relay` unit
+   retirement, systemd restart, Caddy reload, loopback and HTTPS `/healthz` + `403` verification,
+   automatic rollback on failure):
+
+   ```sh
+   bash services/github-app-relay/deploy/deploy.sh
+   ```
+
+4. **Verify.**
+
+   ```sh
+   curl -fsS https://github-app-relay.kiloapps.io/healthz                                                               # ok
+   curl -s -o /dev/null -w '%{http_code}\n' https://github-app-relay.kiloapps.io/sts-github-app/orgs/Kilo-Org/installation   # 401
+   curl -s -o /dev/null -w '%{http_code}\n' https://github-app-relay.kiloapps.io/sts-github-app/orgs/Other-Org/installation  # 403
+   ```
+
+## Rollback
+
+- **A bad relay build:** `deploy.sh` rolls back automatically when loopback or external HTTPS
+  checks fail. To roll back by hand:
+  `sudo cp /opt/github-app-relay/server.mjs.previous /opt/github-app-relay/server.mjs && sudo systemctl restart github-app-relay`.
+- **Node upgrade:** update `NODE_VERSION` and `NODE_SHA256` in `deploy/startup.sh` together with
+  `.nvmrc`, update instance metadata `startup-script`, run `sudo google_metadata_script_runner startup`,
+  and `sudo systemctl restart github-app-relay`.

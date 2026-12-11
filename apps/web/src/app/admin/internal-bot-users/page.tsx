@@ -19,7 +19,7 @@ export default async function InternalBotUsersPage() {
           <h2 className="text-2xl font-bold">Internal Bot Users</h2>
         </div>
         <Suspense fallback={<div>Loading internal bot users...</div>}>
-          <InternalBotUsers />
+          <InternalBotUsers ensureEnabled={process.env.INTERNAL_BOT_ENSURE_MODE === 'on'} />
         </Suspense>
       </div>
     </AdminPage>

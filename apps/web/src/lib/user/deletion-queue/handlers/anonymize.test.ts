@@ -5,7 +5,7 @@ import {
   user_deletion_audit_events,
   user_deletion_requests,
   user_deletion_steps,
-  webhook_events,
+  webhook_events_v2,
   type UserDeletionRequest,
   type UserDeletionStep,
 } from '@kilocode/db/schema';
@@ -132,7 +132,7 @@ describe('handleAnonymize', () => {
   it('does not emit user.deleted when the Cloud subject is authoritatively absent', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const email = `absent-${crypto.randomUUID()}@example.com`;
-    const hmac = hmacDeletionEmail(email);
+    const hmac = await hmacDeletionEmail(email);
     const [created] = await db
       .insert(user_deletion_requests)
       .values({
@@ -167,7 +167,7 @@ describe('handleAnonymize', () => {
     const { user, request, step, claimToken } = await prepareRunningAnonymize(
       `anon-drain-${crypto.randomUUID()}@example.com`
     );
-    await insertWebhookEvents(user.id, 2);
+    await insertWebhookEvents(user.id, 3);
     await insertCodeReviews(user.id, 1);
 
     const outcome = await handleAnonymize({
@@ -176,7 +176,7 @@ describe('handleAnonymize', () => {
       context: handlerContext(request.id, claimToken),
     });
 
-    expect(outcome).toEqual({ kind: 'succeeded', progress: { processed_count: 3 } });
+    expect(outcome).toEqual({ kind: 'succeeded', progress: { processed_count: 4 } });
     expect(await countOwnedWebhookEvents(user.id)).toBe(0);
     expect(await countOwnedCodeReviews(user.id)).toBe(0);
   });
@@ -453,7 +453,7 @@ async function prepareRunningAnonymize(userEmail: string) {
 }
 
 async function insertWebhookEvents(userId: string, count: number): Promise<void> {
-  await db.insert(webhook_events).values(
+  await db.insert(webhook_events_v2).values(
     Array.from({ length: count }, (_, index) => ({
       owned_by_user_id: userId,
       platform: 'github',
@@ -490,9 +490,9 @@ async function insertCodeReviews(userId: string, count: number): Promise<void> {
 
 async function countOwnedWebhookEvents(userId: string): Promise<number> {
   const rows = await db
-    .select({ id: webhook_events.id })
-    .from(webhook_events)
-    .where(eq(webhook_events.owned_by_user_id, userId));
+    .select({ id: webhook_events_v2.id })
+    .from(webhook_events_v2)
+    .where(eq(webhook_events_v2.owned_by_user_id, userId));
   return rows.length;
 }
 

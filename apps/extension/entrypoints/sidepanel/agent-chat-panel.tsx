@@ -39,14 +39,14 @@ import {
   hasCompactableHistory,
 } from '@/src/shared/agent-context-compaction';
 import type { TurnUsage } from '@/src/shared/agent-llm-turn-runner-core';
+import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
 import { defaultMode } from '@/src/shared/agent-chat-placeholder';
 import {
   captureEvent,
   CONVERSATION_CREATED_EVENT,
   MESSAGE_SENT_EVENT,
 } from '@/src/shared/analytics';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import {
   closeStoredConversationTab,
   createNextStoredConversation,
@@ -62,6 +62,7 @@ import {
   updateStoredConversationSettings,
   useStoredAgentConversations,
 } from './agent-conversation-storage';
+import { useAccountCredential } from './account-credential-context';
 import { AgentFooterControls } from './agent-footer-controls';
 import { ContextDonut } from './context-donut';
 import { runDangerousLlmTurn, runSafeLlmTurn } from './agent-turn-runners';
@@ -102,7 +103,6 @@ import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
 import { hydrateStoredDrafts, persistDraft } from './agent-draft-storage';
 
-const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 const emptyDefaultConversationEvents = (): AgentConversationEvent[] => [];
@@ -152,7 +152,7 @@ const isSignInPageUrl = (url: string): boolean => {
   try {
     const { pathname } = new URL(url);
 
-    return pathname.includes('sign_in') || pathname.includes('device-auth');
+    return pathname.includes('sign_in');
   } catch {
     return false;
   }
@@ -169,8 +169,8 @@ export const getInitialInspectableTabId = ({
     activeTabId === undefined ? undefined : inspectableTabs.find(tab => tab.id === activeTabId);
 
   /*
-   * Kilo's own sign-in and device-auth pages are leftovers, not pages to read: prefer the first
-   * real page and fall back to them only when nothing else is open.
+   * Kilo's own sign-in pages are leftovers, not pages to read: prefer the first real page and
+   * fall back to them only when nothing else is open.
    */
   if (activeTab !== undefined && !isSignInPageUrl(activeTab.url)) {
     return activeTab.id;
@@ -237,6 +237,27 @@ export const runOwesTabLease = ({
   readonly runToken: number;
 }): boolean => currentRunToken === undefined || currentRunToken === runToken;
 
+/**
+ * Aborts every run whose target tab left the inspectable list. The abort carries
+ * its own reason: nobody pressed Stop, so the turn must not report a Stop.
+ */
+export const abortRunsWithoutInspectableTab = ({
+  inspectableTabIds,
+  runs,
+}: {
+  readonly inspectableTabIds: ReadonlySet<number>;
+  readonly runs: Iterable<{
+    readonly abort: AbortController;
+    readonly selectedTabId: number;
+  }>;
+}): void => {
+  for (const run of runs) {
+    if (!inspectableTabIds.has(run.selectedTabId)) {
+      run.abort.abort(TARGET_TAB_UNAVAILABLE_ABORT_REASON);
+    }
+  }
+};
+
 const getSendBlockedReason = ({
   isCompacting,
   isModelSelected,
@@ -269,14 +290,19 @@ export const AgentChatPanel = ({
   onHeaderBeforeSettingsChange,
   organizationId,
 }: {
-  auth: StoredAuth;
+  auth: SignedInAccount;
   readonly isVisible?: boolean;
   onHeaderBeforeSettingsChange?: (node?: ReactNode) => void;
   organizationId: string | undefined;
 }): JSX.Element | null => {
   const store = useStore();
-  const [conversationStore, setConversationStore, isConversationStoreLoaded] =
-    useStoredAgentConversations(emptyDefaultConversationEvents);
+  const credential = useAccountCredential();
+  const [
+    conversationStore,
+    setConversationStore,
+    isConversationStoreLoaded,
+    isConversationStoreSettled,
+  ] = useStoredAgentConversations(emptyDefaultConversationEvents);
   const { memories } = useAgentMemories();
   const { workflows } = useAgentWorkflows();
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
@@ -379,13 +405,13 @@ export const AgentChatPanel = ({
 
       try {
         const compacted = await compactConversationEvents({
-          apiBaseUrl,
+          apiBaseUrl: credential.apiBaseUrl,
           events: conversation.events,
           fetch: fetchFromWindow,
           keepRecentExchanges,
           model: runModel,
           organizationId,
-          token: auth.token,
+          token: await credential.tokenFor('kilo-gateway:inference'),
         });
 
         if (compacted !== undefined) {
@@ -409,7 +435,7 @@ export const AgentChatPanel = ({
     // Compaction is a single short gateway call; no abort wiring until it proves slow.
     // eslint-disable-next-line react-hooks/exhaustive-deps — isModelInCatalog is a component-scope helper reading modelOptions from the render closure; modelOptions is listed so the callback re-captures it when the catalog changes.
     [
-      auth.token,
+      credential,
       isConversationStoreLoaded,
       modelOptions,
       organizationId,
@@ -550,13 +576,10 @@ export const AgentChatPanel = ({
       return;
     }
 
-    const inspectableTabIds = new Set(inspectableTabs.map(tab => tab.id));
-
-    for (const runState of runStatesRef.current.values()) {
-      if (!inspectableTabIds.has(runState.selectedTabId)) {
-        runState.abort.abort();
-      }
-    }
+    abortRunsWithoutInspectableTab({
+      inspectableTabIds: new Set(inspectableTabs.map(tab => tab.id)),
+      runs: runStatesRef.current.values(),
+    });
   }, [inspectableTabs, isLoadingTabs]);
 
   useEffect(() => {
@@ -824,7 +847,7 @@ export const AgentChatPanel = ({
       captureEvent(MESSAGE_SENT_EVENT, { mode: runMode });
       await runTurn({
         allowWebMcpInSafeMode,
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         appendEvents: runState.appendRunEvents,
         browserCaller,
         conversationEvents: conversationEventsForGateway,
@@ -838,6 +861,8 @@ export const AgentChatPanel = ({
             storageArea: storage,
           }),
         fetch: fetchFromWindow,
+        getGatewayToken: () => credential.tokenFor('kilo-gateway:inference'),
+        getWebSearchToken: () => credential.tokenFor('kilo-api:exa.search'),
         maxToolRounds: maxAgentToolRounds,
         model: runModel,
         onAssistantStreaming: eventId => {
@@ -854,7 +879,6 @@ export const AgentChatPanel = ({
         thinkingEffort: runThinkingEffort,
         toRemoteMcpToolCallEvents: toolCalls =>
           toRemoteMcpToolCallEvents(toolCalls, remoteMcpRoutes),
-        token: auth.token,
         updateAssistantMessage: runState.updateRunAssistantMessage,
         updateThinkingBlock: runState.updateRunThinkingBlock,
         workflowToolContext: {
@@ -1004,9 +1028,15 @@ export const AgentChatPanel = ({
       selectedTabId: conversation?.selectedTabId,
     });
 
+    /*
+     * A retry is a gateway path like a first send, so it uses the same catalog
+     * admission: the conversation's stored model must be in the loaded catalog
+     * for the current identity before a turn starts.
+     */
     if (
       conversation === undefined ||
       runSelectedTabId === undefined ||
+      !isModelInCatalog(conversation.model ?? '') ||
       store.get(runningConversationIdsAtom).includes(conversationId) ||
       store.get(compactingConversationIdsAtom).includes(conversationId)
     ) {
@@ -1507,6 +1537,7 @@ export const AgentChatPanel = ({
         activeConversationId={activeConversationId}
         blockedReason={sendBlockedReason}
         canSend={canSend}
+        isHydrated={isConversationStoreSettled}
         isRunning={isRunning}
         mode={mode}
         onStop={stopRun}

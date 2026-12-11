@@ -2,7 +2,13 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from '@jest/globals';
 
-import { DeviceAuthClient } from './DeviceAuthClient';
+import {
+  DeviceAuthClient,
+  DeviceAuthAppReturn,
+  refusalMessage,
+  isTerminalDeviceAuthRefusal,
+  DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE,
+} from './DeviceAuthClient';
 import {
   buildDeviceAuthVerificationUrl,
   closeDeviceAuthWindowIfAppMode,
@@ -205,14 +211,19 @@ describe('DeviceAuthClient requesting app', () => {
 });
 
 describe('DeviceAuthClient pending link', () => {
-  const renderWithPendingLink = () =>
+  const renderWithPendingLink = (needsEmailedCode = true) =>
     renderToStaticMarkup(
       React.createElement(DeviceAuthClient, {
         code: 'ABC-123',
         viewerToken: 'v',
         isAppMode: false,
         requestingClient: null,
-        pendingLink: { provider: 'github', email: 'octo@example.com', displayName: 'octocat' },
+        pendingLink: {
+          provider: 'github',
+          email: 'octo@example.com',
+          displayName: 'octocat',
+          needsEmailedCode,
+        },
         user: { name: 'Test User', email: 'test@example.com', imageUrl: '' },
       })
     );
@@ -220,17 +231,84 @@ describe('DeviceAuthClient pending link', () => {
   const authorizeButton = (html: string): string =>
     html.slice(html.lastIndexOf('<button'), html.indexOf('</button>', html.lastIndexOf('<button')));
 
-  test('names the pending identity and offers both choices with none preselected', () => {
+  test('names the pending identity and offers two explicit authorize actions', () => {
     const html = renderWithPendingLink();
 
     expect(html).toContain('This app also asks to add GitHub (octocat) to your account');
-    expect(html).toContain('Approve and add it');
-    expect(html).toContain('Approve without adding it');
-    expect(html).toContain('id="pending-link-add"');
-    expect(html).toContain('id="pending-link-skip"');
-    expect(html).not.toContain('checked=""');
-    expect(authorizeButton(html)).toContain('disabled=""');
-    expect(html).toContain('Choose whether to add the sign-in method above to authorize.');
+    expect(html).toContain('Authorize and add GitHub');
+    expect(html).toContain('Authorize without adding');
+    // No undefaulted radio stands between the reader and the choice: each
+    // button posts its own add_pending_link answer.
+    expect(html).not.toContain('pending-link-add');
+    expect(html).not.toContain('pending-link-skip');
+    expect(html).not.toContain('type="radio"');
+    expect(authorizeButton(html)).not.toContain('disabled=""');
+  });
+
+  test('says that adding a link to the existing account needs the emailed code', () => {
+    expect(renderWithPendingLink()).toContain(
+      'To add it, enter the code we email to test@example.com.'
+    );
+    expect(renderWithPendingLink(false)).not.toContain('enter the code we email');
+  });
+});
+
+describe('refusalMessage', () => {
+  test('prefers the shared copy for a known code over the message the route sent', () => {
+    expect(
+      refusalMessage({ code: 'REQUEST_NOT_PENDING', message: 'server sentence' }, 'fallback')
+    ).toBe('This sign-in request can no longer be used. Start the sign-in again.');
+  });
+
+  test('keeps the sentence of a route that answers prose without a code', () => {
+    // The deny route answers its 429 and expired-viewer-token 403 this way.
+    expect(refusalMessage({ code: 'Invalid or expired viewer token' }, 'fallback')).toBe(
+      'Invalid or expired viewer token'
+    );
+  });
+
+  test('falls back when the refusal carries nothing', () => {
+    expect(refusalMessage({}, 'Failed to deny device')).toBe('Failed to deny device');
+  });
+});
+
+describe('device-auth error recovery classification', () => {
+  test.each([
+    'REQUEST_EXPIRED',
+    'REQUEST_NOT_FOUND',
+    'REQUEST_NOT_PENDING',
+    'LEGACY_CREDENTIAL_ISSUANCE_RETIRED',
+  ])('treats %s as terminal: retrying the same code cannot succeed', code => {
+    expect(isTerminalDeviceAuthRefusal(code)).toBe(true);
+  });
+
+  test.each([undefined, '', 'RATE_LIMITED', 'REQUEST_PENDING', 'constructor', '__proto__'])(
+    'treats %j as retryable',
+    code => {
+      expect(isTerminalDeviceAuthRefusal(code)).toBe(false);
+    }
+  );
+
+  test('names the transport failure with a retry instruction', () => {
+    expect(DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE).toContain('try again');
+  });
+});
+
+describe('DeviceAuthAppReturn', () => {
+  const renderReturn = () => renderToStaticMarkup(React.createElement(DeviceAuthAppReturn, {}));
+
+  test('names the app as the destination of the control', () => {
+    const html = renderReturn();
+
+    expect(html).toContain('Return to the app');
+    expect(html).toContain('You can close this window');
+  });
+
+  test('offers the return control as a button, not a link that leaves the page', () => {
+    const html = renderReturn();
+
+    expect(html).toContain('<button');
+    expect(html).not.toContain('<a ');
   });
 });
 

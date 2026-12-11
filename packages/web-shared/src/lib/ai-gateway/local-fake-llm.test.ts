@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
+import { LOCAL_FAKE_DETERMINISTIC_MODEL_ID } from '@kilocode/app-shared/local-fake-llm';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   appendLocalFakeDeterministicCatalogModels,
@@ -9,9 +10,8 @@ import {
   isLocalFakeDeterministicModel,
   isLocalFakeLlmEnabled,
   isLocalFakeTranscriptionModel,
-  LOCAL_FAKE_DETERMINISTIC_MODEL_ID,
 } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
 function replaceEnv(overrides: {
   NODE_ENV?: NodeJS.ProcessEnv['NODE_ENV'];
@@ -90,7 +90,7 @@ describe('local fake deterministic model', () => {
     expect(entry?.supported_parameters).toContain('tools');
     expect(entry?.pricing).toMatchObject({ prompt: '0', completion: '0' });
 
-    const existing: OpenRouterModel[] = [
+    const existing: OpenRouterCatalogModel[] = [
       {
         id: 'anthropic/claude-sonnet-4.5',
         name: 'Claude',
@@ -141,18 +141,18 @@ describe('local fake deterministic model', () => {
   });
 
   test('isFreeModel is true only when the local fake LLM is enabled', async () => {
-    expect(isFreeModel(LOCAL_FAKE_DETERMINISTIC_MODEL_ID)).toBe(false);
-    expect(isFreeModel('kilo/fake-deterministic')).toBe(false);
-    expect(isFreeModel('fake-transcribe')).toBe(false);
-    expect(isFreeModel('fake-transcribe-broken')).toBe(false);
+    await expect(isFreeModel(LOCAL_FAKE_DETERMINISTIC_MODEL_ID)).resolves.toBe(false);
+    await expect(isFreeModel('kilo/fake-deterministic')).resolves.toBe(false);
+    await expect(isFreeModel('fake-transcribe')).resolves.toBe(false);
+    await expect(isFreeModel('fake-transcribe-broken')).resolves.toBe(false);
 
     const env = replaceEnv({ NODE_ENV: 'development', FAKE_LLM_URL: 'http://localhost:8811' });
-    expect(isFreeModel(LOCAL_FAKE_DETERMINISTIC_MODEL_ID)).toBe(true);
-    expect(isFreeModel('kilo/fake-deterministic')).toBe(true);
-    expect(isFreeModel('fake-transcribe')).toBe(true);
-    expect(isFreeModel('fake-transcribe-broken')).toBe(true);
-    expect(isFreeModel('openai/whisper-1')).toBe(false);
-    expect(isFreeModel('anthropic/claude-sonnet-4')).toBe(false);
+    await expect(isFreeModel(LOCAL_FAKE_DETERMINISTIC_MODEL_ID)).resolves.toBe(true);
+    await expect(isFreeModel('kilo/fake-deterministic')).resolves.toBe(true);
+    await expect(isFreeModel('fake-transcribe')).resolves.toBe(true);
+    await expect(isFreeModel('fake-transcribe-broken')).resolves.toBe(true);
+    await expect(isFreeModel('openai/whisper-1')).resolves.toBe(false);
+    await expect(isFreeModel('anthropic/claude-sonnet-4')).resolves.toBe(false);
     env.restore();
   });
 });

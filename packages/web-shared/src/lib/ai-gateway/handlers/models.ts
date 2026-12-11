@@ -2,13 +2,15 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
+import { authorizeBotCatalog } from './bot-catalog-auth';
 import {
-  getDirectByokCatalogModelIds,
+  getDirectByokCatalogServing,
   getDirectByokModelsForUser,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { organizationMemberCatalog, usableCustomRouters } from './organization-catalog';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
   addDirectByokCatalogAvailability,
   addUserByokAvailability,
@@ -45,18 +47,6 @@ async function modelResponse(
   );
 }
 
-async function tryGetUserFromAuth() {
-  try {
-    return await getUserFromAuth({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
-  } catch (e) {
-    console.error('[tryGetUserFromAuth] failed to get user from auth', e);
-    return { user: null, organizationId: null };
-  }
-}
-
 /**
  * The personal catalog for a signed-in caller: the enhanced model list with the
  * auto-routing entries, that caller's BYOK availability and their usable custom
@@ -81,11 +71,11 @@ export async function getPersonalModelList(params: {
   }
   const models = await addAutoRoutingModels(data.data);
 
-  const [byokModels, enabledByokProviderIds, directByokCatalogModelIds, customRouters] =
+  const [byokModels, enabledByokProviderIds, directByokCatalogServing, customRouters] =
     await Promise.all([
       getDirectByokModelsForUser(user.id),
       getUserByokProviderIds(readDb, user.id),
-      getDirectByokCatalogModelIds({ type: 'user', id: user.id }),
+      getDirectByokCatalogServing({ type: 'user', id: user.id }),
       usableCustomRouters({ userId: user.id, organizationId: null, endpoint }),
     ]);
   const modelsWithByokAvailability = await tagClaudeBillingByokModels(
@@ -94,7 +84,7 @@ export async function getPersonalModelList(params: {
       { kiloUserId: user.id, organizationId: null },
       addDirectByokCatalogAvailability(
         await addUserByokAvailability(models, enabledByokProviderIds),
-        directByokCatalogModelIds
+        directByokCatalogServing
       )
     )
   );
@@ -116,19 +106,32 @@ export async function getPersonalModelList(params: {
 export async function handleModelsRequest(
   request: Request
 ): Promise<NextResponse<{ error: string; message?: string } | OpenRouterModelsResponse>> {
-  const auth = await tryGetUserFromAuth();
+  const bot = await authorizeBotCatalog(request, { kind: 'gateway' });
+  if (bot.kind === 'refused') return bot.response;
+  const bearer = bot.kind === 'bot' ? null : await resolveGatewayBearer(request.headers);
+  const auth =
+    bot.kind === 'bot'
+      ? {
+          authFailedResponse: null,
+          user: { id: bot.userId },
+          organizationId: bot.organizationId,
+        }
+      : await getGatewayCatalogAuth(request.headers, bearer ?? undefined);
+  if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
     if (auth?.organizationId && auth.user) {
-      const catalog = await organizationMemberCatalog({
-        organizationId: auth.organizationId,
-        kiloUserId: auth.user.id,
-        countryCode,
-        endpoint: 'openrouter/models',
-      });
-      if (catalog) {
-        return await modelResponse(catalog, 'perCaller', readDb);
-      }
+      return await modelResponse(
+        await organizationMemberCatalog({
+          organizationId: auth.organizationId,
+          kiloUserId: auth.user.id,
+          countryCode,
+          endpoint: 'openrouter/models',
+          organizationBot: bearer?.kind === 'uts-org-bot',
+        }),
+        'perCaller',
+        readDb
+      );
     }
 
     if (!auth?.user) {
@@ -158,6 +161,9 @@ export async function handleModelsRequest(
     // cache entry.
     return NextResponse.json(personal, { headers: CATALOG_CACHE_HEADERS.perCaller });
   } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return temporarilyUnavailableResponse();
+    }
     captureException(error, {
       tags: { endpoint: 'openrouter/models' },
       extra: {

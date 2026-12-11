@@ -1,16 +1,23 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 
-import { authorize, authorizeTranscript, exchange, type Principal } from './auth';
+import {
+  authorize,
+  authorizeTranscript,
+  exchange,
+  sessionSyncUserGate,
+  type Principal,
+} from './auth';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
-import { internal } from './internal';
-import { isOverloaded, overloaded, rpcError, ServiceOverloaded } from './overload';
+import { internal, internalReceiver } from './internal';
+import { isOverloaded, overloaded } from './overload';
 import {
   ERROR_STATUS,
   LIMITS,
@@ -40,7 +47,10 @@ import { live } from './live/routes';
 import { LiveTicketError } from './live/ticket';
 import { notifications } from './notifications/routes';
 
-type AppContext = { Bindings: Env; Variables: { principal: Principal } };
+type AppContext = {
+  Bindings: Env;
+  Variables: { principal: Principal; hostedProducer: HostedProducer | undefined };
+};
 type C = Context<AppContext>;
 
 function json(body: unknown, status: number): Response {
@@ -63,7 +73,7 @@ function invalid(error: z.ZodError): SyncError {
   return { code: 'invalid_request', message: z.prettifyError(error).slice(0, 2000) };
 }
 
-/** Calls the session object of the authenticated tenant with retries for transient failures. */
+/** Calls the session object of the authenticated tenant once; the runtime owns retrying. */
 async function call<T>(
   c: C,
   sessionID: string,
@@ -72,27 +82,21 @@ async function call<T>(
 ): Promise<Result<T>> {
   const tenant = c.get('principal').tenant;
   return timed(c.req.raw, 'doMs', async () => {
-    const result = await withDORetry(
-      () => {
-        try {
-          return getSessionSyncDOStub(c.env, { tenant, sessionID });
-        } catch (error) {
-          diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-          throw rpcError(error);
-        }
-      },
-      async stub => {
-        try {
-          return await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
-        } catch (error) {
-          throw rpcError(error);
-        }
-      },
-      `SessionSyncDO.${name}`
-    ).catch((error: unknown) => {
-      if (error instanceof ServiceOverloaded) return overloaded();
+    let stub: DurableObjectStub<SessionSyncDO>;
+    try {
+      stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
+    } catch (error) {
+      diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
+      if (isOverloaded(error)) return overloaded();
       throw error;
-    });
+    }
+    let result: Result<T>;
+    try {
+      result = await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
+    } catch (error) {
+      if (isOverloaded(error)) return overloaded();
+      throw error;
+    }
     if (!result.ok) {
       diagnostic(c.env, {
         operation: name,
@@ -185,19 +189,43 @@ app.use('/v1/*', (c: C, next: Next) =>
   c.req.header('Upgrade')?.toLowerCase() === 'websocket' ? next() : browserCors(c, next)
 );
 
+// Account-erasure STS metadata lives at a separate resource from the UTS user routes.
+app.get(internalReceiver.metadataPath, c => {
+  return internalReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
+});
 app.route('/internal', internal);
 
-app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env));
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker's verifier is unconfigured.
+app.get('/.well-known/oauth-protected-resource', c =>
+  sessionSyncUserGate.metadata({ environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED })
+);
+
+app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, honoExecutionCtx(c)));
 app.route('/v1', live);
 app.route('/v1', notifications);
 
 app.use('/v1/sessions/*', async (c, next) => {
-  const principal =
-    (await authorizeTranscript(c.req.raw, c.env)) ??
-    (await authorizeCloudAgentUpload(c.req.raw, c.env)) ??
-    (await authorize(c.req.raw, c.env));
-  if (principal instanceof Response) return principal;
+  const transcript = await authorizeTranscript(c.req.raw, c.env, honoExecutionCtx(c));
+  if (transcript instanceof Response) return transcript;
+  let principal: Principal | undefined = transcript;
+  let hostedProducer: HostedProducer | undefined;
+  if (principal === undefined) {
+    // The Cloud Agent upload credential carries the authenticated runtime allocation; a human or
+    // local CLI credential never does, so a hosted session can never be written by one.
+    const upload = await authorizeCloudAgentUpload(c.req.raw, c.env);
+    if (upload instanceof Response) return upload;
+    if (upload !== undefined) {
+      principal = upload.principal;
+      hostedProducer = upload.hostedProducer;
+    }
+  }
+  if (principal === undefined) {
+    const human = await authorize(c.req.raw, c.env, honoExecutionCtx(c));
+    if (human instanceof Response) return human;
+    principal = human;
+  }
   c.set('principal', principal);
+  c.set('hostedProducer', hostedProducer);
   const metrics = requestMetrics(c.req.raw);
   if (metrics) metrics.tenant = principal.tenant.type;
   // Reads and batches buy request credits in their session object.
@@ -231,7 +259,12 @@ app.put('/v1/sessions/:id', async c => {
     sessionID: sessionID.value,
     request: request.data,
   };
-  const result = await call(c, input.sessionID, async s => await s.register(input), 'register');
+  const result = await call(
+    c,
+    input.sessionID,
+    async s => await s.register(input, c.get('hostedProducer')),
+    'register'
+  );
   if (!result.ok) return failure(result.error);
   return json(result.value.state, result.value.created ? 201 : 200);
 });
@@ -253,7 +286,12 @@ app.post('/v1/sessions/:id/batches', async c => {
   if (!body.ok) return failure(body.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value, body: body.value };
   return respond(
-    await call(c, input.sessionID, async s => await s.applyBatch(input), 'applyBatch')
+    await call(
+      c,
+      input.sessionID,
+      async s => await s.applyBatch(input, c.get('hostedProducer')),
+      'applyBatch'
+    )
   );
 });
 
@@ -269,7 +307,14 @@ app.put('/v1/sessions/:id/status', async c => {
     sessionID: sessionID.value,
     request: request.data,
   };
-  return respond(await call(c, input.sessionID, stub => stub.setStatus(input), 'setStatus'));
+  return respond(
+    await call(
+      c,
+      input.sessionID,
+      stub => stub.setStatus(input, c.get('hostedProducer')),
+      'setStatus'
+    )
+  );
 });
 
 app.get('/v1/sessions/:id/entities', async c => {
@@ -321,7 +366,12 @@ app.put('/v1/sessions/:id/blobs/:hash', async c => {
     sessionID: sessionID.value,
     blob: { hash: hash.data, bytes },
   };
-  const begun = await call(c, input.sessionID, async s => await s.beginBlob(input), 'beginBlob');
+  const begun = await call(
+    c,
+    input.sessionID,
+    async s => await s.beginBlob(input, c.get('hostedProducer')),
+    'beginBlob'
+  );
   if (!begun.ok) return failure(begun.error);
   const body = (c.req.raw.body ?? new Blob([]).stream()) as ReadableStream<Uint8Array>;
   if (begun.value.status === 'ready') {
@@ -338,18 +388,28 @@ app.put('/v1/sessions/:id/blobs/:hash', async c => {
       uploadBlob(c.env.SESSION_SYNC_R2, upload, body, hash.data, bytes)
     );
   } catch (error) {
-    await call(c, input.sessionID, async s => await s.abortBlob(attemptInput), 'abortBlob');
+    await call(
+      c,
+      input.sessionID,
+      async s => await s.abortBlob(attemptInput, c.get('hostedProducer')),
+      'abortBlob'
+    );
     throw error;
   }
   if (!uploaded.ok) {
-    await call(c, input.sessionID, async s => await s.abortBlob(attemptInput), 'abortBlob');
+    await call(
+      c,
+      input.sessionID,
+      async s => await s.abortBlob(attemptInput, c.get('hostedProducer')),
+      'abortBlob'
+    );
     return failure(uploaded.error);
   }
 
   const committed = await call(
     c,
     input.sessionID,
-    async s => await s.commitBlob(attemptInput),
+    async s => await s.commitBlob(attemptInput, c.get('hostedProducer')),
     'commitBlob'
   );
   if (!committed.ok) return failure(committed.error);

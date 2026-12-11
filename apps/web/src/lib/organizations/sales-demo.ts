@@ -19,6 +19,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+
 import { demoOrganizationSettings } from './sales-demo-settings';
 import { populateSalesDemoUsage } from './sales-demo-usage';
 

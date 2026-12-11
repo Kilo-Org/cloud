@@ -5,6 +5,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { unstable_readConfig, unstable_startWorker } from 'wrangler';
+import {
+  STS_STAND_IN_TOKEN,
+  devOptions,
+  startStsStandIn,
+  stsService,
+} from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const EVENT = 'usage_ingest_final_attempt_failed';
@@ -33,7 +39,10 @@ it('logs the final retry in workerd only for the last allowed failed delivery', 
     );
   });
   const directory = await mkdtemp(join(tmpdir(), 'usage-final-attempt-'));
+  const registry = join(directory, 'registry');
+  const stsName = 'usage-final-attempt-sts';
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
+  let sts: Awaited<ReturnType<typeof startStsStandIn>> | undefined;
   const logs: { level?: string; message?: string }[] = [];
   try {
     await new Promise<void>((resolve, reject) => {
@@ -55,19 +64,18 @@ it('logs the final retry in workerd only for the last allowed failed delivery', 
         compatibility_flags: service.compatibility_flags,
         vars: {
           ...service.vars,
+          // A loopback writer is a local destination: the production environment refuses it.
+          STS_ENVIRONMENT: 'development',
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-          USAGE_WRITER_SECRET: 'synthetic-writer-secret',
         },
+        services: [stsService(stsName)],
       })
     );
+    sts = await startStsStandIn(stsName, registry);
     worker = await unstable_startWorker({
       config,
       dev: {
-        remote: false,
-        persist: false,
-        server: { hostname: '127.0.0.1', port: 0 },
-        inspector: false,
-        watch: false,
+        ...devOptions(registry),
         structuredLogsHandler: (log: { level?: string; message?: string }) => logs.push(log),
       },
     });
@@ -106,11 +114,12 @@ it('logs the final retry in workerd only for the last allowed failed delivery', 
     const acknowledged = await entrypoint.queue('local-usage', delivery(21));
     expect(acknowledged.explicitAcks).toEqual(['queue-21']);
     expect(finalLines()).toHaveLength(1);
-    expect(JSON.stringify(logs)).not.toContain('synthetic-writer-secret');
+    expect(JSON.stringify(logs)).not.toContain(STS_STAND_IN_TOKEN);
   } finally {
     try {
       await worker?.dispose();
     } finally {
+      await sts?.dispose();
       writer.closeAllConnections();
       if (writer.listening) {
         await new Promise<void>((resolve, reject) =>

@@ -18,6 +18,8 @@ import 'server-only';
 
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
+import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
@@ -28,8 +30,10 @@ import {
   getIntegrationsByOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import * as githubAppsService from '@/lib/integrations/github-apps-service';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { fetchGitHubBranchHead } from '@/lib/cloud-agent/github-branch-ops';
 import { isGitHubRateLimitError } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import {
   fetchGitLabBranchHead,
   fetchGitLabBranches,
@@ -195,6 +199,10 @@ const githubBranchesUnavailableMessage = 'GitHub did not answer the branch list.
  * repository refusal. The callers handle 403 and 404 themselves, because only
  * they know whether another installation may still see the repository.
  *
+ * The service layer already classified an oversized listing as
+ * `PAYLOAD_TOO_LARGE`, and this mapper returns an already-classified
+ * `TRPCError` unchanged.
+ *
  * A 5xx is provider-side and stays retryable; Octokit also reports a request
  * that got no response as a 500. A 401 is the installation credential itself
  * being refused, which a reconnect fixes; a 451 is GitHub blocking the
@@ -238,6 +246,21 @@ function isRepositoryUnreachable(error: unknown): boolean {
   if (error instanceof TRPCError) return error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN';
   const status = refusalStatus(error);
   return status === 404 || status === 403;
+}
+
+function githubIpAllowListTrpcError(): TRPCError {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'cloud_agent.github_branch_head_denied',
+      reason: GITHUB_IP_ALLOW_LIST_ERROR,
+    })
+  );
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message:
+      'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.',
+    cause: new UpstreamApiError(GITHUB_IP_ALLOW_LIST_ERROR),
+  });
 }
 
 /**
@@ -615,6 +638,23 @@ async function getGitHubBranchHead(
     return head === null ? { missing: true } : head;
   };
 
+  /**
+   * One installation with no alternative to walk to, so its answer is the
+   * connection's own: a refused credential takes the reconnect state and a
+   * rate limit stays retryable, the same classes the branch list answers for
+   * one connection.
+   */
+  const callOnly = async (integration: GitHubIntegrationRow): Promise<ProviderBranchHead> => {
+    try {
+      return await call(integration);
+    } catch (error) {
+      if (isGitHubRateLimitError(error)) throw githubRateLimitTrpcError(error);
+      if (refusalStatus(error) === 401) throw githubCredentialRefusedTrpcError(error);
+      if (isGitHubIpAllowListDenial(error)) throw githubIpAllowListTrpcError();
+      throw error;
+    }
+  };
+
   if (input.githubIntegrationId) {
     const integration = await getGitHubIntegrationById(owner, input.githubIntegrationId);
     if (!integration || !isPlatformIntegrationHealthy(integration)) {
@@ -623,7 +663,7 @@ async function getGitHubBranchHead(
         message: inactiveConnectionMessage('GitHub'),
       });
     }
-    return call(integration);
+    return callOnly(integration);
   }
 
   if (owner.type === 'org') {
@@ -647,19 +687,32 @@ async function getGitHubBranchHead(
     ];
     let lastError: unknown;
     let rateLimitError: unknown;
+    let credentialError: unknown;
+    let ipAllowListDenied = false;
     for (const integration of candidates) {
       try {
-        return await call(integration);
+        const head = await call(integration);
+        if (ipAllowListDenied && 'missing' in head) break;
+        return head;
       } catch (error) {
         if (isGitHubRateLimitError(error)) {
           rateLimitError ??= error;
           continue;
         }
+        // A refused credential belongs to one installation; another may still
+        // resolve the branch, so the reconnect state wins only if none does.
+        if (refusalStatus(error) === 401) {
+          credentialError ??= error;
+          continue;
+        }
         if (!isRepositoryUnreachable(error)) throw error;
+        ipAllowListDenied ||= isGitHubIpAllowListDenial(error);
         lastError = error;
       }
     }
     if (rateLimitError) throw githubRateLimitTrpcError(rateLimitError);
+    if (credentialError) throw githubCredentialRefusedTrpcError(credentialError);
+    if (ipAllowListDenied) throw githubIpAllowListTrpcError();
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: githubRepositoryNotFoundMessage,
@@ -668,7 +721,7 @@ async function getGitHubBranchHead(
   }
 
   const integration = await requireActiveIntegration(owner, PLATFORM.GITHUB, 'GitHub');
-  return call(integration);
+  return callOnly(integration);
 }
 
 async function getGitLabBranchHead(

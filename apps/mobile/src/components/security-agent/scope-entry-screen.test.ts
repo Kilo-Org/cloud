@@ -27,7 +27,6 @@ let roles: { organizationId: string; organizationName: string; role: string }[] 
 let queryClient = new QueryClient();
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 let previousOnline = true;
-let mintFailed = false;
 let configHold: Promise<boolean> | undefined = undefined;
 let deniedProcedures = new Set<string>();
 let sessionAuthRequired = false;
@@ -55,9 +54,19 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://settings.test' }));
-// The hand-off helper imports the browser launcher, which reaches a native
-// module no test project loads; this suite needs the mint, not the launch.
+// The scope title reads the shared memberships hook, which reads the auth
+// token; mock it so this suite does not load the real auth module.
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
+// The hand-off helper imports the browser launcher and toast, which reach native
+// modules no test project loads; this suite reads the URL, not the launch.
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
+vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
+  openAuthorizationAndWaitForReturn: vi.fn(),
+  reportLateLaunchFailure: vi.fn(),
+}));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   useColorScheme: () => 'light',
@@ -119,12 +128,6 @@ function host(root: TestRenderer.ReactTestInstance, type: string) {
 function procedureFor(input: RequestInfo | URL) {
   return new URL(input instanceof Request ? input.url : input).pathname.split('.').at(-1) ?? '';
 }
-/** The hand-off targets the screen asked the server to mint, in call order. */
-function mintTargets(): unknown[] {
-  return transport.mock.calls
-    .filter(([input]) => procedureFor(input) === 'mintHandoff')
-    .map(([, init]) => JSON.parse(init?.body as string));
-}
 async function advanceBy() {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10);
@@ -160,7 +163,6 @@ beforeEach(() => {
   });
   permissionData = { hasIntegration: true, hasPermissions: true, reauthorizeUrl: null };
   configData = structuredClone(securityConfigFixture);
-  mintFailed = false;
   configHold = undefined;
   deniedProcedures = new Set();
   sessionAuthRequired = false;
@@ -175,9 +177,6 @@ beforeEach(() => {
     await Promise.resolve();
     if (configHold && procedureFor(input) === 'getConfig') {
       await configHold;
-    }
-    if (mintFailed && procedureFor(input) === 'mintHandoff') {
-      throw new Error('Setup failed');
     }
     if (heldProcedures.has(procedureFor(input))) {
       await new Promise<void>(resolve => {
@@ -222,7 +221,6 @@ beforeEach(() => {
       getConfig: configData,
       getRepositories: repositoriesData,
       list: roles,
-      mintHandoff: { path: '/app-shell/handoff?token=handoff-token' },
     };
     return Response.json({ result: { data: data[procedureFor(input)] } });
   });
@@ -237,87 +235,30 @@ afterEach(() => {
 });
 
 describe.each(['personal', 'org_123'])('ScopeEntryScreen %s routing', scope => {
-  it.each([false, true])('mints a setup URL with hasIntegration=%s', async hasIntegration => {
-    permissionData = { hasIntegration, hasPermissions: false, reauthorizeUrl: null };
-    const root = await mount(scope);
-    const setup = host(root, 'SecurityAgentSetup')[0];
-    const url = new URL(setup?.props.url as string);
-    expect(url.origin).toBe('https://settings.test');
-    expect(url.pathname).toBe('/app-shell/handoff');
-    expect(url.searchParams.get('token')).toBe('handoff-token');
-    expect(setup?.props.buttonLabel).toBe(
-      hasIntegration ? 'Re-authorize GitHub App' : 'Install GitHub App'
-    );
-    expect(host(root, 'Switch')).toHaveLength(0);
-    expect(host(root, 'DashboardScreen')).toHaveLength(0);
-    // The screen hands off to the install page for its own owner and nobody else.
-    expect(mintTargets()).toEqual([
-      scope === 'personal' ? { page: 'github-app' } : { page: 'github-app', organizationId: scope },
-    ]);
-  });
-
   it.each([false, true])(
-    'keeps the setup screen usable when setup mint fails with integration=%s',
+    'opens the shell start URL with hasIntegration=%s',
     async hasIntegration => {
       permissionData = { hasIntegration, hasPermissions: false, reauthorizeUrl: null };
-      mintFailed = true;
-      const root = await mount(scope);
-      expect(host(root, 'ScreenHeader')).toHaveLength(1);
-      expect(host(root, 'PlatformErrorScreen')).toHaveLength(0);
-      expect(host(root, 'QueryError')).toHaveLength(0);
-      const setup = host(root, 'SecurityAgentSetup')[0];
-      expect(setup).toBeDefined();
-      expect(setup?.props.url).toBeUndefined();
-      // A press resolves (re-mints) the URL; still failing, it reports none.
-      const resolve = setup?.props.resolveUrl as (() => Promise<unknown>) | undefined;
-      await expect(resolve?.()).resolves.toBeUndefined();
-      expect(
-        transport.mock.calls.filter(([input]) => procedureFor(input) === 'mintHandoff')
-      ).toHaveLength(2);
-    }
-  );
-
-  it.each([false, true])(
-    'resolves a fresh URL on press after a mount-time mint failure with integration=%s',
-    async hasIntegration => {
-      permissionData = { hasIntegration, hasPermissions: false, reauthorizeUrl: null };
-      mintFailed = true;
       const root = await mount(scope);
       const setup = host(root, 'SecurityAgentSetup')[0];
-      expect(setup?.props.url).toBeUndefined();
-      mintFailed = false;
-      const resolve = setup?.props.resolveUrl as (() => Promise<unknown>) | undefined;
-      const resolved = new URL((await resolve?.()) as string);
-      expect(resolved.origin + resolved.pathname).toBe('https://settings.test/app-shell/handoff');
-      expect(resolved.searchParams.get('token')).toBe('handoff-token');
-      expect(mintTargets().at(-1)).toEqual(
+      const url = new URL(setup?.props.url as string);
+      expect(url.origin).toBe('https://settings.test');
+      expect(url.pathname).toBe('/app-shell/handoff/start');
+      // The screen hands off to the install page for its own owner and nobody else.
+      expect(Object.fromEntries(url.searchParams)).toEqual(
         scope === 'personal'
           ? { page: 'github-app' }
           : { page: 'github-app', organizationId: scope }
       );
+      expect(setup?.props.buttonLabel).toBe(
+        hasIntegration ? 'Re-authorize GitHub App' : 'Install GitHub App'
+      );
+      expect(host(root, 'Switch')).toHaveLength(0);
+      expect(host(root, 'DashboardScreen')).toHaveLength(0);
     }
   );
 
-  it.each([false, true])(
-    'keeps the setup mounted during a press-time re-mint with integration=%s',
-    async hasIntegration => {
-      permissionData = { hasIntegration, hasPermissions: false, reauthorizeUrl: null };
-      const root = await mount(scope);
-      const setup = host(root, 'SecurityAgentSetup')[0];
-      if (!setup) {
-        throw new Error('expected the setup screen');
-      }
-      act(() => {
-        void (setup.props.resolveUrl as () => Promise<unknown>)();
-      });
-      expect(host(root, 'SecurityAgentSetup')).toHaveLength(1);
-      expect(host(root, 'Skeleton')).toHaveLength(0);
-      await advanceBy();
-      expect(host(root, 'SecurityAgentSetup')[0]?.props.url).toBeDefined();
-    }
-  );
-
-  it('uses the server reauthorization URL without minting another token', async () => {
+  it('uses the server reauthorization URL', async () => {
     permissionData = {
       hasIntegration: true,
       hasPermissions: false,
@@ -326,136 +267,14 @@ describe.each(['personal', 'org_123'])('ScopeEntryScreen %s routing', scope => {
     const root = await mount(scope);
     expect(host(root, 'SecurityAgentSetup')[0]?.props.url).toBe(permissionData.reauthorizeUrl);
     expect(host(root, 'Switch')).toHaveLength(0);
-    expect(transport.mock.calls.some(([input]) => procedureFor(input) === 'mintHandoff')).toBe(
-      false
-    );
   });
 
-  it.each([false, true])(
-    'opens the configured destination without minting when enabled=%s',
-    async isEnabled => {
-      configData.isEnabled = isEnabled;
-      const root = await mount(scope);
-      expect(host(root, 'DashboardScreen')).toHaveLength(isEnabled ? 1 : 0);
-      expect(host(root, 'Switch')).toHaveLength(isEnabled ? 0 : 1);
-      expect(host(root, 'SecurityAgentSetup')).toHaveLength(0);
-      expect(transport.mock.calls.some(([input]) => procedureFor(input) === 'mintHandoff')).toBe(
-        false
-      );
-    }
-  );
-});
-
-describe('ScopeEntryScreen GitHub install capability', () => {
-  // `appShell.mintHandoff` is the authority on who may start an
-  // organization installation: it resolves the caller through
-  // `ensureOrganizationAccess`, which also elevates a Kilo admin and accepts a
-  // parent-organization role. The entry therefore offers the press and lets the
-  // server refuse it, so a device-side membership read cannot deny a caller the
-  // server admits.
-  it.each(['member', 'billing_manager'])(
-    'shows the read-only notice once the mint refuses a %s',
-    async role => {
-      roles = [{ organizationId: 'org_123', organizationName: 'Drain Labs', role }];
-      permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-      deniedProcedures = new Set(['mintHandoff']);
-
-      const root = await mount('org_123');
-      const setup = host(root, 'SecurityAgentSetup')[0];
-
-      expect(setup?.props.readOnlyNotice).toBe(
-        'Ask an organization owner or admin to connect GitHub.'
-      );
-      expect(setup?.props.url).toBeUndefined();
-    }
-  );
-
-  it('keeps the press when the membership read cannot name a role for the organization', async () => {
-    // An organization reached through the server's parent-organization role has
-    // no direct row here; its mint still succeeds, so the unresolved device-side
-    // role must not withhold the press.
-    roles = [{ organizationId: 'parent_123', organizationName: 'Parent', role: 'member' }];
-    permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-
-    const root = await mount('org_123');
-    const setup = host(root, 'SecurityAgentSetup')[0];
-
-    expect(setup?.props.readOnlyNotice).toBeUndefined();
-    expect(new URL(setup?.props.url as string).pathname).toBe('/app-shell/handoff');
-  });
-
-  it.each(['owner', 'admin'])('keeps the install press for an %s', async role => {
-    roles = [{ organizationId: 'org_123', organizationName: 'Drain Labs', role }];
-    permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-
-    const root = await mount('org_123');
-    const setup = host(root, 'SecurityAgentSetup')[0];
-
-    expect(setup?.props.readOnlyNotice).toBeUndefined();
-    expect(new URL(setup?.props.url as string).pathname).toBe('/app-shell/handoff');
-    expect(
-      transport.mock.calls.filter(([input]) => procedureFor(input) === 'mintHandoff')
-    ).toHaveLength(1);
-  });
-
-  it('keeps the retryable press when the mint fails for any other reason', async () => {
-    // Only a refused role retires the action; a transport or server failure
-    // leaves the press, which re-mints before opening.
-    permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-    failingProcedures = new Set(['mintHandoff']);
-
-    const root = await mount('org_123');
-    const setup = host(root, 'SecurityAgentSetup')[0];
-
-    expect(setup?.props.readOnlyNotice).toBeUndefined();
-    expect(setup?.props.buttonLabel).toBe('Install GitHub App');
-  });
-
-  it.each(['personal', 'org_123'])(
-    'keeps the retryable press when the %s mint answers a session auth failure',
-    async scope => {
-      // A session that expired answers UNAUTHORIZED with `data.authRequired`.
-      // The app signs out on it; retiring the press for the role notice would
-      // claim an organization role decided it, which a personal scope lacks.
-      permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-      deniedProcedures = new Set(['mintHandoff']);
-      sessionAuthRequired = true;
-
-      const root = await mount(scope);
-      const setup = host(root, 'SecurityAgentSetup')[0];
-
-      expect(setup?.props.readOnlyNotice).toBeUndefined();
-      expect(setup?.props.buttonLabel).toBe('Install GitHub App');
-    }
-  );
-
-  it("keeps the install press while an enabled agent's role list is unread", async () => {
-    // An enabled agent with no connection reaches the connect view before the
-    // shared membership list lands. Withholding the press on that unresolved
-    // role would hide the only action from the owner who can take it.
-    configData.isEnabled = true;
-    roles = [];
-    heldProcedures = new Set(['list']);
-    permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-
-    const root = await mount('org_123');
-    const setup = host(root, 'SecurityAgentSetup')[0];
-
-    expect(setup?.props.readOnlyNotice).toBeUndefined();
-    expect(setup?.props.buttonLabel).toBe('Install GitHub App');
-    releaseHeld?.();
-  });
-
-  it('never withholds the personal install press', async () => {
-    permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-
-    const root = await mount('personal');
-    const setup = host(root, 'SecurityAgentSetup')[0];
-
-    expect(setup?.props.readOnlyNotice).toBeUndefined();
-    expect(
-      transport.mock.calls.filter(([input]) => procedureFor(input) === 'mintHandoff')
-    ).toHaveLength(1);
+  it.each([false, true])('opens the configured destination when enabled=%s', async isEnabled => {
+    configData.isEnabled = isEnabled;
+    const root = await mount(scope);
+    expect(host(root, 'DashboardScreen')).toHaveLength(isEnabled ? 1 : 0);
+    expect(host(root, 'Switch')).toHaveLength(isEnabled ? 0 : 1);
+    expect(host(root, 'SecurityAgentSetup')).toHaveLength(0);
   });
 });
 
@@ -471,8 +290,8 @@ describe('ScopeEntryScreen names the scope it acts on', () => {
     };
     const root = await mount('org_123');
     const header = host(root, 'ScreenHeader')[0];
-    expect(header?.props.title).toBe('Drain Labs');
-    expect(header?.props.eyebrow).toBe('Security Agent');
+    expect(header?.props.title).toBe('Security Agent');
+    expect(header?.props.subtitle).toBe('Drain Labs');
   });
 
   it('names the personal scope on the reauthorize view', async () => {
@@ -483,30 +302,30 @@ describe('ScopeEntryScreen names the scope it acts on', () => {
     };
     const root = await mount('personal');
     const header = host(root, 'ScreenHeader')[0];
-    expect(header?.props.title).toBe('Personal');
-    expect(header?.props.eyebrow).toBe('Security Agent');
+    expect(header?.props.title).toBe('Security Agent');
+    expect(header?.props.subtitle).toBe('Personal');
   });
 
   it('names the organization on the load-failure view', async () => {
     failingProcedures = new Set(['getConfig']);
     const root = await mount('org_123');
     const failure = host(root, 'PlatformErrorScreen')[0];
-    expect(failure?.props.title).toBe('Drain Labs');
-    expect(failure?.props.eyebrow).toBe('Security Agent');
+    expect(failure?.props.title).toBe('Security Agent');
+    expect(failure?.props.subtitle).toBe('Drain Labs');
   });
 
   it('names the organization on the no-access view', async () => {
     deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
     const root = await mount('org_123');
     const denied = host(root, 'ScopeAccessDeniedScreen')[0];
-    expect(denied?.props.title).toBe('Drain Labs');
-    expect(denied?.props.eyebrow).toBe('Security Agent');
+    expect(denied?.props.title).toBe('Security Agent');
+    expect(denied?.props.subtitle).toBe('Drain Labs');
   });
 
   it('keeps the header line while the membership list is still loading', async () => {
     // The name arrives with the shared membership list. Until then the header
-    // keeps a placeholder title rather than an empty line, so the body does not
-    // move when the real name lands.
+    // keeps a placeholder subtitle rather than an empty line, so the body does
+    // not move when the real name lands.
     heldProcedures = new Set(['list']);
     permissionData = {
       hasIntegration: true,
@@ -515,8 +334,8 @@ describe('ScopeEntryScreen names the scope it acts on', () => {
     };
     const root = await mount('org_123');
     const header = host(root, 'ScreenHeader')[0];
-    expect(header?.props.title).toBe('Organization');
-    expect(header?.props.eyebrow).toBe('Security Agent');
+    expect(header?.props.title).toBe('Security Agent');
+    expect(header?.props.subtitle).toBe('Organization');
     releaseHeld?.();
   });
 });
@@ -586,9 +405,10 @@ describe('ScopeEntryScreen cached destination', () => {
   });
 
   it('keeps the cached destination while connectivity pauses its reads', async () => {
-    // A save on a flaky connection can land here with every read paused. The
-    // cached config still renders the dashboard, so the screen must not report
-    // a load failure the user would read as a lost save.
+    // A save on a flaky connection can land here with the config and GitHub
+    // status reads paused. The cached config still renders the dashboard, and
+    // the role read settles into its own failure, so the screen must not
+    // report a load failure the user would read as a lost save.
     configData.isEnabled = true;
     onlineManager.setOnline(false);
     const trpc = createTRPCOptionsProxy<MobileRouter>({ client: trpcClient, queryClient });
@@ -602,7 +422,8 @@ describe('ScopeEntryScreen cached destination', () => {
   });
 
   it('keeps the load-error screen when the paused reads cannot name a destination', async () => {
-    // No cached config: the setup gates genuinely need the paused reads.
+    // No cached config: the setup gates genuinely need the config and GitHub
+    // status reads, which pause here.
     onlineManager.setOnline(false);
     const root = await mount('personal');
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);
@@ -621,10 +442,6 @@ describe('ScopeEntryScreen organization access', () => {
     expect(host(root, 'ScopeAccessDeniedScreen')[0]?.props.kind).toBe('denied');
     expect(host(root, 'SecurityAgentSetup')).toHaveLength(0);
     expect(host(root, 'DashboardScreen')).toHaveLength(0);
-    // No hand-off token is minted for a scope the reader cannot use.
-    expect(transport.mock.calls.some(([input]) => procedureFor(input) === 'mintHandoff')).toBe(
-      false
-    );
   });
 
   it('keeps cached organization data out of view when one of its queries is denied', async () => {
@@ -758,8 +575,12 @@ describe.each([
     }
   );
 
-  it('recovers a paused organization capability without changing other queries or future fetching', async () => {
+  it('recovers a settled organization capability failure without changing other queries or future fetching', async () => {
     onlineManager.setOnline(false);
+    // The capability read comes through the hook that owns the shared options,
+    // so it settles offline instead of pausing: the request runs and fails
+    // without reaching the server.
+    unreachableProcedures = new Set(['list']);
     const trpc = createTRPCOptionsProxy<MobileRouter>({ client: trpcClient, queryClient });
     const configKey = trpc.organizations.securityAgent.getConfig.queryKey({
       organizationId: 'org_123',
@@ -769,21 +590,30 @@ describe.each([
       try {
         await queryClient.query(other);
       } catch {
-        // Offline: the fetch stays paused for the retry path.
+        // Offline: this read keeps the paused fetch the assertions pin below.
       }
     })();
     queryClient.setQueryData(configKey, configData);
     const root = await mount('org_123', Screen);
+    // The role read fails without pausing: the shared options run it past the
+    // offline manager, so it settles into an error the screen can name.
+    expect(queryClient.getQueryState(trpc.organizations.list.queryKey())).toMatchObject({
+      status: 'error',
+      fetchStatus: 'idle',
+    });
     const error = host(root, 'PlatformErrorScreen')[0];
-    // The inline entry shows its own load-failure surface, and a paused read
-    // is an offline one: the description names the connection on the first
-    // screen. The standalone settings screen names the failed read.
+    // The inline entry shows its own load-failure surface, and a failed read
+    // that never reached the server is the connection: the description names
+    // it on the first screen. The standalone settings screen names the read.
     expect(error?.props.errorTitle).toBe(
       presentation === 'inline' ? 'Could not load Security Agent' : undefined
     );
     expect(error?.props.message ?? error?.props.errorTitle).toBe(
       presentation === 'inline' ? CONNECTION_COPY : 'Could not load permissions'
     );
+    // The retry forces every failed read past the offline manager, so the role
+    // read answers on this attempt.
+    unreachableProcedures = new Set();
     await retry(root);
     expect(host(root, 'Switch')[0]?.props.disabled).toBe(false);
     expect(queryClient.getQueryState(other.queryKey)?.fetchStatus).toBe('paused');

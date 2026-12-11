@@ -1,25 +1,68 @@
 import type { WebhookDeliveryMessage } from './util/queue';
 import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
+import { readTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
-import { withDORetry } from './util/do-retry';
 import {
   CreatorExecutionAuthorizationError,
   getTokenMintingService,
 } from './services/token-minting-service.js';
-import { classifyInitiateResponse } from './initiate-response';
+import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import {
+  readUnconfirmedSessionRegistration,
+  UnconfirmedSessionRegistrationError,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+} from '@kilocode/worker-utils/github-authorization';
+import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
 import {
   isSelectableSandboxAllocation,
   normalizeSandboxAllocation,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { z } from 'zod';
-import { getSecretValue } from './util/secret';
+import { readSecret, SecretSourceUnavailableError } from './secrets';
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
+import {
+  STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+} from '@kilocode/sts-contracts';
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  CloudAgentCredentialRefusedError,
+  CloudAgentCredentialUnavailableError,
+  cloudAgentServiceBearer,
+} from './cloud-agent-service-token';
+import { executionCallbackAcceptance } from './util/callback-sts';
+
+async function rejectCloudAgentRedirect(response: Response): Promise<void> {
+  if (response.status < 300 || response.status >= 400) return;
+  await response.body?.cancel();
+  throw new Error('Cloud Agent returned an unexpected redirect');
+}
+
+/** The longest pause a `Retry-After` from the session prepare may ask for. */
+const PREPARE_RETRY_AFTER_MAX_SECONDS = 300;
+
+/**
+ * A `Retry-After` delta-seconds header as the queue's delay, clamped to 1..300 s. Anything else,
+ * an HTTP-date or a malformed value included, asks for no particular delay.
+ */
+function prepareRetryDelayFrom(headers: Headers): number | undefined {
+  const value = headers.get('retry-after');
+  if (value === null || !/^\d+$/.test(value.trim())) return undefined;
+  const seconds = Number(value);
+  return Math.min(PREPARE_RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
+}
 
 // Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
 const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
@@ -51,15 +94,45 @@ async function failRequest(
   requestId: string,
   message: string
 ): Promise<void> {
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(requestId, {
-        process_status: 'failed',
-        completed_at: new Date().toISOString(),
-        error_message: message,
-      }),
-    'updateRequest'
+  await stub.updateRequest(requestId, {
+    process_status: 'failed',
+    completed_at: new Date().toISOString(),
+    error_message: message,
+  });
+}
+
+async function failClaimed(
+  stub: DurableObjectStub<TriggerDO>,
+  requestId: string,
+  sessionId: string,
+  message: string
+): Promise<void> {
+  await stub.settleExecutionCallback(requestId, sessionId, {
+    process_status: 'failed',
+    completed_at: new Date().toISOString(),
+    error_message: message,
+  });
+}
+
+/**
+ * Fails a request this delivery has not claimed (TriggerDO.failUnclaimedRequest): only while it is
+ * still `captured`, or holds `dispatch`, this delivery's own claim whose answer was lost. A request
+ * another delivery claimed keeps its dispatch.
+ */
+async function failUnclaimed(
+  stub: DurableObjectStub<TriggerDO>,
+  requestId: string,
+  message: string,
+  dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null
+): Promise<{ failed: boolean }> {
+  return stub.failUnclaimedRequest(
+    requestId,
+    {
+      process_status: 'failed',
+      completed_at: new Date().toISOString(),
+      error_message: message,
+    },
+    dispatch
   );
 }
 
@@ -196,15 +269,10 @@ export async function processKiloclawChatMessage(
   // allow normal retries. On retry after this point, the outer guard in
   // processWebhookMessage sees 'inprogress' without a cloudAgentSessionId
   // and acks the message.
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(webhook.requestId, {
-        process_status: 'inprogress',
-        started_at: new Date().toISOString(),
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(webhook.requestId, {
+    process_status: 'inprogress',
+    started_at: new Date().toISOString(),
+  });
 
   // The request is now `inprogress` in the DO. Any path out of this
   // function from here on must either flip it to `success` or `failed`,
@@ -254,15 +322,10 @@ export async function processKiloclawChatMessage(
     messageId: result.messageId,
   });
 
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(webhook.requestId, {
-        process_status: 'success',
-        completed_at: new Date().toISOString(),
-      }),
-    'updateRequest'
-  );
+  await stub.updateRequest(webhook.requestId, {
+    process_status: 'success',
+    completed_at: new Date().toISOString(),
+  });
 }
 
 async function processWebhookMessage(
@@ -272,7 +335,14 @@ async function processWebhookMessage(
   const webhook = message.body;
   let sessionCreated = false;
   let canRetryInitiate = false;
+  let prepareRetryDelaySeconds: number | undefined;
   let cloudAgentSessionId: string | null = null;
+  // An unread request may already belong to another delivery. Use the conditional failure
+  // write until this delivery knows its path or has confirmed its own session claim.
+  let awaitingClaim = true;
+  let requestRead = false;
+  // The session id and capability hash this delivery is claiming the request with, once prepared.
+  let claimingDispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null;
   let isExistingChatDelivery = false;
 
   logger.info('Processing webhook delivery', {
@@ -287,17 +357,10 @@ async function processWebhookMessage(
     const stub = env.TRIGGER_DO.get(doId);
 
     const [request, triggerConfig] = await Promise.all([
-      withDORetry(
-        () => stub,
-        doStub => doStub.getRequest(webhook.requestId),
-        'getRequest'
-      ),
-      withDORetry(
-        () => stub,
-        async (doStub): Promise<TriggerConfig | null> => await doStub.getConfig(),
-        'getConfig'
-      ),
+      stub.getRequest(webhook.requestId),
+      readTriggerConfig(stub),
     ]);
+    requestRead = true;
 
     if (!request) {
       logger.error('Request evicted before processing - data loss', {
@@ -316,29 +379,26 @@ async function processWebhookMessage(
         triggerId: webhook.triggerId,
         requestId: webhook.requestId,
       });
-      await withDORetry(
-        () => stub,
-        doStub =>
-          doStub.updateRequest(webhook.requestId, {
-            process_status: 'failed',
-            completed_at: new Date().toISOString(),
-            error_message: 'Trigger configuration not found - trigger may have been deleted',
-          }),
-        'updateRequest'
-      );
+      const configMissing = 'Trigger configuration not found - trigger may have been deleted';
+      // A request read as `captured` may since have been claimed by another delivery.
+      if (request.processStatus === 'captured') {
+        await failUnclaimed(stub, webhook.requestId, configMissing);
+      } else if (request.processStatus === 'inprogress') {
+        if (request.cloudAgentSessionId) {
+          await failClaimed(stub, webhook.requestId, request.cloudAgentSessionId, configMissing);
+        } else {
+          await failRequest(stub, webhook.requestId, configMissing);
+        }
+      }
       message.ack();
       return;
     }
 
     if (triggerConfig.targetType === 'cloud_agent_chat') {
       isExistingChatDelivery = true;
+      awaitingClaim = false;
       if (request.processStatus === 'captured' || request.processStatus === 'inprogress') {
-        await deliverExistingChatMessage(
-          env,
-          () => env.TRIGGER_DO.get(doId),
-          request,
-          triggerConfig
-        );
+        await deliverExistingChatMessage(env, stub, request, triggerConfig);
       }
       message.ack();
       return;
@@ -358,6 +418,7 @@ async function processWebhookMessage(
     }
 
     if (triggerConfig.targetType === 'kiloclaw_chat') {
+      awaitingClaim = false;
       if (triggerConfig.executionUserId != null) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution is not supported for KiloClaw triggers'
@@ -368,6 +429,10 @@ async function processWebhookMessage(
       return;
     }
 
+    // A captured request is not this delivery's until its claim confirms; an `inprogress` one
+    // with a session was claimed by the dispatch whose session this delivery now follows.
+    awaitingClaim = cloudAgentSessionId === null;
+
     // Cloud Agent path — extract and guard required fields (guaranteed non-null by DB
     // CHECK constraint, but TypeScript can't infer this from the targetType branch above)
     const {
@@ -377,23 +442,41 @@ async function processWebhookMessage(
       profileId: triggerProfileId,
     } = triggerConfig;
     if (!triggerMode || !triggerModel || !triggerGithubRepo) {
-      await failRequest(
-        stub,
-        webhook.requestId,
-        'Cloud Agent trigger missing required fields (mode, model, githubRepo)'
-      );
+      const missingFields = 'Cloud Agent trigger missing required fields (mode, model, githubRepo)';
+      await (cloudAgentSessionId === null
+        ? failUnclaimed(stub, webhook.requestId, missingFields)
+        : failClaimed(stub, webhook.requestId, cloudAgentSessionId, missingFields));
       message.ack();
       return;
     }
 
     const { token } = await getOrMintToken(env, triggerConfig);
 
-    const [internalApiSecret, callbackTokenSecret] = await Promise.all([
-      getSecretValue(env.INTERNAL_API_SECRET),
-      getSecretValue(env.CALLBACK_TOKEN_SECRET),
-    ]);
-
-    if (!cloudAgentSessionId) {
+    if (cloudAgentSessionId === null) {
+      const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
+      // The receiver's legacy check is the only consumer of this HMAC. A deployment that admits
+      // STS only (production) proves every callback with the per-request capability, so reading
+      // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
+      const legacyCallbackAccepted = executionCallbackAcceptance(env)?.legacy === true;
+      const callbackToken = legacyCallbackAccepted
+        ? await deriveCallbackToken({
+            secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+            scope: 'webhook-execution-callback',
+            resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+          })
+        : null;
+      const callbackCapability = await issueCallbackCapability();
+      const callbackTarget = {
+        url: callbackUrl,
+        headers: {
+          ...(callbackToken === null ? {} : { 'X-Callback-Token': callbackToken }),
+          [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
+          'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
+          'x-webhook-namespace': webhook.namespace,
+          'x-webhook-trigger-id': webhook.triggerId,
+          'x-webhook-request-id': webhook.requestId,
+        },
+      };
       const renderedPrompt = renderPromptTemplate(triggerConfig.promptTemplate, {
         body: request.body,
         method: request.method,
@@ -408,22 +491,6 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         promptLength: renderedPrompt.length,
       });
-
-      const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
-      const callbackToken = await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'webhook-execution-callback',
-        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-      });
-      const callbackTarget = {
-        url: callbackUrl,
-        headers: {
-          'X-Callback-Token': callbackToken,
-          'x-webhook-namespace': webhook.namespace,
-          'x-webhook-trigger-id': webhook.triggerId,
-          'x-webhook-request-id': webhook.requestId,
-        },
-      };
 
       // Profile resolution (repo binding + default + explicit override) happens
       // inside cloud-agent-next. Omit the explicit override to use those defaults.
@@ -491,18 +558,23 @@ async function processWebhookMessage(
 
       let prepareResponse: Response;
       try {
+        const serviceBearer = await cloudAgentServiceBearer(
+          env.STS,
+          STS_CLOUD_AGENT_NEXT_SESSION_PREPARE
+        );
         prepareResponse = await env.CLOUD_AGENT.fetch(
           new Request('https://cloud-agent/trpc/prepareSession', {
             method: 'POST',
+            redirect: 'manual',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
-              'x-internal-api-key': internalApiSecret,
-              'x-skip-balance-check': 'true',
+              [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: serviceBearer,
             },
             body: JSON.stringify(prepareSessionBody),
           })
         );
+        await rejectCloudAgentRedirect(prepareResponse);
       } catch (error) {
         logger.error('prepareSession request failed', {
           requestId: webhook.requestId,
@@ -515,6 +587,8 @@ async function processWebhookMessage(
 
       if (!prepareResponse.ok) {
         const errorBody = await prepareResponse.text();
+        const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, errorBody);
+        if (unconfirmed) throw unconfirmed;
         const errorMessage = (() => {
           try {
             const parsed = JSON.parse(errorBody) as { error?: { message?: string } };
@@ -524,6 +598,17 @@ async function processWebhookMessage(
           }
         })();
         if (prepareResponse.status >= 500) {
+          if (prepareResponse.status === 503) {
+            const retryAfter = prepareRetryDelayFrom(prepareResponse.headers);
+            if (retryAfter !== undefined) prepareRetryDelaySeconds = retryAfter;
+            if (
+              errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
+              (errorMessage.startsWith('Repository ') &&
+                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`))
+            ) {
+              prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+            }
+          }
           throw new Error(`prepareSession failed: ${prepareResponse.status} - ${errorMessage}`);
         }
 
@@ -533,16 +618,9 @@ async function processWebhookMessage(
           error: errorBody,
         });
 
-        await withDORetry(
-          () => stub,
-          doStub =>
-            doStub.updateRequest(webhook.requestId, {
-              process_status: 'failed',
-              completed_at: new Date().toISOString(),
-              error_message: errorMessage,
-            }),
-          'updateRequest'
-        );
+        // No session was prepared, so this delivery claimed nothing: fail the request only if no
+        // other delivery has claimed it.
+        await failUnclaimed(stub, webhook.requestId, errorMessage);
         message.ack();
         return;
       }
@@ -556,41 +634,66 @@ async function processWebhookMessage(
         cloudAgentSessionId,
       });
 
-      const updateResult = await withDORetry(
-        () => stub,
-        doStub =>
-          doStub.updateRequest(webhook.requestId, {
-            process_status: 'inprogress',
-            started_at: new Date().toISOString(),
-            cloud_agent_session_id: cloudAgentSessionId ?? undefined,
-          }),
-        'updateRequest'
-      );
+      // One statement moves the request to `inprogress` with this session id and the hash of the
+      // capability its callback target carries (TriggerDO.claimDispatch). If the claim fails or its
+      // outcome is unknown, redelivery re-reads the stored row and acts on it, so no second
+      // session is initiated on a guess.
+      canRetryInitiate = true;
+      const dispatch = {
+        cloudAgentSessionId: prepareResult.result.data.cloudAgentSessionId,
+        capabilityHash: callbackCapability.hash,
+      };
+      claimingDispatch = dispatch;
+      const claim = await stub.claimDispatch(webhook.requestId, {
+        ...dispatch,
+        capabilityExpiresAt: callbackCapability.expiresAt,
+        startedAt: new Date().toISOString(),
+        workGrantId: triggerConfig.utsWorkGrantId ?? undefined,
+      });
 
-      if (updateResult.success) {
-        canRetryInitiate = true;
-      } else {
+      if (claim.outcome === 'missing') {
         logger.error('Failed to persist session id for request', {
           requestId: webhook.requestId,
           cloudAgentSessionId,
         });
+        message.ack();
+        return;
       }
+      if (claim.outcome === 'lost') {
+        // Another delivery of this request claimed it first and owns its session and capability.
+        // This session was prepared but is never initiated.
+        logger.warn('Request claimed by another dispatch; not initiating this session', {
+          requestId: webhook.requestId,
+          cloudAgentSessionId,
+          currentStatus: claim.processStatus,
+          claimedSessionId: claim.cloudAgentSessionId,
+        });
+        message.ack();
+        return;
+      }
+      awaitingClaim = false;
     }
 
     let initiateResponse: Response;
     try {
+      const bypassBearer = await cloudAgentServiceBearer(
+        env.STS,
+        STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS
+      );
       initiateResponse = await env.CLOUD_AGENT.fetch(
         new Request('https://cloud-agent/trpc/initiateFromKilocodeSessionV2', {
           method: 'POST',
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
-            'x-internal-api-key': internalApiSecret,
+            [BALANCE_BYPASS_AUTHORIZATION_HEADER]: bypassBearer,
             'x-skip-balance-check': 'true',
           },
           body: JSON.stringify({ cloudAgentSessionId }),
         })
       );
+      await rejectCloudAgentRedirect(initiateResponse);
     } catch (error) {
       logger.error('initiateFromKilocodeSessionV2 request failed', {
         requestId: webhook.requestId,
@@ -609,7 +712,7 @@ async function processWebhookMessage(
         if (initiateResponse.ok) {
           logger.info('Session initiated successfully', {
             requestId: webhook.requestId,
-            cloudAgentSessionId: cloudAgentSessionId ?? 'unknown',
+            cloudAgentSessionId,
           });
         } else {
           logger.info('Initiate response treated as idempotent success', {
@@ -628,15 +731,11 @@ async function processWebhookMessage(
           status: initiateResponse.status,
           error: initiateAction.errorMessage,
         });
-        await withDORetry(
-          () => stub,
-          doStub =>
-            doStub.updateRequest(webhook.requestId, {
-              process_status: 'failed',
-              completed_at: new Date().toISOString(),
-              error_message: initiateAction.errorMessage,
-            }),
-          'updateRequest'
+        await failClaimed(
+          stub,
+          webhook.requestId,
+          cloudAgentSessionId,
+          initiateAction.errorMessage
         );
         message.ack();
         return;
@@ -649,8 +748,12 @@ async function processWebhookMessage(
         throw new Error(initiateAction.errorMessage);
     }
   } catch (error) {
+    // A failed `sts` read happens before the send, so it is a known, retryable failure with a
+    // fixed message, not an unconfirmed delivery.
     const isUnexpectedChatError =
-      isExistingChatDelivery && !(error instanceof ExistingChatDeliveryError);
+      isExistingChatDelivery &&
+      !(error instanceof ExistingChatDeliveryError) &&
+      !(error instanceof SecretSourceUnavailableError);
     const errorMessage = isUnexpectedChatError
       ? 'Could not confirm delivery to the target Cloud Agent chat. Check the chat before retrying.'
       : error instanceof Error
@@ -661,6 +764,7 @@ async function processWebhookMessage(
       namespace: webhook.namespace,
       triggerId: webhook.triggerId,
       error: errorMessage,
+      ...(error instanceof InitiateSuccessBodyReadError && { errorCode: error.code }),
       ...(isUnexpectedChatError && {
         errorType: error instanceof Error ? error.name : typeof error,
       }),
@@ -669,6 +773,8 @@ async function processWebhookMessage(
 
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
+      !(error instanceof UnconfirmedSessionRegistrationError) &&
+      !(error instanceof CloudAgentCredentialRefusedError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&
       (!sessionCreated || canRetryInitiate) &&
       message.attempts < MAX_RETRY_ATTEMPTS
@@ -677,33 +783,46 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         attempt: message.attempts,
       });
-      message.retry();
+      const retryDelaySeconds =
+        error instanceof CloudAgentCredentialUnavailableError
+          ? error.retryAfterSeconds
+          : prepareRetryDelaySeconds;
+      if (retryDelaySeconds === undefined) message.retry();
+      else message.retry({ delaySeconds: retryDelaySeconds });
       return;
     }
 
-    // Always mark request as failed after max retries, regardless of whether session was created.
-    // This prevents requests from getting stuck in 'captured' state when failures happen
-    // before session creation (e.g., token minting errors).
+    // Close an abandoned delivery without changing a claimed request that has already settled.
+    let needsRedelivery = !requestRead;
     try {
       const doKey = `${webhook.namespace}/${webhook.triggerId}`;
       const doId = env.TRIGGER_DO.idFromName(doKey);
       const stub = env.TRIGGER_DO.get(doId);
 
-      await withDORetry(
-        () => stub,
-        doStub =>
-          doStub.updateRequest(webhook.requestId, {
-            process_status: 'failed',
-            completed_at: new Date().toISOString(),
-            error_message: errorMessage,
-          }),
-        'updateRequest'
-      );
+      if (awaitingClaim) {
+        // This delivery's claim did not confirm: fail the request only if it is still captured or
+        // holds this delivery's own claim, never a dispatch another delivery claimed.
+        const { failed } = await failUnclaimed(
+          stub,
+          webhook.requestId,
+          errorMessage,
+          claimingDispatch
+        );
+        if (failed) needsRedelivery = false;
+      } else if (cloudAgentSessionId !== null) {
+        await failClaimed(stub, webhook.requestId, cloudAgentSessionId, errorMessage);
+      } else {
+        await failRequest(stub, webhook.requestId, errorMessage);
+      }
     } catch (updateError) {
       logger.error('Failed to update request status after failure', {
         requestId: webhook.requestId,
         error: updateError instanceof Error ? updateError.message : String(updateError),
       });
+    }
+    if (needsRedelivery) {
+      message.retry();
+      return;
     }
 
     message.ack();

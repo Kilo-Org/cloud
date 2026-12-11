@@ -1,0 +1,9 @@
+workload: kwf-drain-webhook-ingress
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-drain-webhook-ingress@kilocode.iam.gserviceaccount.com
+  subject: '112444005342885231438'
+secrets:
+  - KWF_DRAIN_WEBHOOK_SECRET

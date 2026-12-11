@@ -4,12 +4,14 @@ import * as z from 'zod';
 
 import { Button } from '@/components/ui/button';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { buildEnterpriseSsoHref } from '@/lib/auth/sign-in-navigation';
 import {
   evaluatePasskeyManagementApproval,
   type PasskeyManagementApprovalState,
 } from '@/lib/auth/passkey-management-approval';
 import type { PasskeyManagementOperation } from '@/lib/auth/passkey-management';
+import { PasskeyApprovalSignOutButton } from './PasskeyApprovalSignOutButton';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,7 +66,11 @@ function ActionLink({ href, children }: { href: string; children: React.ReactNod
   return (
     <div className="mt-4">
       <Button asChild>
-        <Link href={href}>{children}</Link>
+        {href.startsWith('/api/') ? (
+          <a href={href}>{children}</a>
+        ) : (
+          <Link href={href}>{children}</Link>
+        )}
       </Button>
     </div>
   );
@@ -73,7 +79,9 @@ function ActionLink({ href, children }: { href: string; children: React.ReactNod
 function nonReadyState(
   state: Exclude<PasskeyManagementApprovalState, { status: 'ready' } | { status: 'approved' }>,
   requestId: string | undefined,
-  signedInEmail: string | undefined
+  signedInEmail: string | undefined,
+  reauthRef: string | null,
+  signedInUserId: string | undefined
 ) {
   switch (state.status) {
     case 'expired':
@@ -107,9 +115,13 @@ function nonReadyState(
             You are signed in as {signedInEmail ?? state.signedInEmail}. Sign in with the account
             that requested this change, then approve it.
           </Body>
-          <ActionLink href={requestId ? switchAccountHref(requestId) : '/users/sign_in?sso=true'}>
-            Sign in with another account
-          </ActionLink>
+          {requestId && signedInUserId ? (
+            <PasskeyApprovalSignOutButton
+              callbackUrl={switchAccountHref(requestId)}
+              expectedUserId={signedInUserId}
+              label="Sign in with another account"
+            />
+          ) : null}
         </Frame>
       );
     case 'stale':
@@ -117,12 +129,17 @@ function nonReadyState(
         <Frame>
           <Heading>Sign in again to approve</Heading>
           <Body>
-            This browser last signed in more than ten minutes ago. A passkey change needs a fresh
-            sign-in, so approve after signing in again.
+            A passkey change needs a fresh sign-in. Sign in again with SSO, then approve the change.
           </Body>
-          <ActionLink href={requestId ? signInHref(requestId) : signInHref(undefined)}>
-            Sign in with SSO
-          </ActionLink>
+          {reauthRef !== null ? (
+            <ActionLink href={reauthHref(requestId, reauthRef)}>Sign in with SSO</ActionLink>
+          ) : signedInUserId ? (
+            <PasskeyApprovalSignOutButton
+              callbackUrl={reauthHref(requestId, null)}
+              expectedUserId={signedInUserId}
+              label="Sign in with SSO"
+            />
+          ) : null}
         </Frame>
       );
     case 'sso_required':
@@ -132,9 +149,15 @@ function nonReadyState(
           <Body>
             This account&apos;s domain requires SSO. Sign in with SSO, then approve the change.
           </Body>
-          <ActionLink href={requestId ? signInHref(requestId) : signInHref(undefined)}>
-            Sign in with SSO
-          </ActionLink>
+          {reauthRef !== null ? (
+            <ActionLink href={reauthHref(requestId, reauthRef)}>Sign in with SSO</ActionLink>
+          ) : signedInUserId ? (
+            <PasskeyApprovalSignOutButton
+              callbackUrl={reauthHref(requestId, null)}
+              expectedUserId={signedInUserId}
+              label="Sign in with SSO"
+            />
+          ) : null}
         </Frame>
       );
     case 'organization_not_required':
@@ -152,6 +175,16 @@ function nonReadyState(
 
 function signInHref(requestId: string | undefined): string {
   return buildEnterpriseSsoHref(requestId ? { callbackPath: approvalPagePath(requestId) } : {});
+}
+
+function reauthHref(requestId: string | undefined, reauthRef: string | null): string {
+  if (reauthRef === null) return signInHref(requestId);
+  const params = new URLSearchParams({
+    callbackPath: requestId ? approvalPagePath(requestId) : '/passkey-approval',
+    reauth: reauthRef,
+    sso: 'true',
+  });
+  return `/api/auth/uts/start?${params.toString()}`;
 }
 
 /**
@@ -204,6 +237,7 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
               userId: auth.user.id,
               email: auth.user.google_user_email,
               authenticatedAt: auth.authenticatedAt,
+              authTimeFromStepUp: auth.authTimeFromStepUp,
               ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
             }
           : null,
@@ -221,7 +255,16 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
     );
   }
 
-  if (errorHeading && state.status !== 'ready') {
+  // A bounce back from the approval POST (wrong account, sign-in needed, stale, or
+  // SSO required) lands here with its error param: the freshly evaluated state renders
+  // its real recovery action for the matching status, so none of them may stop at
+  // this generic dead end.
+  const recoverableState =
+    state.status === 'stale' ||
+    state.status === 'sso_required' ||
+    state.status === 'wrong_account' ||
+    state.status === 'sign_in';
+  if (errorHeading && state.status !== 'ready' && !recoverableState) {
     return (
       <Frame>
         <Heading>{errorHeading}</Heading>
@@ -231,7 +274,10 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
   }
 
   if (state.status !== 'ready') {
-    return nonReadyState(state, requestId, auth.user?.google_user_email);
+    const userId =
+      state.status === 'stale' || state.status === 'sso_required' ? auth.user?.id : undefined;
+    const reauthRef = userId ? await getCredentialCardReference(userId) : null;
+    return nonReadyState(state, requestId, auth.user?.google_user_email, reauthRef, auth.user?.id);
   }
 
   return (

@@ -37,7 +37,13 @@ export {
   type OrphanVolumeContextProtections,
   type OrphanVolumeSubscriptionContext,
 } from './kiloclaw-orphan-volume';
-export { computeDatabaseUrl, getDatabaseClientConfig } from './database-url';
+export {
+  computeDatabaseUrl,
+  getDatabaseClientConfig,
+  postgresConnectionTarget,
+  selectedPostgresUrlVariable,
+  type PostgresConnectionTarget,
+} from './database-url';
 export {
   createOrFindSecurityAgentCommandByOperationKey,
   createSecurityAgentCommand,

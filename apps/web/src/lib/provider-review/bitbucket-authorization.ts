@@ -13,6 +13,20 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { and, eq, exists, isNull } from 'drizzle-orm';
+import { organization_memberships, platform_integrations } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
+import {
+  hasForgeGrantMetadataKey,
+  isUnenrolledGitForgeFallbackEnabled,
+  logUnenrolledGitForgeFallback,
+  mintGitForgeToken,
+} from '@/lib/integrations/platforms/git-forge-grants';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -21,8 +35,9 @@ import {
   type ProviderReviewErrorKind,
 } from '@kilocode/app-shared/provider-review';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateInternalServiceToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
 import {
   getBitbucketWorkspaceAccessTokenStatus,
   readCachedBitbucketWorkspaceAccessTokenRepositories,
@@ -215,6 +230,90 @@ export { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE };
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
+export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE =
+  'git-token-service:bitbucket.workspace-access-token';
+
+type BitbucketWorkspaceGrant =
+  | { kind: 'bound'; grantId: string; subjectUserId: string }
+  | { kind: 'unenrolled' }
+  | { kind: 'refused' };
+
+/**
+ * The grant state of the exact live workspace integration. The caller cannot select a different
+ * grant subject or use consent from another workspace.
+ *
+ * A metadata object without the `workflowGrantId` key never carried a binding: the connection
+ * never enrolled, so the caller (any member of the owning organization) may keep the pre-enrolment
+ * STS + Ed25519 assertion. A present key — malformed or mismatched, including a subject that is
+ * neither the connector nor the recorded consent subject — is refused.
+ *
+ * A bound grant is one organization consent, as GitLab's is: any active member of the owning
+ * organization releases the workspace token as the grant's recorded subject, which is what the
+ * token service verifies. A caller outside the organization is refused before any mint.
+ */
+async function resolveWorkspaceGrant(input: {
+  userId: string;
+  organizationId: string;
+  integrationId: string;
+  expectedWorkspace: BitbucketWorkspace;
+}): Promise<BitbucketWorkspaceGrant> {
+  const membership = exists(
+    db
+      .select({ id: organization_memberships.id })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, input.organizationId),
+          eq(organization_memberships.kilo_user_id, input.userId)
+        )
+      )
+  );
+  const [row] = await db
+    .select({
+      metadata: platform_integrations.metadata,
+      createdByUserId: platform_integrations.created_by_user_id,
+      member: membership,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, input.integrationId),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        eq(platform_integrations.platform_account_id, input.expectedWorkspace.uuid),
+        eq(platform_integrations.platform_account_login, input.expectedWorkspace.slug),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.auth_invalid_at),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        )
+      )
+    )
+    .limit(1);
+  if (!row) return { kind: 'refused' };
+  const parsed = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
+  if (!parsed.success) return { kind: 'refused' };
+  const hasGrantId = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantId');
+  const hasSubject = hasForgeGrantMetadataKey(row.metadata, 'workflowGrantSubjectId');
+  if (!hasGrantId && !hasSubject) {
+    if (!isUnenrolledGitForgeFallbackEnabled()) return { kind: 'refused' };
+    logUnenrolledGitForgeFallback({
+      platform: 'bitbucket_workspace',
+      resourceId: input.integrationId,
+    });
+    return { kind: 'unenrolled' };
+  }
+  // A partial binding — a subject or a null tombstone without a grant — is never unenrolled.
+  if (!hasGrantId || parsed.data.workflowGrantId === undefined) return { kind: 'refused' };
+  // The grant is the organization's consent, not the connector's: any active member releases
+  // the token as the recorded subject, exactly as the token service verifies. Fail closed for a
+  // caller outside the organization before minting anything.
+  if (row.member !== true) return { kind: 'refused' };
+  const subjectUserId = parsed.data.workflowGrantSubjectId ?? row.createdByUserId;
+  if (!subjectUserId) return { kind: 'refused' };
+  return { kind: 'bound', grantId: parsed.data.workflowGrantId, subjectUserId };
+}
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
   z
@@ -301,33 +400,59 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
 }): Promise<BitbucketWorkspaceAccessTokenReleaseResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
 
-  let serviceToken: string;
-  try {
-    serviceToken = generateInternalServiceToken(input.userId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
-      organizationId: input.organizationId,
-    });
-  } catch {
-    return { status: 'temporarily_unavailable' };
-  }
+  const body = JSON.stringify({
+    integrationId: input.integrationId,
+    workspaceUuid: input.expectedWorkspace.uuid,
+    workspaceSlug: input.expectedWorkspace.slug,
+  });
 
   let response: Response;
+  let unenrolledFallback = false;
   try {
+    // A refused grant state ends the release without falling back. A connection that never
+    // enrolled keeps the Web STS caller token plus the Ed25519 web user assertion.
+    const grant = await resolveWorkspaceGrant(input);
+    if (grant.kind === 'refused') return { status: 'reconnect_required' };
+    // The receiver verifies the workflow subject (or the connector) and its active membership,
+    // so both the mint and the caller token name the grant's recorded subject.
+    const releaseUserId = grant.kind === 'bound' ? grant.subjectUserId : input.userId;
+    let utsBearer: string | undefined;
+    if (grant.kind === 'bound') {
+      const minted = await mintGitForgeToken({
+        grantId: grant.grantId,
+        scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+        userId: grant.subjectUserId,
+        org: input.organizationId,
+        destination: GIT_TOKEN_SERVICE_API_URL,
+      });
+      if (minted.kind === 'refused') return { status: 'reconnect_required' };
+      if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
+      utsBearer = minted.token;
+    } else {
+      unenrolledFallback = true;
+    }
+    const { headers } = await gitTokenServiceAuth(
+      BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
+      releaseUserId,
+      input.organizationId,
+      body,
+      utsBearer,
+      { unenrolledFallback }
+    );
     response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}${BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH}`,
+      `${GIT_TOKEN_SERVICE_API_URL}${
+        unenrolledFallback
+          ? toUnenrolledGitTokenPath(BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH)
+          : BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH
+      }`,
       {
         method: 'POST',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${serviceToken}`,
+          ...headers,
         },
-        body: JSON.stringify({
-          integrationId: input.integrationId,
-          workspaceUuid: input.expectedWorkspace.uuid,
-          workspaceSlug: input.expectedWorkspace.slug,
-        }),
+        body,
         redirect: 'error',
         signal: AbortSignal.timeout(BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS),
       }

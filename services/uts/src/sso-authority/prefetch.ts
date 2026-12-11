@@ -1,0 +1,417 @@
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+} from '@kilocode/uts-contracts';
+import { and, eq, gt, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import { clientNetwork } from '../signin/rate-store';
+import type { UtsDb } from '../db/client';
+import {
+  accounts,
+  authorizationCodes,
+  botRuntimeDelegations,
+  deviceCodes,
+  discordRunStreams,
+  discordRunStreamTickets,
+  browserSessions,
+  previewSessions,
+  refreshGrants,
+  runtimeDelegations,
+  sandboxGrants,
+  sessionIngestRuntimeParents,
+  thirdPartyGrantFamilies,
+  thirdPartyRefreshTokens,
+  tickets,
+  workflowGrants,
+  workSources,
+} from '../db/schema';
+
+/**
+ * The account and organization a proof-carrying row binds. A caller reads this first, asks Web for
+ * that account's live authority, and only then opens the transaction: no transaction waits on a
+ * network call, and no transaction reads a membership mirror. `requireSsoAuthority` marks a grant
+ * whose scope always carries the selected organization's WorkOS proof, even under an optional
+ * policy, so the pre-read asks for that authority too.
+ */
+export type OrgBinding = {
+  accountId: string;
+  orgId: string | null;
+  requireSsoAuthority?: boolean;
+};
+
+/** Whether a grant's scope always carries the selected organization's WorkOS proof. */
+export function requiresSelectedOrgProof(scopes: readonly string[]): boolean {
+  return (
+    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) ||
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+  );
+}
+
+const bytes = (value: Uint8Array): Buffer =>
+  Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+const parentGrant = alias(workflowGrants, 'parent_grant');
+
+/** The account and organization an authorization code binds. */
+export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({
+      accountId: authorizationCodes.accountId,
+      orgId: authorizationCodes.orgId,
+      scopes: authorizationCodes.scopes,
+    })
+    .from(authorizationCodes)
+    .where(eq(authorizationCodes.codeHash, bytes(codeHash)));
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
+}
+
+/** The account a browser session handle belongs to. */
+export async function handleAccountId(db: UtsDb, handleHash: Uint8Array): Promise<string | null> {
+  const [row] = await db
+    .select({ accountId: browserSessions.accountId })
+    .from(browserSessions)
+    .where(eq(browserSessions.handleHash, bytes(handleHash)));
+  return row?.accountId ?? null;
+}
+
+/** The account and organization a ticket binds. */
+export async function ticketBinding(db: UtsDb, ticketHash: Uint8Array): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+    .from(tickets)
+    .where(eq(tickets.ticketHash, bytes(ticketHash)));
+  return row ?? null;
+}
+
+/** The account and organization a first-party refresh grant binds, by its id. */
+export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({
+      accountId: refreshGrants.accountId,
+      orgId: refreshGrants.orgId,
+      scopes: refreshGrants.allowedScopes,
+    })
+    .from(refreshGrants)
+    .where(eq(refreshGrants.id, grantId));
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
+}
+
+/** The account and organization a first-party refresh token binds. */
+export async function grantBindingByToken(
+  db: UtsDb,
+  tokenHash: Uint8Array
+): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({
+      accountId: refreshGrants.accountId,
+      orgId: refreshGrants.orgId,
+      scopes: refreshGrants.allowedScopes,
+    })
+    .from(refreshGrants)
+    .where(sql`${refreshGrants.tokenHash} = ${bytes(tokenHash)}`);
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
+}
+
+/** The account and organization a third-party refresh token's family binds, by its id. */
+export async function thirdPartyFamilyBinding(
+  db: UtsDb,
+  familyId: string
+): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({
+      accountId: thirdPartyGrantFamilies.accountId,
+      orgId: thirdPartyGrantFamilies.orgId,
+      scopes: thirdPartyGrantFamilies.scopes,
+    })
+    .from(thirdPartyGrantFamilies)
+    .where(eq(thirdPartyGrantFamilies.id, familyId));
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
+}
+
+/** The account and organization a third-party refresh token's family binds. */
+export async function thirdPartyBindingByToken(
+  db: UtsDb,
+  tokenHash: Uint8Array
+): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({
+      accountId: thirdPartyGrantFamilies.accountId,
+      orgId: thirdPartyGrantFamilies.orgId,
+      scopes: thirdPartyGrantFamilies.scopes,
+    })
+    .from(thirdPartyRefreshTokens)
+    .innerJoin(
+      thirdPartyGrantFamilies,
+      eq(thirdPartyGrantFamilies.id, thirdPartyRefreshTokens.familyId)
+    )
+    .where(sql`${thirdPartyRefreshTokens.tokenHash} = ${bytes(tokenHash)}`);
+  return row === undefined
+    ? null
+    : {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+      };
+}
+
+/** The account and organization a sandbox grant binds. */
+export async function sandboxGrantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId })
+    .from(sandboxGrants)
+    .where(eq(sandboxGrants.id, grantId));
+  return row ?? null;
+}
+
+/** The account and organization the sandbox grant of one session binds. */
+export async function sandboxSessionBinding(
+  db: UtsDb,
+  sessionId: string
+): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId })
+    .from(sandboxGrants)
+    .where(eq(sandboxGrants.sandboxSessionId, sessionId));
+  return row ?? null;
+}
+
+/** The account and organization a workflow grant binds. */
+export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .from(workflowGrants)
+    .where(eq(workflowGrants.id, grantId.toLowerCase()));
+  return row ?? null;
+}
+
+/** The account and organization a Session Ingest runtime parent binds. */
+export async function runtimeParentBinding(
+  db: UtsDb,
+  parentId: string
+): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({
+      accountId: sessionIngestRuntimeParents.accountId,
+      orgId: sessionIngestRuntimeParents.orgId,
+    })
+    .from(sessionIngestRuntimeParents)
+    .where(eq(sessionIngestRuntimeParents.id, parentId));
+  return row ?? null;
+}
+
+/** The grant a bot-runtime lease names, with its automation source when it has one. */
+export async function botLeaseGrant(
+  db: UtsDb,
+  environment: string,
+  id: string
+): Promise<{ grantId: string; automationSource: unknown } | null> {
+  const [row] = await db
+    .select({
+      grantId: botRuntimeDelegations.workGrantId,
+      automationSource: botRuntimeDelegations.automationSource,
+    })
+    .from(botRuntimeDelegations)
+    .where(
+      sql`${botRuntimeDelegations.id} = ${id}::uuid and ${botRuntimeDelegations.environment} = ${environment}`
+    );
+  return row ?? null;
+}
+
+/** The account and organization a runtime delegation's grant binds. */
+export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({ accountId: runtimeDelegations.accountId, orgId: runtimeDelegations.orgId })
+    .from(runtimeDelegations)
+    .where(eq(runtimeDelegations.id, id));
+  return row ?? null;
+}
+
+/**
+ * The grants one work source check walks: the grant itself and, when it derives from another, that
+ * parent. Both authorities are read before the transaction opens; a deeper chain refuses rather
+ * than reading an authority no pre-read covered.
+ */
+export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBinding[]> {
+  const [row] = await db
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      parentAccountId: parentGrant.accountId,
+      parentOrgId: parentGrant.orgId,
+    })
+    .from(workflowGrants)
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+    .leftJoin(parentGrant, eq(parentGrant.id, workSources.parentGrantId))
+    .where(eq(workflowGrants.id, grantId.toLowerCase()));
+  if (row === undefined) return [];
+  const self: OrgBinding = { accountId: row.accountId, orgId: row.orgId };
+  return row.parentAccountId === null
+    ? [self]
+    : [self, { accountId: row.parentAccountId, orgId: row.parentOrgId }];
+}
+
+/** The organization a preview session's ticket binds. */
+export async function previewSessionBinding(
+  db: UtsDb,
+  credentialHash: Uint8Array
+): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
+    .from(previewSessions)
+    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
+    .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
+  return row ?? null;
+}
+
+/** The primary address of an account, read before the transaction that settles its mailbox. */
+export async function accountEmail(db: UtsDb, accountId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ email: accounts.primaryEmail })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  return row?.email ?? null;
+}
+
+/** The account a live browser-session token belongs to, read before its transaction. */
+export async function sessionAccountIdByToken(
+  db: UtsDb,
+  tokenHash: Uint8Array
+): Promise<string | null> {
+  const [row] = await db
+    .select({ accountId: browserSessions.accountId })
+    .from(browserSessions)
+    .where(eq(browserSessions.tokenHash, bytes(tokenHash)));
+  return row?.accountId ?? null;
+}
+
+/**
+ * The account and organization a live `/device` page or decision can act on: a live browser
+ * session, a pending code inside its lifetime, and neither wrong-code limit spent. A null answer
+ * means the statement decides a terminal outcome (`no_session`, `unknown_code`,
+ * `too_many_attempts`), so no live Web authority read is needed for it.
+ */
+export async function deviceCodeAuthorityTarget(
+  db: UtsDb,
+  input: { userCodeHash: Uint8Array; sessionTokenHash: Uint8Array; clientIp: string | null }
+): Promise<{ accountId: string; orgId: string | null } | null> {
+  const session = browserSessions;
+  const [row] = await db
+    .select({ accountId: session.accountId, orgId: deviceCodes.orgId })
+    .from(deviceCodes)
+    .innerJoin(
+      session,
+      and(
+        eq(session.tokenHash, bytes(input.sessionTokenHash)),
+        eq(session.status, 'active'),
+        sql`now() < least(${session.expiresAt}, ${session.idleExpiresAt})`
+      )
+    )
+    .innerJoin(accounts, and(eq(accounts.id, session.accountId), eq(accounts.status, 'active')))
+    .where(
+      and(
+        eq(deviceCodes.userCodeHash, bytes(input.userCodeHash)),
+        eq(deviceCodes.status, 'pending'),
+        gt(deviceCodes.expiresAt, sql`now()`),
+        sql`not exists (select 1 from uts.account_user_code_failures as f
+          where f.account_id = ${session.accountId} and f.failures >= 10
+            and f.window_started_at > now() - interval '1 hour')`,
+        input.clientIp === null
+          ? undefined
+          : sql`not exists (select 1 from uts.network_user_code_failures as n
+              where n.client_network = ${clientNetwork(input.clientIp)} and n.failures >= 30
+                and n.window_started_at > now() - interval '1 hour')`
+      )
+    );
+  return row ?? null;
+}
+
+/**
+ * The account and organization a device code binds: the account on the code's own row for a
+ * first-party grant, or the third-party family's account and organization once its approval
+ * created one. Only a live approved or consumed code of this client can mint or retry, so a
+ * denied, expired or pending code reads no authority.
+ */
+export async function deviceFamilyBinding(
+  db: UtsDb,
+  deviceCodeHash: Uint8Array,
+  clientId: string
+): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({
+      accountId: sql<
+        string | null
+      >`coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`,
+      orgId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.orgId}, ${deviceCodes.orgId})`,
+      scopes: sql<string[]>`coalesce(${thirdPartyGrantFamilies.scopes}, ${deviceCodes.scopes})`,
+    })
+    .from(deviceCodes)
+    .leftJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
+    .where(
+      and(
+        eq(deviceCodes.deviceCodeHash, bytes(deviceCodeHash)),
+        eq(deviceCodes.clientId, clientId),
+        gt(deviceCodes.expiresAt, sql`now()`),
+        sql`${deviceCodes.status} in ('approved'::uts.device_code_status, 'consumed'::uts.device_code_status)`
+      )
+    );
+  if (row === undefined || row.accountId === null) return null;
+  return {
+    accountId: row.accountId,
+    orgId: row.orgId,
+    requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+  };
+}
+
+/** The run a Discord stream reference or ticket names, for its grant's authority. */
+export async function discordRunIdOf(
+  db: UtsDb,
+  input: { reference: string } | { ticketHash: Uint8Array; runId: string }
+): Promise<string | null> {
+  if ('reference' in input) {
+    const [row] = await db
+      .select({ runId: discordRunStreams.runId })
+      .from(discordRunStreams)
+      .where(eq(discordRunStreams.reference, input.reference));
+    return row?.runId ?? null;
+  }
+  const [row] = await db
+    .select({ runId: discordRunStreamTickets.runId })
+    .from(discordRunStreamTickets)
+    .where(
+      sql`${discordRunStreamTickets.ticketHash} = ${bytes(input.ticketHash)} and ${discordRunStreamTickets.runId} = ${input.runId}::uuid`
+    );
+  return row?.runId ?? null;
+}
+
+/** The account and organization a bot-runtime run's work grant binds. */
+export async function botRunBinding(db: UtsDb, runId: string): Promise<OrgBinding | null> {
+  const [row] = await db
+    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .from(botRuntimeDelegations)
+    .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
+    .where(sql`${botRuntimeDelegations.id} = ${runId}::uuid`);
+  return row ?? null;
+}

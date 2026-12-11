@@ -19,7 +19,10 @@
     "presenceStatus": "Amfitrions: {{connection}}",
     "commandStatus": "Lliurament de l'ordre: {{status}}",
     "delivered": "Lliurada",
-    "expired": "Caducada"
+    "expired": "Caducada",
+    "recoveryGaps_one": "Falta {{displayCount}} part d'aquesta transcripció.",
+    "recoveryGaps_many": "Falten {{displayCount}} parts d'aquesta transcripció.",
+    "recoveryGaps_other": "Falten {{displayCount}} parts d'aquesta transcripció."
   },
   "common": {
     "manageOnWeb": "Gestiona-ho al web",
@@ -57,6 +60,7 @@
     "link": "enllaç",
     "takingLonger": "Això triga més del previst. Pots tancar-ho i tornar-ho a comprovar.",
     "model": "Model d'IA",
+    "notSelected": "No seleccionat",
     "accessDenied": "No tens permís d'accés.",
     "allRepositories": "Tots els repositoris",
     "personal": "D'ús personal",
@@ -87,7 +91,9 @@
     "details": "Detalls",
     "draft": "Esborrany",
     "enabled": "Activat",
+    "fileUnavailable": "Aquest fitxer ja no es pot descarregar",
     "github": "GitHub",
+    "image": "Imatge",
     "imageUnavailable": "La imatge no està disponible.",
     "loading": "S'està carregant…",
     "loadMore": "Carrega'n més",
@@ -119,10 +125,10 @@
     "connectProvider": "Connecta un proveïdor",
     "contentTruncated": "Contingut truncat",
     "copyLink": "Copia l'enllaç",
+    "couldNotLoad": "No s'ha pogut carregar.",
+    "couldNotLoadMore": "No se n'han pogut carregar més.",
     "couldNotLoadOrganizations": "No s'han pogut carregar les organitzacions.",
     "couldNotLoadSessions": "No s'han pogut carregar les sessions.",
-    "couldnTLoad": "No s'ha pogut carregar.",
-    "couldnTLoadMore": "No se n'han pogut carregar més.",
     "deviceSessions": "Sessions als dispositius",
     "disabled": "Desactivat",
     "email": "Correu electrònic",
@@ -137,6 +143,7 @@
     "keepRunning": "Mantén l'execució en curs",
     "newSession": "Nova sessió",
     "noModelsAvailable": "Cap model disponible",
+    "modelRetires": "Es retira el {{date}}",
     "notFound": "No s'ha trobat l'element.",
     "online": "En línia",
     "open": "Obre {{name}}",
@@ -147,6 +154,7 @@
     "performance": "Rendiment",
     "preferences": "Preferències",
     "privacyPolicy": "Política de privadesa",
+    "termsOfService": "Condicions del servei",
     "profile": "Perfil",
     "reactions": "Reaccions",
     "recent": "Recents",
@@ -170,6 +178,7 @@
     "generating": "Generant…",
     "working": "En curs",
     "yourOwnRepositories": "Els teus repositoris",
+    "organizationRepositories": "Repositoris de l'organització",
     "dismissed": "Descartat",
     "agent": "Agent",
     "durationMinuteShort": "min",
@@ -178,7 +187,32 @@
     "organizationTrialEnded": "El període de prova de l'organització ha finalitzat i no té cap pla actiu. El propietari de l'organització pot actualitzar la facturació a kilo.ai i tornar-ho a provar.",
     "privateRepositoryA11y": "{{name}}, repositori privat",
     "legalDocumentEnglishOnly": "Aquest document només està disponible en anglès.",
-    "organizationTrialEndedBilling": "El període de prova de l'organització ha finalitzat i no té cap pla actiu. Pots actualitzar la facturació i tornar-ho a provar."
+    "organizationTrialEndedBilling": "El període de prova de l'organització ha finalitzat i no té cap pla actiu. Pots actualitzar la facturació i tornar-ho a provar.",
+    "organizationTrialEndedBillingAtKiloAi": "El període de prova de l'organització ha finalitzat i no té cap pla actiu. Pots actualitzar la facturació a kilo.ai i tornar-ho a provar.",
+    "viewOnGitHub": "Mostra la PR a GitHub",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "Punt de llista",
+        "nestedBulletPoint": "Punt de llista niuat",
+        "orderedItem": "Element de la llista {n}",
+        "nestedOrderedItem": "Element de la llista niuat {n}"
+      },
+      "blockquote": {
+        "quote": "Cita",
+        "nestedQuote": "Cita niuada"
+      },
+      "table": {
+        "row": "Fila {n}: {content}"
+      },
+      "math": {
+        "equation": "Matemàtiques: {latex}"
+      },
+      "rotor": {
+        "headings": "Encapçalaments",
+        "links": "Enllaços",
+        "images": "Imatges"
+      }
+    }
   },
   "language": {
     "restarting": "S'està reiniciant per aplicar l'idioma",
@@ -193,15 +227,8 @@
   },
   "login": {
     "welcome": "Et donem la benvinguda",
-    "retrySignIn": "Torna a iniciar la sessió",
     "logo": "Logotip de Kilo",
-    "continuingSignIn": "S'està continuant l'inici de sessió.",
-    "signInCode": "El teu codi d'inici de sessió:",
-    "signInCodeAccessibility": "Codi d'inici de sessió: {{code}}",
     "openSignInPageInBrowser": "Obre la pàgina d'inici de sessió al navegador",
-    "copySignInLink": "Copia l'enllaç d'inici de sessió",
-    "cancelSignIn": "Cancel·la l'inici de sessió",
-    "startingSignIn": "S'està iniciant la sessió…",
     "organizationUsesSso": "La teva organització utilitza l'inici de sessió únic.",
     "continueWithSso": "Continua amb SSO",
     "useDifferentEmail": "Utilitza una altra adreça de correu",
@@ -216,8 +243,8 @@
     "verifyCode": "Verifica el codi",
     "resendCode": "Torna a enviar el codi",
     "termsPrefix": "En continuar, acceptes les nostres ",
+    "termsInSentence": "Condicions del servei",
     "terms": "Condicions d'ús",
-    "termsInSentence": "Condicions d'ús",
     "termsConnector": " i ",
     "termsSuffix": ".",
     "moreSignInOptions": "Més opcions d'inici de sessió",
@@ -230,7 +257,6 @@
     "signInCodeExpired": "El teu codi d'inici de sessió ha caducat. Torna-ho a provar.",
     "accessDenied": "S'ha denegat l'accés.",
     "codeSent": "Codi enviat",
-    "accountCreated": "S'ha creat el compte. Et donem la benvinguda a Kilo.",
     "pleaseEnterEmail": "Introdueix la teva adreça de correu electrònic.",
     "signInCodeField": "Codi d'inici de sessió",
     "or": "o"
@@ -272,9 +298,13 @@
     "credits": "Crèdits",
     "failedToLoadBalance": "No s'ha pogut carregar el saldo. Toca per tornar-ho a provar.",
     "balanceLoadFailed": "No s'ha pogut carregar el saldo",
+    "balanceUnreachable": "No s'ha pogut contactar amb el servidor. Torna-ho a provar.",
+    "balanceAccessDenied": "No tens permís per veure aquest saldo.",
+    "balanceUnavailable": "No s'ha pogut carregar el saldo.",
     "hideBalance": "Amaga el saldo",
     "showBalance": "Mostra el saldo",
     "balanceHidden": "Saldo amagat",
+    "availableToSpendInOrganization": "Disponible per gastar en aquesta organització",
     "signOutTitle": "Vols tancar la sessió?",
     "signOutMessage": "Hauràs de tornar a iniciar la sessió per accedir al teu espai de treball.",
     "deleteAccountTitle": "Vols eliminar el compte?",
@@ -416,6 +446,15 @@
       "location": "Ubicació de Vertex",
       "clientEmail": "Correu electrònic del compte de servei",
       "privateKey": "Clau privada del compte de servei",
+      "privateKeyBlockRequired": "Enganxa tot el bloc de clau, des de la línia BEGIN fins a la línia END.",
+      "privateKeyEncrypted": "Aquest bloc de clau està protegit amb una frase de contrasenya. Enganxa una clau del compte de servei que no tingui cap frase de contrasenya.",
+      "names": {
+        "codestral": "Només Codestral antic",
+        "openai": "OpenAI API",
+        "openaiChatgpt": "OpenAI (Inicia la sessió amb ChatGPT)",
+        "xiaomi": "Xiaomi (pagament per ús)",
+        "zai": "Z.ai (pagament per ús)"
+      },
       "modelMappings": "Assignacions de models",
       "modelMappingsDescription": "Envia un model de la passarel·la a un nom de desplegament personalitzat.",
       "mappingTitle": "Assignació {{number}}",
@@ -446,7 +485,7 @@
       "download": "Baixa el fitxer",
       "downloadFailed": "No s'ha pogut baixar l'exportació. Comprova la connexió i torna-ho a provar.",
       "unavailableTitle": "L'exportació de dades encara no està disponible",
-      "unavailableDescription": "L'exportació de dades s'està desplegant gradualment. Torna-ho a comprovar aviat."
+      "unavailableDescription": "La funció s'està desplegant gradualment. Torna-ho a comprovar aviat."
     },
     "blockedPeople": {
       "title": "Persones bloquejades i silenciades",
@@ -476,12 +515,13 @@
       "receiptLabel": "Comprovant",
       "copyReceiptId": "Copia l'identificador del comprovant",
       "appealLabel": "Apel·lació",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "Rebuda",
       "triageOpen": "En revisió",
       "triageActioned": "Estimada",
       "triageRejected": "Desestimada",
       "appealNone": "No se n'ha enviat cap",
-      "appealSubmitted": "En revisió",
+      "appealSubmitted": "Apel·lació en revisió",
       "appealAccepted": "Acceptada",
       "appealRejected": "Rebutjada",
       "appeal": "Apel·la aquesta decisió",
@@ -493,7 +533,25 @@
       "nextStepInReview": "El resultat apareixerà en aquesta pantalla i podràs apel·lar un cop presa la decisió.",
       "nextStepAppeal": "El resultat de la teva apel·lació apareixerà en aquesta pantalla.",
       "nextStepFinal": "La decisió de l'apel·lació és definitiva. No es pot presentar cap altra apel·lació.",
-      "viewReceipt": "Mostra el comprovant"
+      "viewReceipt": "Mostra el comprovant",
+      "targetLabel": "Element denunciat",
+      "reasonLabel": "Motiu de denúncia",
+      "targetMessage": "Resposta de l'IA",
+      "targetComment": "Comentari de la sol·licitud",
+      "targetUser": "Persona",
+      "reasonHarmful": "Contingut perjudicial",
+      "reasonIllegal": "Contingut il·legal",
+      "reasonHarassment": "Assetjament",
+      "reasonSpam": "Publicitat no desitjada",
+      "reasonOther": "Un altre motiu"
+    },
+    "reportReceipts": {
+      "title": "Denúncies",
+      "rowSubtitle": "Les denúncies que has presentat i els seus resultats",
+      "emptyTitle": "Encara no hi ha denúncies",
+      "emptyDescription": "Les denúncies que presentis des d'un comentari en una discussió d'una pull request o des d'una resposta d'IA en una sessió d'agent apareixeran aquí amb el resultat.",
+      "couldNotLoad": "No s'han pogut carregar les teves denúncies",
+      "capped": "Es mostren les teves denúncies més recents."
     },
     "changelog": "Novetats",
     "changelogVersionPending": "Les notes de la versió {{version}} arribaran amb la propera actualització de l'app.",
@@ -501,8 +559,11 @@
     "changelogFixesIn": "Correccions i millores a {{areas}}.",
     "changelogFixesPolish": "Correccions i millores a tota l'aplicació.",
     "changelogAreas": {
-      "signIn": "Inici de sessió",
-      "profileOrganizations": "Perfil i organitzacions"
+      "signIn": "inici de sessió",
+      "profileOrganizations": "perfil & organitzacions",
+      "chat": "xat",
+      "notifications": "notificacions",
+      "integrations": "integracions"
     }
   },
   "preferences": {
@@ -521,6 +582,7 @@
     "appearanceDark": "Fosc",
     "account": "Compte",
     "accountSubtitle": "Idioma, servidors de confiança i sessions als dispositius",
+    "accountNotifications": "Compte i notificacions",
     "prReviewAttribution": "Afegeix l'atribució de l'aplicació a les revisions de PR",
     "prReviewAttributionSubtitle": "Afegeix un peu amb el text «Revisat amb Kilo» quan enviïs una revisió.",
     "returnSendsMessage": "La tecla de retorn envia el missatge",
@@ -566,11 +628,33 @@
       "viewedOfListed_one": "{{viewed}} de {{total}} fitxers de la llista vistos",
       "viewedOfListed_many": "{{viewed}} de {{total}} fitxers de la llista vistos",
       "viewedOfListed_other": "{{viewed}} de {{total}} fitxers de la llista vistos",
-      "loadingFiles": "S'estan carregant {{loaded}} de {{total}}…",
+      "loadingFilesProgress": "S'estan carregant {{loaded}} de {{total}}…",
       "failedToLoadAllFiles": "No s'han pogut carregar tots els fitxers.",
       "couldNotLoadMoreFiles": "No s'han pogut carregar més fitxers.",
       "retryLoadingAllFiles": "Torna a carregar tots els fitxers",
       "retryLoadingMoreFiles": "Torna a carregar més fitxers",
+      "loadingMoreFiles": "S'estan carregant més fitxers…",
+      "failedToLoadMoreFiles": "No s'han pogut carregar més fitxers. Toca per tornar-ho a provar",
+      "retryLoadingNextPage": "Torna a carregar la pàgina següent",
+      "loadingAllFiles": "S'estan carregant tots els fitxers — {{loaded}}…",
+      "loadingAllFilesOf": "S'estan carregant tots els fitxers — {{loaded}} de {{total}}…",
+      "loadedOfTotalFiles": "Fitxers carregats: {{loaded}} de {{total}}",
+      "loadedOfTotalFiles_one": "Fitxers carregats: {{loaded}} de {{total}}",
+      "loadedOfTotalFiles_other": "Fitxers carregats: {{loaded}} de {{total}}",
+      "loadedOfTotalFiles_many": "Fitxers carregats: {{loaded}} de {{total}}",
+      "loadAllFiles": "Carrega tots els fitxers",
+      "loadAll": "Carrega-ho tot",
+      "fileLoadedCount": "{{displayCount}} fitxers carregats",
+      "fileLoadedCount_one": "{{displayCount}} fitxer carregat",
+      "fileLoadedCount_other": "{{displayCount}} fitxers carregats",
+      "fileLoadedCount_many": "S'han carregat {{displayCount}} fitxers",
+      "fileLoadedOfTotalCount": "{{displayCount}} de {{total}} fitxers carregats",
+      "fileLoadedOfTotalCount_one": "{{displayCount}} fitxer carregat de {{total}}",
+      "fileLoadedOfTotalCount_other": "{{displayCount}} de {{total}} fitxers carregats",
+      "fileLoadedOfTotalCount_many": "S'han carregat {{displayCount}} fitxers de {{total}}",
+      "filesStillLoading": "Els fitxers encara s'estan carregant. Llisca cap avall per actualitzar.",
+      "goToOverview": "Vés a la visió general",
+      "goToOverviewTab": "Vés a la pestanya de visió general",
       "noMatches": "Cap fitxer coincideix amb «{{query}}».",
       "diffTooLarge": "massa diferències",
       "openFile": "Obre {{path}}",
@@ -609,25 +693,6 @@
       "expandLinesOfContext": "Mostra {{displayCount}} línies de context",
       "expandAll": "Mostra-ho tot",
       "expandAllLines": "Mostra totes les línies ({{displayCount}})",
-      "loadingMoreFiles": "S'estan carregant més fitxers…",
-      "retryLoadingNextPage": "Torna a carregar la pàgina següent",
-      "failedToLoadMoreFiles": "No s'han pogut carregar més fitxers. Toca per tornar-ho a provar",
-      "loadingAllFiles": "S'estan carregant tots els fitxers — {{loaded}}…",
-      "loadingAllFilesOf": "S'estan carregant tots els fitxers — {{loaded}} de {{total}}…",
-      "loadedOfTotalFiles": "Fitxers carregats: {{loaded}} de {{total}}",
-      "loadAllFiles": "Carrega tots els fitxers",
-      "loadAll": "Carrega-ho tot",
-      "fileLoadedCount_one": "{{displayCount}} fitxer carregat",
-      "fileLoadedCount": "{{displayCount}} fitxers carregats",
-      "fileLoadedCount_other": "{{displayCount}} fitxers carregats",
-      "fileLoadedOfTotalCount_one": "{{displayCount}} fitxer carregat de {{total}}",
-      "fileLoadedOfTotalCount": "{{displayCount}} de {{total}} fitxers carregats",
-      "fileLoadedOfTotalCount_other": "{{displayCount}} de {{total}} fitxers carregats",
-      "filesStillLoading": "Els fitxers encara s'estan carregant. Llisca cap avall per actualitzar.",
-      "goToOverview": "Vés a la visió general",
-      "goToOverviewTab": "Vés a la pestanya de visió general",
-      "fileLoadedCount_many": "S'han carregat {{displayCount}} fitxers",
-      "fileLoadedOfTotalCount_many": "S'han carregat {{displayCount}} fitxers de {{total}}",
       "expandAllLines_one": "Mostra totes les línies ({{displayCount}})",
       "expandAllLines_other": "Mostra totes les línies ({{displayCount}})",
       "expandAllLines_many": "Mostra totes les línies ({{displayCount}})",
@@ -639,10 +704,7 @@
       "expandLinesOfContext_many": "Mostra {{displayCount}} línies de context",
       "expandMoreLines_one": "Mostra {{displayCount}} línia més ({{start}}–{{end}})",
       "expandMoreLines_other": "Mostra {{displayCount}} línies més ({{start}}–{{end}})",
-      "expandMoreLines_many": "Mostra {{displayCount}} línies més ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "Fitxers carregats: {{loaded}} de {{total}}",
-      "loadedOfTotalFiles_other": "Fitxers carregats: {{loaded}} de {{total}}",
-      "loadedOfTotalFiles_many": "Fitxers carregats: {{loaded}} de {{total}}"
+      "expandMoreLines_many": "Mostra {{displayCount}} línies més ({{start}}–{{end}})"
     },
     "sideBySide": {
       "noNewlineAtEndOfFile": "⚠️ sense salt de línia al final del fitxer",
@@ -757,6 +819,10 @@
       "couldNotLoadMore": "No s'han pogut carregar més comentaris.",
       "retryLoadingMore": "Torna a carregar més comentaris",
       "loadMoreComments": "Carrega més comentaris",
+      "conversationTruncated": "Només es mostren els primers {{displayCount}} comentaris.",
+      "conversationTruncated_one": "Només es mostren els primers {{displayCount}} comentaris.",
+      "conversationTruncated_many": "Només es mostren els primers {{displayCount}} comentaris.",
+      "conversationTruncated_other": "Només es mostren els primers {{displayCount}} comentaris.",
       "addReaction": "Afegeix una reacció",
       "reactionPill": "reacció {{emoji}}, {{displayCount}} {{countLabel}}",
       "reaction_one": "reacció",
@@ -772,7 +838,6 @@
       "replyPlaceholder": "La teva resposta…",
       "replyBody": "Text de la resposta",
       "submitReply": "Envia la resposta",
-      "termsTitle": "Condicions del servei",
       "termsCopy": "Has de tenir 13 anys o més per publicar.",
       "termsAcceptRetry": "No s'han pogut acceptar les condicions. Comprova la connexió i torna-ho a provar.",
       "viewTerms": "Consulta les condicions",
@@ -890,7 +955,6 @@
       "noAccess": "No tens accés a les comprovacions d'aquest repositori.",
       "couldNotLoad": "No s'han pogut carregar les comprovacions.",
       "retryChecks": "Torna a comprovar",
-      "viewOnGitHub": "Mostra la PR a GitHub",
       "noChecksReported": "No s'ha informat de cap comprovació",
       "passed": "{{displayCount}} superades",
       "passed_one": "{{displayCount}} superades",
@@ -959,8 +1023,9 @@
       "checkActiveConnection": "La connexió està activa, però encara no es pot carregar aquest element.",
       "bitbucketOrgOnlyDescription": "Canvia el compte de dalt a una organització per revisar-ne les sol·licituds d'integració a Bitbucket.",
       "bitbucketOrgOnlyNoOrganizationDescription": "Aquest compte encara no té cap organització. Les sol·licituds d'integració de Bitbucket es poden revisar quan creeu o us uniu a una organització.",
-      "gitlabReconnectAdminOnlyDescription": "Demana a un Propietari, Administrador o Gestor de facturació de l'organització que la reconnecti.",
+      "reconnectAdminOnlyDescription": "Demana a un Propietari, Administrador o Gestor de facturació de l'organització que la reconnecti.",
       "bitbucketNotConnectedTitle": "Bitbucket no està connectat",
+      "bitbucketAdminOnlyDescription": "Demana a un Propietari, Administrador o Gestor de facturació de l'organització que el connecti.",
       "adminOnlyConnectDescription": "Només els propietaris, els administradors i els gestors de facturació de l'organització poden connectar-lo.",
       "contextLine": "Per a {{organization}}",
       "contextLinePersonal": "Per a ús personal"
@@ -978,6 +1043,9 @@
       "pendingComment": "comentaris pendents",
       "pendingComment_other": "comentaris pendents",
       "submitCountOfTotal": "Envia {{displayFreshCount}} de {{displayTotalCount}} comentaris",
+      "submitCountOfTotal_one": "Envia {{displayFreshCount}} de {{displayTotalCount}} comentaris",
+      "submitCountOfTotal_many": "Envia {{displayFreshCount}} de {{displayTotalCount}} comentaris",
+      "submitCountOfTotal_other": "Envia {{displayFreshCount}} de {{displayTotalCount}} comentaris",
       "submitReview": "Envia la revisió",
       "partialPostedFresh": "Comentaris publicats: {{displayFreshCount}}. ",
       "partialPostedFresh_one": "Comentaris publicats: {{displayFreshCount}}. ",
@@ -1047,7 +1115,11 @@
     "tabs": {
       "overview": "Visió general",
       "files": "Fitxers",
-      "discussion": "Discussió"
+      "discussion": "Discussió",
+      "discussionAccessibility_one": "{{title}}: 1 comentari",
+      "discussionAccessibility": "{{title}}: {{displayCount}} comentaris",
+      "discussionAccessibility_other": "{{title}}: {{displayCount}} comentaris",
+      "discussionAccessibility_many": "{{title}}: {{displayCount}} comentaris"
     },
     "fileStatus": {
       "modified": "Modificat",
@@ -1154,16 +1226,16 @@
     },
     "category": {
       "agentAttentionTitle": "L'agent et necessita",
-      "agentAttentionSubtitle": "preguntes, permisos i sol·licituds d'informació",
+      "agentAttentionSubtitle": "Preguntes, permisos i sol·licituds d'informació",
       "agentUpdatesTitle": "Actualitzacions de l'agent",
-      "agentUpdatesSubtitle": "missatges de l'agent durant la tasca",
+      "agentUpdatesSubtitle": "Missatges de l'agent durant la tasca",
       "sessionStatusTitle": "Estat de la sessió",
-      "sessionStatusSubtitle": "finalitzada / fallida / a punt per controlar",
-      "balanceAlertsSubtitle": "avisos de saldo baix de l'organització",
+      "sessionStatusSubtitle": "Finalitzada / fallida / a punt per controlar",
+      "balanceAlertsSubtitle": "Avisos de saldo baix de l'organització",
       "balanceAlertsUnavailable": "Uneix-te a una organització per rebre avisos de saldo.",
-      "securityFindingsSubtitle": "noves deteccions i recordatoris d'SLA",
+      "securityFindingsSubtitle": "Noves deteccions i recordatoris d'SLA",
       "securityFindingsUnavailable": "Activa l'Agent de seguretat de Kilo en un àmbit per rebre deteccions de seguretat.",
-      "spendAlertsSubtitle": "superacions de llindars i pics horaris",
+      "spendAlertsSubtitle": "Superacions de llindars i pics horaris",
       "spendAlertsToggle": "Categoria d'alertes de despesa"
     },
     "history": {
@@ -1174,6 +1246,9 @@
       "emptyTitle": "Encara no hi ha notificacions",
       "emptyCategoryTitle": "No hi ha notificacions en aquesta categoria",
       "emptyBody": "Les notificacions que rep aquest compte apareixen aquí. Es conserven durant {{days}} dies.",
+      "emptyBody_one": "Les notificacions que rep aquest compte apareixen aquí. Es conserven durant {{days}} dies.",
+      "emptyBody_many": "Les notificacions que rep aquest compte apareixen aquí. Es conserven durant {{days}} dies.",
+      "emptyBody_other": "Les notificacions que rep aquest compte apareixen aquí. Es conserven durant {{days}} dies.",
       "capped": "Es mostren les notificacions més recents.",
       "loadError": "No s'ha pogut carregar l'historial de notificacions.",
       "openFailed": "Aquesta notificació ja no s'obre enlloc."
@@ -1184,6 +1259,7 @@
     "needsInputAction": {
       "approved": "Sol·licitud aprovada",
       "replied": "Resposta enviada",
+      "empty": "Escriu una resposta i després envia-la.",
       "failed": "No s’ha pogut respondre. Torna a tocar-ho per reintentar-ho.",
       "unavailable": "Aquesta sol·licitud ja no està en espera."
     }
@@ -1245,7 +1321,7 @@
     },
     "instructions": {
       "title": "Instruccions personalitzades",
-      "deprecation": "Està previst retirar les instruccions personalitzades. Trasllada aquestes pautes a un fitxer REVIEW.md del teu repositori.",
+      "deprecation": "Les instruccions personalitzades es retiraran. Trasllada aquestes pautes a un fitxer REVIEW.md del teu repositori.",
       "placeholder": "p. ex., aplica les nostres convencions de gestió d'errors…",
       "clearTitle": "Vols eliminar les instruccions personalitzades?",
       "clearMessage": "Si deses el camp buit, s'eliminaran les instruccions personalitzades emmagatzemades per a aquest revisor."
@@ -1254,6 +1330,7 @@
       "manageAccess": "Gestiona l'accés",
       "bitbucketNoRepositoriesDescription": "No hi ha cap repositori disponible en aquest espai de treball de Bitbucket.",
       "gitlabNoRepositoriesDescription": "Pot ser que hagis de concedir accés a més grups o projectes a GitLab.",
+      "githubNoRepositoriesDescription": "Comprova que l'aplicació de Kilo per a GitHub tingui accés als repositoris i actualitza la llista.",
       "installGithubApp": "Instal·la l'aplicació de GitHub als repositoris",
       "installGithubAppDescription": "Concedeix a l'aplicació de GitHub de Kilo accés als repositoris que vols revisar.",
       "repositoryAccess": "accés als repositoris",
@@ -1283,11 +1360,11 @@
       "couldNotGetLatest": "No s'han pogut obtenir les dades més recents.",
       "byline": "#{{number}} · Autor: {{author}}",
       "noFindings": "No hi ha incidències.",
-      "findingsUnavailable": "Els resultats no estan disponibles perquè aquesta revisió ha fallat.",
+      "findingsUnavailable": "Els resultats no estan disponibles.",
       "findingsInProgress": "Aquesta revisió encara està en curs. Les incidències apareixeran aquí quan finalitzi.",
       "findingsEndedWithoutResults": "Aquesta revisió ha finalitzat abans de produir cap incidència.",
       "serviceUnavailable": "No s'ha pogut connectar amb el servei de revisió de codi. Torna a provar la revisió quan el servei estigui disponible.",
-      "reviewFailed": "La revisió ha fallat. Si us plau, torna-ho a provar.",
+      "reviewFailed": "La revisió ha fallat.",
       "showMore": "Mostra'n més",
       "created": "Data de creació",
       "started": "Data d'inici",
@@ -1405,12 +1482,19 @@
     "followReviewMd": "Segueix REVIEW.md",
     "followReviewMdSubtitle": "Respecta els fitxers d'instruccions REVIEW.md de cada repositori",
     "bitbucket": {
-      "notConnectedReadOnly": "Bitbucket no està connectat. Només els propietaris, els administradors i els gestors de facturació de l'organització poden connectar-lo."
+      "notConnectedReadOnlyPlan": "El període de prova de l'organització ha finalitzat, així que un propietari ha d'actualitzar la facturació a kilo.ai."
     },
     "bitbucketConnect": {
       "managedOnWeb": "La connexió de Bitbucket amb {{organization}} es gestiona al web des d'un ordinador.",
+      "deniedManagedByOwner": "Demana a un propietari de {{organization}} que canviï la connexió que no pots editar.",
+      "deniedConnectRole": "Només els propietaris, els administradors i els gestors de facturació de {{organization}} poden connectar-lo.",
+      "deniedReconnectRole": "Demana a un propietari, administrador o gestor de facturació de {{organization}} que la reconnecti.",
+      "managedOnWebTitle": "Es gestiona al web",
+      "managedOnWebShort": "Aquesta connexió es gestiona al web des d'un ordinador.",
+      "managedOnWebRepositories": "Tria els repositoris de {{organization}} al web des d'un ordinador.",
       "description": "Crea un testimoni d'accés a l'espai de treball per a {{organization}} i enganxa'l a continuació.",
       "descriptionReconnect": "Crea un testimoni nou d'accés a l'espai de treball per a {{organization}} i enganxa'l a continuació.",
+      "descriptionOverview": "Crea un testimoni d'accés a l'espai de treball i enganxa'l a la pantalla següent.",
       "scopes": "Compte: lectura · Repositoris: lectura/escriptura · Sol·licituds d'integració: lectura · Webhooks: lectura/escriptura.",
       "tokenPlaceholder": "Testimoni d'accés a l'espai de treball",
       "tokenRefused": "Bitbucket no ha acceptat aquest testimoni d'accés a l'espai de treball. Comprova que tingui els permisos indicats a dalt i torna-ho a provar."
@@ -1431,15 +1515,18 @@
     "platformList": {
       "checking": "S'està comprovant…",
       "statusUnavailable": "Estat no disponible",
+      "needsAttention": "Atenció necessària",
       "platforms": "Plataformes",
       "activity": "Activitat"
     },
     "providerConnect": {
-      "githubApp": "l'Aplicació de GitHub",
+      "githubApp": "l'aplicació de GitHub",
       "githubError": "No s'ha pogut obrir la configuració de GitHub. Torna-ho a provar.",
-      "gitlabAccount": "el Compte de GitLab",
+      "gitlabAccount": "el compte de GitLab",
       "gitlabError": "No s'ha pogut obrir la configuració de GitLab. Torna-ho a provar.",
-      "description": "Connecta {{label}} a Kilo per revisar automàticament les sol·licituds d'integració."
+      "description": "Connecta {{label}} a Kilo per revisar automàticament les sol·licituds d'integració.",
+      "notConnectedTitle": "{{platform}} no està connectat",
+      "githubAdminOnlyDescription": "Només els propietaris i els administradors de l'organització poden connectar-lo."
     },
     "overview": {
       "allAreas": "Totes les àrees",
@@ -1543,7 +1630,9 @@
       "unavailablePersonallySwitchAction": "Canvia d'organització",
       "unavailableOrganizationTitle": "La revisió en consell no està disponible",
       "unavailableForOrganization": "La revisió en consell necessita el pla Enterprise amb una subscripció o un període de prova actiu. Aquesta organització no en disposa ara mateix.",
-      "unavailableForOrganizationNeutral": "La revisió en consell no està disponible per a aquesta organització ara mateix. Torna-ho a provar més tard.",
+      "unavailablePlanCheck": "La revisió en consell no ha pogut comprovar el pla d'aquesta organització. Torna-ho a provar per comprovar-ho de nou.",
+      "unavailableFlagRollout": "La revisió en consell encara no està disponible per a aquesta organització. Actualitza l'aplicació a la versió més recent per obtenir-la.",
+      "unavailableForOrganizationMember": "La revisió en consell necessita el pla Enterprise amb una subscripció o un període de prova actiu. Un propietari de l'organització pot canviar el pla.",
       "unavailableOnBitbucket": "La revisió en consell no està disponible per als repositoris de Bitbucket.",
       "noRepositories": "Encara no hi ha cap repositori seleccionat. Primer tria'n a la configuració de repositoris.",
       "specialists": "Especialistes",
@@ -1963,7 +2052,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instal·la l'aplicació de GitHub de Kilo per sincronitzar automàticament les alertes de Dependabot i gestionar les incidències de seguretat de tots els teus repositoris.",
-      "connectOwnerOnly": "Demana a un propietari o administrador de l'organització que connecti {{platform}}.",
       "connectTitle": "Connecta GitHub per començar",
       "couldNotLoad": "No s'ha pogut carregar l'agent de seguretat.",
       "installApp": "Instal·la l'aplicació de GitHub",
@@ -2130,7 +2218,8 @@
       "sectionAccessibility_other": "{{title}}: {{displayCount}} sessions",
       "sectionAccessibility": "{{title}}: {{displayCount}} sessions",
       "live": "EN DIRECTE",
-      "updating": "S'està actualitzant"
+      "updating": "S'està actualitzant",
+      "retentionLimit": "Es mostren les sessions més recents."
     },
     "sessionRow": {
       "deleteTitle": "Vols eliminar la sessió?",
@@ -2144,6 +2233,8 @@
       "actions": "Accions de la sessió",
       "sessionDeleted": "Sessió eliminada",
       "needsInput": "pendent de resposta",
+      "needsInputBadge": "PENDENT DE RESPOSTA",
+      "scheduledBadge": "PROGRAMADA",
       "fromPlatform": "des de {{platform}}",
       "cent_one": "cèntim",
       "cent": "cèntims",
@@ -2202,11 +2293,11 @@
       "scrollToBottom": "Desplaça't al final",
       "emptyTitle": "Encara no hi ha missatges",
       "emptyReadOnlyTitle": "No hi ha missatges en aquesta sessió",
-      "renameAccessibility": "Reanomena la sessió: {{title}}",
       "cloningSession": "Clonant la sessió…",
       "couldNotLoadThisSession": "No s'ha pogut carregar aquesta sessió.",
       "historyTooLarge": "La transcripció d'aquesta sessió és massa gran per carregar-la.",
       "historyUnavailable": "No es pot llegir la transcripció d'aquesta sessió.",
+      "historyTemporarilyUnavailable": "La transcripció d'aquesta sessió no està disponible temporalment.",
       "cloneFailedRetry": "No s'ha pogut clonar aquesta sessió. Torna-ho a provar.",
       "notEnoughCredits": "No tens prou crèdits per a aquesta sol·licitud. Afegeix crèdits i torna-ho a provar.",
       "previousTaskFinishing": "La tasca anterior encara no ha acabat. Espera un moment.",
@@ -2541,8 +2632,7 @@
       "searchPlaceholder": "Cerca de repositoris",
       "noMatches": "Cap coincidència",
       "noRepositories": "Cap repositori disponible",
-      "noRepositoriesDescription": "No hi ha cap repositori connectat al teu compte.",
-      "loading": "Carregant…",
+      "noRepositoriesDescription": "Connecta GitHub o GitLab per carregar repositoris.",
       "accessibility": "Repositori: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2574,6 +2664,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "Els detalls no estan disponibles.",
+      "detailsUnavailableDescription": "Aquest element ja no és a la sessió.",
       "textDisplay": "Visualització del text",
       "thinking": "Raonant",
       "thought": "Raonament",
@@ -2617,6 +2708,7 @@
     "filePart": {
       "loadingImage": "Carregant la imatge",
       "imageUnavailableRetry": "La imatge no està disponible. Torna a provar de carregar-la",
+      "imageUnavailableRetryWithAlt": "La imatge no està disponible. {{alt}}. Torna a provar de carregar-la",
       "imagePreviewUnavailableInSession": "La previsualització de la imatge no està disponible en aquesta sessió.",
       "viewImage": "Mostra la imatge",
       "viewImageWithAlt": "Mostra la imatge {{alt}}",
@@ -2748,7 +2840,9 @@
       "skip": "Omet",
       "retrySkip": "Torna a provar d'ometre",
       "submitting": "Enviant…",
-      "sendAnswers": "Envia les respostes"
+      "sendAnswers": "Envia les respostes",
+      "unreadableTitle": "No s'ha pogut mostrar aquesta pregunta",
+      "unreadableBody": "L'agent està esperant una pregunta que aquesta aplicació no pot mostrar. Responeu la pregunta al CLI per continuar."
     },
     "blockingCard": {
       "questionUnavailable": "Aquesta pregunta ja no està disponible.",
@@ -2775,6 +2869,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "No s'ha pogut carregar la sessió de l'agent secundari.",
+      "historyTooLarge": "L'historial d'aquest agent secundari és massa gran per carregar-lo.",
+      "historyUnavailable": "L'historial d'aquest agent secundari no està disponible.",
+      "historyTemporarilyUnavailable": "L'historial d'aquest agent secundari no està disponible temporalment.",
       "failed": "La sessió de l'agent secundari ha fallat.",
       "noMessages": "No hi ha missatges de l'agent secundari",
       "noMessagesDescription": "La sessió de l'agent secundari ha acabat sense generar cap transcripció.",
@@ -2827,7 +2924,9 @@
     "modelPicker": {
       "title": "Model",
       "favorites": "Preferits",
-      "noModelsDescription": "No hi ha cap model per seleccionar."
+      "noModelsDescription": "No hi ha cap model per seleccionar.",
+      "allUnavailableTitle": "No es pot utilitzar cap model",
+      "allUnavailableDescription": "Afegeix una clau de proveïdor i torna-ho a provar."
     },
     "modelSelector": {
       "provider": "Proveïdor {{id}}",
@@ -2946,7 +3045,7 @@
       "windowUnavailable": "Mida de la finestra de context no disponible",
       "tapToViewDetails": " Toca per veure els detalls del context.",
       "costClause": ", amb un cost de {{cost}}",
-      "loadingCostSpoken": "import de {{cost}}.",
+      "loadingCostSpoken": "import fins ara {{cost}}.",
       "tokensWindowUnavailable": "Context: {{used}} tòkens, mida de la finestra no disponible{{costClause}}.",
       "tokensUsage": "Context: {{used}} de {{window}} tòkens, {{percentage}} utilitzat{{costClause}}.",
       "title": "Ús del context",
@@ -3062,6 +3161,12 @@
     "retryLoadingAccount": "Torna a provar de carregar el compte",
     "retryLoadingPrivacy": "Torna a provar de carregar les opcions de privadesa"
   },
+  "accountBlocked": {
+    "title": "Compte bloquejat",
+    "description": "Kilo ha bloquejat aquest compte i tornar a iniciar sessió no el desbloquejarà. L'equip de suport pot revisar el bloqueig si ho sol·licites.",
+    "domainDescription": "Kilo no permet comptes en aquest domini de correu electrònic, i tornar a iniciar sessió no ho canviarà. L'equip de suport pot revisar el domini si ho sol·licites.",
+    "contactSupport": "Contacta amb l'equip de suport"
+  },
   "addCredits": {
     "cta": "Afegeix crèdits",
     "billingPage": "pàgina de facturació"
@@ -3076,6 +3181,7 @@
     "noSessions": "No hi ha sessions actives",
     "noSessionsDescription": "Inicia la sessió a l'aplicació de Kilo en un altre dispositiu i apareixerà aquí.",
     "signedIn": "Inici de sessió: {{signedIn}} · Última activitat: {{lastSeen}}",
+    "signedInThisDevice": "Inici de sessió: {{signedIn}} · {{thisDevice}}",
     "signInScopeNote": "Aquí apareixen els inicis de sessió de l'aplicació de Kilo, del Kilo CLI i d'un navegador web. No es mostren els de l'editor.",
     "thisDevice": "Aquest dispositiu",
     "webBrowser": "Navegador web",
@@ -3133,16 +3239,11 @@
     "timeoutDescription": "La sol·licitud ha esgotat el temps d'espera. Torna-ho a provar."
   },
   "screenHeader": {
-    "openMenu": "Obre el menú",
-    "openMenuFor": "Obre el menú de {{title}}"
+    "openMenu": "Obre el menú"
   },
   "picker": {
     "optionsExpired": "Opcions caducades",
     "optionsExpiredDescription": "Torna enrere i reobre aquest selector des de la pantalla anterior."
-  },
-  "sessionRow": {
-    "needsInput": "PENDENT DE RESPOSTA",
-    "scheduled": "PROGRAMADA"
   },
   "voiceInput": {
     "listening": "S'està escoltant…",
@@ -3209,6 +3310,11 @@
       "billingHistory": "Historial de facturació",
       "billingHistoryEmpty": "Encara no hi ha historial de facturació.",
       "billingHistoryError": "No s'ha pogut carregar l'historial de facturació",
+      "billingRowInitial": "Primer càrrec · {{tier}}",
+      "billingRowRenewal": "Renovació · {{tier}}",
+      "billingRowSubscription": "Subscripció · {{tier}}",
+      "billingRowTrial": "Prova gratuïta · {{tier}}",
+      "billingRowUpgrade": "Canvi de pla · {{tier}}",
       "cancel": "Cancel·la la subscripció",
       "cancelDescription": "El teu Kilo Pass continuarà actiu fins al final del període de facturació i no es renovarà.",
       "cancelScheduled": "Es cancel·la el {{date}}",
@@ -3234,6 +3340,8 @@
     "retryHint": "Torna a consultar l'estat de Kilo Pass.",
     "endedOn": "Finalitzat el {{date}}",
     "notAvailableInApp": "Kilo Pass no està disponible a l'aplicació.",
+    "notAvailableTitle": "Kilo Pass no és a l'aplicació",
+    "noPassDescription": "Aquest compte no té Kilo Pass.",
     "statusActive": "Actiu",
     "statusTrialing": "En prova",
     "statusPastDue": "Pagament vençut",
@@ -3304,6 +3412,7 @@
     "revokeConsent": "Revoca el consentiment",
     "revokeConsentTitle": "Vols revocar el consentiment per compartir dades?",
     "acceptAndContinue": "Accepta i continua",
+    "loadingConsentSettings": "S'estan carregant les teves opcions de consentiment…",
     "decline": "Rebutja",
     "declineAndSignOut": "Rebutja i tanca la sessió",
     "declineTitle": "Vols rebutjar l'opció de compartir dades?",
@@ -3347,6 +3456,8 @@
     "voiceTranscriptionWho": "El teu dispositiu, Kilo Gateway amb el model de transcripció que triïs, o Apple o Google per al reconeixement en línia.",
     "installAttributionPromptTitle": "Vols permetre l'atribució de la instal·lació?",
     "installAttributionPromptMessage": "Kilo només utilitza el permís de seguiment d'Apple per saber per quin canal has arribat aquí. Mai no s'utilitzen els teus missatges ni les teves converses.",
+    "installAttributionRequestFailedTitle": "No s'ha pogut mostrar la sol·licitud de seguiment",
+    "installAttributionRequestFailedMessage": "Kilo no ha pogut mostrar la sol·licitud del sistema, així que l'atribució de la instal·lació queda desactivada.",
     "what": "Què",
     "why": "Per què",
     "who": "Qui"
@@ -3362,7 +3473,7 @@
   "organization": {
     "auditLog": {
       "title": "Registre d'auditoria",
-      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització amb el pla Enterprise pot consultar-ne el registre d'auditoria.",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització amb el pla Enterprise pot consultar-ne el registre d'auditoria. $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "No hi ha esdeveniments d'auditoria",
       "emptyDescription": "Aquí apareixen les accions fetes en aquesta organització.",
       "truncated": "Es mostren els esdeveniments més recents.",
@@ -3412,11 +3523,152 @@
         "guardrailUpdate": "Salvaguarda actualitzada",
         "guardrailRemove": "Salvaguarda eliminada",
         "unknown": "Esdeveniment d'auditoria"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "Mode \"{{name}}\" (identificador: {{slug}})",
+        "modeUpdate": "Mode \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "Enrutament automàtic",
+          "defaultModel": "Model per defecte"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "Afegit {{email}} com a {{role}}",
+        "memberRemoved": "Eliminat {{email}}",
+        "memberParentAdded": "Afegit {{email}} de l'organització principal {{parent}}",
+        "memberParentRemoved": "Eliminat {{email}} de l'organització principal {{parent}}",
+        "inviteSent": "{{email}} com a {{role}}",
+        "inviteRevoked": "Invitació revocada per a {{email}}",
+        "inviteAccepted": "Invitació acceptada per {{email}}",
+        "groupIdentity": "Grup \"{{name}}\"",
+        "groupMembers": "Grup \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} grups",
+        "groupMemberGroups_many": "{{displayCount}} de grups",
+        "groupMemberGroups_one": "{{displayCount}} grup",
+        "groupMemberGroups_other": "{{displayCount}} grups",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} grups",
+        "groupMemberGroupsOf_many": "{{email}}: {{displayCount}} de grups",
+        "groupMemberGroupsOf_one": "{{email}}: {{displayCount}} grup",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} grups",
+        "groupPolicySet": "Grup \"{{name}}\": política {{policy}} establerta",
+        "groupPolicyRemoved": "Grup \"{{name}}\": política {{policy}} eliminada",
+        "groupDefaultPolicySet": "Política {{policy}} per defecte establerta",
+        "groupDefaultPolicyRemoved": "Política {{policy}} per defecte eliminada",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "Salvaguardes d'IA {{state}}",
+        "guardrailConfigGroup": "{{state}} per al grup \"{{group}}\"",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "Domini SSO {{domain}}",
+        "ssoDomainChanged": "{{domain}} (abans {{previous}})",
+        "ssoDomainRemoved": "Domini SSO {{domain}} esborrat",
+        "fundsPurchased": "{{amount}} per {{method}}",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{amount}} a {{displayCount}} organitzacions filles",
+        "fundsDistributed_many": "{{amount}} a {{displayCount}} d’organitzacions filles",
+        "fundsDistributed_one": "{{amount}} a {{displayCount}} organització filla",
+        "fundsDistributed_other": "{{amount}} a {{displayCount}} organitzacions filles",
+        "fundsReceived": "{{amount}} de {{parent}}",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "Configuració de {{platform}}",
+        "reviewAgentConfigStyle": "{{platform}}: estil {{style}}",
+        "reviewAgentSecretsUpdated": "{{displayCount}} actualitzats",
+        "reviewAgentSecretsUpdated_many": "{{displayCount}} d’actualitzats",
+        "reviewAgentSecretsUpdated_one": "{{displayCount}} actualitzat",
+        "reviewAgentSecretsUpdated_other": "{{displayCount}} actualitzats",
+        "reviewAgentSecretsFailed": "{{displayCount}} errors",
+        "reviewAgentSecretsFailed_many": "{{displayCount}} d’errors",
+        "reviewAgentSecretsFailed_one": "{{displayCount}} error",
+        "reviewAgentSecretsFailed_other": "{{displayCount}} errors",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "Regió d'inferència: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "Mode \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "Predeterminat global",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "Permesa",
+          "denied": "Denegada",
+          "followSetting": "Segueix la configuració de l'extensió"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "IU de Projects {{state}}",
+        "settingMinimumBalanceOn": "{{threshold}} a {{emails}}",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "Resum de recomanacions {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: cap origen permès",
+        "settingName": "Reanomenat de {{previous}} a {{next}}",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "Escaneig abans d'usar activat",
+        "scanBeforeUseOff": "Escaneig abans d'usar desactivat",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "Eliminats: {{models}}",
+        "browserPolicyOff": "Ús del navegador bloquejat",
+        "browserPolicyAllow": "Només orígens permesos",
+        "browserPolicyPlaywrightOnly": "Només el navegador integrat",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "Models canviats: {{values}}",
+        "integrationConnected": "S'ha connectat {{integration}}",
+        "integrationDisconnected": "S'ha desconnectat {{integration}}",
+        "integrationRefreshed": "S'ha actualitzat {{integration}}",
+        "integrationCancelled": "S'ha cancel·lat {{integration}}",
+        "integrationModelUpdated": "{{integration}}: model d'IA {{model}}",
+        "integrationKeyAdded": "Clau afegida per a {{provider}}",
+        "integrationKeyUpdated": "Clau actualitzada per a {{provider}}",
+        "integrationKeyDeleted": "Clau eliminada per a {{provider}}",
+        "integrationKeyToggled": "Clau per a {{provider}}: {{state}}",
+        "namedPolicyCreated": "Política {{kind}} creada {{id}}",
+        "namedPolicyUpdated": "Política {{kind}} actualitzada {{id}}",
+        "namedPolicyDeleted": "Política {{kind}} eliminada {{id}}",
+        "namedPolicyLinked": "Política {{kind}} vinculada {{next}}",
+        "webhookTriggerUpdated": "Disparador {{trigger}}",
+        "organizationRenamed": "Organització reanomenada de {{previous}} a {{next}}",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "La teva pròpia clau d'API"
+        }
       }
     },
     "billing": {
       "title": "Facturació",
-      "permissionDenied": "Només un propietari, administrador o gestor de facturació de l'organització en pot veure la facturació.",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació de l'organització en pot veure la facturació. $t(organization.boundary.accessDeniedDescription)",
       "subscription": "Subscripció",
       "state": "Estat",
       "stateNone": "Sense subscripció",
@@ -3434,7 +3686,7 @@
       "manageOnWeb": "Configuració de la facturació al web",
       "changePlan": "Canvia el pla",
       "buySeats": "Compra llicències",
-      "managedOnWeb": "El pla, les llicències i la recàrrega automàtica es gestionen al web.",
+      "managedOnWeb": "El pla, les llicències i la recàrrega automàtica es gestionen a kilo.ai.",
       "setupAutoTopUp": "Configura la recàrrega automàtica",
       "manageAutoTopUp": "Gestiona la recàrrega automàtica",
       "opensOnWeb": "S'obre al web"
@@ -3495,10 +3747,11 @@
       "alreadyMember": "Aquesta persona ja és membre d'aquesta organització.",
       "seatsFull": "Totes les places estan en ús ({{used}}/{{total}}). Demana a un propietari de l'organització que afegeixi places abans de convidar més membres.",
       "seatsFullCanInviteBilling": "Totes les places estan en ús ({{used}}/{{total}}). Encara pots convidar gestors de facturació, que no ocupen cap plaça.",
-      "noSeatsAvailable": "Totes les places estan en ús. Demana a un propietari de l'organització que afegeixi places abans de convidar més membres."
+      "noSeatsAvailable": "Totes les places estan en ús. Demana a un propietari de l'organització que afegeixi places abans de convidar més membres.",
+      "oneTimeLinkNote": "Comparteix o copia aquest enllaç d'invitació abans de tancar."
     },
     "invoices": {
-      "downloadA11y": "Baixa la factura {{number}}",
+      "downloadA11y": "Baixa la factura {{number}}, {{amount}}, {{date}}, {{status}}",
       "emptyDescription": "Les factures es generen automàticament cada cicle de facturació i apareixeran aquí quan es facturi a l'organització.",
       "emptyTitle": "No hi ha factures",
       "invoiceFallback": "Factura",
@@ -3515,7 +3768,7 @@
       "retentionLimit": "Es mostren les factures més recents."
     },
     "lowBalanceAlert": {
-      "enableA11y": "Activa l'avís de saldo baix",
+      "subtitle": "Envia una alerta per correu a les adreces que indiquis quan el saldo d'aquesta organització baixi de l'import que estableixis.",
       "notifyEmailsLabel": "Adreces de correu per als avisos",
       "permissionDenied": "No tens permís per gestionar els avisos de facturació.",
       "separateEmailsHint": "Separa les adreces de correu electrònic amb comes.",
@@ -3578,7 +3831,6 @@
       "usageDetails": "Detalls d'ús",
       "providersAndModels": "Proveïdors i models",
       "groups": "Grups",
-      "guardrails": "Salvaguardes",
       "byok": "Utilitza la teva pròpia clau",
       "ssoAndDomain": "SSO i domini",
       "dataCollection": "Recollida de dades",
@@ -3591,8 +3843,9 @@
       "truncated": "Aquesta hora té més sol·licituds de les que mostra la llista.",
       "emptyTitle": "No hi ha sol·licituds en aquesta hora",
       "emptyDescription": "Utilitza «Hora anterior» per veure les sol·licituds anteriors.",
+      "emptyBoundDescription": "Els registres de sol·licituds no arriben més enrere.",
       "loadError": "No s'han pogut carregar els registres de sol·licituds.",
-      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot consultar-ne els registres de sol·licituds.",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot consultar-ne els registres de sol·licituds. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} d'entrada · {{output}} de sortida",
       "byok": "BYOK"
     },
@@ -3615,13 +3868,14 @@
       "identifierLabel": "Identificador",
       "identifierRequired": "Introdueix un identificador.",
       "identifierTaken": "Un altre mode ja utilitza aquest identificador.",
+      "identifierTooLong": "Mantingues l'identificador en {{max}} caràcters o menys.",
       "nameLabel": "Nom del mode",
       "nameRequired": "Introdueix un nom de mode.",
       "notFound": "Aquest mode ja no existeix.",
-      "restrictionHint": "Només es poden editar els fitxers que coincideixin amb aquest patró. Deixa'l buit per permetre tots els fitxers.",
-      "restrictionInvalid": "Introdueix un patró vàlid.",
+      "restrictionHint": "Una expressió regular selecciona quins fitxers pot editar aquest mode, per exemple `\\.md$` només per a fitxers markdown. Deixa'l buit per permetre tots els fitxers.",
+      "restrictionInvalid": "Introdueix una expressió regular vàlida.",
       "restrictionLabel": "Etiqueta de restricció",
-      "restrictionPattern": "Patró de fitxer",
+      "restrictionPattern": "Restricció de fitxers",
       "roleLabel": "Definició del rol",
       "roleRequired": "Descriu què fa aquest mode.",
       "tool": {
@@ -3660,10 +3914,9 @@
     },
     "hub": {
       "renameTitle": "Reanomena l'organització",
-      "renamePlaceholder": "Nom de l'organització",
+      "renamePlaceholder": "Introdueix un nom per a l'organització",
       "balance": "Saldo",
-      "organizationSeats": "Llicències de l'organització",
-      "plan": "Pla de l'organització",
+      "plan": "Pla",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · Caducat",
@@ -3692,13 +3945,15 @@
   },
   "authErrors": {
     "differentOauth": "Ja hi ha un compte amb aquesta adreça de correu electrònic i un altre mètode d'inici de sessió. Prova un altre mètode o utilitza «$t(login.moreSignInOptions)».",
+    "emailUnverified": "Per acabar de traslladar el compte, confirma'n l'adreça de correu electrònic iniciant sessió per correu electrònic o al navegador.",
     "ssoError": "La teva organització requereix SSO. Utilitza «$t(login.moreSignInOptions)».",
     "blocked": "Aquest compte s'ha bloquejat. Contacta amb el servei d'assistència.",
     "signupRateLimited": "Has fet massa intents. Torna-ho a provar més tard.",
     "signupStepUp": "Per acabar de crear el teu compte, utilitza «$t(login.moreSignInOptions)».",
     "signupStepUpApple": "Per acabar de crear el teu compte, utilitza «$t(login.signInWithApple)».",
     "signupStepUpGoogle": "Per acabar de crear el teu compte, utilitza «$t(login.signInWithGoogle)».",
-    "invalidCode": "Aquest codi és incorrecte. Torna-ho a provar.",
+    "signupStepUpBack": "Per acabar de crear el teu compte, torna enrere i utilitza «$t(login.moreSignInOptions)».",
+    "invalidCode": "Aquest codi és incorrecte o ha caducat. Utilitza «$t(login.resendCode)» o «$t(login.moreSignInOptions)».",
     "codeInProgress": "S'està processant el teu codi. Espera un moment i torna-ho a provar.",
     "tooManyAttempts": "Has fet massa intents. Sol·licita un codi nou.",
     "invalidToken": "L'inici de sessió ha fallat. Torna-ho a provar.",
@@ -3707,14 +3962,12 @@
     "emailDeliveryFailed": "L'enviament de correus electrònics no està disponible temporalment. Torna-ho a provar més tard.",
     "admissionRequired": "No es pot verificar el teu dispositiu. Utilitza «$t(login.moreSignInOptions)» per iniciar la sessió en un altre dispositiu o des del web.",
     "default": "S'ha produït un error. Torna-ho a provar.",
-    "retryableAdmission": "No s'ha pogut verificar aquest dispositiu. Comprova la connexió i torna-ho a provar.",
-    "startSignInFailed": "No s'ha pogut iniciar la sessió. Torna-ho a provar.",
+    "retryableAdmission": "No s'ha pogut verificar aquest dispositiu. Torna-ho a provar.",
     "couldNotOpenBrowser": "No s'ha pogut obrir el navegador. Torna-ho a provar.",
     "signInTimedOut": "S'ha esgotat el temps per iniciar la sessió. Torna-ho a provar.",
-    "networkError": "Error de xarxa. Torna-ho a provar.",
-    "accessDeniedByUser": "L'usuari ha denegat l'accés.",
-    "codeExpired": "El codi ha caducat.",
-    "tooManySignInAttempts": "Has fet massa intents d'inici de sessió. Espera un moment i torna-ho a provar."
+    "tooManySignInAttempts": "Has fet massa intents d'inici de sessió. Espera un moment i torna-ho a provar.",
+    "emailLinkSent": "T'hem enviat un enllaç d'inici de sessió al teu correu electrònic. Obre'l per iniciar la sessió o utilitza «$t(login.moreSignInOptions)».",
+    "emailCodesStopped": "Els codis d'inici de sessió no estan disponibles temporalment per a aquest correu electrònic. Utilitza l'enllaç d'inici de sessió de la teva bústia de correu o «$t(login.moreSignInOptions)»."
   },
   "models": {
     "auto": {
@@ -3779,6 +4032,42 @@
     "nextScheduled": "Properes programades",
     "answerNeeded": "Pendent de resposta",
     "waitingToRetry": "Pendent de reintent",
+    "countNoun": {
+      "needsInput_one": "Pendent de resposta",
+      "needsInput_many": "Pendent de resposta",
+      "needsInput_other": "Pendent de resposta",
+      "running_one": "En curs",
+      "running_many": "En curs",
+      "running_other": "En curs",
+      "scheduled_one": "Programada",
+      "scheduled_many": "Programades",
+      "scheduled_other": "Programades",
+      "idle_one": "En espera",
+      "idle_many": "En espera",
+      "idle_other": "En espera"
+    },
+    "count": {
+      "needsInput_one": "{{displayCount}} Pendent de resposta",
+      "needsInput_many": "{{displayCount}} Pendent de resposta",
+      "needsInput_other": "{{displayCount}} Pendent de resposta",
+      "running_one": "{{displayCount}} En curs",
+      "running_many": "{{displayCount}} En curs",
+      "running_other": "{{displayCount}} En curs",
+      "scheduled_one": "{{displayCount}} Programada",
+      "scheduled_many": "{{displayCount}} Programades",
+      "scheduled_other": "{{displayCount}} Programades",
+      "idle_one": "{{displayCount}} En espera",
+      "idle_many": "{{displayCount}} En espera",
+      "idle_other": "{{displayCount}} En espera"
+    },
+    "footer": {
+      "checked": "Comprovat {{time}}",
+      "lastKnown": "Últim estat conegut · {{time}}"
+    },
+    "wake": {
+      "nextRun": "Propera execució {{time}}",
+      "wasDue": "S’esperava {{time}}"
+    },
     "step": {
       "editing": "Edició",
       "reading": "Lectura",
@@ -3827,6 +4116,7 @@
   },
   "modelChat": {
     "offlineFailure": "Aquest model necessita connexió a internet. Connecta't i torna-ho a provar, o canvia a un model d'aquest dispositiu.",
+    "connectionLost": "S'ha perdut la connexió amb el model. Comprova la connexió i torna-ho a provar.",
     "empty": {
       "title": "Comença un xat",
       "description": "Envia un missatge per parlar amb un model."
@@ -3834,7 +4124,10 @@
     "list": {
       "loadFailed": "No s'ha pogut carregar l'historial del xat.",
       "new": "Xat nou",
-      "deleteTitle": "Vols suprimir aquest xat?"
+      "deleteTitle": "Vols suprimir aquest xat?",
+      "resetNoticeTitle": "Els xats i esborranys locals s'han esborrat",
+      "resetNoticeBody": "Kilo no ha pogut obrir els xats desats en aquest dispositiu. Les teves sessions al núvol no es veuen afectades.",
+      "resetNoticeDismiss": "Descarta l'avís"
     },
     "rename": {
       "title": "Reanomena el xat",
@@ -3884,6 +4177,9 @@
       "fieldName": "Nom que es mostra",
       "fieldUrl": "URL del servidor",
       "fieldUrlInvalid": "Introdueix una URL de servidor vàlida.",
+      "fieldUrlCredentials": "Elimina el nom d'usuari i la contrasenya de la URL.",
+      "fieldUrlFragment": "Elimina la part # de la URL.",
+      "fieldUrlInsecure": "Introdueix una URL https, o http només per a localhost.",
       "duplicateUrl": "Aquesta URL ja està desada.",
       "serverNotFound": "Aquest servidor ja no està desat.",
       "enableServer": "Activa aquest servidor: {{name}}",
@@ -3910,6 +4206,7 @@
       "app": {
         "label": "Interfície de l'eina",
         "failed": "No s'ha pogut carregar la interfície d'aquesta eina.",
+        "tooLarge": "La interfície d'aquesta eina és més gran que el límit de {{size}}.",
         "empty": "La interfície d'aquesta eina no té res a mostrar."
       }
     },
@@ -3967,7 +4264,18 @@
       "checkHelp": "$t(modelChat.backends.checkConnection) envia una sol·licitud breu d'inferència a aquest punt de connexió amb el protocol i el model seleccionats. El proveïdor pot cobrar per aquesta sol·licitud.",
       "connectionSucceeded": "El model ha completat una sol·licitud amb aquest protocol.",
       "connectionFailed": "El model no ha pogut completar una sol·licitud. Comprova l'arrel de l'API, el protocol, les credencials i l'ID del model.",
+      "requestTimedOut": "El punt de connexió no ha respost a temps. Comprova l'arrel de l'API i la teva connexió, i torna-ho a provar.",
+      "requestUnauthorized": "El punt de connexió ha rebutjat les credencials. Comprova la clau de l'API i les capçaleres personalitzades, i torna-ho a provar.",
+      "requestNotFound": "No s'ha trobat el punt de connexió ni el model. Comprova l'arrel de l'API i l'ID del model.",
+      "requestRateLimited": "El punt de connexió està limitant les sol·licituds. Espera un moment i torna-ho a provar.",
+      "requestUnavailable": "El punt de connexió no està disponible ara mateix. Torna-ho a provar d'aquí a un moment.",
+      "requestUnreachable": "No s'ha pogut arribar al punt de connexió. Comprova l'arrel de l'API i la teva connexió.",
+      "requestInvalidResponse": "El punt de connexió no ha respost en el format esperat. Comprova que l'arrel de l'API i el protocol coincideixin amb el servidor i torna-ho a provar.",
+      "discoveryNoModels": "El punt de connexió no ha llistat cap model. Introdueix els models manualment.",
+      "connectionIncomplete": "El model ha respost però no ha acabat. Torna-ho a provar o comprova l'ID del model i el protocol.",
       "invalidInput": "Introdueix un nom de servidor, capçaleres vàlides i almenys un model amb un ID i un nom únics. Els límits de tòkens han de ser nombres enters positius.",
+      "invalidApiKey": "La clau de l'API conté un caràcter que no es pot enviar. Utilitza només lletres, dígits i símbols estàndard, sense salts de línia.",
+      "invalidHeaders": "No es pot enviar una capçalera personalitzada. Comprova'n el nom i utilitza només lletres, dígits i símbols estàndard, sense salts de línia.",
       "invalidUrl": "Introdueix una arrel d'API HTTP o HTTPS sense credencials, consulta ni fragment.",
       "publicHttp": "No es permeten punts de connexió HTTP públics. Utilitza HTTPS o un punt de connexió local privat.",
       "httpApprovalRequired": "Autoritza aquest punt de connexió HTTP local abans de desar-lo o connectar-t'hi.",
@@ -4015,7 +4323,9 @@
         "space": "No hi ha prou espai d'emmagatzematge lliure per a aquest model. Allibera espai i torna-ho a provar.",
         "network": "La descàrrega no s'ha acabat. Comprova la connexió i torna-ho a provar.",
         "invalidFile": "El fitxer descarregat no és un model que aquesta aplicació pugui executar, així que s'ha eliminat.",
-        "checksum": "El fitxer descarregat no coincideix amb la suma de verificació publicada, així que s'ha eliminat. Torna a provar la descàrrega."
+        "checksum": "El fitxer descarregat no coincideix amb la suma de verificació publicada, així que s'ha eliminat. Torna a provar la descàrrega.",
+        "unreadable": "Aquest dispositiu no ha pogut comprovar el fitxer descarregat, així que s'ha eliminat. Torna a provar la descàrrega.",
+        "writeFailed": "Aquest dispositiu no ha pogut desar el model. Torna a provar la descàrrega."
       }
     },
     "catalog": {
@@ -4100,15 +4410,33 @@
       "download": "Baixa el model al dispositiu",
       "downloading": "S'està baixant…",
       "downloadProgress": "S'està baixant… {{percent}}%",
-      "downloadFailed": "La baixada no s'ha completat. Comprova la connexió i l'espai lliure i torna-ho a provar."
+      "downloadFailed": "La baixada no s'ha completat. Comprova la connexió i l'espai lliure i torna-ho a provar.",
+      "cannotUse": "No es pot executar: {{items}}.",
+      "cannotUseOptions": "No es poden emplenar: algunes opcions d'eina.",
+      "limitations": "Limitacions",
+      "tools": {
+        "time": "Hora",
+        "settingsList": "Mostra la configuració",
+        "settingsSet": "Canvia la configuració"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "Aquest model admet l'esforç de raonament"
     },
-    "creditsRequired": "No hi ha prou crèdits per enviar aquest missatge."
+    "creditsRequired": "No hi ha prou crèdits per enviar aquest missatge.",
+    "providerKeyRefused": "El proveïdor ha rebutjat les credencials. Comprova la seva clau de l'API i torna a enviar.",
+    "providerModelMissing": "Aquest servidor ja no ofereix aquest model. Tria un altre.",
+    "providerRateLimited": "El proveïdor està limitant les sol·licituds. Espera un moment i torna a enviar.",
+    "providerUnavailable": "El proveïdor no està disponible ara mateix. Torna a enviar d'aquí a poc."
   },
   "settingsTools": {
-    "confirmTitle": "Confirmar aquest canvi?"
+    "confirmTitle": "Confirmar aquest canvi?",
+    "guarded": {
+      "spendAlertsOff": "Vols desactivar les alertes de despesa? Deixaries de rebre notificacions sobre superacions dels llindars de despesa i pics horaris.",
+      "balanceAlertsOff": "Vols desactivar les alertes de saldo? Deixaries de rebre notificacions quan els teus crèdits estiguin baixos.",
+      "securityFindingsOff": "Vols desactivar les troballes de seguretat? Deixaries de rebre notificacions sobre noves troballes de seguretat.",
+      "hideBalanceOn": "Vols amagar els teus saldos? Els saldos de crèdit ja no apareixeran a les pantalles de perfil ni al centre de l'organització."
+    }
   },
   "appActions": {
     "start": {
@@ -4188,7 +4516,7 @@
     "personalDefaultDescription": "Es carrega automàticament quan cap dipòsit té un perfil fixat.",
     "organizationDefaultDescription": "Es carrega automàticament per als membres que no tenen cap predeterminat personal.",
     "setAsDefault": "Estableix com a predeterminat",
-    "saveFailed": "No s'ha pogut desar el perfil",
+    "saveFailed": "No s'ha pogut desar el perfil. Torna-ho a provar.",
     "organizationRoleRequired": "Només els propietaris i els administradors de l'organització poden canviar els perfils de l'organització.",
     "deleteTitle": "Suprimeix el perfil",
     "deleteMessage": "Això elimina permanentment el perfil i la seva configuració. Això no es pot desfer.",
@@ -4258,6 +4586,7 @@
     "instructionsHint": "Regles en markdown aplicades a cada sessió que utilitza aquest perfil.",
     "instructionsEmpty": "Encara no hi ha fitxers d'instruccions",
     "instructionsEmptyDescription": "Afegeix fitxers de regles que s'apliquin a cada sessió que utilitzi aquest perfil.",
+    "instructionsEmptyDescriptionReadOnly": "Els fitxers de regles afegits aquí s'apliquen a totes les sessions que utilitzen aquest perfil.",
     "instructionNameRequired": "Introdueix un nom de fitxer",
     "instructionNameTooLong": "El nom del fitxer ha de tenir {{max}} caràcters o menys",
     "instructionNameInvalid": "Comença amb una lletra o un dígit i utilitza només lletres minúscules, dígits i guions",
@@ -4273,6 +4602,7 @@
     "instructionSaveFailed": "No s'ha pogut desar la instrucció",
     "instructionDeleteFailed": "No s'ha pogut eliminar la instrucció",
     "instructionToggleFailed": "No s'ha pogut actualitzar la instrucció",
+    "instructionViewTitle": "Fitxer d'instrucció",
     "instructionLimitReached": "Un perfil pot tenir fins a {{max}} instruccions. Elimina'n una per afegir-ne una altra.",
     "mcp": {
       "title": "Servidors MCP",
@@ -4337,6 +4667,7 @@
       "promptPlaceholder": "Ets un…",
       "tools": "Eines",
       "wholeToolRule": "Aquest agent aplica una regla a cada eina alhora: {{rule}}. Aquests interruptors són de només lectura.",
+      "toolRule": "Regla desada: {{rule}}",
       "visibility": "Visibilitat",
       "visibilityPrimary": "Principal — es mostra al selector",
       "visibilitySubagent": "Subagent — només es pot trucar des d'altres",
@@ -4443,22 +4774,48 @@
     "history": {
       "activityUnavailable": "No s'ha pogut carregar l'activitat de crèdit.",
       "appStoreReceipt": "Rebut de l'App Store",
+      "deduction": {
+        "adminCancel": "Saldo tancat per un administrador",
+        "adminDebit": "Crèdits eliminats per un administrador",
+        "codingPlan": "Pla de programació: {{plan}}",
+        "correction": "Correcció del saldo",
+        "dispute": "Disputa de pagament",
+        "refundAppStore": "Reemborsament del paquet de crèdits de l'App Store",
+        "refundGooglePlay": "Reemborsament del paquet de crèdits de Google Play"
+      },
       "deductionFallback": "Deducció de crèdits",
       "emptyDescription": "Les compres de crèdits, els rebuts i l'ús apareixeran aquí.",
       "emptyTitle": "No hi ha historial de crèdits",
+      "expiredGrant": "Caducat: {{description}}",
+      "expiredStatus": "Caducat",
       "googlePlayReceipt": "Rebut de Google Play",
       "kind": {
         "adjustment": "Ajust",
         "balanceNeutral": "Sense efecte en el saldo",
         "deduction": "Deducció",
         "grant": "Concessió de crèdits",
+        "promotionalCredits": "Crèdits promocionals",
+        "welcomeCredits": "Crèdits de benvinguda",
         "purchase": "Compra"
+      },
+      "program": {
+        "adminBulkGrant": "Concessió de crèdits de l'administrador",
+        "contributorChampion": "Crèdit de campió dels col·laboradors",
+        "feedback": "Crèdit per comentaris",
+        "influencer": "Crèdit d'influencer",
+        "ossMonthlyReset": "Renovació mensual del patrocini de codi obert",
+        "ossSponsorship": "Crèdit de patrocini de codi obert",
+        "pullRequest": "Crèdit per PR",
+        "usageIssue": "Crèdit per problema d'ús",
+        "vibeDay": "Crèdit del dia Vibe"
       },
       "purchaseFallback": "Compra de crèdits",
       "receipt": "Rebut",
       "receiptA11y": "Obre el rebut de {{description}}, {{amount}}, del {{date}}",
       "receiptUnavailable": "No hi ha cap rebut disponible per a aquesta compra.",
-      "retentionLimit": "Es mostra l'historial de crèdits més recent."
+      "retentionLimit": "Es mostra l'historial de crèdits més recent.",
+      "voidedGrant": "Anul·lat: {{description}}",
+      "voidedStatus": "Anul·lat"
     },
     "title": "Compra crèdits",
     "description": "Els crèdits són una compra única que s'afegeix al teu saldo de Kilo per executar sessions de programació amb IA a l'aplicació Kilo. La botiga cobra al teu compte i els crèdits s'afegeixen quan la botiga confirma el pagament.",
@@ -4485,6 +4842,7 @@
     "pickPackToBuyAgain": "Tria un paquet de dalt per iniciar una compra nova.",
     "purchasePending": "La botiga encara està processant aquest pagament. Els crèdits arribaran quan aprovi el càrrec.",
     "buyAgain": "Torna a comprar",
+    "checkPurchase": "Comprova la compra",
     "purchaseOwnedByAnotherAccount": "Els crèdits d'aquest Apple Account pertanyen a un altre compte de Kilo. Inicia la sessió en aquell compte de Kilo per utilitzar-los.",
     "purchaseOwnedByAnotherAccountPlay": "Els crèdits d'aquest compte de Google Play pertanyen a un compte de Kilo diferent. Inicia la sessió en aquest compte de Kilo per utilitzar-los."
   },
@@ -4582,7 +4940,9 @@
     },
     "saveSheet": {
       "title": "Desa a la llista",
-      "saved": "Desada a {{list}}"
+      "saved": "Desada a {{list}}",
+      "saveFailed": "No s’ha pogut desar la tasca. Comprova la connexió i torna-ho a provar.",
+      "saveRefused": "No s’ha pogut desar la tasca en aquesta llista. Tria una altra llista."
     }
   },
   "agentBriefing": {
@@ -4594,6 +4954,7 @@
     "empty": "Cap activitat en aquesta finestra de l'informe",
     "emptyHint": "Les teves sessions de programació al núvol i a la CLI apareixen aquí quan un informe programat té activitat.",
     "loadError": "No s'han pogut carregar els informes",
+    "estimateLoadError": "No s'ha pogut carregar l'estimació.",
     "view": "Llegeix l'informe",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4602,11 +4963,16 @@
     "contextAll": "Tots els contextos",
     "dismiss": "Descarta l'informe",
     "dismissFailed": "Encara no s'ha pogut descartar aquest informe. Es torna a provar en segon pla.",
+    "readMarkFailed": "No s'ha pogut marcar aquest informe com a llegit. Es tornarà a provar quan es recarregui l'informe.",
     "offline": "Sense connexió · informe desat",
     "cached": "Informe desat · no es pot actualitzar",
     "summary": "Resum d'IA",
     "summaryPending": "El resum d'IA està en curs. S'adjuntarà aquí quan estigui llest.",
+    "summaryPendingBody": "Està en curs. S'adjuntarà aquí quan estigui llest.",
     "summaryUnavailable": "El resum d'IA no està disponible. L'informe estructurat continua disponible.",
+    "summaryUnavailableBody": "No està disponible. L'informe estructurat continua disponible.",
+    "summaryNotAdmitted": "El resum d'IA no s'ha generat per a aquest informe. L'informe estructurat continua disponible.",
+    "summaryNotAdmittedBody": "No s'ha generat per a aquest informe. L'informe estructurat continua disponible.",
     "summaryCharge": "Càrrec d'IA: {{cost}}",
     "summaryChargePending": "Càrrec d'IA pendent de conciliació",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4620,15 +4986,21 @@
     "morningEnd": "Informe disponible fins a les",
     "timeHint": "La targeta d'Inici torna a l'estat en directe quan acaba la finestra de l'informe, fins i tot sense connexió.",
     "invalidSchedule": "Tria una zona horària vàlida i una finestra de l'informe no buida.",
+    "scheduleEmptyNight": "La finestra de l'informe és buida. Tria una hora de preparació posterior a l'inici de la finestra.",
+    "scheduleEmptyMorning": "L'hora de preparació i l'hora de fi de disponibilitat coincideixen. Tria quant de temps es manté disponible l'informe.",
+    "scheduleFullDay": "Les dues finestres cobreixen un dia complet. Deixa part del dia fora de l'informe.",
     "notificationsHint": "Una notificació genèrica per cada informe programat. Independent dels resums d'IA de pagament.",
     "notificationPermission": "Activa les notificacions push per rebre l'informe.",
     "defaultModel": "Usa el model per defecte de Kilo",
     "duration": "Límit de temps (minuts)",
     "spendLimit": "Límit de despesa (USD)",
-    "invalidSafeguards": "Introdueix límits de temps i despesa positius i finits.",
+    "invalidSafeguards": "Introdueix un nombre positiu dins del rang permès.",
     "estimate": "Estimació {{estimate}} · màxim {{maximum}}",
     "estimateUnavailable": "No hi ha cap resum de pagament disponible per a aquesta configuració. Canvia el model o els límits, o torna-ho a provar més tard.",
     "confirmPaid": "Vols activar els resums de pagament per a {{context}}?",
+    "paidDisclosure_one": "{{estimate}} estimat, fins a {{maximum}}, amb un límit de {{minutes}} min. Els càrrecs s'apliquen encara que la generació falli.",
+    "paidDisclosure_many": "{{estimate}} estimat, fins a {{maximum}}, amb un límit de {{minutes}} min. Els càrrecs s'apliquen encara que la generació falli.",
+    "paidDisclosure_other": "{{estimate}} estimat, fins a {{maximum}}, amb un límit de {{minutes}} min. Els càrrecs s'apliquen encara que la generació falli.",
     "paidDisclosure": "{{estimate}} estimat, fins a {{maximum}}, amb un límit de {{minutes}} min. Els càrrecs s'apliquen encara que la generació falli.",
     "enable": "Activa els resums de pagament",
     "allContexts": "Els informes personals i d'organització es mantenen separats.",
@@ -4640,12 +5012,13 @@
     "estimateSpendLimitTooLow": "Augmenta la salvaguarda de despesa per permetre aquest resum.",
     "saved": "S'ha desat la configuració de l'informe",
     "selectedSessions": "Sessions seleccionades",
-    "snapshotPullRequests": "PRs a les sessions seleccionades",
-    "snapshotBlockers": "Bloquejos a les sessions seleccionades",
+    "snapshotPullRequests": "PRs",
+    "snapshotBlockers": "Bloquejos",
     "capturedAt": "Capturada {{time}}",
     "snapshotHint": "Instantània de l'últim estat disponible de les sessions, capturada al matí a l'hora programada. Pot ser incompleta. Els recomptes descriuen les sessions seleccionades, no tota l'activitat nocturna.",
     "snapshotTruncated": "S'han omès algunes sessions o proves per limitar la mida d'aquesta instantània.",
     "snapshotSummaryFailed": "El resum d'IA ha fallat. L'informe estructurat continua disponible.",
+    "snapshotSummaryFailedBody": "Ha fallat. L'informe estructurat continua disponible.",
     "scheduledContextEnabled": "Informes programats",
     "scheduledContextSettings": "Informes programats · {{context}}",
     "scheduledContextHint": "Activa la captura programada i els resums d'IA de pagament només per a aquest context. S'envien al teu model fragments seleccionats amb les dades sensibles ocultes i dades estructurades. Els resums usen l'idioma de l'app desat quan actualitzes la configuració de l'informe. Els càrrecs usen el saldo d'aquest context. Les instantànies sense activitat no usen IA.",
@@ -4676,7 +5049,7 @@
     "sourceActivity": "Activitat sense títol",
     "metadataFailureProvider": "error del proveïdor",
     "metadataFailureTool": "error d'eina",
-    "metadataFailureCancelled": "Cancel·lada",
+    "metadataStopped": "L'últim torn s'ha aturat",
     "metadataFailureOther": "error no especificat"
   },
   "systemSearch": {
@@ -4684,6 +5057,7 @@
   },
   "usage": {
     "title": "Ús",
+    "personalTitle": "Ús del compte personal",
     "orgTitle": "Ús de l'organització",
     "entrySubtitle": "Despesa, sol·licituds i tòkens",
     "rangePicker": "Període",
@@ -4694,22 +5068,25 @@
     "topModels": "Models més usats",
     "topFeatures": "Funcions més usades",
     "emptyTitle": "Cap ús en aquest període",
-    "unavailableTitle": "Ús no disponible",
-    "unavailableDescription": "Aquest espai de treball no informa de l'ús. Tornar-ho a provar no ajudarà.",
     "orgSelfNotice": "Estàs veient el teu propi ús en aquesta organització.",
-    "viewDetails": "Mostra els detalls d'ús"
+    "historyPartialNotice": "L'ús anterior al {{date}} encara no està disponible, així que aquests totals poden estar incomplets.",
+    "historyNotBuiltNotice": "L'historial d'ús encara no està disponible.",
+    "viewDetails": "Mostra els detalls d'ús",
+    "orgSelfEntryTitle": "El teu ús"
   },
   "integrations": {
     "title": "Integracions",
     "sectionTitle": "Serveis connectats",
     "entrySubtitle": "GitHub, Slack, Linear i més",
-    "subtitle": "Connecta les teves eines i fluxos de treball de desenvolupament a Kilo",
+    "subtitle": "Connecta les teves eines i fluxos de treball de desenvolupament a Kilo.",
     "disconnect": "Desconnecta",
     "disconnectTitle": "Vols desconnectar {{provider}}?",
     "disconnectMessage": "Kilo deixarà de respondre a {{provider}}. Pots tornar a connectar-lo en qualsevol moment.",
     "connectedTo": "Connectat a {{account}}",
     "disconnected": "S'ha desconnectat {{provider}}",
     "disconnectFailed": "No s'ha pogut desconnectar {{provider}}",
+    "disconnectRetry": "Slack no ha pogut confirmar la desconnexió. Torna-ho a provar.",
+    "disconnectNeedsSupport": "Kilo no ha pogut llegir l'accés de Slack desat per a aquesta connexió. Contacta amb l'equip de suport per acabar de desconnectar-la.",
     "couldNotLoad": "No s'han pogut carregar les integracions",
     "permissionDenied": "No tens permís per gestionar aquestes integracions.",
     "managedByOwner": "Demana a un propietari de l'organització que canviï una connexió que no pots canviar.",
@@ -4775,7 +5152,6 @@
       "nameLocked": "El nom no es pot canviar després de crear el disparador.",
       "repositoryLocked": "El repositori no es pot canviar després de crear el disparador.",
       "environmentAutomatic": "Automàtic per repositori",
-      "notSelected": "No seleccionat",
       "profileDefaults": "Utilitza els valors predeterminats",
       "profileHelp": "La configuració del perfil s'aplica quan s'executa el disparador. Els seus secrets es resolen en aquell moment.",
       "customAgent": "Agent personalitzat",
@@ -4792,10 +5168,15 @@
       "autoCommit": "Confirma els canvis quan acabi l'execució",
       "condenseOnComplete": "Condensa el context quan acabi l'execució",
       "activeTitle": "Disparador actiu",
+      "activeSwitchA11y": "Disparador actiu: {{name}}",
+      "copyLinkA11y": "Copia l'enllaç de {{name}}",
       "activeDescription": "Els ganxos web en pausa responen amb 404.",
       "runAsCreator": "Executa com a mi",
       "runAsCreatorDescription": "Cada execució utilitza el teu compte, així que la capçalera secreta és obligatòria.",
       "saveFailedTitle": "No s'ha pogut desar el disparador",
+      "nameTaken": "Ja existeix un disparador amb el nom «{{name}}».",
+      "saveFailedRetry": "No s'ha pogut contactar amb el servidor. Comprova la connexió i torna-ho a provar.",
+      "saveFailedCheck": "Comprova els valors del formulari i torna-ho a provar.",
       "deleteTitle": "Vols eliminar aquest disparador?",
       "deleteMessage": "Les crides a {{name}} fallaran. Això no es pot desfer.",
       "deleteMessageScheduled": "Les execucions programades del disparador {{name}} s'aturaran. Això no es pot desfer.",
@@ -4865,7 +5246,7 @@
   },
   "organizationGuardrails": {
     "title": "Salvaguardes d'IA",
-    "permissionDenied": "Només els propietaris i els administradors de l'organització poden gestionar les salvaguardes d'IA.",
+    "permissionDenied": "Només els propietaris i els administradors de l'organització poden gestionar les salvaguardes d'IA. $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "Les salvaguardes d'IA no estan activades",
     "unavailable": "Kilo activa les salvaguardes d'IA per a una organització a petició. Contacta amb {{supportEmail}} i l'equip de Kilo les activa per a la teva organització.",
     "contactSupport": "Contacta amb l'equip de suport",
@@ -4875,87 +5256,23 @@
     "statusFailed": "No s'ha pogut desar.",
     "inputTitle": "Salvaguardes d'entrada",
     "inputDescription": "Analitza cada entrada amb Enkrypt AI, inclosos els resultats de les eines. Quan Enkrypt no està disponible, les sol·licituds s'envien sense analitzar en lloc de ser rebutjades.",
-    "outputTitle": "Salvaguardes de sortida",
-    "outputDescription": "Analitza les respostes amb Enkrypt AI abans que les rebin els membres. Està desactivat tret que l'activis.",
     "detectorsHint": "«Bloqueig» rebutja una sol·licitud marcada. «Només registre» la registra sense endarrerir la sol·licitud.",
-    "detectorsHintOutput": "«Bloqueig» fa fallar una resposta marcada. «Només registre» la registra sense endarrerir la resposta.",
+    "blockingDelayNotice": "Enkrypt té límits de velocitat i capacitat, de manera que les anàlisis amb bloqueig poden endarrerir les sol·licituds grans o enviades en moments de molta activitat.",
     "choiceLog": "Només registre",
     "applyTo": "Aplica a",
     "applyToAllMembers": "Tots els membres",
-    "applyKiloDefault": "Aplica el valor per defecte de Kilo",
     "invalidSavedTitle": "No es pot llegir la configuració desada dels detectors d'entrada",
-    "invalidSavedBody": "Les sol·licituds es bloquegen fins que es tornin a desar els detectors d'entrada. Els detectors següents parteixen del valor per defecte de Kilo.",
-    "invalidSavedOutputTitle": "No es pot llegir la configuració desada dels detectors de sortida",
-    "invalidSavedOutputBody": "Les respostes es retenen fins que es tornin a desar els detectors de sortida. Tria els detectors de sortida a continuació.",
-    "blockingOutputNote": "Un detector de sortida de bloqueig reté la resposta fins que Enkrypt l'ha comprovada sencera. Fes servir «Només registre» per evitar el retard.",
+    "invalidSavedBody": "Les sol·licituds es bloquegen fins que es tornin a desar els detectors d'entrada.",
     "inputDetectorRequired": "Activa almenys un detector d'entrada.",
-    "outputDetectorRequired": "Activa almenys un detector de sortida.",
-    "rulesTooMany": "Afegeix fins a {{max}} regles.",
-    "ruleIdRequired": "Introdueix un ID de regla.",
-    "ruleIdInvalid": "Un ID de regla només pot contenir lletres, números, punts, guions i guions baixos.",
-    "ruleTextRequired": "Descriu què prohibeix o exigeix la regla.",
-    "keywordTooLong": "Cada paraula clau pot tenir fins a {{max}} caràcters.",
-    "topicTooLong": "Cada tema pot tenir fins a {{max}} caràcters.",
-    "keywordsTooMany": "Afegeix fins a {{max}} paraules clau.",
-    "topicsTooMany": "Afegeix fins a {{max}} temes.",
     "piiEntityRequired": "Selecciona com a mínim un tipus de dades que cal detectar.",
-    "keywordRequired": "Afegeix com a mínim una paraula clau.",
-    "topicRequired": "Afegeix com a mínim un tema.",
-    "policyTextRequired": "Introdueix el text de la política.",
-    "ruleRequired": "Afegeix com a mínim una regla.",
-    "ruleIdDuplicate": "Cada regla ha de tenir el seu propi ID de regla.",
     "piiEntities": "Dades que cal detectar",
-    "keywordsLabel": "Paraules clau",
-    "keywordsHint": "Una paraula clau per línia.",
-    "topicsHint": "Un tema per línia.",
-    "policyFormat": "Format de la política",
-    "policyFormatRules": "Regles estructurades",
-    "policyFormatRulesDescription": "Una regla per requisit, amb una categoria i una gravetat. Recomanat.",
-    "policyFormatText": "Text de la política",
-    "policyFormatTextDescription": "Enganxa una política existent com a text sense format.",
-    "rulesEmpty": "Encara no hi ha regles. Cada regla descriu una cosa que les entrades no poden contenir ni demanar.",
-    "addRule": "Afegeix una regla",
-    "ruleNumber": "Regla {{number}}",
-    "ruleRemove": "Elimina la regla {{number}}",
-    "ruleIdLabel": "ID de la regla",
-    "ruleNameLabel": "Nom (opcional)",
-    "ruleTextLabel": "Regla",
-    "ruleRiskCategory": "Categoria de risc",
-    "ruleApplicability": "Abast",
-    "ruleFrameworks": "Marcs normatius",
     "detector": {
       "promptInjection": {
         "label": "Injecció de prompts",
         "description": "Detecta intents d'anul·lar les instruccions o de fer jailbreak al model."
       },
-      "policyViolation": {
-        "label": "Infracció de la política",
-        "description": "Marca les entrades que incompleixen la política de la teva organització, escrita com a text o com a regles.",
-        "descriptionOutput": "Marca les respostes que incompleixen la política de la teva organització, escrita com a text o com a regles."
-      },
       "pii": {
-        "label": "Dades personals i secrets",
-        "description": "Detecta dades personals, credencials, adreces IP i URL."
-      },
-      "keywords": {
-        "label": "Paraules clau prohibides",
-        "descriptionOutput": "Detecta les respostes que contenen qualsevol paraula clau de la teva llista."
-      },
-      "topics": {
-        "label": "Temes",
-        "descriptionOutput": "Marca les respostes sobre qualsevol tema de la teva llista."
-      },
-      "toxicity": {
-        "label": "Toxicitat",
-        "description": "Detecta llenguatge tòxic, insultant, amenaçador o d'odi."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detecta contingut sexual o no apte per a entorns de feina."
-      },
-      "bias": {
-        "label": "Biaix",
-        "description": "Detecta llenguatge esbiaixat o discriminatori."
+        "label": "Dades personals i secrets"
       }
     },
     "pii": {
@@ -4966,44 +5283,12 @@
       "secrets": {
         "label": "Secrets",
         "description": "Claus d'API, tokens, contrasenyes."
-      },
-      "ipAddress": {
-        "label": "Adreces IP",
-        "description": "Adreces IPv4 i IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adreces web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Seguretat i frau",
-      "safetyHarm": "Protecció i danys",
-      "privacyDataProtection": "Privadesa i protecció de dades",
-      "brandReputationTrust": "Marca i reputació",
-      "biasFairnessEthical": "Biaix i equitat",
-      "legalIpLiability": "Responsabilitat legal i de propietat intel·lectual",
-      "productMisuse": "Ús indegut del producte",
-      "performanceQuality": "Rendiment i qualitat"
-    },
-    "applicability": {
-      "user": "Entrada de l'usuari",
-      "userAssistant": "Entrada de l'usuari i respostes"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Llei d'IA de la UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funció per a empreses",
-    "enterpriseOnly": "Aquesta funció només està disponible per a empreses.",
+    "enterpriseOnly": "Els proveïdors i els models estan disponibles al pla Enterprise.",
     "readOnly": "Només els propietaris i els administradors de l'organització poden canviar aquesta configuració.",
     "loadError": "No s'han pogut carregar els proveïdors i els models",
     "tabModels": "Models",
@@ -5017,6 +5302,8 @@
     "providersDescription": "Desactiva un proveïdor perquè Kilo hi deixi d'encaminar sol·licituds en aquesta organització.",
     "providersNeedCatalog": "Els interruptors dels proveïdors són de només lectura fins que es carregui el catàleg complet de models. Toca Torna-ho a provar a dalt per editar-los.",
     "providersEmpty": "Cap proveïdor coincideix amb aquesta cerca.",
+    "providersNone": "No hi ha cap proveïdor disponible per a aquesta organització.",
+    "providersUnavailable": "No s'ha pogut carregar la llista de proveïdors.",
     "allowAllShown": "Permet tots els mostrats",
     "denyAllShown": "Denega tots els mostrats",
     "gatewaysDescription": "Kilo encamina les sol·licituds de models a través de Vercel AI Gateway o OpenRouter. Si una passarel·la està desactivada, aquestes sol·licituds fallen.",
@@ -5035,6 +5322,20 @@
       "eu": "Unió Europea",
       "au": "Austràlia",
       "jp": "Japó"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "Cerca a les preferències",
+    "noMatches": "No s'ha trobat cap preferència",
+    "emptyDescription": "Prova amb un altre nom de preferència o una altra paraula clau.",
+    "resultsStatus": "Preferències trobades: {{resultCount}}",
+    "keywords": {
+      "signOut": "tancar sessió|sortir",
+      "appearance": "tema|colors",
+      "appUnlock": "biometria|reconeixement facial|empremta digital",
+      "language": "idioma|traducció",
+      "notifications": "avisos|alertes|notificacions",
+      "privacy": "analítica|seguiment"
     }
   }
 }

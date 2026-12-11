@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 jest.mock('@/lib/kilo-pass-org/bonus-repair-cron', () => ({
   runOrganizationPassBonusRepairCron: jest.fn(),
 }));

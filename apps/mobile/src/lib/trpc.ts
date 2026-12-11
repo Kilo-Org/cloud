@@ -1,33 +1,25 @@
 import { type MobileRouter } from '@kilocode/trpc/mobile';
-import { createTRPCClient, httpBatchLink, httpLink, splitLink } from '@trpc/client';
+import { type SelfCleanupProcedure } from '@kilocode/app-shared/auth';
+import {
+  createTRPCClient,
+  type OperationResultObservable,
+  type OperationResultObserver,
+  type TRPCLink,
+} from '@trpc/client';
 import { createTRPCContext } from '@trpc/tanstack-react-query';
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
-import * as SecureStore from '@/lib/auth/secure-store';
 
-import { API_BASE_URL, E2E_LATENCY_MESSAGES_MS, E2E_LATENCY_SESSION_MS } from '@/lib/config';
-import { performRefresh, REFRESH_MARGIN_MS } from '@/lib/auth/credentials';
-import { buildAuthHeaders } from '@/lib/auth/auth-header';
-import { buildClientMetadataHeaders } from '@/lib/client-metadata';
-import { shouldRefreshBeforeRequest } from '@/lib/auth/native-auth-contract';
+import { E2E_LATENCY_MESSAGES_MS, E2E_LATENCY_SESSION_MS } from '@/lib/config';
 import { createNetworkErrorFetch, readTrpcResponseError } from '@/lib/telemetry/network-errors';
 import { postLatencyBatch } from '@/lib/telemetry/latency-ingest';
 import { createLatencyBuffer, createLatencyFetch } from '@/lib/telemetry/request-latency';
 import { requestUrlString } from '@/lib/telemetry/request-target';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import {
-  type ActiveTokenSnapshot,
-  getActiveToken,
-  getActiveTokenSnapshot,
-  getAuthTokenForRequest,
-  isSignOutTeardownActive,
-  publishActiveTokenExpiry,
-} from '@/lib/auth/token-owner';
-import { isProtectedDataAvailable, whenProtectedDataAvailableWithin } from '@/lib/protected-data';
-import { TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
+import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
+import { withForceState } from '@/lib/force-state-fixture';
 
 export const { TRPCProvider, useTRPC } = createTRPCContext<MobileRouter>();
-
-const trpcUrl = `${API_BASE_URL}/api/trpc`;
 
 /**
  * Procedures that leave the tRPC batch and get their own HTTP call. Source:
@@ -36,11 +28,44 @@ const trpcUrl = `${API_BASE_URL}/api/trpc`;
  * 3,475 batches / 5,836 caller-seconds lost, activeSessions.list 2,129,
  * cliSessionsV2.getSessionMessagesPage 1,597.
  */
-export const UNBATCHED_PROCEDURES = new Set([
+const UNBATCHED_PROCEDURE_PATHS = [
   'user.getMe',
   'activeSessions.list',
   'cliSessionsV2.getSessionMessagesPage',
-]);
+  // Self-cleanup: the context admits a blocked account only for a request
+  // whose every call is one of these procedures. Sign-out and the logout
+  // reconciliation fire cleanups while other screens are still mounted, so a
+  // batched cleanup would share its request with whatever else is pending and
+  // the whole request — cleanup included — would be refused. Keeping each on
+  // its own request means the gate only ever sees cleanup calls there.
+  //
+  // These three are the shared list the server reads
+  // (`@kilocode/app-shared/auth`), and the assertion below fails the typecheck
+  // when one of them is missing here.
+  'user.revokeCurrentDeviceSession',
+  'user.unregisterPushToken',
+  'user.unregisterActivityToken',
+  // An organization-bound read: the receiver refuses a personal token there, so a batch that
+  // mixed it with a personal call would fail the whole request, the read included. Its own
+  // request mints the organization-bound token instead.
+  'organizations.cloudAgentNext.getPendingInteractions',
+] as const;
+
+type UnbatchedProcedure = (typeof UNBATCHED_PROCEDURE_PATHS)[number];
+
+/** Fails to compile with the offending name when `T` is not `never`. */
+type AssertNever<T extends never> = T;
+
+// A shared self-cleanup left out above would ride the batch, and the server
+// refuses every call in a mixed request, so the cleanup itself would fail.
+type UnlistedSelfCleanup = Exclude<SelfCleanupProcedure, UnbatchedProcedure>;
+
+// The set is typed with the assertion so the guard is consumed rather than an
+// exported alias no one imports: a shared cleanup missing above makes
+// `AssertNever` reject its own argument and the typecheck names it.
+export const UNBATCHED_PROCEDURES: ReadonlySet<string> = new Set<
+  UnbatchedProcedure | AssertNever<UnlistedSelfCleanup>
+>(UNBATCHED_PROCEDURE_PATHS);
 
 /**
  * E2E-only artificial backend latency (repro for latency-dependent UI states,
@@ -213,168 +238,62 @@ const measuredFetch = createLatencyFetch(withJsonBody, latencyBuffer, {
   newId: newRequestId,
 });
 
-/**
- * The cold expiry read, as the owner has no expiry yet. While iOS protected
- * data is unavailable the keychain refuses every read and that refusal is the
- * documented, unreported state (see `lib/protected-data`): the read is skipped
- * and the expiry stays unknown, so the request goes out on the held token and
- * a later unlocked request resolves the expiry. Nothing is published on that
- * path — an unknown expiry must not become a known-`null` one. The guard's own
- * check runs synchronously inside `SecureStore.getItemAsync`, so the check here
- * decides the call it wraps. Any other rejection keeps the caller's behavior.
- */
-async function readColdExpiry(active: ActiveTokenSnapshot | null): Promise<number | null> {
-  if (!isProtectedDataAvailable()) {
-    return null;
-  }
-  const expiresAtStr = await SecureStore.getItemAsync(TOKEN_EXPIRES_AT_KEY);
-  const resolvedExpiresAtMs = expiresAtStr ? Number(expiresAtStr) : null;
-  // Publish the resolved expiry into the owner that the cold read warmed.
-  // A newer owner published while the expiry was read keeps its own token
-  // and expiry.
-  if (active) {
-    publishActiveTokenExpiry(active, resolvedExpiresAtMs);
-  }
-  return resolvedExpiresAtMs;
-}
+// The UTS link shares the latency-measured fetch, so every tRPC call keeps its control-plane
+// deadline and per-request sample. In a dev build it also answers a dev-only forced data state
+// (`force-state-fixture.ts`).
+const linkFetch: typeof fetch = __DEV__ ? withForceState(measuredFetch) : measuredFetch;
+
+/** The observer a link's result is subscribed with. */
+type ObserverOf = Partial<OperationResultObserver<MobileRouter, unknown>>;
 
 /**
- * Waits for the credential gate when no bearer could be served.
- *
- * While iOS protected data is unavailable the keychain refuses every read, so a
- * request built now would go out with no bearer and the server would refuse it
- * as unauthenticated. That is the documented locked state, not a session
- * failure: wait for the unlock the startup restore already waits for, bounded by
- * the control-plane deadline so a background request can never outlive the
- * app's own request budget. Past the bound the request proceeds exactly as it
- * did before — no token, no event.
- *
- * One wait is shared by every request that needs it: an unlock releases them
- * all, and past the deadline a single timer leaves the protected-data waiter
- * set, so a long lock under repeated requests accumulates nothing.
- *
- * Android never reaches the wait: it has no protected-data source, so
- * `isProtectedDataAvailable()` is always true there and foreground requests take
- * the held-token path.
+ * Tags every operation's error with the auth epoch captured when the operation
+ * started, so the shared raises can tell a refusal dispatched by the previous
+ * session from one the current session dispatched (see
+ * `auth/dispatch-epoch.ts`). It is first in `trpcLinks` so every call is tagged,
+ * including the ones the split sends to the single link.
  */
-let unlockWait: Promise<void> | null = null;
-
-async function waitForProtectedData(): Promise<void> {
-  if (isProtectedDataAvailable()) {
-    return;
-  }
-  unlockWait ??= whenProtectedDataAvailableWithin(CONTROL_PLANE_DEADLINE_MS);
-  const wait = unlockWait;
-  try {
-    await wait;
-  } finally {
-    // Only the wait that settled may clear the slot: a newer one created after
-    // an unlock belongs to the requests behind it.
-    if (unlockWait === wait) {
-      unlockWait = null;
-    }
-  }
+export function createDispatchSessionLink(): TRPCLink<MobileRouter> {
+  return () =>
+    ({ op, next }) => {
+      // Captured when the operation starts: the session that issued this call.
+      const epoch = currentAuthEpoch();
+      const request = { ...op, context: { ...op.context, mobileAuthEpoch: epoch } };
+      const result = {
+        subscribe(observer: ObserverOf) {
+          const subscription = next(request).subscribe({
+            next: value => {
+              observer.next?.(value);
+            },
+            error: error => {
+              tagDispatchSessionAt(error, epoch);
+              observer.error?.(error);
+            },
+            complete: () => {
+              observer.complete?.();
+            },
+          });
+          return {
+            unsubscribe: () => {
+              subscription.unsubscribe();
+            },
+          };
+        },
+      };
+      // `OperationResultObservable` also declares `pipe`, which only the
+      // `observable` helper in `@trpc/server` builds. The app cannot depend on
+      // that server package, and `@trpc/client` does not re-export the helper;
+      // the chain only ever calls `subscribe` on a link's result (its own
+      // `createChain` wraps each link in an observable and subscribes once), so
+      // the object above is the whole runtime contract, and `pipe` is the only
+      // member left to bridge.
+      return result as OperationResultObservable<MobileRouter, unknown>;
+    };
 }
-
-/**
- * Adds the request's budget stamp when the build spent an unlock wait: the
- * fetch that follows then gets only what the wait left. A build that did not
- * wait stamps nothing, so its request keeps the whole deadline.
- */
-function withUnlockWaitStamp(headers: Record<string, string>, unlockWaitStartMs: number | null) {
-  if (unlockWaitStartMs === null) {
-    return headers;
-  }
-  return { ...headers, [REQUEST_BUDGET_START_HEADER]: String(unlockWaitStartMs) };
-}
-
-/**
- * The links' header build.
- *
- * The budget stamp is taken only at the unlock wait: a proactive refresh, a
- * cold expiry read or anything else this build does must not be charged to the
- * request that follows it (see {@link REQUEST_BUDGET_START_HEADER}).
- */
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  let token = await getAuthTokenForRequest();
-  let unlockWaitStartMs: number | null = null;
-  // The app's own knowledge that no session exists — a sign-out in progress or
-  // a sign-out that finished since (its teardown flag stays set until a
-  // sign-in publishes a pair) — means no unlock can bring a bearer back, and
-  // both flags answer without touching the keychain the lock refuses. A cold
-  // launch of a signed-out device is still indistinguishable from a locked
-  // session: every record of a session is a keychain item.
-  const signedOut = isSignOutTeardownActive() || isSignOutActive();
-  if (!token && !isProtectedDataAvailable() && !signedOut) {
-    // The keychain supplied no bearer because it refuses every read while the
-    // device is locked: wait for the unlock rather than send a request the
-    // server would refuse as unauthenticated, then read the token again. A
-    // held token never takes this path, so an already-authenticated request
-    // is not delayed.
-    unlockWaitStartMs = Date.now();
-    await waitForProtectedData();
-    token = await getAuthTokenForRequest();
-  }
-  if (!token) {
-    return withUnlockWaitStamp(
-      { ...buildAuthHeaders(token), ...buildClientMetadataHeaders() },
-      unlockWaitStartMs
-    );
-  }
-
-  // Proactive refresh: if the token is expiring within the margin, rotate
-  // before this request hits a 401. performRefresh handles single-flight
-  // so concurrent requests share one rotation. The expiry comes from the
-  // in-memory owner when available; only the cold path (owner warmed by
-  // getAuthTokenForRequest without an expiry) reads TOKEN_EXPIRES_AT_KEY,
-  // and the resolved value is published back into the owner so normal
-  // requests never reread it. A refused read leaves the expiry unknown, so no
-  // rotation is attempted and the held token is used as it is.
-  const active = getActiveTokenSnapshot();
-  const expiresAtMs = active?.expiresAtMs ?? (await readColdExpiry(active));
-  // Prefer the newest owner token: a sign-in or refresh may have published a
-  // newer one while the cold reads were in flight.
-  const newest = getActiveToken();
-  const currentToken = newest?.token ?? token;
-  const currentExpiresAtMs = newest ? newest.expiresAtMs : expiresAtMs;
-  if (
-    currentExpiresAtMs !== null &&
-    shouldRefreshBeforeRequest(currentExpiresAtMs, Date.now(), REFRESH_MARGIN_MS)
-  ) {
-    await performRefresh();
-    const refreshedToken = getActiveToken()?.token ?? (await getAuthTokenForRequest());
-    return withUnlockWaitStamp(
-      { ...buildAuthHeaders(refreshedToken), ...buildClientMetadataHeaders() },
-      unlockWaitStartMs
-    );
-  }
-
-  return withUnlockWaitStamp(
-    { ...buildAuthHeaders(currentToken), ...buildClientMetadataHeaders() },
-    unlockWaitStartMs
-  );
-}
-
-const singleLink = httpLink({
-  url: trpcUrl,
-  headers: getAuthHeaders,
-  fetch: measuredFetch,
-  methodOverride: 'POST',
-});
-
-const batchLink = httpBatchLink({
-  url: trpcUrl,
-  headers: getAuthHeaders,
-  fetch: measuredFetch,
-  methodOverride: 'POST',
-});
 
 const trpcLinks = [
-  splitLink({
-    condition: op => op.context.skipBatch === true || UNBATCHED_PROCEDURES.has(op.path),
-    true: singleLink,
-    false: batchLink,
-  }),
+  createDispatchSessionLink(),
+  createMobileUtsTrpcLink(linkFetch, UNBATCHED_PROCEDURES),
 ];
 
 export const trpcClient = createTRPCClient<MobileRouter>({

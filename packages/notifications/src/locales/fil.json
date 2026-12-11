@@ -7,7 +7,9 @@
       "spendAlert": "Kailangan ng atensyon ang iyong gastos",
       "securityFinding": "Kailangan ng atensyon ang isang security finding",
       "securityUpdate": "May update ang isang security check",
-      "activeAgentsGlanceable": "May update ang mga aktibong ahente"
+      "agentBriefing": "Handa na ang iyong briefing ng agent",
+      "activeAgentsGlanceable": "May update ang mga aktibong ahente",
+      "accountSecurity": "Nagkaroon ng aktibidad sa seguridad sa iyong account"
     }
   },
   "agentSession": {
@@ -30,11 +32,57 @@
     "securityFindingNew": {
       "title": "Bagong security finding ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritikal",
+      "high": "Mataas",
+      "medium": "Katamtaman",
+      "low": "Mababa"
+    },
     "securityFindingSlaWarning": {
       "title": "Babala sa SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Paglabag sa SLA"
+    },
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "May idinagdag na passkey sa iyong account"
+      },
+      "passkeyRemoved": {
+        "title": "May inalis na passkey sa iyong account"
+      },
+      "signInMethodLinked": {
+        "title": "May idinagdag na paraan ng pag-sign in sa iyong account"
+      },
+      "signInMethodUnlinked": {
+        "title": "May inalis na paraan ng pag-sign in sa iyong account"
+      },
+      "deviceSignInApproved": {
+        "title": "Inaprubahan ang pag-sign in ng device"
+      },
+      "apiKeyReset": {
+        "title": "Na-reset ang API token"
+      },
+      "browserSessionsRevoked": {
+        "title": "Na-sign out sa lahat ng browser"
+      },
+      "deviceSessionRevoked": {
+        "title": "Na-sign out ang isang device sa iyong account"
+      },
+      "signInResetBySupport": {
+        "title": "Ni-reset ng suporta ng Kilo ang pag-sign in"
+      },
+      "newSignIn": {
+        "title": "Bagong pag-sign in sa iyong account"
+      },
+      "body": {
+        "deviceAndLocation": "Mula sa {{device}} malapit sa {{location}}. Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "device": "Mula sa {{device}}. Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "location": "Malapit sa {{location}}. Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "unknown": "Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "selfNamedDevice": "Mula sa isang device na tinawag ang sarili na \"{{name}}\". Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "support": "Ginawa ng suporta ng Kilo. Kung hindi mo ito hiniling, makipag-ugnayan sa suporta."
+      }
     }
   },
   "sessionReady": {

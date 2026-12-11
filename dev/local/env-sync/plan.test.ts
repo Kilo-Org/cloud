@@ -7,7 +7,9 @@ import { computePlan, computePlanAsync } from './plan';
 import { resolveAnnotatedValue } from './parse';
 import type { ExampleEntry } from './types';
 import { serviceUrl } from '../mobile-env';
-import { getService } from '../services';
+import { getService, portOffset } from '../services';
+import { renderLocalWorker } from '../auth/worker';
+import { stsOrigin } from '../auth/paths';
 
 const workerDir = 'services/cloud-agent-next';
 
@@ -61,7 +63,58 @@ function computeCloudAgentNextPlan(root: string) {
   return plan;
 }
 
-const gitTokenServiceDir = 'services/git-token-service';
+type RenderedLocalWorker = {
+  vars: Record<string, unknown>;
+  services: Array<{ binding: string; props?: Record<string, unknown> }>;
+  secrets_store_secrets: unknown[];
+};
+
+// The strict local profile renders its own Wrangler config: production URLs
+// become local origins and secrets come from the local STS.
+function renderStrictWorker(relDir: string): RenderedLocalWorker {
+  return renderLocalWorker(
+    new URL(`../../../${relDir}`, import.meta.url).pathname,
+    portOffset
+  ) as RenderedLocalWorker;
+}
+
+test('local Code Review uses the loopback Cloud Agent URL instead of the production binding', () => {
+  const { vars } = renderStrictWorker('services/code-review-infra');
+  const port = getService('cloud-agent-next').port;
+  assert.equal(vars.CLOUD_AGENT_NEXT_URL, `http://localhost:${port}`);
+  assert.equal(vars.CLOUD_AGENT_NEXT_CALLER_AUTH, undefined);
+});
+
+test('local webhook dispatch mints only against the loopback broker and calls the dev Cloud Agent', () => {
+  const { vars, services, secrets_store_secrets } = renderStrictWorker(
+    'services/webhook-agent-ingest'
+  );
+  assert.equal(vars.ENVIRONMENT, 'development');
+  assert.equal(vars.STS_ENVIRONMENT, 'development');
+  assert.equal(vars.STS_ISSUER, 'http://localhost:8825');
+  assert.deepEqual(
+    services.find(binding => binding.binding === 'STS'),
+    {
+      binding: 'STS',
+      service: 'sts-local',
+      entrypoint: 'SecretsBroker',
+      props: { caller: 'cloudflare-webhook-agent-ingest' },
+    }
+  );
+  assert.deepEqual(
+    services.find(binding => binding.binding === 'CLOUD_AGENT'),
+    {
+      binding: 'CLOUD_AGENT',
+      service: 'cloud-agent-next-dev',
+    }
+  );
+  assert.deepEqual(secrets_store_secrets, []);
+});
+
+// `kiloclaw` is not migrated to the strict local profile, so the generic
+// Secrets Store plan paths still provision it from its Wrangler config.
+const annotatedSecretWorkerDir = 'services/kiloclaw';
+const annotatedSecretService = 'kiloclaw';
 const annotatedCapabilitySecretBinding = `{
   "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
   "store_id": "store-id",
@@ -69,7 +122,7 @@ const annotatedCapabilitySecretBinding = `{
   "secret_name": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_DEV"
 }`;
 
-function createGitTokenServiceRepo(options: {
+function createAnnotatedSecretRepo(options: {
   envLocal?: string;
   devSecretBinding?: string;
   rootSecretBinding?: string;
@@ -79,11 +132,11 @@ function createGitTokenServiceRepo(options: {
     : '';
   return createRepo({
     '.env.local': options.envLocal ?? '',
-    [`${gitTokenServiceDir}/package.json`]: JSON.stringify({
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
       scripts: { dev: 'wrangler dev --env dev' },
     }),
-    [`${gitTokenServiceDir}/.dev.vars.example`]: '',
-    [`${gitTokenServiceDir}/wrangler.jsonc`]: `{
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: '',
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       ${rootSecrets}
       "env": {
         "dev": {
@@ -342,20 +395,65 @@ test('applies an explicit worker override even when root and existing dev vars d
   }
 });
 
+test('syncs the meter payer list to an empty list, whatever the local value', () => {
+  const meterDir = 'services/container-usage-meter';
+  const example = fs.readFileSync(
+    new URL('../../../services/container-usage-meter/.dev.vars.example', import.meta.url),
+    'utf-8'
+  );
+  const meterPlan = (envLocal: string, devVars: string) => {
+    const repo = createRepo({
+      '.env.local': envLocal,
+      [`${meterDir}/.dev.vars.example`]: example,
+      [`${meterDir}/.dev.vars`]: devVars,
+    });
+    try {
+      const meter = computePlan(repo.root, new Set(['container-usage-meter'])).devVarsChanges.find(
+        change => change.workerDir === meterDir
+      );
+      assert.ok(meter, 'expected a meter .dev.vars plan');
+      assert.equal(meter.isNew, false);
+      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'));
+      return meter.keyChanges.find(
+        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'
+      );
+    } finally {
+      repo.cleanup();
+    }
+  };
+
+  // An existing .dev.vars without the key gets it.
+  assert.deepEqual(meterPlan('', 'KILOCODE_BACKEND_BASE_URL=http://localhost:3000\n'), {
+    key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS',
+    oldValue: undefined,
+    newValue: '',
+  });
+  // A local enrolment is reset, and .env.local does not set one.
+  assert.deepEqual(
+    meterPlan(
+      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=user-from-env-local\n',
+      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=local-user\n'
+    ),
+    { key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS', oldValue: 'local-user', newValue: '' }
+  );
+});
+
 test('auto-creates blank shared callback secrets before syncing worker dev vars', () => {
   const repo = createRepo({
     '.env.local': 'CALLBACK_TOKEN_SECRET=\n',
-    'services/code-review-infra/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/code-review-infra/wrangler.jsonc': '{}',
-    'services/code-review-infra/.dev.vars.example': [
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: 'wrangler dev' },
+    }),
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: '{}',
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: [
       '# @from CALLBACK_TOKEN_SECRET',
       'CALLBACK_TOKEN_SECRET=your-callback-secret-here',
       '',
     ].join('\n'),
-    'services/code-review-infra/.dev.vars': 'CALLBACK_TOKEN_SECRET=\n',
+    [`${annotatedSecretWorkerDir}/.dev.vars`]: 'CALLBACK_TOKEN_SECRET=\n',
   });
   try {
-    const plan = computePlan(repo.root, new Set(['cloudflare-code-review-infra']));
+    const plan = computePlan(repo.root, new Set([annotatedSecretService]));
     assert.equal(plan.missingEnvLocal, false);
     assert.deepEqual(plan.envLocalAutoCreates, [
       {
@@ -370,8 +468,31 @@ test('auto-creates blank shared callback secrets before syncing worker dev vars'
   }
 });
 
-test('prepares native session sync secrets without reusing the authentication signing key', () => {
+test('model eval uses only the local issuer and no Secrets Store bindings', () => {
+  const rendered = renderStrictWorker('services/model-eval-ingest');
+  assert.equal(rendered.vars.STS_ISSUER, stsOrigin);
+  assert.equal(
+    rendered.vars.STS_RESOURCE_ORIGIN,
+    `http://localhost:${getService('cloudflare-model-eval-ingest').port}`
+  );
+  assert.deepEqual(rendered.secrets_store_secrets, []);
+});
+
+test('renders the native session sync worker from its strict local profile', () => {
   const syncDir = 'services/session-sync';
+  const rendered = renderStrictWorker(syncDir);
+  const caller = rendered.services.find(binding => binding.binding === 'STS')?.props?.caller;
+  assert.equal(rendered.vars.SECRETS_SOURCE, 'sts');
+  assert.equal(rendered.vars.STS_ISSUER, stsOrigin);
+  assert.equal(
+    rendered.vars.STS_RESOURCE_ORIGIN,
+    `http://localhost:${getService('cloudflare-session-sync').port}`
+  );
+  assert.equal(caller, 'session-sync');
+  assert.deepEqual(rendered.secrets_store_secrets, []);
+
+  // The migrated worker takes its secrets from STS, so the plan no longer
+  // writes a legacy `.dev.vars` or generates a signing key for it.
   const repo = createRepo({
     '.env.local':
       'NEXTAUTH_SECRET=synthetic-auth-key\nINTERNAL_API_SECRET=synthetic-internal-key\n',
@@ -387,26 +508,42 @@ test('prepares native session sync secrets without reusing the authentication si
   });
   try {
     const plan = computePlan(repo.root, new Set(['cloudflare-session-sync']));
-    assert.deepEqual(plan.envLocalAutoCreates, [
-      { key: 'SESSION_SYNC_SECRET', command: 'openssl', args: ['rand', '-base64', '32'] },
-    ]);
-    writeFile(
-      repo.root,
-      '.env.local',
-      [
-        'NEXTAUTH_SECRET=synthetic-auth-key',
-        'SESSION_SYNC_SECRET=synthetic-sync-key',
-        'INTERNAL_API_SECRET=synthetic-internal-key',
-        '',
-      ].join('\n')
+    assert.deepEqual(plan.envLocalAutoCreates, []);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('generates a blank cron secret and writes it to the web development env', () => {
+  const repo = createRepo({
+    '.env.local': 'CRON_SECRET=\n',
+    'apps/web/.env.development.local.example': fs.readFileSync(
+      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
+      'utf-8'
+    ),
+  });
+  try {
+    const plan = computePlan(repo.root, new Set(['nextjs']));
+    assert.deepEqual(
+      plan.envLocalAutoCreates.find(create => create.key === 'CRON_SECRET'),
+      { key: 'CRON_SECRET', command: 'openssl', args: ['rand', '-base64', '32'] }
     );
-    const ready = computePlan(repo.root, new Set(['cloudflare-session-sync']));
-    assert.deepEqual(ready.envLocalAutoCreates, []);
-    const change = ready.devVarsChanges.find(item => item.workerDir === syncDir);
-    assert.ok(change);
-    assert.deepEqual(change.missingValues, []);
-    assert.match(change.newFileContent ?? '', /SESSION_SYNC_SECRET=synthetic-sync-key/);
-    assert.match(change.newFileContent ?? '', /INTERNAL_API_SECRET_PROD=synthetic-internal-key/);
+    assert.equal(
+      plan.envDevLocalChanges.find(change => change.key === 'CRON_SECRET'),
+      undefined
+    );
+
+    writeFile(repo.root, '.env.local', 'CRON_SECRET=synthetic-cron-secret\n');
+    const ready = computePlan(repo.root, new Set(['nextjs']));
+    assert.equal(
+      ready.envLocalAutoCreates.find(create => create.key === 'CRON_SECRET'),
+      undefined
+    );
+    assert.deepEqual(
+      ready.envDevLocalChanges.find(change => change.key === 'CRON_SECRET'),
+      { key: 'CRON_SECRET', oldValue: undefined, newValue: 'synthetic-cron-secret' }
+    );
   } finally {
     repo.cleanup();
   }
@@ -415,22 +552,24 @@ test('prepares native session sync secrets without reusing the authentication si
 test('syncs generated shared callback secrets into blank worker dev vars', () => {
   const repo = createRepo({
     '.env.local': 'CALLBACK_TOKEN_SECRET=generated-callback-secret\n',
-    'services/code-review-infra/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/code-review-infra/wrangler.jsonc': '{}',
-    'services/code-review-infra/.dev.vars.example': [
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: 'wrangler dev' },
+    }),
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: '{}',
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: [
       '# @from CALLBACK_TOKEN_SECRET',
       'CALLBACK_TOKEN_SECRET=your-callback-secret-here',
       '',
     ].join('\n'),
-    'services/code-review-infra/.dev.vars': 'CALLBACK_TOKEN_SECRET=\n',
+    [`${annotatedSecretWorkerDir}/.dev.vars`]: 'CALLBACK_TOKEN_SECRET=\n',
   });
   try {
-    const plan = computePlan(repo.root, new Set(['cloudflare-code-review-infra']));
+    const plan = computePlan(repo.root, new Set([annotatedSecretService]));
     assert.equal(plan.missingEnvLocal, false);
     assert.deepEqual(plan.envLocalAutoCreates, []);
     assert.deepEqual(plan.devVarsChanges, [
       {
-        workerDir: 'services/code-review-infra',
+        workerDir: annotatedSecretWorkerDir,
         isNew: false,
         keyChanges: [
           {
@@ -529,10 +668,10 @@ test('writes example defaults to .dev.vars when they override wrangler vars', ()
 });
 
 test('generates an annotated missing secret directly into the local Secrets Store', () => {
-  const repo = createGitTokenServiceRepo({});
+  const repo = createAnnotatedSecretRepo({});
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-git-token-service']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.devVarsChanges, []);
       assert.deepEqual(plan.envLocalAutoCreates, []);
@@ -550,12 +689,12 @@ test('generates an annotated missing secret directly into the local Secrets Stor
 });
 
 test('generates an annotated secret instead of copying a plaintext env source', () => {
-  const repo = createGitTokenServiceRepo({
+  const repo = createAnnotatedSecretRepo({
     envLocal: 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY=plaintext-source\n',
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-git-token-service']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       const [create] = plan.secretStoreAutoCreates;
       assert.ok(create);
       assert.equal(create.sourceKey, '@dev-generate base64 32');
@@ -567,8 +706,47 @@ test('generates an annotated secret instead of copying a plaintext env source', 
   }
 });
 
+test('leaves the session share signing secret to the strict local profile', () => {
+  const sessionIngestDir = 'services/session-ingest';
+  const wranglerConfig = fs.readFileSync(
+    new URL(`../../../${sessionIngestDir}/wrangler.jsonc`, import.meta.url),
+    'utf-8'
+  );
+
+  const repo = createRepo({
+    '.env.local':
+      'NEXTAUTH_SECRET=synthetic-auth-key\nINTERNAL_API_SECRET=synthetic-internal-key\n',
+    [`${sessionIngestDir}/package.json`]: fs.readFileSync(
+      new URL(`../../../${sessionIngestDir}/package.json`, import.meta.url),
+      'utf-8'
+    ),
+    [`${sessionIngestDir}/wrangler.jsonc`]: wranglerConfig,
+  });
+  try {
+    withFakePnpm('', () => {
+      const plan = computePlan(repo.root, new Set(['cloudflare-session-ingest']));
+      assert.deepEqual(plan.secretStoreAutoCreates, []);
+      assert.deepEqual(plan.secretStoreWarnings, []);
+    });
+  } finally {
+    repo.cleanup();
+  }
+
+  const rendered = renderStrictWorker(sessionIngestDir);
+  assert.equal(rendered.vars.SECRETS_SOURCE, 'sts');
+  assert.deepEqual(rendered.secrets_store_secrets, []);
+});
+
+test('keeps the session-ingest web routes on the dual receiver locally', () => {
+  const { vars } = renderStrictWorker('services/session-ingest');
+  // The local launcher labels the receiver development and pins no canonical resource origin, so the
+  // strict production value would answer both web routes with 500 server_misconfigured.
+  assert.equal(vars.STS_ENVIRONMENT, 'development');
+  assert.equal(vars.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, 'legacy-and-sts');
+});
+
 test('applies generation only to the annotated Secrets Store binding', () => {
-  const repo = createGitTokenServiceRepo({
+  const repo = createAnnotatedSecretRepo({
     rootSecretBinding: `{
       "binding": "SHARED_SECRET",
       "store_id": "shared-store",
@@ -583,11 +761,11 @@ test('applies generation only to the annotated Secrets Store binding', () => {
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-git-token-service']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.deepEqual(plan.secretStoreAutoCreates, []);
       assert.deepEqual(plan.secretStoreWarnings, [
         {
-          workerDir: 'services/git-token-service',
+          workerDir: annotatedSecretWorkerDir,
           bindings: [
             {
               binding: 'SHARED_SECRET',
@@ -604,7 +782,7 @@ test('applies generation only to the annotated Secrets Store binding', () => {
 });
 
 test('rejects malformed Secrets Store generation annotations', () => {
-  const repo = createGitTokenServiceRepo({
+  const repo = createAnnotatedSecretRepo({
     devSecretBinding: `{
       "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
       "store_id": "store-id",
@@ -614,7 +792,7 @@ test('rejects malformed Secrets Store generation annotations', () => {
   });
   try {
     assert.throws(
-      () => computePlan(repo.root, new Set(['cloudflare-git-token-service'])),
+      () => computePlan(repo.root, new Set([annotatedSecretService])),
       /Invalid @dev-generate directive/
     );
   } finally {
@@ -623,7 +801,7 @@ test('rejects malformed Secrets Store generation annotations', () => {
 });
 
 test('rejects reserved generated-secret metadata in source Wrangler config', () => {
-  const repo = createGitTokenServiceRepo({
+  const repo = createAnnotatedSecretRepo({
     devSecretBinding: `{
       "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
       "store_id": "store-id",
@@ -633,7 +811,7 @@ test('rejects reserved generated-secret metadata in source Wrangler config', () 
   });
   try {
     assert.throws(
-      () => computePlan(repo.root, new Set(['cloudflare-git-token-service'])),
+      () => computePlan(repo.root, new Set([annotatedSecretService])),
       /reserved for generated-secret metadata/
     );
   } finally {
@@ -642,10 +820,10 @@ test('rejects reserved generated-secret metadata in source Wrangler config', () 
 });
 
 test('preserves an existing generated local Secrets Store secret', () => {
-  const repo = createGitTokenServiceRepo({});
+  const repo = createAnnotatedSecretRepo({});
   try {
     withFakePnpm('SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_DEV\n', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-git-token-service']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.deepEqual(plan.secretStoreAutoCreates, []);
       assert.deepEqual(plan.secretStoreWarnings, []);
     });
@@ -657,8 +835,10 @@ test('preserves an existing generated local Secrets Store secret', () => {
 test('refreshes an existing source-backed local Secrets Store secret', () => {
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/event-service/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/event-service/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: 'wrangler dev' },
+    }),
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [{
         "binding": "NEXTAUTH_SECRET",
         "store_id": "store-id",
@@ -668,7 +848,7 @@ test('refreshes an existing source-backed local Secrets Store secret', () => {
   });
   try {
     withFakePnpm('NEXTAUTH_SECRET_PROD\n', () => {
-      const plan = computePlan(repo.root, new Set(['event-service']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.secretStoreAutoCreates.length, 1);
       assert.equal(plan.secretStoreAutoCreates[0]?.value, 'local-nextauth-secret');
     });
@@ -680,8 +860,10 @@ test('refreshes an existing source-backed local Secrets Store secret', () => {
 test('check mode accepts an existing source-backed local Secrets Store secret', () => {
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/event-service/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/event-service/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: 'wrangler dev' },
+    }),
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [{
         "binding": "NEXTAUTH_SECRET",
         "store_id": "store-id",
@@ -691,7 +873,7 @@ test('check mode accepts an existing source-backed local Secrets Store secret', 
   });
   try {
     withFakePnpm('NEXTAUTH_SECRET_PROD\n', () => {
-      const plan = computePlan(repo.root, new Set(['event-service']), false);
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]), false);
       assert.deepEqual(plan.secretStoreAutoCreates, []);
     });
   } finally {
@@ -706,18 +888,18 @@ test('checks independent local Secrets Store persistence directories concurrentl
       'INTERNAL_API_SECRET=local-internal-secret',
       '',
     ].join('\n'),
-    'services/event-service/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/event-service/wrangler.jsonc': `{
+    'services/scim-sync/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
+    'services/scim-sync/wrangler.jsonc': `{
       "secrets_store_secrets": [{
         "binding": "NEXTAUTH_SECRET",
         "store_id": "store-id",
         "secret_name": "NEXTAUTH_SECRET_PROD"
       }]
     }`,
-    'services/model-eval-ingest/package.json': JSON.stringify({
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
       scripts: { dev: 'wrangler dev' },
     }),
-    'services/model-eval-ingest/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [{
         "binding": "INTERNAL_API_SECRET",
         "store_id": "store-id",
@@ -731,7 +913,7 @@ test('checks independent local Secrets Store persistence directories concurrentl
   try {
     const plan = await computePlanAsync(
       repo.root,
-      new Set(['event-service', 'cloudflare-model-eval-ingest']),
+      new Set(['cloudflare-scim-sync', annotatedSecretService]),
       false,
       {
         concurrency: 2,
@@ -741,7 +923,7 @@ test('checks independent local Secrets Store persistence directories concurrentl
           maxActive = Math.max(maxActive, active);
           await new Promise(resolve => setTimeout(resolve, 20));
           active--;
-          return workerDir === 'services/event-service'
+          return workerDir === 'services/scim-sync'
             ? 'NEXTAUTH_SECRET_PROD\n'
             : 'INTERNAL_API_SECRET_DEV\n';
         },
@@ -749,18 +931,20 @@ test('checks independent local Secrets Store persistence directories concurrentl
     );
 
     assert.equal(maxActive, 2);
-    assert.deepEqual(calls.sort(), ['services/event-service', 'services/model-eval-ingest']);
+    assert.deepEqual(calls.sort(), [annotatedSecretWorkerDir, 'services/scim-sync']);
     assert.deepEqual(plan.secretStoreAutoCreates, []);
   } finally {
     repo.cleanup();
   }
 });
 
-test('auto-creates event-service NEXTAUTH Secrets Store binding from .env.local', () => {
+test('auto-creates a NEXTAUTH Secrets Store binding from .env.local', () => {
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/event-service/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/event-service/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: 'wrangler dev' },
+    }),
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [
         {
           "binding": "NEXTAUTH_SECRET",
@@ -772,12 +956,12 @@ test('auto-creates event-service NEXTAUTH Secrets Store binding from .env.local'
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['event-service']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.secretStoreWarnings, []);
       assert.equal(plan.secretStoreAutoCreates.length, 1);
       assert.deepEqual(plan.secretStoreAutoCreates[0], {
-        workerDir: 'services/event-service',
+        workerDir: annotatedSecretWorkerDir,
         binding: {
           binding: 'NEXTAUTH_SECRET',
           store_id: 'store-id',
@@ -792,96 +976,68 @@ test('auto-creates event-service NEXTAUTH Secrets Store binding from .env.local'
   }
 });
 
-test('points the local auto routing worker at the local gateway and seeds its secrets', () => {
-  const autoRoutingDir = 'services/auto-routing';
-  const readRepoFile = (relPath: string) =>
-    fs.readFileSync(new URL(`../../../${relPath}`, import.meta.url), 'utf-8');
-  const repo = createRepo({
-    '.env.local': [
-      'NEXTAUTH_SECRET=local-nextauth-secret',
-      'INTERNAL_API_SECRET=local-internal-secret',
-      'AUTO_ROUTING_DECISION_SECRET=local-decision-secret',
-      '',
-    ].join('\n'),
-    [`${autoRoutingDir}/package.json`]: readRepoFile(`${autoRoutingDir}/package.json`),
-    [`${autoRoutingDir}/wrangler.jsonc`]: readRepoFile(`${autoRoutingDir}/wrangler.jsonc`),
-    [`${autoRoutingDir}/.dev.vars.example`]: readRepoFile(`${autoRoutingDir}/.dev.vars.example`),
-  });
-  try {
-    withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['auto-routing']));
-      const devVars = plan.devVarsChanges.find(change => change.workerDir === autoRoutingDir);
-      assert.match(
-        devVars?.newFileContent ?? '',
-        new RegExp(
-          `^KILO_AI_GATEWAY_BASE_URL=http://localhost:${getService('ai-gateway').port}$`,
-          'm'
-        )
-      );
-      const seeded = Object.fromEntries(
-        plan.secretStoreAutoCreates
-          .filter(create => create.workerDir === autoRoutingDir)
-          .map(create => [create.binding.secret_name, create.value])
-      );
-      assert.deepEqual(seeded, {
-        NEXTAUTH_SECRET_PROD: 'local-nextauth-secret',
-        INTERNAL_API_SECRET_PROD: 'local-internal-secret',
-        AUTO_ROUTING_DECISION_SECRET_PROD: 'local-decision-secret',
-      });
-    });
-  } finally {
-    repo.cleanup();
-  }
+test('points the strict local auto routing worker at the local gateway', () => {
+  const rendered = renderStrictWorker('services/auto-routing');
+  const caller = rendered.services.find(binding => binding.binding === 'STS')?.props?.caller;
+  assert.equal(
+    rendered.vars.KILO_AI_GATEWAY_BASE_URL,
+    `http://localhost:${getService('ai-gateway').port}`
+  );
+  assert.equal(rendered.vars.SECRETS_SOURCE, 'sts');
+  assert.equal(
+    rendered.vars.STS_RESOURCE_ORIGIN,
+    `http://localhost:${getService('auto-routing').port}`
+  );
+  assert.equal(caller, 'auto-routing');
+  assert.ok(rendered.services.some(binding => binding.binding === 'UTS_FEED'));
+  assert.deepEqual(rendered.secrets_store_secrets, []);
+  // Legacy `*_AUTH` switches are dropped rather than inherited.
+  for (const value of Object.values(rendered.vars)) assert.notEqual(value, 'legacy');
 });
 
-test('auto-creates kilo-chat gateway Secrets Store binding from kiloclaw dev vars', () => {
+test('runs the local benchmark Web mint on the shared secret, not the production STS proof', () => {
+  const { vars } = renderStrictWorker('services/auto-routing-benchmark');
+  // The renderer rewrites KILO_WEB_API_BASE_URL to loopback, where the STS sender would refuse
+  // the mint, so production's `sts` switch is dropped and the worker sends the shared secret.
+  assert.equal(vars.BENCHMARK_BOT_MINT_SENDER_AUTH, undefined);
+  assert.equal(vars.KILO_WEB_API_BASE_URL, `http://localhost:${getService('nextjs').port}`);
+});
+
+test('renders kilo-chat without local Secrets Store bindings', () => {
+  const rendered = renderStrictWorker('services/kilo-chat');
+  const caller = rendered.services.find(binding => binding.binding === 'STS')?.props?.caller;
+  assert.equal(rendered.vars.SECRETS_SOURCE, 'sts');
+  assert.equal(caller, 'kilo-chat-local');
+  assert.deepEqual(rendered.secrets_store_secrets, []);
+
+  // The gateway token now arrives through STS, not a locally provisioned
+  // Secrets Store binding copied from the kiloclaw dev vars.
+  const kiloChatDir = 'services/kilo-chat';
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
     'services/kiloclaw/.dev.vars.example': 'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw\n',
-    'services/kilo-chat/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/kilo-chat/wrangler.jsonc': `{
-      "secrets_store_secrets": [
-        {
-          "binding": "NEXTAUTH_SECRET",
-          "store_id": "store-id",
-          "secret_name": "NEXTAUTH_SECRET_PROD"
-        },
-        {
-          "binding": "GATEWAY_TOKEN_SECRET",
-          "store_id": "store-id",
-          "secret_name": "GATEWAY_TOKEN_SECRET"
-        }
-      ]
-    }`,
+    [`${kiloChatDir}/package.json`]: fs.readFileSync(
+      new URL(`../../../${kiloChatDir}/package.json`, import.meta.url),
+      'utf-8'
+    ),
+    [`${kiloChatDir}/wrangler.jsonc`]: fs.readFileSync(
+      new URL(`../../../${kiloChatDir}/wrangler.jsonc`, import.meta.url),
+      'utf-8'
+    ),
   });
   try {
     withFakePnpm('NEXTAUTH_SECRET_PROD\n', () => {
       const plan = computePlan(repo.root, new Set(['kilo-chat']));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.secretStoreWarnings, []);
-      assert.equal(plan.secretStoreAutoCreates.length, 2);
-      assert.deepEqual(
-        plan.secretStoreAutoCreates.find(
-          create => create.binding.secret_name === 'GATEWAY_TOKEN_SECRET'
-        ),
-        {
-          workerDir: 'services/kilo-chat',
-          binding: {
-            binding: 'GATEWAY_TOKEN_SECRET',
-            store_id: 'store-id',
-            secret_name: 'GATEWAY_TOKEN_SECRET',
-          },
-          sourceKey: 'services/kiloclaw/.dev.vars.example:GATEWAY_TOKEN_SECRET',
-          value: 'dev-gateway-secret-kiloclaw',
-        }
-      );
+      assert.deepEqual(plan.secretStoreAutoCreates, []);
     });
   } finally {
     repo.cleanup();
   }
 });
 
-test('auto-creates Secrets Store binding from exact suffixed local dev vars before base fallback', () => {
+test('only provisions the selected local binding, not the production binding', () => {
   const repo = createRepo({
     '.env.local': 'GATEWAY_TOKEN_SECRET=base-secret\n',
     'services/kiloclaw/.dev.vars.example': [
@@ -889,25 +1045,38 @@ test('auto-creates Secrets Store binding from exact suffixed local dev vars befo
       'GATEWAY_TOKEN_SECRET_DEV=dev-gateway-secret-kiloclaw-dev',
       '',
     ].join('\n'),
-    'services/kilo-chat/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/kilo-chat/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: `wrangler dev --env local --name ${annotatedSecretService}` },
+    }),
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [
         {
           "binding": "GATEWAY_TOKEN_SECRET",
           "store_id": "store-id",
-          "secret_name": "GATEWAY_TOKEN_SECRET_DEV"
+          "secret_name": "GATEWAY_TOKEN_SECRET"
         }
-      ]
+      ],
+      "env": {
+        "local": {
+          "secrets_store_secrets": [
+            {
+              "binding": "GATEWAY_TOKEN_SECRET",
+              "store_id": "store-id",
+              "secret_name": "GATEWAY_TOKEN_SECRET_DEV"
+            }
+          ]
+        }
+      }
     }`,
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['kilo-chat']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.secretStoreWarnings, []);
       assert.deepEqual(plan.secretStoreAutoCreates, [
         {
-          workerDir: 'services/kilo-chat',
+          workerDir: annotatedSecretWorkerDir,
           binding: {
             binding: 'GATEWAY_TOKEN_SECRET',
             store_id: 'store-id',
@@ -926,14 +1095,16 @@ test('auto-creates Secrets Store binding from exact suffixed local dev vars befo
 test('does not execute unrelated @exec annotations while discovering filtered secret sources', () => {
   const repo = createRepo({
     '.env.local': '',
-    'services/kiloclaw/.dev.vars.example': [
+    'services/scim-sync/.dev.vars.example': [
       '# @exec node -e console.log("exec-secret")',
       'DEV_CREATOR=',
       '',
     ].join('\n'),
-    'services/kilo-chat/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
-    'services/kilo-chat/.dev.vars.example': 'KILO_CHAT_URL=http://localhost:8787\n',
-    'services/kilo-chat/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: 'wrangler dev' },
+    }),
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: 'KEEP_ME=1\n',
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [
         {
           "binding": "DEV_CREATOR",
@@ -945,12 +1116,12 @@ test('does not execute unrelated @exec annotations while discovering filtered se
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['kilo-chat']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.secretStoreAutoCreates, []);
       assert.deepEqual(plan.secretStoreWarnings, [
         {
-          workerDir: 'services/kilo-chat',
+          workerDir: annotatedSecretWorkerDir,
           bindings: [
             {
               binding: 'DEV_CREATOR',

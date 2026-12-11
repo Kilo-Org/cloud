@@ -1,13 +1,19 @@
 import {
   BENCHMARK_CONTAINER_BUDGET,
   BenchmarkSchedulerLimitSchema,
+  type BenchmarkProfileFailureClass,
   type BenchmarkSchedulerConfigResponse,
   type BenchmarkSchedulerOverrides,
   type BenchmarkSchedulerSetting,
   type BenchmarkSchedulerSettingKey,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
-import { PROMPT_TRANSPORT_REVISION } from './prompt-transport';
+import { sha256Hex } from '@kilocode/worker-utils';
+import type { BenchmarkLaneFailureClass } from './profile-failure';
+import {
+  livePendingRecoveryCondition,
+  settledPendingRecoveryCutoffIso,
+} from './settled-pending-recovery';
 
 export type PaidExecutionKey = {
   runId: string;
@@ -23,10 +29,7 @@ const positiveLimit = BenchmarkSchedulerLimitSchema;
 const SchedulerConfigSchema = z.object({
   slots: positiveLimit.default(BENCHMARK_CONTAINER_BUDGET),
   modelConcurrency: positiveLimit.default(12),
-  providerConcurrency: positiveLimit.default(16),
-  unknownProviderConcurrency: positiveLimit.default(2),
   modelLimits: z.record(z.string(), positiveLimit).default({}),
-  providerLimits: z.record(z.string(), positiveLimit).default({}),
   shares: z
     .object({
       'efficient/platform': positiveLimit.default(2),
@@ -71,16 +74,12 @@ export function resolveSchedulerConfig(
   const settings = {
     slots: setting('slots'),
     modelConcurrency: setting('modelConcurrency'),
-    providerConcurrency: setting('providerConcurrency'),
-    unknownProviderConcurrency: setting('unknownProviderConcurrency'),
   };
   return {
     config: {
       ...fallback,
       slots: settings.slots.effective,
       modelConcurrency: settings.modelConcurrency.effective,
-      providerConcurrency: settings.providerConcurrency.effective,
-      unknownProviderConcurrency: settings.unknownProviderConcurrency.effective,
     },
     settings,
   };
@@ -95,8 +94,6 @@ type StoredSchedulerOverrides = {
 type SchedulerSettingsRow = {
   slots: unknown;
   model_concurrency: unknown;
-  provider_concurrency: unknown;
-  unknown_provider_concurrency: unknown;
   updated_at: string;
   updated_by: string | null;
 };
@@ -110,8 +107,7 @@ function storedLimit(value: unknown): number | null {
 export async function getSchedulerOverrides(db: D1Database): Promise<StoredSchedulerOverrides> {
   const row = await db
     .prepare(`
-    SELECT slots, model_concurrency, provider_concurrency, unknown_provider_concurrency,
-      updated_at, updated_by
+    SELECT slots, model_concurrency, updated_at, updated_by
     FROM scheduler_settings WHERE id = 1
   `)
     .first<SchedulerSettingsRow>();
@@ -119,8 +115,6 @@ export async function getSchedulerOverrides(db: D1Database): Promise<StoredSched
     overrides: {
       slots: storedLimit(row?.slots),
       modelConcurrency: storedLimit(row?.model_concurrency),
-      providerConcurrency: storedLimit(row?.provider_concurrency),
-      unknownProviderConcurrency: storedLimit(row?.unknown_provider_concurrency),
     },
     updatedAt: row?.updated_at ?? null,
     updatedBy: row?.updated_by ?? null,
@@ -135,34 +129,92 @@ export async function saveSchedulerOverrides(
   const updatedAt = new Date().toISOString();
   await db
     .prepare(`
-    INSERT INTO scheduler_settings (
-      id, slots, model_concurrency, provider_concurrency, unknown_provider_concurrency,
-      updated_at, updated_by
-    ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
-    ON CONFLICT (id) DO UPDATE SET slots = ?1, model_concurrency = ?2, provider_concurrency = ?3,
-      unknown_provider_concurrency = ?4, updated_at = ?5, updated_by = ?6
+    INSERT INTO scheduler_settings (id, slots, model_concurrency, updated_at, updated_by)
+    VALUES (1, ?1, ?2, ?3, ?4)
+    ON CONFLICT (id) DO UPDATE SET slots = ?1, model_concurrency = ?2, updated_at = ?3,
+      updated_by = ?4
   `)
-    .bind(
-      overrides.slots,
-      overrides.modelConcurrency,
-      overrides.providerConcurrency,
-      overrides.unknownProviderConcurrency,
-      updatedAt,
-      updatedBy
-    )
+    .bind(overrides.slots, overrides.modelConcurrency, updatedAt, updatedBy)
     .run();
   return { overrides, updatedAt, updatedBy };
 }
 
 export const SCHEDULER_ACTIVE_LEASE_MS = 20 * 60_000;
 export const SCHEDULER_QUEUE_LEASE_MS = 30 * 60_000;
-export const SCHEDULER_MAX_ATTEMPTS = 6;
+/**
+ * Automatic attempts one block of a USER pool may use: exactly one model call. A user pool
+ * never re-runs an errored block on its own — not through a deferral, not through a lease
+ * reclaim, and not through a redelivered queue message — so an errored user block waits for
+ * the manual "Requeue retryable" CTA. Waits that made no model call return this attempt
+ * ({@link deferNoModelCallChunk}), so a lost claim or a launch-fence refusal does not burn it.
+ */
+export const SCHEDULER_MAX_USER_ATTEMPTS = 1;
+/**
+ * Automatic re-attempts one block may use when nothing reached the model — a lease loss, a
+ * crash, an attached generation, an unreachable gateway, a refused launch, or a container that
+ * could not be reached. Both purposes share it, and it is deliberately separate from the
+ * attempt cap: none of these spends a billed attempt.
+ *
+ * A lease loss leaves no invocation to say what it spent, so this counter is the bound that
+ * keeps a block from looping; the paid ledger fence (`getPaidCaseStartedAt` raising
+ * `AmbiguousBenchmarkExecutionError`) is what stops a second billed call. Three rides out a
+ * deploy or a container restart; a fourth fails the block into the manual requeue.
+ */
+export const SCHEDULER_MAX_NO_MODEL_REATTEMPTS = 3;
+/**
+ * Automatic attempts one block of a PLATFORM pool may use: the first run plus one
+ * automatic retry, counted on the chunk's own `attempts` across every automatic path
+ * (chunk deferral, lease reclaim and the in-process empty-output retry). Once both are
+ * spent the block fails into the ordinary failure path, and only the manual
+ * "Requeue retryable" CTA admits it again.
+ */
+export const SCHEDULER_MAX_PLATFORM_ATTEMPTS = 2;
+/**
+ * Rows per page when a changed paid-request plan makes the initializer read the run's
+ * materialized chunks.
+ *
+ * The widest real plan is 68 pairs x 597 cases x 3 reps = 121,788 blocks, one case per chunk.
+ * Measured against the repo's own identifiers — the 75-character longest decider case id, a
+ * 41-character catalog model, variant `high`, a UUID-shaped paid run id, chunk index 121787 —
+ * one serialized `(id, model, variant, rep, case_ids)` row is 292 bytes, so one statement
+ * would return ~35.6 MB (average-width cases: ~31 MB). D1 caps a query result at 50 MB, the
+ * Worker at 128 MB, and the whole request at 30 s, so a single read would sit at 71% of the
+ * result cap with ~121k parsed strings live in the isolate. Keyset paging bounds each
+ * statement to 1,000 rows (~292 KB) and ~122 queries; the case set it builds still holds every
+ * materialized case id and chunk id for the pass, which is the smaller of the two costs and
+ * the one the guard needs.
+ */
+export const SCHEDULER_MATERIALIZED_PAGE_SIZE = 1_000;
+
+/** True for a chunk of a user pool's run; every other chunk belongs to a platform pool. */
+function chunkIsUserSql(alias: string): string {
+  return `EXISTS (
+  SELECT 1 FROM benchmark_runs AS run
+  WHERE run.id = ${alias}.run_id AND run.purpose = 'user')`;
+}
+
+/**
+ * The automatic attempt cap of a block, in SQL, for the statements that decide a chunk's
+ * fate from its own row. Reading the cap from the owning run's purpose keeps every automatic
+ * path in one policy without a second column: `attempts` is the block's single persistent
+ * counter.
+ */
+function chunkAttemptCapSql(alias: string): string {
+  return `(CASE WHEN ${chunkIsUserSql(alias)} THEN ${SCHEDULER_MAX_USER_ATTEMPTS} ELSE ${SCHEDULER_MAX_PLATFORM_ATTEMPTS} END)`;
+}
+
 /**
  * A provider throttle is not a chunk failure, so it refunds the claim's attempt and
  * counts here instead. With 15–300 second backoff, the budget gives a throttled chunk
  * about an hour before it falls back to ordinary attempts and can fail its lane.
  */
 export const SCHEDULER_MAX_THROTTLE_DEFERRALS = 16;
+/**
+ * A catalog load failure is global, not the chunk's, so it refunds the attempt and counts
+ * here. Its own budget (about 1.7 hours of backoff) still ends a catalog outage that never
+ * clears: the chunk then falls back to ordinary attempts and can fail its lane.
+ */
+export const SCHEDULER_MAX_CATALOG_DEFERRALS = 24;
 export const SCHEDULER_DISPATCH_LEASE_MS = 20_000;
 export const SCHEDULER_INIT_BUDGET_MS = 20_000;
 export const SCHEDULER_INIT_LEASE_MS = 2 * 60_000;
@@ -172,13 +224,13 @@ const SCHEDULER_CLAIM_BATCH = 50;
 const SCHEDULER_MATERIALIZE_BATCH = 50;
 const DISPATCH_LEASE_ID = 1;
 const INIT_LEASE_ID = 2;
+const DEPLOY_INTENT_ID = 3;
 
 export type SchedulerClaim = {
   id: string;
   run_id: string;
   model: string;
   variant: string;
-  providers: string;
   rep: number;
   chunk: number;
   case_ids: string;
@@ -186,6 +238,8 @@ export type SchedulerClaim = {
   token: string;
   attempts: number;
   throttle_deferrals: number;
+  catalog_deferrals: number;
+  lease_reclaims: number;
 };
 
 type SchedulerLaneHead = {
@@ -195,7 +249,6 @@ type SchedulerLaneHead = {
   rep: number;
   chunk: number;
   id: string;
-  providers: string;
   available_at: number;
   share: string;
   started_at: string;
@@ -203,10 +256,39 @@ type SchedulerLaneHead = {
 
 type SchedulerLiveChunk = {
   model: string;
-  providers: string;
   slot: number | null;
   share: string;
 };
+
+export async function hasScheduledChunks(db: D1Database, runId: string): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT 1 FROM scheduler_chunks WHERE run_id = ? LIMIT 1')
+    .bind(runId)
+    .first();
+  return row !== null;
+}
+
+/**
+ * Records an already-settled run as scheduler-initialized, so the settled-run sweep keeps
+ * retrying its finalization. Used when a ready publication was deferred and the run has no
+ * marker yet: without it, dispatch would have to materialize the run (writing the marker)
+ * before the sweep could see it. The insert refuses while any chunk is unsettled, so it only
+ * marks a run whose scheduled work is already accounted for.
+ */
+export async function markSettledRunInitialized(db: D1Database, runId: string): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO scheduler_runs (run_id)
+      SELECT ?1
+      WHERE NOT EXISTS (
+        SELECT 1 FROM scheduler_chunks
+        WHERE run_id = ?1 AND status IN ('pending', 'queued', 'active')
+      )
+      ON CONFLICT DO NOTHING`
+    )
+    .bind(runId)
+    .run();
+}
 
 /** Rows each lane of a run already holds; exported for the query-plan regression test. */
 export const SCHEDULER_MATERIALIZED_LANES_SQL = `
@@ -221,10 +303,10 @@ export const SCHEDULER_MATERIALIZED_LANES_SQL = `
  */
 export const SCHEDULER_INSERT_CHUNK_SQL = `
   INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
-  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN EXISTS (
-    SELECT 1 FROM json_each(?8) AS expected WHERE NOT EXISTS (
+  VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, CASE WHEN EXISTS (
+    SELECT 1 FROM json_each(?7) AS expected WHERE NOT EXISTS (
       SELECT 1 FROM case_results WHERE run_id = ?2 AND model = ?3 AND variant = ?4
-        AND rep = ?6 AND case_id = expected.value
+        AND rep = ?5 AND case_id = expected.value
     )
   ) THEN 'pending' ELSE 'completed' END)
   ON CONFLICT (id) DO NOTHING
@@ -235,15 +317,20 @@ export const SCHEDULER_INSERT_CHUNK_SQL = `
  * whether the run is initialized. Every batch commits on its own, so a later pass
  * resumes after each lane's written prefix instead of rewriting the run. The
  * `scheduler_runs` marker commits with the last batch, once every chunk exists.
+ *
+ * `laneCaseIds` narrows a lane to the exact slots it must measure (a paid request after
+ * reuse). Lanes it does not name are skipped: the run does not wait on cases nobody
+ * admitted. Without it every lane measures the full `caseIds` list.
  */
 export async function scheduleRunChunks(
   db: D1Database,
   run: {
     runId: string;
-    entries: readonly { model: string; variant: string | null; providers: readonly string[] }[];
+    entries: readonly { model: string; variant: string | null }[];
     repetitions: number;
     caseIds: readonly string[];
     chunkSize: number;
+    laneCaseIds?: ReadonlyMap<string, readonly string[]>;
   }
 ): Promise<boolean> {
   const deadline = Date.now() + SCHEDULER_INIT_BUDGET_MS;
@@ -265,13 +352,137 @@ export async function scheduleRunChunks(
     ])
   );
   const statements: D1PreparedStatement[] = [];
+  // The manager's block is `(model, effort, rep, case)`. A chunk's id is its position in the
+  // lane and a user lane's cases come from a paid-request plan that can reorder between
+  // passes, so position is not a block identity: a case must never land in a second row with
+  // its attempt counters back at 0. The guard that enforces it costs one read of the run's
+  // chunk rows, so it is gated on a plan fingerprint stored on the run:
+  //
+  // - unchanged plan: the rows written so far are the plan's prefix, so the prefix cursor
+  //   alone is correct and nothing is read;
+  // - changed plan (or none recorded yet): the plan can have moved cases, so every row is
+  //   read once, and its cases are skipped where they already sit.
+  //
+  // A pass therefore reads rows at most once per plan version. A lane of `n` cases takes
+  // `ceil(n / chunkSize)` rows per pass, so a run of `S` slots takes `O(S)` passes at
+  // `O(S)` rows each in the worst case — but only the passes after a re-plan pay the full
+  // read; every other pass pays only its own prefix scan.
+  const planFingerprint = run.laneCaseIds
+    ? await sha256Hex(
+        JSON.stringify(
+          // Every (entry, rep, case list) in order, with an empty lane as its own marker: a
+          // lane the plan left out must hash differently from one it later fills. Returning
+          // early for an empty lane would drop the later repetitions of the same entry from
+          // the hash, so a changed plan for those repetitions would look unchanged.
+          run.entries.flatMap(entry => {
+            const variant = entry.variant ?? '';
+            return Array.from({ length: run.repetitions }, (_, rep) => [
+              entry.model,
+              variant,
+              rep,
+              run.laneCaseIds?.get(JSON.stringify([entry.model, variant, rep])) ?? [],
+            ]);
+          })
+        )
+      )
+    : null;
+  // Only a plan-driven run has a fingerprint to compare (the column is written only for one),
+  // so a platform pass skips this round-trip entirely.
+  const recordedFingerprint = planFingerprint
+    ? await db
+        .prepare('SELECT plan_fingerprint FROM benchmark_runs WHERE id = ?')
+        .bind(run.runId)
+        .first<{ plan_fingerprint: string | null }>()
+    : undefined;
+  const planChanged =
+    planFingerprint !== null && recordedFingerprint?.plan_fingerprint !== planFingerprint;
+  const materialized = new Map<string, Set<string>>();
+  const takenIds = new Set<string>();
+  if (planChanged) {
+    // Keyset pages, so the peak stays one page of rows in memory instead of every row the
+    // run has written. Each row is read exactly once: the total stays S for the widest plan
+    // (~121.8k rows), at ~122 queries for 1,000-row pages rather than one 15 MB result.
+    type MaterializedRow = {
+      id: string;
+      model: string;
+      variant: string;
+      rep: number;
+      case_ids: string;
+    };
+    let cursor: string | null = null;
+    for (;;) {
+      const page: D1Result<MaterializedRow> =
+        cursor === null
+          ? await db
+              .prepare(
+                `SELECT id, model, variant, rep, case_ids FROM scheduler_chunks
+                WHERE run_id = ? ORDER BY id LIMIT ${SCHEDULER_MATERIALIZED_PAGE_SIZE}`
+              )
+              .bind(run.runId)
+              .all<MaterializedRow>()
+          : await db
+              .prepare(
+                `SELECT id, model, variant, rep, case_ids FROM scheduler_chunks
+                WHERE run_id = ? AND id > ? ORDER BY id LIMIT ${SCHEDULER_MATERIALIZED_PAGE_SIZE}`
+              )
+              .bind(run.runId, cursor)
+              .all<MaterializedRow>();
+      for (const row of page.results) {
+        takenIds.add(row.id);
+        const laneKey = JSON.stringify([row.model, row.variant, row.rep]);
+        const cases = materialized.get(laneKey) ?? new Set<string>();
+        for (const caseId of JSON.parse(row.case_ids) as string[]) cases.add(caseId);
+        materialized.set(laneKey, cases);
+      }
+      const last: MaterializedRow | undefined = page.results.at(-1);
+      if (page.results.length < SCHEDULER_MATERIALIZED_PAGE_SIZE || last === undefined) break;
+      cursor = last.id;
+    }
+  }
+  // A first plan on a run with no rows yet writes in lane order, so its partial batch is a
+  // prefix that can resume without a rescan. A run upgraded from an old worker may already
+  // hold partial rows with no recorded version; those are not proof of a prefix this build
+  // wrote, so they keep the rescan until the plan completes. A re-plan relocates cases past
+  // the rows already written and clears the old version with its first batch, so neither an
+  // interrupted re-plan nor a revert to the previous plan can trust a moved position.
+  const existingChunkCount = lanes.results.reduce((total, lane) => total + lane.written, 0);
+  const recordedPlanFingerprint = recordedFingerprint?.plan_fingerprint ?? null;
+  const persistFingerprintEarly =
+    planChanged && recordedPlanFingerprint === null && existingChunkCount === 0;
+  const isReplan =
+    planFingerprint !== null &&
+    recordedPlanFingerprint !== null &&
+    recordedPlanFingerprint !== planFingerprint;
+  let fingerprintPersisted = !planChanged;
+  let fingerprintInvalidated = false;
   const writeBatch = async (final: boolean): Promise<boolean> => {
     const status = await db
       .prepare('SELECT status FROM benchmark_runs WHERE id = ?')
       .bind(run.runId)
       .first<{ status: string }>();
     if (status?.status !== 'running') return false;
+    // A first plan's version commits with the first batch that writes rows, so a pass that
+    // stops at its deadline resumes from its lane prefixes instead of re-reading every row.
+    // A re-plan clears the old version before its relocated rows and records the new one only
+    // when its scan completes.
+    const invalidateFingerprint = isReplan && !final && !fingerprintInvalidated;
+    const persistFingerprint =
+      planChanged && !fingerprintPersisted && (final || persistFingerprintEarly);
     await db.batch([
+      ...(invalidateFingerprint
+        ? [
+            db
+              .prepare('UPDATE benchmark_runs SET plan_fingerprint = NULL WHERE id = ?')
+              .bind(run.runId),
+          ]
+        : []),
+      ...(persistFingerprint
+        ? [
+            db
+              .prepare('UPDATE benchmark_runs SET plan_fingerprint = ? WHERE id = ?')
+              .bind(planFingerprint, run.runId),
+          ]
+        : []),
       ...statements,
       ...(final
         ? [
@@ -281,42 +492,67 @@ export async function scheduleRunChunks(
           ]
         : []),
     ]);
+    if (invalidateFingerprint) fingerprintInvalidated = true;
+    if (persistFingerprint) fingerprintPersisted = true;
     statements.length = 0;
     return true;
   };
-  const chunks = Math.ceil(run.caseIds.length / run.chunkSize);
   for (const entry of run.entries) {
     const variant = entry.variant ?? '';
-    const providers = JSON.stringify([...new Set(entry.providers)].sort());
     for (let rep = 0; rep < run.repetitions; rep++) {
-      const start = resumeAt.get(JSON.stringify([entry.model, variant, rep])) ?? 0;
+      const laneKey = JSON.stringify([entry.model, variant, rep]);
+      const laneCaseIds = run.laneCaseIds ? run.laneCaseIds.get(laneKey) : run.caseIds;
+      if (!laneCaseIds || laneCaseIds.length === 0) continue;
+      const chunks = Math.ceil(laneCaseIds.length / run.chunkSize);
+      // The resume prefix is exact while the lane's cases have not moved: for a catalog lane
+      // `caseIds` is the immutable ordered list, and for a plan-driven lane the fingerprint
+      // above says whether the plan is the one the rows were written from. Only a changed
+      // plan rescans, and the case guard then skips what is already scheduled.
+      const start = planChanged ? 0 : (resumeAt.get(laneKey) ?? 0);
+      // Chunk ids are positions. A residual chunk (some of its cases already scheduled) is
+      // written with only its new cases, and only onto an id no row holds: the plan's own
+      // last index and up are free for a non-empty plan, and a collision moves it on.
+      let nextFree = chunks;
       for (let chunk = start; chunk < chunks; chunk++) {
         const offset = chunk * run.chunkSize;
+        const laneCases = laneCaseIds.slice(offset, offset + run.chunkSize);
+        const scheduled = materialized.get(laneKey);
+        // A case that already has a row keeps it: its attempts, its deferral budgets and its
+        // terminal status are the block's budget. Only the cases without a row are written,
+        // so an existing case never lands in a second row and a new case beside one is never
+        // dropped. Nothing is left to write when every case is already scheduled.
+        const newCases = scheduled ? laneCases.filter(caseId => !scheduled.has(caseId)) : laneCases;
+        if (newCases.length === 0) continue;
+        let position = chunk;
+        if (takenIds.has(JSON.stringify([run.runId, entry.model, variant, rep, position]))) {
+          while (takenIds.has(JSON.stringify([run.runId, entry.model, variant, rep, nextFree])))
+            nextFree += 1;
+          position = nextFree;
+        }
+        const chunkId = JSON.stringify([run.runId, entry.model, variant, rep, position]);
+        takenIds.add(chunkId);
+        const caseIds = JSON.stringify(newCases);
         statements.push(
           db
             .prepare(SCHEDULER_INSERT_CHUNK_SQL)
-            .bind(
-              JSON.stringify([run.runId, entry.model, variant, rep, chunk]),
-              run.runId,
-              entry.model,
-              variant,
-              providers,
-              rep,
-              chunk,
-              JSON.stringify(run.caseIds.slice(offset, offset + run.chunkSize))
-            )
+            .bind(chunkId, run.runId, entry.model, variant, rep, position, caseIds)
         );
+        for (const caseId of newCases) scheduled?.add(caseId);
         if (statements.length < SCHEDULER_MATERIALIZE_BATCH) continue;
         if (!(await writeBatch(false)) || Date.now() >= deadline) return false;
       }
     }
   }
+  // A narrowed run with no lane at all has nothing to infer — every slot is already
+  // measured and was copied in by reuse. It still initializes (marker only, no chunks) so
+  // dispatch finalizes it: that is how a fully reused paid request readies its pairs and
+  // assembles the pool's table without calling a provider.
   return writeBatch(true);
 }
 
 /** Live reservations read by one dispatch pass; bounded by the slot budget. */
 export const SCHEDULER_LIVE_SQL = `
-  SELECT chunk.model, chunk.providers, chunk.slot, run.router || '/' || run.purpose AS share
+  SELECT chunk.model, chunk.slot, run.router || '/' || run.purpose AS share
   FROM scheduler_chunks AS chunk JOIN benchmark_runs AS run ON run.id = chunk.run_id
   WHERE chunk.status IN ('queued', 'active')
 `;
@@ -334,16 +570,16 @@ export const SCHEDULER_LIVE_SQL = `
  * seek per lane, independent of the backlog size.
  */
 export const SCHEDULER_LANE_HEADS_SQL = `
-  WITH RECURSIVE lane(run_id, model, variant, rep, chunk, id, providers, available_at) AS (
+  WITH RECURSIVE lane(run_id, model, variant, rep, chunk, id, available_at) AS (
     SELECT * FROM (
-      SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.providers, c.available_at
+      SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.available_at
       FROM scheduler_chunks AS c
       WHERE c.status = 'pending'
       ORDER BY c.run_id, c.model, c.variant, c.rep, c.available_at, c.chunk
       LIMIT 1
     )
     UNION ALL
-    SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.providers, c.available_at
+    SELECT c.run_id, c.model, c.variant, c.rep, c.chunk, c.id, c.available_at
     FROM lane JOIN scheduler_chunks AS c ON c.rowid = COALESCE(
       (SELECT c3.rowid FROM scheduler_chunks AS c3
         WHERE c3.status = 'pending' AND c3.run_id = lane.run_id AND c3.model = lane.model
@@ -360,10 +596,16 @@ export const SCHEDULER_LANE_HEADS_SQL = `
         WHERE c0.status = 'pending' AND c0.run_id > lane.run_id
         ORDER BY c0.run_id, c0.model, c0.variant, c0.rep, c0.available_at, c0.chunk LIMIT 1))
   )
-  SELECT lane.run_id, lane.model, lane.variant, lane.rep, lane.chunk, lane.id, lane.providers,
-    lane.available_at, run.router || '/' || run.purpose AS share, run.started_at
+  SELECT lane.run_id, lane.model, lane.variant, lane.rep, lane.chunk, lane.id, lane.available_at,
+    run.router || '/' || run.purpose AS share, run.started_at
   FROM lane JOIN benchmark_runs AS run ON run.id = lane.run_id
   WHERE run.status = 'running'
+    -- The paid cutover fence. admission_marker is the positive proof: only a Worker that
+    -- owns the paid flow writes it, so a run admitted by an older image during the deploy
+    -- overlap stays NULL however late its started_at is. A missing cutover row also drops
+    -- every lane (fail closed).
+    AND run.admission_marker IS NOT NULL
+    AND (SELECT cutover_at FROM benchmark_cutover WHERE id = 1) IS NOT NULL
     AND EXISTS (SELECT 1 FROM scheduler_runs WHERE scheduler_runs.run_id = run.id)
     AND NOT EXISTS (
       SELECT 1 FROM run_lane_failures AS failure
@@ -372,93 +614,75 @@ export const SCHEDULER_LANE_HEADS_SQL = `
     )
 `;
 
-function chunkProviders(providers: string): readonly string[] {
-  const parsed = z.array(z.string()).parse(JSON.parse(providers));
-  return parsed.length > 0 ? parsed : ['unknown'];
-}
-
 /**
  * Picks the highest-priority chunks that fit the free slots. Ordering mirrors the
  * pre-lane scheduler: least-served share first (weighted, so an idle lane's share
  * is borrowed), then the least-used model, then run start, chunk, repetition and
- * chunk id.
+ * chunk id. Only slots and the per-model cap bound a claim: the gateway sends each
+ * request to one upstream its aggregator picks, so the catalog's provider list
+ * says nothing about which provider a chunk will load.
  */
 function selectScheduledChunks(input: {
   config: SchedulerConfig;
   live: readonly SchedulerLiveChunk[];
   heads: readonly SchedulerLaneHead[];
   coolModels: ReadonlySet<string>;
-  coolProviders: ReadonlySet<string>;
   free: number;
   now: number;
 }): { head: SchedulerLaneHead; slot: number }[] {
   const shareCounts = new Map<string, number>();
   const modelCounts = new Map<string, number>();
-  const providerCounts = new Map<string, number>();
   const usedSlots = new Set<number>();
   const tally = (counts: Map<string, number>, key: string) =>
     counts.set(key, (counts.get(key) ?? 0) + 1);
   for (const chunk of input.live) {
     tally(shareCounts, chunk.share);
     tally(modelCounts, chunk.model);
-    for (const provider of chunkProviders(chunk.providers)) tally(providerCounts, provider);
     if (chunk.slot !== null) usedSlots.add(chunk.slot);
   }
   const modelLimits: Readonly<Record<string, number>> = input.config.modelLimits;
-  const providerLimits: Readonly<Record<string, number>> = input.config.providerLimits;
   const shareWeights: Readonly<Record<string, number>> = input.config.shares;
-  const remaining = input.heads
-    .filter(head => head.available_at <= input.now)
-    .map(head => ({ head, providers: chunkProviders(head.providers) }))
-    .filter(
-      candidate =>
-        !input.coolModels.has(candidate.head.model) &&
-        candidate.providers.every(provider => !input.coolProviders.has(provider))
-    );
-  const fits = (candidate: (typeof remaining)[number]) =>
-    (modelCounts.get(candidate.head.model) ?? 0) <
-      (modelLimits[candidate.head.model] ?? input.config.modelConcurrency) &&
-    candidate.providers.every(provider => {
-      const limit =
-        providerLimits[provider] ??
-        (provider === 'unknown'
-          ? input.config.unknownProviderConcurrency
-          : input.config.providerConcurrency);
-      return (providerCounts.get(provider) ?? 0) < limit;
-    });
-  const better = (candidate: (typeof remaining)[number], best: (typeof remaining)[number]) => {
+  const remaining = input.heads.filter(
+    head => head.available_at <= input.now && !input.coolModels.has(head.model)
+  );
+  const better = (candidate: SchedulerLaneHead, best: SchedulerLaneHead) => {
     const shareDelta =
-      (shareCounts.get(candidate.head.share) ?? 0) * (shareWeights[best.head.share] ?? 1) -
-      (shareCounts.get(best.head.share) ?? 0) * (shareWeights[candidate.head.share] ?? 1);
+      (shareCounts.get(candidate.share) ?? 0) * (shareWeights[best.share] ?? 1) -
+      (shareCounts.get(best.share) ?? 0) * (shareWeights[candidate.share] ?? 1);
     if (shareDelta !== 0) return shareDelta < 0;
-    const modelDelta =
-      (modelCounts.get(candidate.head.model) ?? 0) - (modelCounts.get(best.head.model) ?? 0);
+    const modelDelta = (modelCounts.get(candidate.model) ?? 0) - (modelCounts.get(best.model) ?? 0);
     if (modelDelta !== 0) return modelDelta < 0;
-    if (candidate.head.started_at !== best.head.started_at)
-      return candidate.head.started_at < best.head.started_at;
-    if (candidate.head.chunk !== best.head.chunk) return candidate.head.chunk < best.head.chunk;
-    if (candidate.head.rep !== best.head.rep) return candidate.head.rep < best.head.rep;
-    return candidate.head.id < best.head.id;
+    if (candidate.started_at !== best.started_at) return candidate.started_at < best.started_at;
+    if (candidate.chunk !== best.chunk) return candidate.chunk < best.chunk;
+    if (candidate.rep !== best.rep) return candidate.rep < best.rep;
+    return candidate.id < best.id;
   };
   const selected: { head: SchedulerLaneHead; slot: number }[] = [];
   while (selected.length < input.free) {
-    let best: (typeof remaining)[number] | null = null;
-    for (const candidate of remaining)
-      if (fits(candidate) && (best === null || better(candidate, best))) best = candidate;
+    let best: SchedulerLaneHead | null = null;
+    for (const candidate of remaining) {
+      const atModelCap =
+        (modelCounts.get(candidate.model) ?? 0) >=
+        (modelLimits[candidate.model] ?? input.config.modelConcurrency);
+      if (!atModelCap && (best === null || better(candidate, best))) best = candidate;
+    }
     if (best === null) break;
     remaining.splice(remaining.indexOf(best), 1);
     let slot = 0;
     while (usedSlots.has(slot)) slot++;
     usedSlots.add(slot);
-    tally(shareCounts, best.head.share);
-    tally(modelCounts, best.head.model);
-    for (const provider of best.providers) tally(providerCounts, provider);
-    selected.push({ head: best.head, slot });
+    tally(shareCounts, best.share);
+    tally(modelCounts, best.model);
+    selected.push({ head: best, slot });
   }
   return selected;
 }
 
-/** Takes a scheduler lease row, or reports that another pass holds it. */
+/**
+ * Takes a scheduler lease row, or reports that another pass holds it. The dispatch
+ * lease is not taken while a deploy's intent row is unexpired, so a deploy waiting
+ * for the lease gets it once the current pass ends.
+ */
 async function acquireLease(
   db: D1Database,
   id: number,
@@ -471,9 +695,11 @@ async function acquireLease(
     INSERT INTO scheduler_dispatch_lock (id, token, lease_until) VALUES (?1, ?2, ?3)
     ON CONFLICT (id) DO UPDATE SET token = ?2, lease_until = ?3
     WHERE scheduler_dispatch_lock.lease_until <= ?4
+      AND (?1 != ?5 OR NOT EXISTS (
+        SELECT 1 FROM scheduler_dispatch_lock WHERE id = ?6 AND lease_until > ?4))
     RETURNING token
   `)
-    .bind(id, token, until, now)
+    .bind(id, token, until, now, DISPATCH_LEASE_ID, DEPLOY_INTENT_ID)
     .first<{ token: string }>();
   return acquired !== null;
 }
@@ -504,8 +730,22 @@ export function releaseInitializationLease(db: D1Database, token: string): Promi
 }
 
 /**
+ * True while a dispatcher pass or a container deploy holds the dispatch lock row. The
+ * deploy takes it before it applies migrations and holds it through the rollout, so an
+ * activation that must not be visible to the previous image waits for this to be false:
+ * until the lock is free, no instance of that image can be told apart from this one.
+ */
+export async function dispatchLockHeld(db: D1Database, now: number): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT 1 FROM scheduler_dispatch_lock WHERE id = ? AND lease_until > ?')
+    .bind(DISPATCH_LEASE_ID, now)
+    .first();
+  return row !== null;
+}
+
+/**
  * Claims up to the free slot budget in one pass, holding the dispatch lease while
- * it reads live occupancy, so slot, model and provider caps are applied to a
+ * it reads live occupancy, so slot and model caps are applied to a
  * stable snapshot. A dispatcher that finds the lease held returns no claims
  * immediately: the holding pass has already read that wake's completions, and the
  * per-minute cron retries if the lease expired without a release.
@@ -539,19 +779,19 @@ export async function claimScheduledChunks(
       const [heads, cooldowns] = await Promise.all([
         db.prepare(SCHEDULER_LANE_HEADS_SQL).all<SchedulerLaneHead>(),
         db
-          .prepare('SELECT scope, key FROM scheduler_cooldowns WHERE until > ?')
+          .prepare(
+            "SELECT scope, key FROM scheduler_cooldowns WHERE scope IN ('model', 'catalog') AND until > ?"
+          )
           .bind(now)
-          .all<{ scope: 'model' | 'provider'; key: string }>(),
+          .all<{ scope: 'model' | 'catalog'; key: string }>(),
       ]);
+      if (cooldowns.results.some(row => row.scope === 'catalog')) break;
       const selection = selectScheduledChunks({
         config,
         live: live.results,
         heads: heads.results,
         coolModels: new Set(
           cooldowns.results.filter(row => row.scope === 'model').map(row => row.key)
-        ),
-        coolProviders: new Set(
-          cooldowns.results.filter(row => row.scope === 'provider').map(row => row.key)
         ),
         free,
         now,
@@ -566,6 +806,7 @@ export async function claimScheduledChunks(
               UPDATE scheduler_chunks SET status = 'queued', token = ?1, slot = ?2,
                 lease_until = ?3, attempts = attempts + 1
               WHERE id = ?4 AND status = 'pending'
+                AND attempts < ${chunkAttemptCapSql('scheduler_chunks')}
                 AND EXISTS (SELECT 1 FROM scheduler_dispatch_lock WHERE id = 1 AND token = ?1)
               RETURNING *
             `)
@@ -573,6 +814,8 @@ export async function claimScheduledChunks(
           )
         );
         for (const result of results) {
+          // Only rows this statement actually transitioned count: a chunk at its attempt cap
+          // matches nothing, so it never blocks the rest of the pass from being claimed.
           claimed += result.results.length;
           claims.push(...result.results);
         }
@@ -636,19 +879,106 @@ export async function finishChunk(db: D1Database, id: string, token: string): Pr
     .run();
 }
 
+/**
+ * Returns a chunk to the queue, failing it instead once its block has spent every automatic
+ * attempt. The budget comes from the owning run's purpose: a platform block stops after its
+ * one retry, and a user block after its single billed attempt.
+ *
+ * It reports which of the two happened, because that decision is made against the row's
+ * current `attempts` — never a claim object read before this invocation spent an attempt of
+ * its own (the in-process retry).
+ */
 export async function deferChunk(
   db: D1Database,
   id: string,
   token: string,
   availableAt: number,
-  onlyQueued = false
-): Promise<void> {
-  await db
-    .prepare(`UPDATE scheduler_chunks SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END,
+  onlyQueued = false,
+  failureClass?: BenchmarkLaneFailureClass
+): Promise<'deferred' | 'failed'> {
+  const update = db
+    .prepare(`UPDATE scheduler_chunks SET status = CASE WHEN attempts >= ${chunkAttemptCapSql('scheduler_chunks')} THEN 'failed' ELSE 'pending' END,
     available_at = ?, slot = NULL, token = NULL, lease_until = 0
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')`)
-    .bind(SCHEDULER_MAX_ATTEMPTS, availableAt, id, token, onlyQueued ? 1 : 0)
-    .run();
+    WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')
+    RETURNING status`)
+    .bind(availableAt, id, token, onlyQueued ? 1 : 0);
+  if (failureClass === undefined) {
+    const row = await update.first<{ status: string }>();
+    return row?.status === 'failed' ? 'failed' : 'deferred';
+  }
+  // The cause commits in the same batch as the terminal transition. A later writer cannot
+  // then observe the failed row first and record `unknown` against it.
+  const [, row] = await db.batch<{ status: string }>([
+    db
+      .prepare(`
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
+        FROM scheduler_chunks
+        WHERE id = ? AND token = ? AND status IN ('queued', 'active')
+          AND (? = 0 OR status = 'queued')
+          AND attempts >= ${chunkAttemptCapSql('scheduler_chunks')}
+        ON CONFLICT DO NOTHING
+      `)
+      .bind(new Date().toISOString(), failureClass, id, token, onlyQueued ? 1 : 0),
+    update,
+  ]);
+  return row?.results?.[0]?.status === 'failed' ? 'failed' : 'deferred';
+}
+
+/**
+ * Returns a chunk to the queue for a wait in which this invocation made no model call: a
+ * lost claim, another executor's generation, unreachable infrastructure, or a launch-fence
+ * refusal.
+ *
+ * The claim's attempt is given back in the same statement, because every block's budget counts
+ * executions of the model only: charging a wait would fail a block that never ran, and a user
+ * block has exactly one attempt to lose.
+ */
+export async function deferNoModelCallChunk(
+  db: D1Database,
+  id: string,
+  token: string,
+  availableAt: number,
+  onlyQueued = false,
+  failureClass?: BenchmarkLaneFailureClass
+): Promise<'deferred' | 'failed'> {
+  // The wait is counted on `lease_reclaims`, the counter that already bounds automatic
+  // re-attempts for a block's lease losses. A wait that made no model call is exactly as
+  // retryable as a lease loss, so it uses the same boundary: `SCHEDULER_MAX_NO_MODEL_REATTEMPTS`
+  // re-attempts are allowed and the next one fails the block. Without the bound, a generation
+  // attached to a lost executor or a permanently unreachable gateway would re-queue the block
+  // forever at the constant backoff.
+  const update = db
+    .prepare(`UPDATE scheduler_chunks SET
+    status = CASE WHEN lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS}
+      THEN 'failed' ELSE 'pending' END,
+    attempts = MAX(attempts - 1, 0),
+    lease_reclaims = lease_reclaims + 1,
+    available_at = ?, slot = NULL, token = NULL, lease_until = 0
+    WHERE id = ? AND token = ? AND status IN ('queued', 'active') AND (? = 0 OR status = 'queued')
+    RETURNING status`)
+    .bind(availableAt, id, token, onlyQueued ? 1 : 0);
+  if (failureClass === undefined) {
+    const row = await update.first<{ status: string }>();
+    return row?.status === 'failed' ? 'failed' : 'deferred';
+  }
+  // The cause commits in the same batch as the terminal transition, so no later writer can
+  // observe the failed row first and attribute it to `unknown`.
+  const [, row] = await db.batch<{ status: string }>([
+    db
+      .prepare(`
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
+        FROM scheduler_chunks
+        WHERE id = ? AND token = ? AND status IN ('queued', 'active')
+          AND (? = 0 OR status = 'queued')
+          AND lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS}
+        ON CONFLICT DO NOTHING
+      `)
+      .bind(new Date().toISOString(), failureClass, id, token, onlyQueued ? 1 : 0),
+    update,
+  ]);
+  return row?.results?.[0]?.status === 'failed' ? 'failed' : 'deferred';
 }
 
 export async function deferThrottledChunk(
@@ -666,24 +996,63 @@ export async function deferThrottledChunk(
     .run();
 }
 
-export async function failChunk(db: D1Database, id: string, token: string): Promise<void> {
+export async function deferCatalogChunk(
+  db: D1Database,
+  id: string,
+  token: string,
+  availableAt: number
+): Promise<void> {
   await db
-    .prepare(`UPDATE scheduler_chunks SET status = 'failed', slot = NULL, lease_until = 0
+    .prepare(`UPDATE scheduler_chunks SET status = 'pending', attempts = MAX(attempts - 1, 0),
+    catalog_deferrals = catalog_deferrals + 1, available_at = ?, slot = NULL, token = NULL,
+    lease_until = 0
     WHERE id = ? AND token = ? AND status IN ('queued', 'active')`)
-    .bind(id, token)
+    .bind(availableAt, id, token)
     .run();
 }
 
-export async function failScheduledEntry(
+/** Settle an owned chunk with its lane cause before recovery can see an unclassified failure. */
+export async function failChunk(
   db: D1Database,
-  claim: SchedulerClaim,
+  id: string,
+  token: string,
+  failureClass: BenchmarkLaneFailureClass,
   nowIso: string = new Date().toISOString()
-): Promise<void> {
-  await db.batch([
+): Promise<boolean> {
+  const [, failed] = await db.batch([
     db
       .prepare(`
-        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at)
-        SELECT run_id, model, variant, rep, MIN(chunk), 0, ?
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
+        FROM scheduler_chunks
+        WHERE id = ? AND token = ? AND status = 'active'
+        ON CONFLICT DO NOTHING
+      `)
+      .bind(nowIso, failureClass, id, token),
+    db
+      .prepare(`UPDATE scheduler_chunks SET status = 'failed', slot = NULL, lease_until = 0
+        WHERE id = ? AND token = ? AND status = 'active'`)
+      .bind(id, token),
+  ]);
+  return (failed?.meta.changes ?? 0) > 0;
+}
+
+/**
+ * The terminal-lane statements, prepared so a caller can commit them in one batch with its
+ * own writes (`failDeadLaneAndPaidLinks`, src/run.ts). Both are fenced on the caller's own
+ * claim id + token being active, so a stale claim cannot fail a lane it does not own.
+ */
+export function failScheduledEntryStatements(
+  db: D1Database,
+  claim: SchedulerClaim,
+  failureClass: BenchmarkProfileFailureClass,
+  nowIso: string = new Date().toISOString()
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(`
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, MIN(chunk), 0, ?, ?
         FROM scheduler_chunks
         WHERE run_id = ? AND model = ? AND variant = ?
           AND EXISTS (
@@ -693,7 +1062,7 @@ export async function failScheduledEntry(
         GROUP BY run_id, model, variant, rep
         ON CONFLICT DO NOTHING
       `)
-      .bind(nowIso, claim.run_id, claim.model, claim.variant, claim.id, claim.token),
+      .bind(nowIso, failureClass, claim.run_id, claim.model, claim.variant, claim.id, claim.token),
     db
       .prepare(`
         WITH owned AS MATERIALIZED (
@@ -705,11 +1074,132 @@ export async function failScheduledEntry(
           AND EXISTS (SELECT 1 FROM owned)
       `)
       .bind(claim.id, claim.token, claim.run_id, claim.model, claim.variant, claim.id, claim.token),
-  ]);
+  ];
 }
 
+export async function failScheduledEntry(
+  db: D1Database,
+  claim: SchedulerClaim,
+  failureClass: BenchmarkProfileFailureClass,
+  nowIso: string = new Date().toISOString()
+): Promise<void> {
+  await db.batch(failScheduledEntryStatements(db, claim, failureClass, nowIso));
+}
+
+/**
+ * A block whose attempts already reached its cap but is still `pending` can never be claimed
+ * again (`claimScheduledChunks` refuses it), so nothing would retire it: its run stays
+ * `running`, holds a queue slot and leaves a paid request pending. Lowering the cap makes
+ * exactly that state reachable from rows an earlier build wrote, so the recovery pass
+ * terminalizes them. They land in `failed`, where the unrecorded-failed select below records
+ * the lane failure and dispatch finalizes the run — the same terminal state the cap path
+ * produces.
+ *
+ * Bounded per pass: the remaining rows are swept on the next one, so a large backlog cannot
+ * hold the recovery pass open. The rows are not read back here — the select below finds them
+ * by status.
+ *
+ * The sweep runs at a maintenance cadence, not on every recovery pass: it is cleanup for rows
+ * an earlier build wrote, and a pending backlog can hold six figures. The maintenance
+ * cooldown in `scheduler_cooldowns` keeps steady-state dispatch off the scan entirely.
+ */
+export const SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS = 60_000;
+const EXHAUSTED_PENDING_SWEEP_SCOPE = 'maintenance';
+const EXHAUSTED_PENDING_SWEEP_KEY = 'exhausted_pending';
+export const SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL = `
+  UPDATE scheduler_chunks SET status = 'failed', slot = NULL, token = NULL, lease_until = 0
+  WHERE rowid IN (
+    SELECT rowid FROM scheduler_chunks
+    WHERE status = 'pending' AND attempts >= 1
+      AND attempts >= ${chunkAttemptCapSql('scheduler_chunks')}
+    LIMIT 1000
+  )
+`;
+
+/**
+ * Failed chunks of running runs whose lane death is not recorded yet. Starts from the
+ * running runs, so it reads only their failed chunks rather than every failed chunk kept
+ * until pruning. Exported, like the prune statements below, for the query-plan test.
+ */
+export const SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL = `
+  SELECT chunk.* FROM benchmark_runs AS run
+  CROSS JOIN scheduler_chunks AS chunk
+  WHERE run.status = 'running' AND chunk.run_id = run.id AND chunk.status = 'failed'
+    AND NOT EXISTS (SELECT 1 FROM run_lane_failures WHERE run_id = chunk.run_id
+      AND model = chunk.model AND variant = chunk.variant AND rep = chunk.rep)
+  LIMIT 250
+`;
+
+// Terminal runs past the retention window, found from their few scheduler markers rather
+// than by scanning benchmark_runs.
+const STALE_MARKED_RUNS_CTE = `
+  stale_run(run_id) AS MATERIALIZED (
+    SELECT marker.run_id FROM scheduler_runs AS marker
+    CROSS JOIN benchmark_runs AS run
+    WHERE run.id = marker.run_id AND run.status != 'running' AND run.completed_at < ?
+    LIMIT 100
+  )
+`;
+
+export const SCHEDULER_PRUNE_EXECUTIONS_SQL = `
+  WITH ${STALE_MARKED_RUNS_CTE}
+  DELETE FROM scheduler_executions WHERE rowid IN (
+    SELECT execution.rowid FROM scheduler_executions AS execution
+    WHERE execution.run_id IN (SELECT run_id FROM stale_run)
+      AND NOT EXISTS (SELECT 1 FROM scheduler_chunks WHERE run_id = execution.run_id AND status = 'active')
+    LIMIT 1000
+  )
+`;
+
+/**
+ * A run that stopped before its initialization finished holds chunks but never got a
+ * marker, so chunk owners are walked one distinct run id at a time instead. Such a run
+ * failed by the stale sweep has no completion time, so it ages from its start.
+ */
+export const SCHEDULER_PRUNE_CHUNKS_SQL = `
+  WITH RECURSIVE chunk_run(run_id) AS (
+    SELECT * FROM (SELECT run_id FROM scheduler_chunks ORDER BY run_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT c.run_id FROM scheduler_chunks AS c
+      WHERE c.run_id > chunk_run.run_id ORDER BY c.run_id LIMIT 1)
+    FROM chunk_run WHERE chunk_run.run_id IS NOT NULL
+  ),
+  stale_run(run_id) AS MATERIALIZED (
+    SELECT chunk_run.run_id FROM chunk_run
+    CROSS JOIN benchmark_runs AS run
+    WHERE run.id = chunk_run.run_id AND run.status != 'running'
+      AND COALESCE(run.completed_at, run.started_at) < ?
+    LIMIT 100
+  )
+  DELETE FROM scheduler_chunks WHERE id IN (
+    SELECT chunk.id FROM scheduler_chunks AS chunk
+    WHERE chunk.run_id IN (SELECT run_id FROM stale_run)
+      AND chunk.status IN ('completed', 'failed')
+    LIMIT 1000
+  )
+`;
+
+export const SCHEDULER_PRUNE_MARKERS_SQL = `
+  WITH ${STALE_MARKED_RUNS_CTE}
+  DELETE FROM scheduler_runs WHERE run_id IN (
+    SELECT marker.run_id FROM scheduler_runs AS marker
+    WHERE marker.run_id IN (SELECT run_id FROM stale_run)
+      AND NOT EXISTS (SELECT 1 FROM scheduler_chunks WHERE run_id = marker.run_id)
+      AND NOT EXISTS (SELECT 1 FROM scheduler_executions WHERE run_id = marker.run_id)
+    LIMIT 1000
+  )
+`;
+
 export async function recoverChunks(db: D1Database, now: number): Promise<SchedulerClaim[]> {
-  const results = await db.batch<SchedulerClaim>([
+  const pruneBefore = new Date(now - 24 * 3600_000).toISOString();
+  // Read the maintenance window first: when it is open, the legacy sweep statement is not
+  // part of the batch at all, so a completion's recovery pass never scans pending rows.
+  const sweepWindow = await db
+    .prepare('SELECT until FROM scheduler_cooldowns WHERE scope = ? AND key = ?')
+    .bind(EXHAUSTED_PENDING_SWEEP_SCOPE, EXHAUSTED_PENDING_SWEEP_KEY)
+    .first<{ until: number }>();
+  const sweepDue = sweepWindow === null || sweepWindow.until <= now;
+  const statements: D1PreparedStatement[] = [
     db.prepare(`WITH RECURSIVE busy_run(run_id) AS (
         SELECT * FROM (
           SELECT c.run_id FROM scheduler_chunks AS c WHERE c.status = 'pending'
@@ -736,64 +1226,46 @@ export async function recoverChunks(db: D1Database, now: number): Promise<Schedu
           AND model = scheduler_chunks.model AND variant = scheduler_chunks.variant AND rep = scheduler_chunks.rep
       ) THEN 'failed' WHEN EXISTS (
         SELECT 1 FROM benchmark_runs WHERE id = scheduler_chunks.run_id AND status != 'running'
-      ) THEN 'completed' WHEN attempts >= ? THEN 'failed' ELSE 'pending' END,
+      ) THEN 'completed' WHEN ${chunkIsUserSql('scheduler_chunks')} THEN CASE WHEN lease_reclaims + 1 > ${SCHEDULER_MAX_NO_MODEL_REATTEMPTS} THEN 'failed' ELSE 'pending' END
+      WHEN attempts >= ${chunkAttemptCapSql('scheduler_chunks')} THEN 'failed' ELSE 'pending' END,
+      attempts = CASE WHEN ${chunkIsUserSql('scheduler_chunks')} THEN MAX(attempts - 1, 0) ELSE attempts END,
+      lease_reclaims = CASE WHEN ${chunkIsUserSql('scheduler_chunks')} THEN lease_reclaims + 1 ELSE lease_reclaims END,
       slot = NULL, token = NULL, lease_until = 0
       WHERE status IN ('queued', 'active') AND lease_until <= ?`)
-      .bind(SCHEDULER_MAX_ATTEMPTS, now),
-    db.prepare(`SELECT * FROM scheduler_chunks WHERE status = 'failed' AND EXISTS (
-      SELECT 1 FROM benchmark_runs WHERE id = scheduler_chunks.run_id AND status = 'running')
-      AND NOT EXISTS (SELECT 1 FROM run_lane_failures WHERE run_id = scheduler_chunks.run_id
-        AND model = scheduler_chunks.model AND variant = scheduler_chunks.variant AND rep = scheduler_chunks.rep)
-      LIMIT 250`),
-    db
-      .prepare(`WITH stale_run(run_id) AS MATERIALIZED (
-      SELECT marker.run_id FROM scheduler_runs AS marker
-      JOIN benchmark_runs AS run ON run.id = marker.run_id
-      WHERE run.status != 'running' AND run.completed_at < ?
-      LIMIT 100
-    )
-    DELETE FROM scheduler_executions WHERE rowid IN (
-      SELECT execution.rowid FROM scheduler_executions AS execution
-      WHERE execution.run_id IN (SELECT run_id FROM stale_run)
-        AND NOT EXISTS (SELECT 1 FROM scheduler_chunks WHERE run_id = execution.run_id AND status = 'active')
-      LIMIT 1000
-    )`)
-      .bind(new Date(now - 24 * 3600_000).toISOString()),
-    db
-      .prepare(`WITH stale_run(run_id) AS MATERIALIZED (
-      SELECT marker.run_id FROM scheduler_runs AS marker
-      JOIN benchmark_runs AS run ON run.id = marker.run_id
-      WHERE run.status != 'running' AND run.completed_at < ?
-      LIMIT 100
-    )
-    DELETE FROM scheduler_chunks WHERE id IN (
-      SELECT chunk.id FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id IN (SELECT run_id FROM stale_run)
-        AND chunk.status IN ('completed', 'failed')
-      LIMIT 1000
-    )`)
-      .bind(new Date(now - 24 * 3600_000).toISOString()),
-    db
-      .prepare(`WITH stale_run(run_id) AS MATERIALIZED (
-      SELECT marker.run_id FROM scheduler_runs AS marker
-      JOIN benchmark_runs AS run ON run.id = marker.run_id
-      WHERE run.status != 'running' AND run.completed_at < ?
-      LIMIT 100
-    )
-    DELETE FROM scheduler_runs WHERE run_id IN (
-      SELECT marker.run_id FROM scheduler_runs AS marker
-      WHERE marker.run_id IN (SELECT run_id FROM stale_run)
-        AND NOT EXISTS (SELECT 1 FROM scheduler_chunks WHERE run_id = marker.run_id)
-        AND NOT EXISTS (SELECT 1 FROM scheduler_executions WHERE run_id = marker.run_id)
-      LIMIT 1000
-    )`)
-      .bind(new Date(now - 24 * 3600_000).toISOString()),
-    db.prepare('DELETE FROM scheduler_cooldowns WHERE until <= ?').bind(now),
-  ]);
-  return results[2]?.results ?? [];
+      .bind(now),
+  ];
+  if (sweepDue) {
+    // The sweep and its window commit in the same batch, so a crash cannot run the scan
+    // again on the very next pass.
+    statements.push(
+      db.prepare(SCHEDULER_EXHAUSTED_PENDING_CHUNKS_SQL),
+      db
+        .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES (?, ?, ?)
+          ON CONFLICT (scope, key) DO UPDATE SET until = excluded.until`)
+        .bind(
+          EXHAUSTED_PENDING_SWEEP_SCOPE,
+          EXHAUSTED_PENDING_SWEEP_KEY,
+          now + SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS
+        )
+    );
+  }
+  const unrecordedFailedIndex = statements.length;
+  statements.push(
+    db.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL),
+    db.prepare(SCHEDULER_PRUNE_EXECUTIONS_SQL).bind(pruneBefore),
+    db.prepare(SCHEDULER_PRUNE_CHUNKS_SQL).bind(pruneBefore),
+    db.prepare(SCHEDULER_PRUNE_MARKERS_SQL).bind(pruneBefore),
+    db.prepare('DELETE FROM scheduler_cooldowns WHERE until <= ?').bind(now)
+  );
+  const results = await db.batch<SchedulerClaim>(statements);
+  return results[unrecordedFailedIndex]?.results ?? [];
 }
 
-const UNSETTLED_CHUNK_PREDICATE = `
+/**
+ * The settled-work rule: an active chunk is always live; a pending or queued chunk is live
+ * unless its lane already dead-lettered. Exported so every settled-run guard uses one text.
+ */
+export const SCHEDULER_UNSETTLED_CHUNK_PREDICATE = `
   chunk.status IN ('pending', 'queued', 'active')
     AND (chunk.status = 'active' OR NOT EXISTS (
       SELECT 1 FROM run_lane_failures AS failure
@@ -801,19 +1273,58 @@ const UNSETTLED_CHUNK_PREDICATE = `
         AND failure.variant = chunk.variant AND failure.rep = chunk.rep))
 `;
 
+/**
+ * A `failed` chunk whose lane has no recorded death yet: recovery still owes that lane a
+ * `run_lane_failures` row and its pending-output recovery pass. Exported so run finalization
+ * never synthesizes a lane death that would race that recovery.
+ */
+export const SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE = `
+  failed_chunk.status = 'failed'
+    AND NOT EXISTS (
+      SELECT 1 FROM run_lane_failures AS failure
+      WHERE failure.run_id = failed_chunk.run_id
+        AND failure.model = failed_chunk.model
+        AND failure.variant = failed_chunk.variant
+        AND failure.rep = failed_chunk.rep)
+`;
+
+/** SQL for the run-scoped unrecorded-death probe; exported for the query-plan test. */
+export const SCHEDULER_UNRECORDED_FAILED_CHUNK_FOR_RUN_SQL = `
+  SELECT 1 FROM scheduler_chunks AS failed_chunk
+  WHERE failed_chunk.run_id = ? AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+  LIMIT 1
+`;
+
 /** SQL for {@link hasUnsettledChunks}; exported for the query-plan regression test. */
 export const SCHEDULER_UNSETTLED_SQL = `
   SELECT 1 FROM scheduler_chunks AS chunk
-  WHERE chunk.run_id = ? AND ${UNSETTLED_CHUNK_PREDICATE}
+  WHERE chunk.run_id = ? AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
   LIMIT 1
 `;
+
+/**
+ * The settled-scheduler-run condition on `benchmark_runs AS run`: the run is
+ * scheduler-initialized and none of its scheduled work is outstanding. Recovery uses this
+ * to grade a settled run's durable output before any lane is declared dead.
+ */
+export const SCHEDULER_SETTLED_RUN_PREDICATE = `(
+    EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = run.id)
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = run.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = run.id AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+  )`;
 
 /** SQL for {@link listSettledSchedulerRuns}; exported for the query-plan regression test. */
 export const SCHEDULER_SETTLED_RUNS_SQL = `
   SELECT id FROM benchmark_runs WHERE kind = 'decider' AND status = 'running'
     AND EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = benchmark_runs.id)
     AND NOT EXISTS (SELECT 1 FROM scheduler_chunks AS chunk
-      WHERE chunk.run_id = benchmark_runs.id AND ${UNSETTLED_CHUNK_PREDICATE})
+      WHERE chunk.run_id = benchmark_runs.id AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE})
   LIMIT ?
 `;
 
@@ -838,16 +1349,194 @@ export async function listSettledSchedulerRuns(db: D1Database, limit: number): P
   return rows.results.map(row => row.id);
 }
 
-export async function beginPaidCase(
+/**
+ * Records one dead-lane row per lane whose scheduler work settled without producing a
+ * result for a slot its chunks scheduled: a chunk can complete after a billed provider stop
+ * without writing a result. One statement covers every lane, and its guards (`running`,
+ * scheduler-initialized, zero unsettled chunks, zero unrecorded failed chunks — the same
+ * settled rule dispatch uses) make it commit only on a settled transaction, so it can never
+ * kill a lane with live work. The lane shortfall is re-checked here slot by slot (a copied
+ * historical result never hides a missing scheduled slot), so a result or a payer pause that
+ * lands before this write leaves the lane owing nothing. `INSERT OR IGNORE` keeps an
+ * existing cause.
+ */
+export const SETTLED_INCOMPLETE_LANE_FAILURE_SQL = `
+  INSERT OR IGNORE INTO run_lane_failures (
+    run_id, model, variant, rep, chunk, shard, failed_at, failure_class
+  )
+  SELECT ?1, json_extract(lane.value, '$.model'), json_extract(lane.value, '$.variant'),
+    CAST(json_extract(lane.value, '$.rep') AS INTEGER), 0, 0, ?2, 'ambiguous_execution'
+  FROM json_each(?3) AS lane
+  WHERE EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ?1 AND status = 'running')
+    AND EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = ?1)
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS chunk
+      WHERE chunk.run_id = ?1 AND ${SCHEDULER_UNSETTLED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM scheduler_chunks AS failed_chunk
+      WHERE failed_chunk.run_id = ?1 AND ${SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE}
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM benchmark_case_runs AS live_case
+      JOIN pending_decider_outputs AS pending
+        ON pending.run_id = live_case.executor_run_id
+        AND pending.model = live_case.model
+        AND pending.variant = live_case.variant
+        AND pending.rep = live_case.rep
+        AND pending.case_id = live_case.case_id
+      WHERE live_case.executor_run_id = ?1
+        AND live_case.status = 'running'
+        AND live_case.result_usable = 0
+        AND live_case.executor_token IS NOT NULL
+        AND live_case.model = json_extract(lane.value, '$.model')
+        AND live_case.variant = json_extract(lane.value, '$.variant')
+        AND live_case.rep = CAST(json_extract(lane.value, '$.rep') AS INTEGER)
+        AND ${livePendingRecoveryCondition({ caseRunAlias: 'live_case', pendingAlias: 'pending', engineParam: '?4', cutoffParam: '?5', nowParam: '?6' })}
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM benchmark_runs AS r
+      CROSS JOIN scheduler_chunks AS c
+      CROSS JOIN json_each(c.case_ids) AS planned
+      WHERE r.id = ?1
+        AND c.run_id = r.id
+        AND c.model = json_extract(lane.value, '$.model')
+        AND c.variant = json_extract(lane.value, '$.variant')
+        AND c.rep = CAST(json_extract(lane.value, '$.rep') AS INTEGER)
+        AND NOT EXISTS (
+          SELECT 1 FROM case_results AS cr
+          WHERE cr.run_id = r.id
+            AND cr.model = c.model
+            AND cr.variant = c.variant
+            AND cr.rep = c.rep
+            AND cr.case_id = planned.value
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM benchmark_case_runs AS case_run
+          WHERE case_run.engine_identity = r.engine_identity
+            AND case_run.model = c.model
+            AND case_run.variant = c.variant
+            AND case_run.rep = c.rep
+            AND case_run.case_id = planned.value
+            AND case_run.status IN ('cancelled', 'paused')
+            AND case_run.result_usable = 0
+        )
+    )
+`;
+
+/**
+ * Scheduled slots of one run that hold no result and were not cancelled: the exact lane
+ * shortfall a scheduler-initialized run settles on. A copied historical result for another
+ * case can never hide a scheduled slot that never produced one. Exported for the
+ * query-plan regression test and the settled-run accounting reads.
+ */
+export const LANE_MISSING_SCHEDULED_CASE_COUNTS_SQL = `
+  SELECT chunk.model, chunk.variant, chunk.rep, COUNT(*) AS n
+  FROM benchmark_runs AS run
+  CROSS JOIN scheduler_chunks AS chunk
+  CROSS JOIN json_each(chunk.case_ids) AS planned
+  WHERE run.id = ?
+    AND chunk.run_id = run.id
+    AND NOT EXISTS (
+      SELECT 1 FROM case_results AS cr
+      WHERE cr.run_id = run.id
+        AND cr.model = chunk.model
+        AND cr.variant = chunk.variant
+        AND cr.rep = chunk.rep
+        AND cr.case_id = planned.value
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM benchmark_case_runs AS case_run
+      WHERE case_run.engine_identity = run.engine_identity
+        AND case_run.model = chunk.model
+        AND case_run.variant = chunk.variant
+        AND case_run.rep = chunk.rep
+        AND case_run.case_id = planned.value
+        AND case_run.status IN ('cancelled', 'paused')
+        AND case_run.result_usable = 0
+    )
+  GROUP BY chunk.model, chunk.variant, chunk.rep
+`;
+
+/** Statement for {@link SETTLED_INCOMPLETE_LANE_FAILURE_SQL}; exported for honest tests. */
+export function recordSettledIncompleteLanesStatement(
+  db: D1Database,
+  input: {
+    runId: string;
+    lanes: readonly { model: string; variant: string; rep: number }[];
+    failedAtIso: string;
+    currentEngineIdentity: string;
+    now?: number;
+  }
+): D1PreparedStatement {
+  const now = input.now ?? Date.now();
+  return db
+    .prepare(SETTLED_INCOMPLETE_LANE_FAILURE_SQL)
+    .bind(
+      input.runId,
+      input.failedAtIso,
+      JSON.stringify(
+        input.lanes.map(lane => ({ model: lane.model, variant: lane.variant, rep: lane.rep }))
+      ),
+      input.currentEngineIdentity,
+      settledPendingRecoveryCutoffIso(now),
+      now
+    );
+}
+
+/**
+ * The per-run paid-execution ledger insert, prepared so it can join the global case fence
+ * in one D1 batch (`beginPaidCaseGeneration`, src/run.ts). It never creates an attempt the
+ * case run did not grant: with `requireClaimedCaseRun`, the row is written only while the
+ * global case run is `running` under this exact run and claim token, and this run holds no
+ * result for the slot yet. Both parts face the same predicates the ledger insert already
+ * enforces, so a batch that loses the fence writes nothing at all.
+ */
+export function beginPaidCaseStatement(
   db: D1Database,
   key: PaidExecutionKey,
-  now: number = Date.now()
-): Promise<boolean> {
-  const result = await db
+  now: number,
+  options: { requireClaimedCaseRun?: boolean } = {}
+): D1PreparedStatement {
+  const claimGuard = options.requireClaimedCaseRun
+    ? `
+      AND EXISTS (
+        SELECT 1 FROM benchmark_case_runs AS case_run
+        JOIN benchmark_runs AS run ON run.id = ? AND run.engine_identity = case_run.engine_identity
+        WHERE case_run.model = ? AND case_run.variant = ? AND case_run.rep = ?
+          AND case_run.case_id = ? AND case_run.executor_run_id = ? AND case_run.executor_token = ?
+          AND case_run.status = 'running'
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM case_results AS held
+        WHERE held.run_id = ? AND held.model = ? AND held.variant = ? AND held.rep = ?
+          AND held.case_id = ?
+      )`
+    : '';
+  const claimBindings = options.requireClaimedCaseRun
+    ? [
+        key.runId,
+        key.model,
+        key.variant,
+        key.rep,
+        key.caseId,
+        key.runId,
+        key.token,
+        key.runId,
+        key.model,
+        key.variant,
+        key.rep,
+        key.caseId,
+      ]
+    : [];
+  return db
     .prepare(`
     INSERT INTO scheduler_executions (run_id, model, variant, rep, case_id, token, started_at,
       prompt_revision)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
+    SELECT ?, ?, ?, ?, ?, ?, ?, (SELECT measurement_revision FROM benchmark_runs WHERE id = ?)
+    WHERE EXISTS (
       SELECT 1 FROM scheduler_chunks WHERE run_id = ? AND model = ? AND variant = ? AND rep = ?
         AND token = ? AND status = 'active' AND lease_until > ?
         AND EXISTS (SELECT 1 FROM json_each(case_ids) WHERE value = ?)
@@ -857,7 +1546,8 @@ export async function beginPaidCase(
           WHERE failure.run_id = scheduler_chunks.run_id AND failure.model = scheduler_chunks.model
             AND failure.variant = scheduler_chunks.variant AND failure.rep = scheduler_chunks.rep
         )
-    ) ON CONFLICT DO NOTHING
+    )${claimGuard}
+    ON CONFLICT DO NOTHING
   `)
     .bind(
       key.runId,
@@ -867,16 +1557,24 @@ export async function beginPaidCase(
       key.caseId,
       key.token,
       now,
-      PROMPT_TRANSPORT_REVISION,
+      key.runId,
       key.runId,
       key.model,
       key.variant,
       key.rep,
       key.token,
       now,
-      key.caseId
-    )
-    .run();
+      key.caseId,
+      ...claimBindings
+    );
+}
+
+export async function beginPaidCase(
+  db: D1Database,
+  key: PaidExecutionKey,
+  now: number = Date.now()
+): Promise<boolean> {
+  const result = await beginPaidCaseStatement(db, key, now).run();
   return result.meta.changes > 0;
 }
 
@@ -919,13 +1617,21 @@ export async function getPaidCaseStartedAt(
   return row?.started_at ?? null;
 }
 
-/** Moves a ledgered case's start to a further paid call its own token makes. */
-export async function restartPaidCase(
+/**
+ * Moves a ledgered case's start to a further paid call its own token makes.
+ *
+ * `now` is the start the row moves to. `leaseClock` is the instant the chunk's lease is checked
+ * against, defaulting to `now`; a caller that also moves a second row in the same batch passes
+ * the SAME instant to both, because two different clocks would let a lease expire between them
+ * and apply one statement while the other refuses.
+ */
+export function restartPaidCaseStatement(
   db: D1Database,
   key: PaidExecutionKey,
-  now: number
-): Promise<boolean> {
-  const result = await db
+  now: number,
+  leaseClock: number = now
+): D1PreparedStatement {
+  return db
     .prepare(`UPDATE scheduler_executions SET started_at = ?
     WHERE run_id = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ? AND token = ?
       AND (? IS NULL OR started_at = ?)
@@ -954,9 +1660,180 @@ export async function restartPaidCase(
       key.token,
       key.attemptStartedAt ?? null,
       key.attemptStartedAt ?? null,
-      now
+      leaseClock
+    );
+}
+
+/** The owned-claim guard a retry's ledger restart and its attempt spend share. */
+function retryGuardSql(): string {
+  return `EXISTS (
+        SELECT 1 FROM scheduler_executions AS execution
+        WHERE execution.run_id = scheduler_chunks.run_id
+          AND execution.model = scheduler_chunks.model
+          AND execution.variant = scheduler_chunks.variant
+          AND execution.rep = scheduler_chunks.rep
+          AND execution.token = scheduler_chunks.token
+      )
+      AND EXISTS (
+        SELECT 1 FROM benchmark_runs
+        WHERE id = scheduler_chunks.run_id AND status = 'running'
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM run_lane_failures AS failure
+        WHERE failure.run_id = scheduler_chunks.run_id AND failure.model = scheduler_chunks.model
+          AND failure.variant = scheduler_chunks.variant AND failure.rep = scheduler_chunks.rep
+      )`;
+}
+
+/**
+ * Spends one further automatic attempt of a block for a retry the same invocation is about
+ * to make (the platform empty-output retry). It is the same counter the scheduler spends on
+ * every claim and deferral, so a claim plus this retry can never exceed the run's cap: the
+ * statement reports zero changes once the block has spent its automatic attempts, and the
+ * caller then keeps the attempt it already measured instead of paying again.
+ *
+ * Its guard is the one the retry's ledger restart uses (our own active claim, a live run, a
+ * lane that has not dead-lettered, and this claim's ledger row), so an attempt is never
+ * spent on a retry the ledger would refuse.
+ */
+export function consumeRetryAttemptStatement(
+  db: D1Database,
+  id: string,
+  token: string,
+  now: number
+): D1PreparedStatement {
+  return db
+    .prepare(`UPDATE scheduler_chunks SET attempts = attempts + 1
+    WHERE id = ? AND token = ? AND status = 'active' AND lease_until > ?
+      AND attempts + 1 <= ${chunkAttemptCapSql('scheduler_chunks')}
+      AND ${retryGuardSql()}`)
+    .bind(id, token, now);
+}
+
+/** Returns the attempt a retry spent when that retry never reached the model. */
+export function refundRetryAttemptStatement(
+  db: D1Database,
+  id: string,
+  token: string
+): D1PreparedStatement {
+  return db
+    .prepare(`UPDATE scheduler_chunks SET attempts = MAX(attempts - 1, 0)
+    WHERE id = ? AND token = ? AND status = 'active' AND attempts > 0`)
+    .bind(id, token);
+}
+
+/**
+ * Undo a retry that provably never reached the model, after the retry's ledger start was moved
+ * and its attempt was spent: both are given back.
+ *
+ * Every write names this claim's own token, and the chunk is addressed by the claim's id: a
+ * chunk id is the JSON of the block's position, never the run id. Best effort by design — the
+ * block is already deferring, and a failed refund must not turn a wait into a lane death.
+ */
+export async function refundUnspentRetryAttempt(
+  db: D1Database,
+  input: RetryRefundInput
+): Promise<void> {
+  // Both reverts check the lease against ONE instant. The ledger statement's `now` is the
+  // start it writes, so its lease clock is passed separately: with the revert target as the
+  // clock, a lease expiring between the first start and the retry start would satisfy the
+  // ledger revert and refuse the canonical one, leaving the two starts disagreeing.
+  const leaseClock = Date.now();
+  await db
+    .batch([
+      refundRetryAttemptStatement(db, input.claim.id, input.claim.token),
+      restartPaidCaseStatement(
+        db,
+        { ...input.execution, attemptStartedAt: input.startedAt },
+        input.execution.attemptStartedAt,
+        leaseClock
+      ),
+      revertRetryCanonicalStartStatement(db, input, leaseClock),
+    ])
+    .catch((error: unknown) => input.onError?.(error));
+}
+
+/**
+ * Puts the canonical case-run start back to the first attempt's, for a retry that never
+ * reached the model.
+ *
+ * Its guard is the ledger revert's, term for term, because both run in the same batch and
+ * must apply together or not at all: this claim's ledger row (`scheduler_executions`, same
+ * run, model, variant, rep, case and token), an active unexpired lease on the claimed chunk,
+ * a run still `running`, and no recorded lane failure for that lane. A canonical revert that
+ * could apply while the ledger one refuses would put the two starts back out of step, which
+ * is exactly what RunnerCancel's live check compares.
+ *
+ * Bind order: the revert's timestamp twice, the case key's five columns, the executor run id
+ * and token, then the lease clock — the same instant the ledger revert in this batch checks,
+ * so the two statements apply together or refuse together.
+ */
+export function revertRetryCanonicalStartStatement(
+  db: D1Database,
+  input: RetryRefundInput,
+  leaseClock: number
+): D1PreparedStatement {
+  const startedAt = new Date(input.execution.attemptStartedAt).toISOString();
+  return db
+    .prepare(
+      `UPDATE benchmark_case_runs SET started_at = ?, updated_at = ?
+      WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
+        AND executor_run_id = ? AND executor_token = ? AND status = 'running'
+        AND EXISTS (
+          SELECT 1 FROM scheduler_executions AS ledger
+          WHERE ledger.run_id = benchmark_case_runs.executor_run_id
+            AND ledger.model = benchmark_case_runs.model
+            AND ledger.variant = benchmark_case_runs.variant
+            AND ledger.rep = benchmark_case_runs.rep
+            AND ledger.case_id = benchmark_case_runs.case_id
+            AND ledger.token = benchmark_case_runs.executor_token
+            AND EXISTS (
+              SELECT 1 FROM scheduler_chunks AS chunk
+              WHERE chunk.run_id = ledger.run_id AND chunk.model = ledger.model
+                AND chunk.variant = ledger.variant AND chunk.rep = ledger.rep
+                AND chunk.token = ledger.token
+                AND chunk.status = 'active' AND chunk.lease_until > ?
+            )
+            AND EXISTS (SELECT 1 FROM benchmark_runs WHERE id = ledger.run_id AND status = 'running')
+            AND NOT EXISTS (
+              SELECT 1 FROM run_lane_failures AS failure
+              WHERE failure.run_id = ledger.run_id AND failure.model = ledger.model
+                AND failure.variant = ledger.variant AND failure.rep = ledger.rep
+            )
+        )`
     )
-    .run();
+    .bind(
+      startedAt,
+      startedAt,
+      input.engineIdentity,
+      input.execution.model,
+      input.execution.variant,
+      input.execution.rep,
+      input.execution.caseId,
+      input.execution.runId,
+      input.claim.token,
+      leaseClock
+    );
+}
+
+type RetryRefundInput = {
+  /** The claim the retry ran under. */
+  claim: { id: string; token: string };
+  /** The canonical case row's engine identity. */
+  engineIdentity: string;
+  /** The case whose ledger start the retry moved. */
+  execution: PaidExecutionKey & { attemptStartedAt: number };
+  /** The start the retry wrote; reverting restores `execution.attemptStartedAt`. */
+  startedAt: number;
+  onError?: (error: unknown) => void;
+};
+
+export async function restartPaidCase(
+  db: D1Database,
+  key: PaidExecutionKey,
+  now: number
+): Promise<boolean> {
+  const result = await restartPaidCaseStatement(db, key, now).run();
   return result.meta.changes > 0;
 }
 
@@ -1003,29 +1880,25 @@ export async function clearUnbilledCase(
 }
 
 /**
- * Cools the throttled model and every inference provider the chunk could have
- * been sent to, keeping the later deadline when a cooldown is already active.
- * Cooldowns are matched by the dispatch pass instead of stamped on each pending
- * chunk, so one throttle event never rewrites the whole backlog.
+ * Cools the throttled model, keeping the later deadline when a cooldown is already
+ * active. Other models stay claimable: a throttle names no upstream, because the
+ * gateway's aggregator picks one per request. Cooldowns are matched by the dispatch
+ * pass instead of stamped on each pending chunk, so one throttle event never
+ * rewrites the whole backlog.
  */
-export async function cooldownProviders(
-  db: D1Database,
-  claim: SchedulerClaim,
-  until: number
-): Promise<void> {
-  const entries: { scope: 'model' | 'provider'; key: string }[] = [
-    { scope: 'model', key: claim.model },
-    ...chunkProviders(claim.providers).map(provider => ({
-      scope: 'provider' as const,
-      key: provider,
-    })),
-  ];
-  await db.batch(
-    entries.map(entry =>
-      db
-        .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES (?, ?, ?)
-          ON CONFLICT (scope, key) DO UPDATE SET until = MAX(until, excluded.until)`)
-        .bind(entry.scope, entry.key, until)
-    )
-  );
+export async function cooldownModel(db: D1Database, model: string, until: number): Promise<void> {
+  await db
+    .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES ('model', ?, ?)
+      ON CONFLICT (scope, key) DO UPDATE SET until = MAX(until, excluded.until)`)
+    .bind(model, until)
+    .run();
+}
+
+/** Holds every dispatch until `until`: a catalog that cannot load fails every chunk alike. */
+export async function cooldownCatalog(db: D1Database, until: number): Promise<void> {
+  await db
+    .prepare(`INSERT INTO scheduler_cooldowns (scope, key, until) VALUES ('catalog', 'catalog', ?)
+      ON CONFLICT (scope, key) DO UPDATE SET until = MAX(until, excluded.until)`)
+    .bind(until)
+    .run();
 }

@@ -46,7 +46,7 @@ import {
 import { buildControlWrapperLaunchEnv } from '../sandbox-control/wrapper-launch-env.js';
 import { encodeVercelProviderRef } from '../sandbox-control/vercel-provider.js';
 import type { VercelSandboxRuntimeConfig } from '../agent-sandbox/vercel/vercel-runtime-config.js';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
 import { CONTROL_PLANE_ALLOCATION_ID_ENV } from '../shared/control-plane-protocol.js';
 import {
   VERCEL_BASE_INSTALL_COMMAND,
@@ -60,7 +60,6 @@ import {
 } from '../sandbox-control/startup-command-marker.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
 import { selectStartup } from '../sandbox-control/startup-selection.js';
-import { withDORetry } from '../utils/do-retry.js';
 
 const BUILD_ALARM_DELAY_MS = 1_000;
 const RETRY_DELAY_MS = [1_000, 5_000, 15_000, 30_000, 60_000] as const;
@@ -342,7 +341,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
     const observed = this.load();
     const credential = await fetchByocVercelCredential(
       this.env,
-      ownerCredentialFetchInput(owner, parsed.credentialId)
+      ownerCredentialFetchInput(owner, parsed.credentialId),
+      this.ctx
     );
     if (credential.buildGeneration !== parsed.buildGeneration) return;
 
@@ -429,7 +429,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
         const config = await this.external(handover, () =>
           resolveByocVercelAccessConfig(
             this.env,
-            ownerCredentialFetchInput(owner, parsed.credentialId)
+            ownerCredentialFetchInput(owner, parsed.credentialId),
+            this.ctx
           )
         );
         await this.removeBuildResources(handover, this.createClient(config), previousResources);
@@ -462,7 +463,11 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
 
     try {
       const credential = await this.cleanupExternal(ownership, () =>
-        fetchByocVercelCredential(this.env, ownerCredentialFetchInput(owner, parsed.credentialId))
+        fetchByocVercelCredential(
+          this.env,
+          ownerCredentialFetchInput(owner, parsed.credentialId),
+          this.ctx
+        )
       );
       if (credential.buildGeneration !== parsed.buildGeneration) return;
 
@@ -475,7 +480,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
       const config = await this.cleanupExternal(ownership, () =>
         resolveByocVercelAccessConfig(
           this.env,
-          ownerCredentialFetchInput(owner, parsed.credentialId)
+          ownerCredentialFetchInput(owner, parsed.credentialId),
+          this.ctx
         )
       );
       const client = this.createClient(config);
@@ -522,7 +528,11 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
     let credential: ByocVercelCredential;
     try {
       credential = await this.external(ownership, () =>
-        fetchByocVercelCredential(this.env, ownerCredentialFetchInput(owner, state.credential_id))
+        fetchByocVercelCredential(
+          this.env,
+          ownerCredentialFetchInput(owner, state.credential_id),
+          this.ctx
+        )
       );
     } catch (error) {
       if (error instanceof SnapshotBuildOwnershipLostError) return;
@@ -538,14 +548,18 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
       if (state.step === 'project_failure' || state.step === 'cleanup') {
         if (state.step === 'project_failure') {
           await this.external(ownership, () =>
-            projectByocVercelStatus(this.env, {
-              ...this.projection(state),
-              setupStatus: 'failed',
-              setupError: state.last_error,
-              setupStep: null,
-              runtimeSnapshotId: null,
-              setupCompletedAt: null,
-            })
+            projectByocVercelStatus(
+              this.env,
+              {
+                ...this.projection(state),
+                setupStatus: 'failed',
+                setupError: state.last_error,
+                setupStep: null,
+                runtimeSnapshotId: null,
+                setupCompletedAt: null,
+              },
+              this.ctx
+            )
           );
         }
         await this.abandon(ownership);
@@ -555,7 +569,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
       const config = await this.external(ownership, () =>
         resolveByocVercelAccessConfig(
           this.env,
-          ownerCredentialFetchInput(owner, state.credential_id)
+          ownerCredentialFetchInput(owner, state.credential_id),
+          this.ctx
         )
       );
       const client = this.createClient(config);
@@ -574,7 +589,11 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
         : undefined;
       const previousSnapshotId = credential.runtimeSnapshotId;
       const projected = await this.external(ownershipFromRow(next), () =>
-        projectByocVercelStatus(this.env, this.projection(next, terminalConfirmed, identity))
+        projectByocVercelStatus(
+          this.env,
+          this.projection(next, terminalConfirmed, identity),
+          this.ctx
+        )
       );
       if (!projected) {
         await this.abandon(ownershipFromRow(next), client);
@@ -764,7 +783,7 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
         const credentialHash = await this.external(state, () => hashSandboxCredential(credential));
         const allocationId = state.build_generation;
         const signingSecret = await this.external(state, () =>
-          resolveSecret(this.env.NEXTAUTH_SECRET)
+          readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(() => null)
         );
         if (!signingSecret) throw new Error('provider_configuration_failed');
         const launchCredential = mintSandboxLaunchCredential(
@@ -779,31 +798,26 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
         const prepared = this.next(state, { validator_control_id: validatorControlId });
         if (!this.save(prepared)) throw new SnapshotBuildOwnershipLostError();
         await this.external(prepared, () =>
-          withDORetry(
-            () => getSandboxControlStub(this.env, validatorControlId),
-            stub =>
-              stub.initializeSnapshotValidator({
-                build: {
-                  ...ownerToProjection(owner),
-                  credentialId: state.credential_id,
-                  generation: state.build_generation,
-                },
-                allocation: {
-                  providerRef,
-                  locator: {
-                    teamId: config.teamId,
-                    projectId: config.projectId,
-                    snapshotId: requiredBuildField(state.snapshot_id, 'snapshot_result_missing'),
-                    runtimeBuildId: state.runtime_build_id,
-                    runtime: 'node24',
-                  },
-                  createdAt: session.requestedAt,
-                  expiresAt,
-                },
-                credentialHash,
-              }),
-            'seedByocValidatorControl'
-          )
+          getSandboxControlStub(this.env, validatorControlId).initializeSnapshotValidator({
+            build: {
+              ...ownerToProjection(owner),
+              credentialId: state.credential_id,
+              generation: state.build_generation,
+            },
+            allocation: {
+              providerRef,
+              locator: {
+                teamId: config.teamId,
+                projectId: config.projectId,
+                snapshotId: requiredBuildField(state.snapshot_id, 'snapshot_result_missing'),
+                runtimeBuildId: state.runtime_build_id,
+                runtime: 'node24',
+              },
+              createdAt: session.requestedAt,
+              expiresAt,
+            },
+            credentialHash,
+          })
         );
         const selection = selectStartup(this.env, 'vercel');
         if (selection.mode !== 'downloaded') throw new Error('provider_configuration_failed');
@@ -811,6 +825,7 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
           try {
             return await downloadedStartup({
               env: this.env,
+              ctx: this.ctx,
               descriptor: selection.descriptor,
               sandboxId: validatorControlId,
               allocationId,
@@ -888,11 +903,7 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
           throw new Error('validator_call_home_ended');
         }
         const status = await this.external(state, () =>
-          withDORetry(
-            () => getSandboxControlStub(this.env, validatorControlId),
-            stub => stub.getSnapshotValidatorStatus(),
-            'verifyByocValidatorCallHome'
-          )
+          getSandboxControlStub(this.env, validatorControlId).getSnapshotValidatorStatus()
         );
         if (status.physical !== 'running') {
           logger
@@ -1195,7 +1206,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
         credential = await this.external(cleanup, () =>
           fetchByocVercelCredential(
             this.env,
-            ownerCredentialFetchInput(ownerFromRow(cleanup), cleanup.credential_id)
+            ownerCredentialFetchInput(ownerFromRow(cleanup), cleanup.credential_id),
+            this.ctx
           )
         );
       } catch (error) {
@@ -1210,7 +1222,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
         const config = await this.external(cleanup, () =>
           resolveByocVercelAccessConfig(
             this.env,
-            ownerCredentialFetchInput(ownerFromRow(cleanup), cleanup.credential_id)
+            ownerCredentialFetchInput(ownerFromRow(cleanup), cleanup.credential_id),
+            this.ctx
           )
         );
         client = this.createClient(config);
@@ -1294,10 +1307,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
     if (!validatorControlId) return;
     const providerRef = encodeVercelProviderRef({ sandboxName: state.validator_name, sessionId });
     const confirm = () =>
-      withDORetry(
-        () => getSandboxControlStub(this.env, validatorControlId),
-        stub => stub.confirmSnapshotValidatorStopped(providerRef),
-        'confirmByocValidatorStopped'
+      getSandboxControlStub(this.env, validatorControlId).confirmSnapshotValidatorStopped(
+        providerRef
       );
     if (allowMissingOwner) {
       await this.cleanupExternal(owner, confirm);
@@ -1424,7 +1435,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
     try {
       await fetchByocVercelCredential(
         this.env,
-        ownerCredentialFetchInput(ownerFromRow(owner), owner.credential_id)
+        ownerCredentialFetchInput(ownerFromRow(owner), owner.credential_id),
+        this.ctx
       );
     } catch (error) {
       if (error instanceof ByocCredentialMissingError) return;
@@ -1494,7 +1506,8 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
     try {
       await fetchByocVercelCredential(
         this.env,
-        ownerCredentialFetchInput(ownerFromRow(owner), owner.credential_id)
+        ownerCredentialFetchInput(ownerFromRow(owner), owner.credential_id),
+        this.ctx
       );
     } catch (error) {
       if (error instanceof ByocCredentialMissingError) return;
@@ -1574,7 +1587,21 @@ export class VercelSnapshotBuild extends DurableObject<Env> {
       .returning({ organization_id: vercelSnapshotBuilds.organization_id })
       .get();
     if (!erased) return false;
-    await this.ctx.storage.deleteAlarm();
+    // A terminal build keeps nothing: reclaim the whole database instead of
+    // leaving an empty table behind, then recreate the schema so the same
+    // object can host the next build generation. `deleteAll()` also clears the
+    // alarm at this compatibility date; the explicit call keeps it true if
+    // that behaviour is ever gated.
+    try {
+      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.deleteAlarm();
+      await migrate(this.db, migrations);
+    } catch (error) {
+      // A half-rebuilt database must not serve the next request. Abort the
+      // isolate so the next one constructs this object and migrates again.
+      this.ctx.abort(error instanceof Error ? error.message : 'snapshot_schema_rebuild_failed');
+      throw error;
+    }
     return true;
   }
 }

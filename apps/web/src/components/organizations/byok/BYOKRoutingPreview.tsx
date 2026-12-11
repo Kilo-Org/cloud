@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
+import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,6 +22,7 @@ import {
 import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
 import { API_KIND_LABELS, isApiKind, type ApiKind } from '@/lib/api-kind-labels';
 import { byokKeyLabel } from '@/lib/byok/provider-names';
+import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
 
 type ByokRoutingPreview = inferRouterOutputs<RootRouter>['byok']['previewRouting'];
@@ -33,11 +35,23 @@ const GATEWAY_NAMES = { vercel: 'Vercel AI Gateway', openrouter: 'OpenRouter' } 
 // Provider model IDs such as `synthetic/...` route straight to their provider, not through this list.
 const DIRECT_BYOK_MODEL_PREFIXES = Object.keys(DIRECT_BYOK_PROVIDERS_META).map(id => `${id}/`);
 
+/** Whether the preview can route `modelId`; direct provider and private provider ids are not routed by it. */
+export function isRoutingPreviewModelId(modelId: string) {
+  if (DIRECT_BYOK_MODEL_PREFIXES.some(prefix => modelId.startsWith(prefix))) return false;
+  return !isByokPrivateProviderId(modelId.slice(0, Math.max(0, modelId.indexOf('/'))));
+}
+
 function formatApiKinds(apiKinds: readonly ApiKind[]) {
   return apiKinds.map(apiKind => API_KIND_LABELS[apiKind]).join(' and ');
 }
 
 type StepDescription = { title: string; detail: string };
+
+/** A provider key, or an organization's private provider, which is named by its own name. */
+function keyTitle(providerId: string, getProviderName: (providerId: string) => string) {
+  const name = getProviderName(providerId);
+  return isByokPrivateProviderId(providerId) ? `${name} private provider` : byokKeyLabel([name]);
+}
 
 export function describeRouteStep(
   step: RouteStep,
@@ -45,9 +59,28 @@ export function describeRouteStep(
   isOrganization: boolean
 ): StepDescription {
   const description = describeStepReason(step, getProviderName, isOrganization);
-  return step.outcome === 'unreached'
+  // An allowed fallback is tried only when the routes above cannot serve, so its own detail stays.
+  const keepsDetail = step.route === 'kilo' && step.byokFallback === 'allowed';
+  return step.outcome === 'unreached' && !keepsDetail
     ? { title: description.title, detail: 'Not tried: a route above serves this model.' }
     : description;
+}
+
+const FALLBACK_OFF_DETAIL =
+  'Falling back to Kilo credits is off, so the request fails if the routes above cannot serve it.';
+
+/**
+ * Whether no route above step `index` serves the request, so a Kilo route that is refused or cannot
+ * serve the API is where it fails.
+ */
+export function failsAtStep(steps: readonly RouteStep[], index: number) {
+  const step = steps[index];
+  return (
+    step?.route === 'kilo' &&
+    (step.byokFallback === 'refused' || !step.servesApiKind) &&
+    step.outcome === 'skipped' &&
+    !steps.slice(0, index).some(earlier => earlier.outcome === 'used')
+  );
 }
 
 function describeStepReason(
@@ -57,22 +90,25 @@ function describeStepReason(
 ): StepDescription {
   switch (step.route) {
     case 'direct-byok': {
-      const title = byokKeyLabel([getProviderName(step.providerId)]);
+      const isPrivateProvider = isByokPrivateProviderId(step.providerId);
+      const title = keyTitle(step.providerId, getProviderName);
+      const holder = isPrivateProvider ? 'private provider' : 'key';
       switch (step.reason) {
         case 'serves':
           return { title, detail: 'Serves this model with Kilo catalog model IDs.' };
         case 'unsupported-api-kind':
           return {
             title,
-            detail: `Skipped: the provider serves this model over ${formatApiKinds(step.supportedApiKinds)} only.`,
+            detail: `Skipped: the ${isPrivateProvider ? 'private provider' : 'provider'} serves this model over ${formatApiKinds(step.supportedApiKinds)} only.`,
           };
         case 'disabled':
-          return { title, detail: 'Skipped: the key is disabled.' };
+          return { title, detail: `Skipped: the ${holder} is disabled.` };
         case 'not-catalog-mode':
           return {
             title,
-            detail:
-              'Skipped: the key uses provider model IDs. Turn on Kilo catalog model IDs to use it for this model.',
+            detail: isPrivateProvider
+              ? 'Skipped: the private provider serves this model under its own model ID. Turn on Kilo catalog model IDs for the private provider or this model to use it.'
+              : 'Skipped: the key uses provider model IDs. Turn on Kilo catalog model IDs to use it for this model.',
           };
       }
       break;
@@ -103,22 +139,56 @@ function describeStepReason(
       }
       break;
     }
-    case 'unsupported-api-kind':
-      return {
-        title: 'Request fails',
-        detail: `The ${byokKeyLabel([getProviderName(step.providerId)])} serves this model over ${formatApiKinds(step.supportedApiKinds)} only. Requests for a model your keys serve never fall back to Kilo credits.`,
-      };
-    case 'kilo':
-      return {
-        title: `Kilo via ${GATEWAY_NAMES[step.gateway]}`,
-        detail: 'Paid with Kilo credits.',
-      };
+    case 'unsupported-api-kind': {
+      const served = `The ${keyTitle(step.providerId, getProviderName)} serves this model over ${formatApiKinds(step.supportedApiKinds)} only.`;
+      return step.outcome === 'skipped'
+        ? {
+            title: 'API not supported by the key',
+            detail: `${served} Falling back to Kilo credits is on, so the request continues on Kilo's route instead of failing.`,
+          }
+        : {
+            title: 'Request fails',
+            detail: step.kiloServesApiKind
+              ? `${served} Falling back to Kilo credits is off, so the request fails instead of using Kilo credits.`
+              : `${served} Kilo's gateways do not serve this API either, so the request fails.`,
+          };
+    }
+    case 'kilo': {
+      const gateway = GATEWAY_NAMES[step.gateway];
+      if (!step.servesApiKind) {
+        return {
+          title: 'Kilo credits not used',
+          detail: `${gateway} does not serve this API, so the request fails if the routes above cannot serve it.`,
+        };
+      }
+      switch (step.byokFallback) {
+        case 'none':
+          return { title: `Kilo via ${gateway}`, detail: 'Paid with Kilo credits.' };
+        case 'allowed':
+          return {
+            title: `Kilo via ${gateway}`,
+            detail:
+              'Used only when the BYOK routes above cannot serve the request, including when they fail or are rate limited. Paid with Kilo credits.',
+          };
+        case 'refused':
+          return step.outcome === 'used'
+            ? {
+                title: `Kilo via ${gateway}`,
+                detail:
+                  'Used when there is no ChatGPT connection, or it is turned off. A connection that is on but cannot serve the request fails it instead, because falling back to Kilo credits is off. Paid with Kilo credits.',
+              }
+            : { title: 'Kilo credits not used', detail: FALLBACK_OFF_DETAIL };
+      }
+    }
   }
 }
 
-function OutcomeBadge({ step }: { step: RouteStep }) {
-  if (step.route === 'unsupported-api-kind' && step.outcome === 'used') {
+function OutcomeBadge({ step, fails }: { step: RouteStep; fails: boolean }) {
+  if (fails || (step.route === 'unsupported-api-kind' && step.outcome === 'used')) {
     return <Badge variant="destructive">Fails</Badge>;
+  }
+  if (step.route === 'kilo' && step.byokFallback === 'allowed' && step.outcome === 'unreached') {
+    return <Badge variant="secondary">Fallback</Badge>;
   }
   switch (step.outcome) {
     case 'used':
@@ -173,7 +243,7 @@ function RouteList({
               </div>
               <p className="text-muted-foreground text-xs">{detail}</p>
             </div>
-            <OutcomeBadge step={step} />
+            <OutcomeBadge step={step} fails={failsAtStep(preview.steps, index)} />
           </li>
         );
       })}
@@ -200,10 +270,10 @@ export function BYOKRoutingPreview({
   const modelOptions = useMemo<ModelOption[]>(
     () =>
       models?.data
-        .filter(model => !DIRECT_BYOK_MODEL_PREFIXES.some(prefix => model.id.startsWith(prefix)))
+        .filter(model => isRoutingPreviewModelId(model.id))
         .map(model => ({
           id: model.id,
-          name: model.name,
+          name: modelNameWithRetirement(model),
           isFree: model.isFree,
           mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
           hasUserByokAvailable: model.hasUserByokAvailable,

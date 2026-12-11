@@ -7,10 +7,10 @@ import {
   type Granularity,
   type MetricKey,
   type Dimension,
-  type OrganizationUsageView,
+  type UsageView,
 } from './types';
 import type { UsageFilters } from './hooks';
-import { EMPTY_FILTERS } from './hooks';
+import { EMPTY_FILTERS, defaultGranularityForPeriod } from './hooks';
 
 export type DashboardState = {
   period: PeriodOption;
@@ -28,7 +28,7 @@ export type DashboardState = {
    * Only meaningful in the organization context; ignored in personal context.
    */
   orgScope: string;
-  usageView: OrganizationUsageView;
+  usageView: UsageView;
 };
 
 export const ORG_SCOPE_SELF = 'self';
@@ -37,7 +37,13 @@ export const ORG_SCOPE_ALL_ORGS = 'all-orgs';
 const VALID_PERIODS: PeriodOption[] = ['today', 'yesterday', '7d', '30d', '1y'];
 const VALID_GRANULARITIES: Granularity[] = ['hour', 'day', 'week', 'month'];
 const VALID_DIMENSIONS: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
-const VALID_USAGE_VIEWS: OrganizationUsageView[] = ['overview', 'feature-adoption', 'ai-usage'];
+const VALID_USAGE_VIEWS: UsageView[] = [
+  'overview',
+  'feature-adoption',
+  'ai-usage',
+  'compute',
+  'spend-alerts',
+];
 
 const INCLUDE_DIM_KEYS: (keyof UsageFilters)[] = [
   'features',
@@ -188,11 +194,11 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
 
     const period = VALID_PERIODS.includes(params.get('period') as PeriodOption)
       ? (params.get('period') as PeriodOption)
-      : (defaultState?.period ?? ('today' as PeriodOption));
+      : (defaultState?.period ?? ('7d' as PeriodOption));
 
     const granularity = VALID_GRANULARITIES.includes(params.get('granularity') as Granularity)
       ? (params.get('granularity') as Granularity)
-      : (defaultState?.granularity ?? ('hour' as Granularity));
+      : (defaultState?.granularity ?? defaultGranularityForPeriod(period));
 
     const costSource = parseCostSource(params.get('costSource'), defaultState?.costSource);
 
@@ -212,8 +218,8 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
     const orgScope = params.get('scope') ?? defaultState?.orgScope ?? ORG_SCOPE_SELF;
 
     const usageViewRaw = params.get('view');
-    const usageView = VALID_USAGE_VIEWS.includes(usageViewRaw as OrganizationUsageView)
-      ? (usageViewRaw as OrganizationUsageView)
+    const usageView = VALID_USAGE_VIEWS.includes(usageViewRaw as UsageView)
+      ? (usageViewRaw as UsageView)
       : (defaultState?.usageView ?? 'overview');
 
     const filters = deserializeFiltersFromParams(params);
@@ -234,6 +240,26 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
   const isInitialized = useRef(false);
   const prevState = useRef<DashboardState | null>(null);
   const syncDirection = useRef<'push' | 'ignore'>('push');
+  // Query strings this hook asked the router for and that have not all landed.
+  const requestedQueries = useRef(new Set<string>());
+  const lastRequestedQuery = useRef<string | null>(null);
+
+  // A same-page link, such as the app sidebar's `?view=ai-usage`, changes the
+  // URL without a remount or `popstate`; follow its tab. URLs this hook wrote
+  // itself are skipped, so an earlier write landing late cannot undo a later
+  // tab change.
+  const currentQuery = searchParams.toString();
+  useEffect(() => {
+    if (requestedQueries.current.has(currentQuery)) {
+      if (currentQuery === lastRequestedQuery.current) requestedQueries.current.clear();
+      return;
+    }
+    const view = new URLSearchParams(currentQuery).get('view');
+    if (!VALID_USAGE_VIEWS.includes(view as UsageView)) return;
+    setStateInternal(prev =>
+      prev.usageView === view ? prev : { ...prev, usageView: view as UsageView }
+    );
+  }, [currentQuery]);
 
   // Mark as initialized after first render
   useEffect(() => {
@@ -268,8 +294,8 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
       const personalView = params.get('personalView') ?? state.personalView;
       const orgScope = params.get('scope') ?? state.orgScope;
       const usageViewRaw = params.get('view');
-      const usageView = VALID_USAGE_VIEWS.includes(usageViewRaw as OrganizationUsageView)
-        ? (usageViewRaw as OrganizationUsageView)
+      const usageView = VALID_USAGE_VIEWS.includes(usageViewRaw as UsageView)
+        ? (usageViewRaw as UsageView)
         : 'overview';
       const filters = deserializeFiltersFromParams(params);
 
@@ -354,6 +380,8 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
     serializeFiltersToParams(params, state.filters);
 
     const queryString = params.toString();
+    requestedQueries.current.add(queryString);
+    lastRequestedQuery.current = queryString;
     const url = new URL(window.location.origin + window.location.pathname);
     if (queryString) url.search = queryString;
 

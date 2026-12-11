@@ -1,9 +1,20 @@
 // The store mock must be registered before the router is loaded: this suite
 // runs against the mocked connection store, never against the database.
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
-  getOpenAiChatGptConnection: jest.fn(),
+  getOpenAiChatGptStoredConnectionFromPrimary: jest.fn(),
   clearOpenAiChatGptConnection: jest.fn(),
   readOpenAiChatGptUsageLimit: jest.fn(),
+  setOpenAiChatGptConnectionEnabled: jest.fn(),
+  openAiChatGptSharedServicesOwner: (organizationId: string) => ({
+    organizationId,
+    scope: 'shared_services',
+  }),
+}));
+
+// The connector lookup reads other accounts' rows; this suite decides its
+// answer per case.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector', () => ({
+  openAiChatGptConnectorGone: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
@@ -19,10 +30,14 @@ import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { rootRouter } from '@/routers/root-router';
 import {
   clearOpenAiChatGptConnection,
-  getOpenAiChatGptConnection,
+  getOpenAiChatGptStoredConnectionFromPrimary,
   readOpenAiChatGptUsageLimit,
+  setOpenAiChatGptConnectionEnabled,
   type OpenAiChatGptOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
+import { OPENAI_CHATGPT_SHARED_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { OpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/types';
 
@@ -32,6 +47,7 @@ const USER_ID = 'user-1';
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const USER_OWNER: OpenAiChatGptOwner = { kiloUserId: USER_ID, organizationId: null };
 const ORG_OWNER: OpenAiChatGptOwner = { kiloUserId: USER_ID, organizationId: ORG_ID };
+const SHARED_OWNER: OpenAiChatGptOwner = { organizationId: ORG_ID, scope: 'shared_services' };
 const CONNECTED_AT = '2026-09-16T12:00:00.000Z';
 const RECONNECT_MESSAGE = 'Your ChatGPT connection has expired. Reconnect to continue.';
 
@@ -54,24 +70,30 @@ function connectedConnection(
   };
 }
 
+function stored(connection: OpenAiChatGptConnection, isEnabled = true) {
+  return { connection, isEnabled, createdBy: 'connector-user' };
+}
+
 function callerFor(user: { id: string } | null) {
   return createCaller({ user } as never);
 }
 
 describe('openAiChatGpt.status', () => {
-  const getConnection = jest.mocked(getOpenAiChatGptConnection);
+  const getStoredConnection = jest.mocked(getOpenAiChatGptStoredConnectionFromPrimary);
+  const connectorGone = jest.mocked(openAiChatGptConnectorGone);
   const ensureOrgAccess = jest.mocked(ensureOrganizationAccess);
   const usageLimitRead = jest.mocked(readOpenAiChatGptUsageLimit);
 
   beforeEach(() => {
-    getConnection.mockReset();
+    getStoredConnection.mockReset();
+    connectorGone.mockReset();
     ensureOrgAccess.mockReset();
     usageLimitRead.mockReset();
     usageLimitRead.mockResolvedValue(null);
   });
 
   it('reports the recorded plan limit for a live connection', async () => {
-    getConnection.mockResolvedValue(connectedConnection());
+    getStoredConnection.mockResolvedValue(stored(connectedConnection()));
     usageLimitRead.mockResolvedValue({
       reachedAt: '2026-09-16T13:00:00.000Z',
       resetsAt: null,
@@ -85,8 +107,8 @@ describe('openAiChatGpt.status', () => {
   });
 
   it('does not read the plan limit for an errored connection', async () => {
-    getConnection.mockResolvedValue(
-      connectedConnection({ status: 'error', error_message: 'expired' })
+    getStoredConnection.mockResolvedValue(
+      stored(connectedConnection({ status: 'error', error_message: 'expired' }))
     );
 
     await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toMatchObject({
@@ -96,38 +118,40 @@ describe('openAiChatGpt.status', () => {
   });
 
   it('reports disconnected for the signed-in user when no connection is stored', async () => {
-    getConnection.mockResolvedValue(null);
+    getStoredConnection.mockResolvedValue(null);
 
     await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toEqual({
       state: 'disconnected',
     });
-    expect(getConnection).toHaveBeenCalledWith(USER_OWNER);
+    expect(getStoredConnection).toHaveBeenCalledWith(USER_OWNER);
   });
 
   it('reports connected with the email, the subject and the connected date', async () => {
-    getConnection.mockResolvedValue(connectedConnection());
+    getStoredConnection.mockResolvedValue(stored(connectedConnection()));
 
     await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toEqual({
       state: 'connected',
       email: 'user@example.com',
       subject: 'subject-1',
       connectedAt: CONNECTED_AT,
+      enabled: true,
     });
   });
 
   it('reports connected without an email when the token has no email claim', async () => {
-    getConnection.mockResolvedValue(connectedConnection({ email: undefined }));
+    getStoredConnection.mockResolvedValue(stored(connectedConnection({ email: undefined })));
 
     await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toEqual({
       state: 'connected',
       subject: 'subject-1',
       connectedAt: CONNECTED_AT,
+      enabled: true,
     });
   });
 
   it('reports the error state with the stored reconnect message', async () => {
-    getConnection.mockResolvedValue(
-      connectedConnection({ status: 'error', error_message: RECONNECT_MESSAGE })
+    getStoredConnection.mockResolvedValue(
+      stored(connectedConnection({ status: 'error', error_message: RECONNECT_MESSAGE }))
     );
 
     await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toEqual({
@@ -140,8 +164,8 @@ describe('openAiChatGpt.status', () => {
   });
 
   it('never returns the access token, the refresh token or a raw OAuth error body', async () => {
-    getConnection.mockResolvedValue(
-      connectedConnection({ status: 'error', error_message: RECONNECT_MESSAGE })
+    getStoredConnection.mockResolvedValue(
+      stored(connectedConnection({ status: 'error', error_message: RECONNECT_MESSAGE }))
     );
 
     const result = await callerFor({ id: USER_ID }).openAiChatGpt.status({});
@@ -155,7 +179,7 @@ describe('openAiChatGpt.status', () => {
 
   it('scopes the status to the organization after an access check', async () => {
     ensureOrgAccess.mockResolvedValue('owner');
-    getConnection.mockResolvedValue(connectedConnection());
+    getStoredConnection.mockResolvedValue(stored(connectedConnection()));
 
     await expect(
       callerFor({ id: USER_ID }).openAiChatGpt.status({ organizationId: ORG_ID })
@@ -164,9 +188,10 @@ describe('openAiChatGpt.status', () => {
       email: 'user@example.com',
       subject: 'subject-1',
       connectedAt: CONNECTED_AT,
+      enabled: true,
     });
     expect(ensureOrgAccess).toHaveBeenCalledWith(expect.anything(), ORG_ID);
-    expect(getConnection).toHaveBeenCalledWith(ORG_OWNER);
+    expect(getStoredConnection).toHaveBeenCalledWith(ORG_OWNER);
   });
 
   it('does not read a connection when the organization access check fails', async () => {
@@ -175,16 +200,159 @@ describe('openAiChatGpt.status', () => {
     await expect(
       callerFor({ id: USER_ID }).openAiChatGpt.status({ organizationId: ORG_ID })
     ).rejects.toThrow('no access');
-    expect(getConnection).not.toHaveBeenCalled();
+    expect(getStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('never checks a personal connection for a gone connector', async () => {
+    getStoredConnection.mockResolvedValue(stored(connectedConnection()));
+
+    await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toEqual({
+      state: 'connected',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      enabled: true,
+    });
+    expect(connectorGone).not.toHaveBeenCalled();
+  });
+
+  it('never checks a member organization connection for a gone connector', async () => {
+    ensureOrgAccess.mockResolvedValue('member');
+    getStoredConnection.mockResolvedValue(stored(connectedConnection()));
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.status({ organizationId: ORG_ID })
+    ).resolves.toEqual({
+      state: 'connected',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      enabled: true,
+    });
+    expect(connectorGone).not.toHaveBeenCalled();
+  });
+
+  it('reports a turned-off connection as connected with enabled false and skips the plan limit', async () => {
+    getStoredConnection.mockResolvedValue(stored(connectedConnection(), false));
+
+    await expect(callerFor({ id: USER_ID }).openAiChatGpt.status({})).resolves.toEqual({
+      state: 'connected',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      enabled: false,
+    });
+    expect(usageLimitRead).not.toHaveBeenCalled();
+  });
+
+  it('reads the plan limit for an enabled connection', async () => {
+    getStoredConnection.mockResolvedValue(stored(connectedConnection()));
+
+    await callerFor({ id: USER_ID }).openAiChatGpt.status({});
+
+    expect(usageLimitRead).toHaveBeenCalledWith(USER_OWNER);
+  });
+
+  it('reports a turned-off shared connection as connected with enabled false', async () => {
+    ensureOrgAccess.mockResolvedValue('owner');
+    getStoredConnection.mockResolvedValue(stored(connectedConnection(), false));
+    connectorGone.mockResolvedValue(false);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.status({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toMatchObject({ state: 'connected', enabled: false });
+    expect(usageLimitRead).not.toHaveBeenCalled();
+  });
+
+  it('requires a reconnect when the shared connection’s connector is gone', async () => {
+    ensureOrgAccess.mockResolvedValue('owner');
+    getStoredConnection.mockResolvedValue({
+      connection: connectedConnection(),
+      isEnabled: true,
+      createdBy: 'connector-user',
+    });
+    connectorGone.mockResolvedValue(true);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.status({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({
+      state: 'reconnect_required',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      errorMessage: OPENAI_CHATGPT_SHARED_RECONNECT_MESSAGE,
+    });
+    expect(getStoredConnection).toHaveBeenCalledTimes(1);
+    expect(getStoredConnection).toHaveBeenCalledWith(SHARED_OWNER);
+    // The connector lookup takes the primary, like the row read beside it.
+    expect(connectorGone).toHaveBeenCalledTimes(1);
+    expect(connectorGone.mock.calls[0]?.[0]).toMatchObject({ createdBy: 'connector-user' });
+    expect(connectorGone.mock.calls[0]?.[1]).toBe(db);
+    expect(usageLimitRead).not.toHaveBeenCalled();
+  });
+
+  it('reports the shared connection as connected while its connector is present', async () => {
+    ensureOrgAccess.mockResolvedValue('admin');
+    getStoredConnection.mockResolvedValue({
+      connection: connectedConnection(),
+      isEnabled: true,
+      createdBy: 'connector-user',
+    });
+    connectorGone.mockResolvedValue(false);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.status({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({
+      state: 'connected',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      enabled: true,
+    });
+  });
+
+  it('keeps the stored error for an errored shared connection even when the connector is gone', async () => {
+    ensureOrgAccess.mockResolvedValue('owner');
+    getStoredConnection.mockResolvedValue({
+      connection: connectedConnection({ status: 'error', error_message: RECONNECT_MESSAGE }),
+      isEnabled: false,
+      createdBy: 'connector-user',
+    });
+    connectorGone.mockResolvedValue(true);
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.status({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+      })
+    ).resolves.toEqual({
+      state: 'error',
+      email: 'user@example.com',
+      subject: 'subject-1',
+      connectedAt: CONNECTED_AT,
+      errorMessage: RECONNECT_MESSAGE,
+    });
+    expect(connectorGone).not.toHaveBeenCalled();
   });
 });
 
 describe('openAiChatGpt.disconnect', () => {
   it('clears the connection in one call and returns the new status', async () => {
-    let stored: OpenAiChatGptConnection | null = connectedConnection();
-    jest.mocked(getOpenAiChatGptConnection).mockImplementation(async () => stored);
+    let current: ReturnType<typeof stored> | null = stored(connectedConnection());
+    jest
+      .mocked(getOpenAiChatGptStoredConnectionFromPrimary)
+      .mockImplementation(async () => current);
     jest.mocked(clearOpenAiChatGptConnection).mockImplementation(async () => {
-      stored = null;
+      current = null;
     });
 
     await expect(callerFor({ id: USER_ID }).openAiChatGpt.disconnect({})).resolves.toEqual({
@@ -203,17 +371,135 @@ describe('openAiChatGpt.disconnect', () => {
   });
 });
 
+describe('openAiChatGpt.setEnabled', () => {
+  const getStoredConnection = jest.mocked(getOpenAiChatGptStoredConnectionFromPrimary);
+  const setEnabled = jest.mocked(setOpenAiChatGptConnectionEnabled);
+  const ensureOrgAccess = jest.mocked(ensureOrganizationAccess);
+  const connectorGone = jest.mocked(openAiChatGptConnectorGone);
+
+  beforeEach(() => {
+    getStoredConnection.mockReset();
+    setEnabled.mockReset();
+    ensureOrgAccess.mockReset();
+    connectorGone.mockReset();
+    jest.mocked(readOpenAiChatGptUsageLimit).mockReset();
+    jest.mocked(readOpenAiChatGptUsageLimit).mockResolvedValue(null);
+  });
+
+  it('turns the connection off and returns the status read afterwards', async () => {
+    setEnabled.mockResolvedValue('updated');
+    getStoredConnection.mockResolvedValue(stored(connectedConnection(), false));
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({ enabled: false })
+    ).resolves.toMatchObject({ state: 'connected', enabled: false });
+    expect(setEnabled).toHaveBeenCalledWith(USER_OWNER, false);
+  });
+
+  it('turns the connection on and returns the status read afterwards', async () => {
+    setEnabled.mockResolvedValue('updated');
+    getStoredConnection.mockResolvedValue(stored(connectedConnection(), true));
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({ enabled: true })
+    ).resolves.toMatchObject({ state: 'connected', enabled: true });
+    expect(setEnabled).toHaveBeenCalledWith(USER_OWNER, true);
+  });
+
+  it('scopes an organization connection after an access check', async () => {
+    ensureOrgAccess.mockResolvedValue('member');
+    setEnabled.mockResolvedValue('updated');
+    getStoredConnection.mockResolvedValue(stored(connectedConnection(), false));
+
+    await callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({
+      organizationId: ORG_ID,
+      enabled: false,
+    });
+
+    expect(ensureOrgAccess).toHaveBeenCalledWith(expect.anything(), ORG_ID);
+    expect(setEnabled).toHaveBeenCalledWith(ORG_OWNER, false);
+  });
+
+  it('reports NOT_FOUND when there is no connection', async () => {
+    setEnabled.mockResolvedValue('no_connection');
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({ enabled: true })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(getStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('reports BAD_REQUEST when the connection needs a reconnect', async () => {
+    setEnabled.mockResolvedValue('not_connected');
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({ enabled: true })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(getStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('lets an organization owner or admin turn the shared connection off', async () => {
+    for (const role of ['owner', 'admin'] as const) {
+      setEnabled.mockReset();
+      setEnabled.mockResolvedValue('updated');
+      ensureOrgAccess.mockResolvedValue(role);
+      getStoredConnection.mockResolvedValue(stored(connectedConnection(), false));
+      connectorGone.mockResolvedValue(false);
+
+      await expect(
+        callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({
+          organizationId: ORG_ID,
+          scope: 'shared_services',
+          enabled: false,
+        })
+      ).resolves.toMatchObject({ state: 'connected', enabled: false });
+      expect(setEnabled).toHaveBeenCalledWith(SHARED_OWNER, false);
+    }
+  });
+
+  it('refuses an organization member on the shared connection without calling the store', async () => {
+    ensureOrgAccess.mockResolvedValue('member');
+
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({
+        organizationId: ORG_ID,
+        scope: 'shared_services',
+        enabled: false,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(setEnabled).not.toHaveBeenCalled();
+  });
+
+  it('refuses a shared connection without an organization', async () => {
+    await expect(
+      callerFor({ id: USER_ID }).openAiChatGpt.setEnabled({
+        scope: 'shared_services',
+        enabled: false,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(setEnabled).not.toHaveBeenCalled();
+  });
+});
+
 describe('openAiChatGpt authentication', () => {
   beforeEach(() => {
-    jest.mocked(getOpenAiChatGptConnection).mockReset();
+    jest.mocked(getOpenAiChatGptStoredConnectionFromPrimary).mockReset();
     jest.mocked(clearOpenAiChatGptConnection).mockReset();
+    jest.mocked(setOpenAiChatGptConnectionEnabled).mockReset();
   });
 
   it('refuses an unauthenticated caller on status without reading the store', async () => {
     await expect(callerFor(null).openAiChatGpt.status({})).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
-    expect(getOpenAiChatGptConnection).not.toHaveBeenCalled();
+    expect(getOpenAiChatGptStoredConnectionFromPrimary).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unauthenticated caller on setEnabled without touching the store', async () => {
+    await expect(
+      callerFor(null).openAiChatGpt.setEnabled({ enabled: false })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(setOpenAiChatGptConnectionEnabled).not.toHaveBeenCalled();
   });
 
   it('refuses an unauthenticated caller on disconnect without clearing anything', async () => {

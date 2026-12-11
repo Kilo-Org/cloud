@@ -1,29 +1,31 @@
 /**
  * @jest-environment node
  *
- * The non-OK branch must report the failed upstream call by status alone: the
- * session-ingest response body is unclassified upstream text, so reading it
- * into the server log is never part of the failure report.
+ * The upstream failure branches must report the failed call as a retryable
+ * outage — with or without the cloud-agent merge — instead of answering a bare
+ * `{ sessions: [] }` that reads as "nothing runs".
  */
 /* eslint-disable import/first -- the fakes must be installed before the module under test loads */
 
 const bodyText = jest.fn(async () => 'upstream failure detail');
 const cancelBody = jest.fn(async () => undefined);
-const mockFetchWithinBudget = jest.fn(async () => ({
+const nonOkResponse = {
   ok: false,
   status: 503,
   statusText: 'Service Unavailable',
   json: async () => ({}),
   body: { cancel: cancelBody },
   text: bodyText,
-}));
+};
+const mockFetchWithinBudget = jest.fn<Promise<unknown>, []>(async () => nonOkResponse);
+const mockBoundedToken = jest.fn<Promise<string>, []>(async () => 'test-token');
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateBoundedInternalServiceToken: () => 'test-token',
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateBoundedInternalServiceToken: () => mockBoundedToken(),
 }));
 
 jest.mock('@/lib/bounded-service-fetch', () => ({
@@ -50,30 +52,182 @@ jest.mock('@/lib/session-associated-pr', () => {
 });
 
 import { listActiveSessions } from './active-sessions-list';
+import { ServiceFetchTimeoutError } from './bounded-service-fetch';
+import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+
+const unavailable = { code: 'SERVICE_UNAVAILABLE', message: 'Session ingest is unavailable' };
 
 beforeEach(() => {
   bodyText.mockClear();
   cancelBody.mockClear();
   mockFetchWithinBudget.mockClear();
+  mockFetchWithinBudget.mockImplementation(async () => nonOkResponse);
+  mockBoundedToken.mockClear();
+  mockBoundedToken.mockImplementation(async () => 'test-token');
 });
 
 describe('listActiveSessions upstream failure', () => {
-  it('logs the status line only and never reads the response body', async () => {
+  const completeRead = {
+    userId: 'user-1',
+    organizationId: null,
+    includeCloudAgentSessions: false,
+    requireCompleteSnapshot: true,
+  };
+
+  it('accepts a complete empty upstream result', async () => {
+    mockFetchWithinBudget.mockResolvedValueOnce(Response.json({ sessions: [] }));
+    await expect(listActiveSessions(completeRead)).resolves.toEqual({ sessions: [] });
+  });
+
+  it.each([401, 403, 503])(
+    'preserves upstream status %i without reading the body',
+    async status => {
+      const refusalId = crypto.randomUUID();
+      const response = new Response('upstream failure detail', {
+        status,
+        headers: { [ACTIVE_SESSIONS_REFUSAL_ID_HEADER]: refusalId },
+      });
+      const json = jest.spyOn(response, 'json');
+      const text = jest.spyOn(response, 'text');
+      mockFetchWithinBudget.mockResolvedValueOnce(response);
+      await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        failure: {
+          reason: 'upstream_non_ok',
+          stage: 'fetch_headers',
+          upstreamStatus: status,
+          refusalId,
+        },
+      });
+      expect(json).not.toHaveBeenCalled();
+      expect(text).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not retain a refusal header with an unrecognized format', async () => {
+    mockFetchWithinBudget.mockResolvedValueOnce(
+      new Response(null, {
+        status: 401,
+        headers: { [ACTIVE_SESSIONS_REFUSAL_ID_HEADER]: 'not-an-opaque-id' },
+      })
+    );
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      failure: { refusalId: undefined },
+    });
+  });
+
+  it('keeps a typed header deadline retryable', async () => {
+    mockFetchWithinBudget.mockRejectedValueOnce(
+      new ServiceFetchTimeoutError(4500, 4500, 'fetch_headers')
+    );
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      failure: { reason: 'read_deadline', stage: 'fetch_headers' },
+    });
+  });
+
+  it('blames the operation, not the fetch, when the credential spends the whole budget', async () => {
+    jest.useFakeTimers();
+    try {
+      // The credential resolves, but the read deadline has already passed: no
+      // fetch is dispatched, so the timeout belongs to the operation.
+      mockBoundedToken.mockImplementationOnce(async () => {
+        jest.setSystemTime(Date.now() + 5000);
+        return 'test-token';
+      });
+      await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        failure: { reason: 'read_deadline', stage: 'operation' },
+      });
+      expect(mockFetchWithinBudget).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps a stalled response body retryable at the existing deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      mockFetchWithinBudget.mockResolvedValueOnce(
+        new Response(new ReadableStream(), { status: 200 })
+      );
+      const assertion = expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        failure: { reason: 'read_deadline', stage: 'response_body', upstreamStatus: 200 },
+      });
+      await jest.advanceTimersByTimeAsync(4500);
+      await assertion;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['invalid_json', 'not JSON'],
+    ['invalid_schema', '{"sessions":[{}]}'],
+    ['invalid_schema', '{}'],
+  ])('rejects %s with an allowlisted reason', async (reason, body) => {
+    mockFetchWithinBudget.mockResolvedValueOnce(new Response(body));
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      cause: undefined,
+      failure: { reason, stage: 'response_body', upstreamStatus: 200 },
+    });
+  });
+
+  it('keeps a rejected fetch distinct from invalid JSON', async () => {
+    mockFetchWithinBudget.mockRejectedValueOnce(new TypeError('connection failed'));
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      failure: { reason: 'transport_failure', stage: 'fetch_headers' },
+    });
+  });
+
+  it('keeps a broken response stream distinct from invalid JSON', async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError('connection failed'));
+      },
+    });
+    mockFetchWithinBudget.mockResolvedValueOnce(new Response(body));
+    await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+      failure: { reason: 'transport_failure', stage: 'response_body', upstreamStatus: 200 },
+    });
+  });
+
+  it('reports a non-OK status as unavailable, logging the status line only', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    const result = await listActiveSessions({
+    const result = listActiveSessions({
       userId: 'user-1',
       organizationId: undefined,
       includeCloudAgentSessions: false,
     });
 
-    expect(result).toEqual({ sessions: [] });
+    await expect(result).rejects.toMatchObject(unavailable);
     expect(warn).toHaveBeenCalledTimes(1);
     const call = warn.mock.calls[0];
     expect(call).toHaveLength(1);
     expect(call[0]).toBe('[active-sessions] fetch failed: 503 Service Unavailable');
     expect(bodyText).not.toHaveBeenCalled();
     expect(cancelBody).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it('reports a transport failure as unavailable', async () => {
+    mockFetchWithinBudget.mockImplementation(() => Promise.reject(new Error('socket hang up')));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const result = listActiveSessions({
+      userId: 'user-1',
+      organizationId: undefined,
+      includeCloudAgentSessions: false,
+    });
+
+    await expect(result).rejects.toMatchObject(unavailable);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const call = warn.mock.calls[0];
+    expect(call[0]).toBe('[active-sessions] error:');
+    expect(call[1]).toBeInstanceOf(Error);
+    expect((call[1] as Error).message).toBe('socket hang up');
     warn.mockRestore();
   });
 });

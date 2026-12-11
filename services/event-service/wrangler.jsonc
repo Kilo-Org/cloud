@@ -5,11 +5,17 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-04-25",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
+  // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
+  "observability": { "enabled": true, "traces": { "enabled": false } },
   "logpush": true,
   "placement": { "mode": "smart" },
   "dev": { "port": 8809 },
-  "vars": { "WORKER_ENV": "production" },
+  "vars": {
+    "WORKER_ENV": "production",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://events.kiloapps.io",
+  },
   "routes": [
     {
       "pattern": "events.kiloapps.io",
@@ -39,11 +45,21 @@
     },
   ],
 
-  "secrets_store_secrets": [
+  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+  // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+  // event-service.yaml grants NEXTAUTH_SECRET. Production reads its secrets only here.
+  "services": [
     {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "event-service" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "event-service" },
     },
   ],
 }

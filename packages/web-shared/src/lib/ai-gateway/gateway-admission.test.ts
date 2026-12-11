@@ -1,15 +1,21 @@
+import {
+  ORGANIZATION_BOT_ID,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
-import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
+  gatewayValidatedBotRateLimitRejection,
   gatewayUsageContextBase,
   gatewaySettingsRejection,
   organizationProviderPreferences,
@@ -26,7 +32,12 @@ import {
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import {
+  OrganizationFeaturesUnavailableError,
+  getRuntimeOrganizationFeatures,
+  organizationFeaturesRefreshFailed,
+  organizationFeaturesServedColdDefault,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import {
   NO_ORGANIZATION_GATEWAY_SETTINGS,
@@ -64,6 +75,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
     '@kilocode/web-shared/lib/ai-gateway/organization-features'
   ),
   getRuntimeOrganizationFeatures: jest.fn(),
+  organizationFeaturesServedColdDefault: jest.fn(),
+  organizationFeaturesRefreshFailed: jest.fn(),
 }));
 
 const user = { id: 'user-1', google_user_email: 'user@example.com', microdollars_used: 5 } as User;
@@ -113,7 +126,17 @@ describe('resolveGatewayCaller', () => {
       user,
       organizationId: 'org-1',
       botId: 'bot-1',
+      cloudAgentRuntimeProxied: false,
     });
+  });
+
+  it('marks a caller whose runtime claim the Cloud Agent runtime proxy attested', () => {
+    const caller = resolveGatewayCaller(
+      { user, authFailedResponse: null, cloudAgentRuntimeProxied: true },
+      { allowAnonymous: true, ipAddress: '192.0.2.1' }
+    );
+
+    expect(caller).toMatchObject({ kind: 'signed-in', cloudAgentRuntimeProxied: true });
   });
 
   it.each([
@@ -208,14 +231,21 @@ describe('readGatewayBalance', () => {
       balance: 3,
     });
     expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
-      ['org-1', user, readDb, 'usage'],
+      ['org-1', user, readDb, 'usage', false],
     ]);
   });
 
   it('reads a free model balance from the replica without usage funding', async () => {
     await readGatewayBalance(user, undefined, 'vendor/model:free');
     expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
-      [undefined, user, readDb, undefined],
+      [undefined, user, readDb, undefined, false],
+    ]);
+  });
+
+  it('reads an organization bot balance from the organization alone', async () => {
+    await readGatewayBalance(user, 'org-1', 'openai/gpt-4o', { organizationBot: true });
+    expect(jest.mocked(getBalanceAndOrgSettings).mock.calls).toEqual([
+      ['org-1', user, readDb, 'usage', true],
     ]);
   });
 });
@@ -351,6 +381,7 @@ describe('dataCollectionPolicyRejection', () => {
 
   beforeEach(() => {
     jest.mocked(isCustomLlm).mockResolvedValue(false);
+    jest.mocked(isDeniedByProviderPrivacy).mockReset();
   });
 
   it.each<OpenRouterProviderConfig>([
@@ -383,6 +414,18 @@ describe('dataCollectionPolicyRejection', () => {
     });
   });
 
+  it.each<OpenRouterProviderConfig>([{ data_collection: 'deny' }, { zdr: true }])(
+    'does not guess that a private provider id with a free name needs data collection under %j',
+    async provider => {
+      jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
+
+      await expect(
+        dataCollectionPolicyRejection('private-a1b2c3d4e5/acme/coder-free', provider)
+      ).resolves.toBeNull();
+      expect(isDeniedByProviderPrivacy).not.toHaveBeenCalled();
+    }
+  );
+
   it.each<OpenRouterProviderConfig | undefined>([
     undefined,
     {},
@@ -409,9 +452,10 @@ describe('gatewayUsageContextBase', () => {
         'x-kilocode-machineid': 'machine-1',
         'x-kilocode-mode': 'code',
         'x-kilocode-taskid': 'task-1',
+        'x-kilocode-parent-taskid': 'task-parent',
         'x-kilo-session': 'session-1',
       }),
-      { kind: 'signed-in', user, organizationId: 'org-1' },
+      { kind: 'signed-in', user, organizationId: 'org-1', cloudAgentRuntimeProxied: false },
       { requestStartedAt: 42 }
     );
 
@@ -424,18 +468,31 @@ describe('gatewayUsageContextBase', () => {
       machine_id: 'machine-1',
       mode: 'code',
       session_id: 'task-1',
+      parent_session_id: 'task-parent',
       posthog_distinct_id: 'user@example.com',
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
       custom_llm_pricing: null,
       max_tokens: null,
-      has_middle_out_transform: null,
       reasoning_setting: null,
       inference_region: null,
       status_code: null,
       auto_model: null,
       ttfb_ms: null,
     });
+  });
+
+  it.each([
+    ['at the header bound', 's'.repeat(500), 's'.repeat(500)],
+    ['over the header bound, rather than a truncated id', 's'.repeat(501), null],
+    ['blank', '   ', null],
+  ])('records a parent session id %s', (_, header, expected) => {
+    const { context } = gatewayUsageContextBase(
+      request({ 'x-kilocode-parent-taskid': header }),
+      { kind: 'signed-in', user, organizationId: 'org-1', cloudAgentRuntimeProxied: false },
+      { requestStartedAt: 0 }
+    );
+    expect(context.parent_session_id).toBe(expected);
   });
 
   it('falls back to the session header and leaves anonymous callers unattributed', () => {
@@ -449,6 +506,7 @@ describe('gatewayUsageContextBase', () => {
 
     expect(context).toMatchObject({
       kiloUserId: anonymous.id,
+      parent_session_id: null,
       organizationId: undefined,
       posthog_distinct_id: undefined,
       prior_microdollar_usage: 0,
@@ -466,7 +524,7 @@ describe('gatewayUsageContextBase', () => {
   ])('attributes a Kilo client from its own headers: %j', ({ headers, clientAttributed }) => {
     const base = gatewayUsageContextBase(
       request(headers),
-      { kind: 'signed-in', user, organizationId: undefined },
+      { kind: 'signed-in', user, organizationId: undefined, cloudAgentRuntimeProxied: false },
       { requestStartedAt: 0 }
     );
 
@@ -478,7 +536,7 @@ describe('gatewayAccountRateLimitRejection', () => {
   const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
 
   beforeEach(() => {
-    jest.mocked(gatewayRateLimitKey).mockReset().mockReturnValue('account-key');
+    jest.mocked(gatewayRateLimitKey).mockReset().mockResolvedValue('account-key');
     jest.mocked(isGatewayAccountRateLimited).mockReset();
   });
 
@@ -488,6 +546,61 @@ describe('gatewayAccountRateLimitRejection', () => {
     await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
     expect(gatewayRateLimitKey).toHaveBeenCalledWith(request.headers, '192.0.2.1');
     expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'account-key');
+  });
+
+  it('keys the cap by the verified UTS subject without reading the legacy signer', async () => {
+    const signed = new NextRequest(request.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('legacy signer unavailable'));
+    installServerSecretRead(read);
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(true);
+    try {
+      const response = await gatewayAccountRateLimitRejection(signed, '192.0.2.1', {
+        kind: 'uts',
+        subject: 'verified-user',
+      });
+      expect(response?.status).toBe(429);
+      expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(signed, 'verified-user');
+      expect(read).not.toHaveBeenCalled();
+      expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
+  it('reads the selected signer only for a bearer and fails closed if the read fails', async () => {
+    const signed = new NextRequest(request.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    const read = jest.fn<Promise<string>, [string, string]>().mockResolvedValue('fixture-signer');
+    installServerSecretRead(read);
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
+    try {
+      await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      await expect(gatewayAccountRateLimitRejection(signed, '192.0.2.1')).resolves.toBeNull();
+      expect(gatewayRateLimitKey).toHaveBeenLastCalledWith(
+        signed.headers,
+        '192.0.2.1',
+        'fixture-signer'
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+
+      jest.mocked(gatewayRateLimitKey).mockClear();
+      jest.mocked(isGatewayAccountRateLimited).mockClear();
+      read.mockRejectedValue(new Error('STS unavailable'));
+      const response = await gatewayAccountRateLimitRejection(signed, '192.0.2.1');
+      expect(response?.status).toBe(503);
+      expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+      expect(isGatewayAccountRateLimited).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('answers an account over the cap with the rate limit response', async () => {
@@ -502,11 +615,44 @@ describe('gatewayAccountRateLimitRejection', () => {
       message: 'Too many requests. Please try again later.',
     });
   });
+
+  it('caps a bot bearer by source address before validation and by account only after it', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
+    const bot = {
+      kind: 'uts-bot',
+      subject: 'linked-user',
+      purpose: 'github-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    } as const;
+
+    await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1', bot)).resolves.toBeNull();
+    expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'anon:192.0.2.1');
+    expect(isGatewayAccountRateLimited).not.toHaveBeenCalledWith(request, 'linked-user');
+    expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+
+    jest.mocked(isGatewayAccountRateLimited).mockClear().mockResolvedValue(true);
+    const response = await gatewayValidatedBotRateLimitRejection(request, bot);
+    expect(response?.status).toBe(429);
+    expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'linked-user');
+
+    jest.mocked(isGatewayAccountRateLimited).mockClear();
+    await expect(
+      gatewayValidatedBotRateLimitRejection(request, { kind: 'uts', subject: 'linked-user' })
+    ).resolves.toBeNull();
+    expect(isGatewayAccountRateLimited).not.toHaveBeenCalled();
+  });
 });
 
 describe('freeModelRateLimitRejection', () => {
   const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
-  const signedIn = { kind: 'signed-in', user, organizationId: undefined } as const;
+  const signedIn = {
+    kind: 'signed-in',
+    user,
+    organizationId: undefined,
+    cloudAgentRuntimeProxied: false,
+  } as const;
   const anonymous = { kind: 'anonymous', user: createAnonymousContext('192.0.2.1') } as const;
 
   function reject(caller: typeof signedIn | typeof anonymous) {
@@ -585,7 +731,7 @@ describe('gatewaySettingsRejection', () => {
   ] as const)('rejects a $type provider at $apiUrl when OpenRouter is disabled', async provider => {
     const response = gatewaySettingsRejection(openRouterDisabled, { provider, userByok: null });
 
-    expect(response?.status).toBe(403);
+    expect(response?.status).toBe(404);
     await expect(response?.json()).resolves.toMatchObject({
       error:
         'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -599,7 +745,7 @@ describe('gatewaySettingsRejection', () => {
   ] as const)('rejects a $type provider under an inference region', async provider => {
     const response = gatewaySettingsRejection(euRegion, { provider, userByok: null });
 
-    expect(response?.status).toBe(403);
+    expect(response?.status).toBe(404);
     await expect(response?.json()).resolves.toMatchObject({
       error:
         'Your organization requires inference in the European Union region, which this request cannot use.',
@@ -643,6 +789,8 @@ describe('resolveOrganizationGatewaySettings', () => {
       .mocked(getRuntimeOrganizationFeatures)
       .mockReset()
       .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-1'] });
+    jest.mocked(organizationFeaturesServedColdDefault).mockReset().mockReturnValue(false);
+    jest.mocked(organizationFeaturesRefreshFailed).mockReset().mockReturnValue(false);
   });
 
   it('returns the settings of an enterprise organization with the organization feature', async () => {
@@ -653,6 +801,53 @@ describe('resolveOrganizationGatewaySettings', () => {
         settings,
       })
     ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
+  });
+
+  it('fails closed when a cold feature read served the default for a restricted enterprise organization', async () => {
+    jest.mocked(organizationFeaturesServedColdDefault).mockReturnValue(true);
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings,
+      })
+    ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
+  });
+
+  it('fails closed when the latest refresh failed and the stale features say disabled', async () => {
+    jest.mocked(organizationFeaturesRefreshFailed).mockReturnValue(true);
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings,
+      })
+    ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
+  });
+
+  it('applies stored restrictions when a failed refresh still served them enabled', async () => {
+    jest.mocked(organizationFeaturesRefreshFailed).mockReturnValue(true);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings,
+      })
+    ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
+  });
+
+  it('serves an unrestricted enterprise organization through a cold feature failure', async () => {
+    jest.mocked(organizationFeaturesServedColdDefault).mockReturnValue(true);
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
+    await expect(
+      resolveOrganizationGatewaySettings({
+        organizationId: 'org-1',
+        plan: 'enterprise',
+        settings: {},
+      })
+    ).resolves.toEqual(NO_ORGANIZATION_GATEWAY_SETTINGS);
   });
 
   it.each([
@@ -685,5 +880,42 @@ describe('resolveOrganizationGatewaySettings', () => {
     });
 
     expect(getRuntimeOrganizationFeatures).not.toHaveBeenCalled();
+  });
+});
+
+describe('the organization bot principal', () => {
+  const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
+  const bot = {
+    kind: 'signed-in',
+    user,
+    organizationId: 'org-1',
+    botId: ORGANIZATION_BOT_ID,
+    cloudAgentRuntimeProxied: false,
+  } as const;
+
+  it('publishes usage under the organization bot id and no posthog identity', () => {
+    const { context } = gatewayUsageContextBase(request, bot, { requestStartedAt: 0 });
+    expect(context).toMatchObject({
+      kiloUserId: organizationBotUsageUserId('org-1'),
+      organizationId: 'org-1',
+      posthog_distinct_id: undefined,
+      prior_microdollar_usage: 0,
+    });
+  });
+
+  it('counts free-model requests against the organization bot bucket', async () => {
+    jest.mocked(isFreeModelRateLimited).mockResolvedValue(false);
+    await expect(
+      freeModelRateLimitRejection({
+        request,
+        caller: bot,
+        model: 'vendor/model:free',
+        feature: null,
+      })
+    ).resolves.toBeNull();
+    expect(isFreeModelRateLimited).toHaveBeenCalledWith(request, {
+      kind: 'account',
+      kiloUserId: organizationBotUsageUserId('org-1'),
+    });
   });
 });

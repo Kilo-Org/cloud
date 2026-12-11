@@ -1,3 +1,4 @@
+/* eslint-disable sort-keys -- the options object mirrors the runner's exported shape */
 /* eslint-disable max-lines */
 /* eslint-disable consistent-type-imports, no-unsafe-type-assertion, jest/no-untyped-mock-factory, no-useless-undefined, vitest/prefer-called-once, vitest/prefer-called-times, import/first -- test mock factories and fixture constraints */
 import { describe, expect, it, vi } from 'vitest';
@@ -95,7 +96,8 @@ describe('dangerous turn runner workflow wiring', () => {
       fetch: vi.fn() as never,
       model: 'test-model',
       selectedTabId: 7,
-      token: 'test-token',
+      getGatewayToken: () => Promise.resolve('test-token'),
+      getWebSearchToken: () => Promise.resolve('search-token'),
       updateAssistantMessage: vi.fn() as never,
       updateThinkingBlock: vi.fn() as never,
       ...overrides,
@@ -302,6 +304,27 @@ describe('dangerous turn runner workflow wiring', () => {
       providerToolCallId: 'call-click',
       tabId: 7,
       type: 'tool-call',
+    });
+  });
+
+  it('does not mark a danger-mode browser call as safe mode', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(executeKiloBrowserToolCall).mockClear();
+    vi.mocked(runLlmTurn).mockImplementation(async options => {
+      await options.executeToolCall({
+        arguments: {},
+        id: 'tc-snap',
+        name: 'kilo_browser_snapshot' as const,
+        tabId: 7,
+        type: 'tool-call' as const,
+      });
+    });
+
+    await runDangerousLlmTurn(buildOptions());
+
+    // Danger mode has the handler, so its modal state names it.
+    expect(vi.mocked(executeKiloBrowserToolCall).mock.calls[0]![1]).not.toMatchObject({
+      safeMode: true,
     });
   });
 

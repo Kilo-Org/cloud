@@ -13,6 +13,15 @@ type AuthErrorsSection = (typeof en)['authErrors'];
 export type AuthErrorMessageKey = `authErrors.${keyof AuthErrorsSection & string}`;
 
 /**
+ * Client-side code for an unknown-key refusal whose fresh proof could not be
+ * built. Retrying rebuilds the attestation, so it reads as the retryable
+ * admission message rather than the browser-only one a server
+ * `ADMISSION_REQUIRED` shows — and carrying a code keeps `passkey-client.ts`
+ * from reporting the failed proof as a cancelled ceremony.
+ */
+export const ADMISSION_RECOVERY_FAILED = 'ADMISSION_RECOVERY_FAILED';
+
+/**
  * Server error code to catalog key. The map holds keys, never English: a code
  * that reaches the user must read in the user's language, and the copy lives
  * in one place with every other string.
@@ -39,6 +48,8 @@ const AUTH_ERROR_KEYS = {
   TIMEOUT: 'authErrors.signInTimedOut',
   // Admission: server refuses the device under enforce mode — non-retryable.
   ADMISSION_REQUIRED: 'authErrors.admissionRequired',
+  // Client-side: the unknown-key refusal's fresh proof could not be built.
+  ADMISSION_RECOVERY_FAILED: 'authErrors.retryableAdmission',
 } satisfies Record<string, AuthErrorMessageKey>;
 
 /** The message shown when no code matched, in the active language. */
@@ -71,13 +82,44 @@ export function mapError(errorCode: string | undefined): string {
 }
 
 /**
+ * The native sign-in endpoints' refusal codes to catalog keys. They are lowercase OAuth-style
+ * codes, unlike the page routes' uppercase ones; the code step reads them so a wrong code, an
+ * exhausted code (`code_locked`, a new code arrives), a rate limit and a blocked account name
+ * their next step instead of the generic refusal. `codes_stopped` (codes stopped for the whole
+ * address, so no new code arrives) keeps the too-many-attempts copy and the options control in
+ * `use-native-auth`; it names no pending account.
+ */
+const NATIVE_REFUSAL_KEYS = {
+  invalid_code: 'authErrors.invalidCode',
+  code_locked: 'authErrors.tooManyAttempts',
+  rate_limited: 'authErrors.tooManySignInAttempts',
+  account_blocked: 'authErrors.blocked',
+  email_unverified: 'authErrors.emailUnverified',
+} satisfies Record<string, AuthErrorMessageKey>;
+
+/** The catalog key for a native sign-in refusal code, or undefined when no copy names it. */
+export function nativeRefusalKey(errorCode: string): AuthErrorMessageKey | undefined {
+  return hasOwn(NATIVE_REFUSAL_KEYS, errorCode)
+    ? NATIVE_REFUSAL_KEYS[errorCode as keyof typeof NATIVE_REFUSAL_KEYS]
+    : undefined;
+}
+
+/** Where the refusal reads: the sign-in screen, or the code step below it. */
+export type SignupStepUpSurface = 'sign-in' | 'code';
+
+/**
  * The `SIGNUP-STEP-UP` message. It names an allowed Apple or Google button only when that button
- * is on this sign-in screen; otherwise it points to the browser sign-in options.
+ * is on this sign-in screen; otherwise it points to the browser sign-in options. On the code step
+ * neither button nor the options control is on screen — only Back is — so it points back there.
  */
 export function signupStepUpMessage(
   methods: readonly string[] | undefined,
-  shown: { apple: boolean; google: boolean }
+  shown: { apple: boolean; google: boolean },
+  surface: SignupStepUpSurface = 'sign-in'
 ): string {
+  if (surface === 'code') {
+    return i18n.t('authErrors.signupStepUpBack');
+  }
   if (shown.apple && methods?.includes('apple')) {
     return i18n.t('authErrors.signupStepUpApple');
   }

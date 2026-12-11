@@ -16,6 +16,7 @@ type SupportCardProps = {
   ideName?: string;
   logoSrc?: string;
   isProminent?: boolean;
+  legacyApiKey?: boolean;
 };
 
 function normalizeIdeName(name: string): string {
@@ -41,6 +42,7 @@ export function SupportCard({
   ideName,
   logoSrc,
   isProminent = false,
+  legacyApiKey = false,
 }: SupportCardProps) {
   const normalizedLastUsed = ideName ? normalizeIdeName(ideName) : null;
   const isKnownIde =
@@ -156,9 +158,14 @@ export function SupportCard({
         {kiloToken && (
           <div className="border-muted-foreground/20 space-y-3 border-t pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-medium">API Key</h3>
+              <h3 className="text-sm font-medium">{legacyApiKey ? 'Legacy API key' : 'API Key'}</h3>
               <ResetAPITokenDialog />
             </div>
+            {legacyApiKey && (
+              <p className="text-muted-foreground text-sm">
+                For compatibility with older Kilo clients.
+              </p>
+            )}
             <CopyTokenButton kiloToken={kiloToken} />
           </div>
         )}

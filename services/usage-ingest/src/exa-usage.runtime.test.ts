@@ -5,13 +5,19 @@ import { expect, it, vi } from 'vitest';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { MAX_EXA_USAGE_BYTES } from './publish-exa-usage';
+import { stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'local-exa-publisher';
-const writerSecret = 'local-exa-writer';
 
 it('carries an Exa record from /exa-usage through the queue and consumer to the Exa writer and ACKs', async () => {
-  const calls: { path: string | undefined; body: unknown; source: unknown }[] = [];
+  const calls: {
+    path: string | undefined;
+    body: unknown;
+    source: unknown;
+    authorization: string | undefined;
+    legacy: unknown;
+  }[] = [];
   const writer = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -19,6 +25,8 @@ it('carries an Exa record from /exa-usage through the queue and consumer to the 
       path: request.url,
       body: JSON.parse(body),
       source: request.headers['x-usage-write-source'],
+      authorization: request.headers.authorization,
+      legacy: request.headers['x-internal-api-key'],
     });
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ status: 'recorded', usageId: exaRecord.id }));
@@ -37,12 +45,11 @@ it('carries an Exa record from /exa-usage through the queue and consumer to the 
           configPath: new URL('../wrangler.jsonc', import.meta.url),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
+            STS_ENVIRONMENT: 'development',
           },
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: publishSecret,
-            USAGE_WRITER_SECRET: writerSecret,
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
+        stsStandIn(),
       ],
     });
     harness = server;
@@ -81,14 +88,19 @@ it('carries an Exa record from /exa-usage through the queue and consumer to the 
     });
     await setTimeout(250);
     expect(calls).toEqual([
-      { path: '/api/internal/exa-usage/record', body: exaRecord, source: 'queue' },
+      {
+        path: '/api/internal/exa-usage/record',
+        body: exaRecord,
+        source: 'queue',
+        authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
+        legacy: undefined,
+      },
     ]);
     expect(outcomes()).toHaveLength(1);
 
     const logged = JSON.stringify(server.getLogs());
     for (const sensitive of [
       publishSecret,
-      writerSecret,
       exaRecord.userId,
       exaRecord.organizationId,
       exaRecord.occurredAt,

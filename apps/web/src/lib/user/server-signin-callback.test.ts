@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
-  headers: async () => new Headers({ 'x-forwarded-for': '203.0.113.7' }),
+  headers: async () => {
+    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const cookie = [...cookieStore.values()]
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; ');
+    if (cookie) headers.set('cookie', cookie);
+    return headers;
+  },
   cookies: async () => ({
     get: (name: string) => cookieStore.get(name),
     set: (name: string, value: string) => cookieStore.set(name, { name, value }),
@@ -11,9 +19,40 @@ jest.mock('next/headers', () => ({
     getAll: () => [...cookieStore.values()],
   }),
 }));
+// Stand in for browser admission while the callbacks exercise link ownership and policy.
+let mockCredentialSession: { id: string; claims: Partial<JWT> } | null = null;
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(async () => {
+      if (!cookieStore.has('next-auth.session-token') || mockCredentialSession === null) {
+        return { user: null };
+      }
+      const { id, claims } = mockCredentialSession;
+      const user = await findUserById(id);
+      if (!user || user.web_session_pepper !== (claims.webSessionPepper ?? null)) {
+        return { user: null };
+      }
+      return {
+        user,
+        credential: 'session',
+        browserSessionFamily: 'nextauth',
+        webSessionId: claims.webSessionId,
+        webSessionPepper: claims.webSessionPepper,
+      };
+    }),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/constants') as object),
   allow_fake_login: true,
+}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/config.server') as object),
+  GOOGLE_CLIENT_ID: 'local-google-registration',
 }));
 jest.mock('@/lib/user', () => ({
   ...(jest.requireActual('@/lib/user') as object),
@@ -21,6 +60,7 @@ jest.mock('@/lib/user', () => ({
   linkAccountToExistingUser: jest.fn(),
 }));
 jest.mock('@/lib/account-linking-session', () => ({
+  ...(jest.requireActual('@/lib/account-linking-session') as object),
   getAccountLinkingSession: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
@@ -35,12 +75,22 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   createStripeCustomer: jest.fn(async () => ({ id: 'cus_test' })),
   deleteStripeCustomer: jest.fn(async () => {}),
 }));
+// A completed ChatGPT link stores the delegated credential; the eligibility
+// probe would call OpenAI.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility', () => ({
+  ...(jest.requireActual(
+    '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility'
+  ) as object),
+  probeOpenAiChatGptEligibility: jest.fn(async () => true),
+}));
 import jwt from 'jsonwebtoken';
 import { encode, type JWT } from 'next-auth/jwt';
-import { authOptions } from '@/lib/user/next-auth-options';
+import type { NextAuthOptions } from 'next-auth';
+import { NextRequest } from 'next/server';
+import { nextAuthHttpHandler, readAuthOptions } from '@/lib/user/next-auth-options';
 import { createOrUpdateUser, getUserAuthProviders, linkAccountToExistingUser } from '@/lib/user';
 import type * as UserModule from '@/lib/user';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
@@ -49,10 +99,19 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { user_auth_provider } from '@kilocode/db/schema';
+import { auth_audit_logs, user_auth_provider, type User } from '@kilocode/db/schema';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { eq } from 'drizzle-orm';
+import {
+  authAuditEmailHash,
+  setAuthActionSinkForTest,
+  type AuthActionEvent,
+} from '@/lib/auth/auth-audit';
+import { utsAuthMethodReceipt } from '@/lib/auth/uts-account-import';
 
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockLinkAccountToExistingUser = jest.mocked(linkAccountToExistingUser);
@@ -61,7 +120,12 @@ const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomai
 const mockGetUserOrgMemberships = jest.mocked(getUserOrgMemberships);
 const mockGetOrganizationById = jest.mocked(getOrganizationById);
 
-const signIn = authOptions.callbacks!.signIn!;
+let authOptions: NextAuthOptions;
+beforeAll(async () => {
+  authOptions = await readAuthOptions();
+});
+const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> = params =>
+  authOptions.callbacks!.signIn!(params);
 
 /** The organization a shared-services linking session targets. */
 const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
@@ -69,7 +133,7 @@ const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
-    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, NEXTAUTH_SECRET, {
+    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, getEnvVariable('NEXTAUTH_SECRET'), {
       algorithm: 'HS256',
       expiresIn: '5m',
     }),
@@ -78,22 +142,72 @@ function setValidTurnstileCookie() {
 
 /** Signs in the request as `userId` with a real NextAuth session cookie. */
 async function setSessionCookie(userId: string, claims: Partial<JWT> = {}) {
+  mockCredentialSession = { id: userId, claims };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
-      secret: NEXTAUTH_SECRET,
+      secret: getEnvVariable('NEXTAUTH_SECRET'),
       token: { kiloUserId: userId, sub: randomUUID(), ...claims },
     }),
   });
+}
+
+/** A real account whose live web session starts a link. */
+async function insertLinkOwner() {
+  return insertTestUser({
+    google_user_email: `link-owner-${randomUUID()}@example.com`,
+    web_session_pepper: randomUUID(),
+  });
+}
+
+/** The browser session that starts the link in these suites. */
+const OWNER_WEB_SESSION_ID = 'web-session-link-owner';
+const OWNER_WEB_SESSION_ID_HASH = hashWebSessionId(OWNER_WEB_SESSION_ID);
+
+async function setOwnerSessionCookie(owner: User, claims: Partial<JWT> = {}) {
+  await setSessionCookie(owner.id, {
+    webSessionPepper: owner.web_session_pepper,
+    webSessionId: OWNER_WEB_SESSION_ID,
+    ...claims,
+  });
+}
+
+/** An organization whose SSO policy the mocked domain authority names. */
+async function insertSsoOrganization(ownerId: string, allowNonSsoSignInMethods: boolean) {
+  return createTestOrganization('SSO policy org', ownerId, 0, {
+    allow_non_sso_sign_in_methods: allowNonSsoSignInMethods,
+  });
+}
+
+type SignInParams = Parameters<typeof signIn>[0];
+
+/** The callback of a ChatGPT authorization that completes a link. */
+function openAiLinkCallback(email: string, subject: string): SignInParams {
+  return {
+    user: { id: 'x', email, name: 'Link', image: '' },
+    account: {
+      provider: 'openai',
+      providerAccountId: subject,
+      type: 'oauth',
+      access_token: 'access-token',
+      refresh_token: 'refresh-token',
+      scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.obo',
+    },
+    profile: { sub: subject, email },
+  } as unknown as SignInParams;
 }
 
 // These suites exercise a request the way a local run serves it: the client
 // address arrives in the forwarded header, and no platform label rewrites it.
 const originalEnv = process.env;
 beforeEach(() => {
+  mockCredentialSession = null;
   process.env = { ...originalEnv };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
+  // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
+  // The deployment still serves UTS, so the account-import receipts are recorded as before.
+  delete process.env.UTS_BROWSER_SESSIONS;
 });
 afterEach(() => {
   process.env = originalEnv;
@@ -117,7 +231,20 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     });
   });
 
-  it('passes autoLink=true for a Google profile that asserts email_verified', async () => {
+  it('passes autoLink=true for a Workspace Google profile that asserts email_verified', async () => {
+    setValidTurnstileCookie();
+
+    const result = await signIn({
+      user: { id: 'x', email: 'cb-google@example.com', name: 'CB Google', image: '' },
+      account: { provider: 'google', providerAccountId: 'cb-google-sub', type: 'oauth' },
+      profile: { email_verified: true, email: 'cb-google@example.com', hd: 'example.com' },
+    } as never);
+
+    expect(result).toBe(true);
+    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(true);
+  });
+
+  it('passes autoLink=false for a consumer Google profile on a non-Gmail address', async () => {
     setValidTurnstileCookie();
 
     const result = await signIn({
@@ -127,7 +254,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     } as never);
 
     expect(result).toBe(true);
-    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(true);
+    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(false);
   });
 
   it('passes autoLink=false for a GitHub profile without an email_verified claim', async () => {
@@ -195,6 +322,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'apple',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
       createdAt: Date.now(),
     });
 
@@ -222,6 +350,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'apple',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
       createdAt: Date.now(),
     });
 
@@ -248,6 +377,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'apple',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
       createdAt: Date.now(),
     });
 
@@ -331,6 +461,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-org',
+      workosOrganizationId: null,
     });
 
     const result = await signIn({
@@ -361,6 +492,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'sso-org',
+      workosOrganizationId: null,
     });
 
     const result = await signIn({
@@ -399,39 +531,133 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
   });
 
-  it('skips ordinary SSO enforcement during provider-account linking', async () => {
-    mockResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+  it('refuses a link for an SSO domain whose organization does not allow other methods', async () => {
+    const owner = await insertLinkOwner();
+    const organization = await insertSsoOrganization(owner.id, false);
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
       status: 'required',
       domain: 'example.com',
-      sourceOrganizationId: 'sso-org',
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     mockGetAccountLinkingSession.mockResolvedValueOnce({
-      existingUserId: 'existing-user',
-      targetProvider: 'openai',
+      existingUserId: owner.id,
+      targetProvider: 'github',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
     } as never);
-    mockLinkAccountToExistingUser.mockResolvedValueOnce({
-      success: true,
-      user: { id: 'existing-user', blocked_reason: null },
-    } as never);
-    await setSessionCookie('existing-user');
+    await setOwnerSessionCookie(owner);
 
     const result = await signIn({
-      user: { id: 'x', email: 'sso-link@example.com', name: 'SSO Link', image: '' },
-      account: {
-        provider: 'openai',
-        providerAccountId: 'openai-account',
-        type: 'oauth',
-        access_token: 'access-token',
-        refresh_token: 'refresh-token',
-        scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.obo',
-      },
-      profile: { sub: 'openai-sub', email: 'sso-link@example.com' },
+      user: { id: 'x', email: 'sso-link@example.net', name: 'Link', image: '' },
+      account: { provider: 'github', providerAccountId: 'github-sso-id', type: 'oauth' },
+      profile: { login: 'ssolink' },
     } as never);
 
-    expect(result).toBe(true);
-    expect(mockResolveSsoAuthorityForDomain).not.toHaveBeenCalled();
+    expect(result).toBe('/connected-accounts?error=SIGN-IN-METHOD-SSO-REQUIRED');
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('links ChatGPT for an SSO domain whose organization does not allow other methods', async () => {
+    const owner = await insertLinkOwner();
+    const organization = await insertSsoOrganization(owner.id, false);
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
+    await setOwnerSessionCookie(owner);
+
+    const result = await signIn(openAiLinkCallback('sso-link@example.net', 'openai-sso-sub'));
+
+    expect(result).toBe('/connected-accounts?linked=openai');
     expect(mockLinkAccountToExistingUser).toHaveBeenCalled();
     expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses a ChatGPT link for a domain whose SSO authority is misconfigured', async () => {
+    const owner = await insertLinkOwner();
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'misconfigured',
+      domain: 'example.com',
+      reason: 'ambiguous_domain',
+    });
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    await setOwnerSessionCookie(owner);
+
+    const result = await signIn(openAiLinkCallback('sso-link@example.net', 'openai-bad-sub'));
+
+    expect(result).toBe('/connected-accounts?error=SIGN-IN-METHOD-SSO-REQUIRED');
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it('links for an SSO domain whose organization allows other methods, without a new session', async () => {
+    const owner = await insertLinkOwner();
+    const organization = await insertSsoOrganization(owner.id, true);
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
+    await setOwnerSessionCookie(owner);
+
+    const result = await signIn(openAiLinkCallback('sso-link@example.net', 'openai-sso-ok-sub'));
+
+    // A redirect, not `true`: NextAuth issues no session token for the link.
+    expect(result).toBe('/connected-accounts?linked=openai');
+    expect(mockLinkAccountToExistingUser).toHaveBeenCalled();
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses a link that another browser session of the same user finishes', async () => {
+    const owner = await insertLinkOwner();
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+      createdAt: Date.now(),
+    });
+    await setOwnerSessionCookie(owner, { webSessionId: 'web-session-other-browser' });
+
+    const result = await signIn(openAiLinkCallback('other-session@example.net', 'openai-other'));
+
+    expect(result).toBe('/connected-accounts?error=LINKING-FAILED');
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses a link from a session that has no browser session id', async () => {
+    const owner = await insertLinkOwner();
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+      createdAt: Date.now(),
+    });
+    await setSessionCookie(owner.id, { webSessionPepper: owner.web_session_pepper });
+
+    const result = await signIn(openAiLinkCallback('no-session-id@example.net', 'openai-no-id'));
+
+    expect(result).toBe('/connected-accounts?error=LINKING-FAILED');
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
   it('requires the web session to name the same user as the pending link', async () => {
@@ -515,17 +741,22 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
-  it('carries the linking session organization onto the profile for an OpenAI connection', async () => {
+  it('carries the linking session organization onto the profile and returns to its BYOK page', async () => {
+    const owner = await insertLinkOwner();
     mockGetAccountLinkingSession.mockResolvedValueOnce({
-      existingUserId: 'existing-user',
+      existingUserId: owner.id,
       targetProvider: 'openai',
       organizationId: '00000000-0000-4000-8000-000000000001',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
     } as never);
-    mockLinkAccountToExistingUser.mockResolvedValueOnce({
-      success: true,
-      user: { id: 'existing-user', blocked_reason: null },
-    } as never);
-    await setSessionCookie('existing-user');
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
+    await setOwnerSessionCookie(owner);
+    // The connect started from the organization's BYOK card, which NextAuth
+    // keeps as the callback URL.
+    cookieStore.set('next-auth.callback-url', {
+      name: 'next-auth.callback-url',
+      value: 'http://localhost:3000/organizations/00000000-0000-4000-8000-000000000001/byok',
+    });
 
     const profile: Record<string, unknown> = {
       sub: 'openai-org-sub',
@@ -533,51 +764,51 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     };
 
     const result = await signIn({
-      user: { id: 'x', email: 'org-link@example.com', name: 'Org Link', image: '' },
-      account: {
-        provider: 'openai',
-        providerAccountId: 'openai-account',
-        type: 'oauth',
-        access_token: 'access-token',
-        refresh_token: 'refresh-token',
-        scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.obo',
-      },
+      ...openAiLinkCallback('org-link@example.com', 'openai-org-sub'),
       profile,
     } as never);
 
-    expect(result).toBe(true);
+    expect(result).toBe('/organizations/00000000-0000-4000-8000-000000000001/byok');
     expect(profile.openAiChatGptOrganizationId).toBe('00000000-0000-4000-8000-000000000001');
+  });
+
+  it('never redirects a completed link off the site', async () => {
+    const owner = await insertLinkOwner();
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
+    await setOwnerSessionCookie(owner);
+    cookieStore.set('next-auth.callback-url', {
+      name: 'next-auth.callback-url',
+      value: 'https://attacker.example/steal?x=1',
+    });
+
+    await expect(
+      signIn(openAiLinkCallback('offsite-link@example.com', 'openai-offsite-sub'))
+    ).resolves.toBe('/steal?x=1');
   });
 
   // The link start authorized the connect, but the OpenAI consent round-trip
   // can outlive that role, so the callback re-reads the current membership
-  // before the jwt callback stores the organization's shared-services
-  // connection.
+  // before it stores the organization's shared-services connection.
   async function openAiSharedServicesSignIn() {
+    const owner = await insertLinkOwner();
     mockGetAccountLinkingSession.mockResolvedValueOnce({
-      existingUserId: 'existing-user',
+      existingUserId: owner.id,
       targetProvider: 'openai',
       organizationId: SHARED_SERVICES_ORGANIZATION_ID,
       chatGptScope: 'shared_services',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
     } as never);
-    mockLinkAccountToExistingUser.mockResolvedValueOnce({
-      success: true,
-      user: { id: 'existing-user', blocked_reason: null },
-    } as never);
-    await setSessionCookie('existing-user');
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
+    await setOwnerSessionCookie(owner);
 
-    return signIn({
-      user: { id: 'x', email: 'shared-services@example.com', name: 'Shared', image: '' },
-      account: {
-        provider: 'openai',
-        providerAccountId: 'openai-account',
-        type: 'oauth',
-        access_token: 'access-token',
-        refresh_token: 'refresh-token',
-        scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.obo',
-      },
-      profile: { sub: 'openai-shared-services-sub', email: 'shared-services@example.com' },
-    } as never);
+    return signIn(
+      openAiLinkCallback('shared-services@example.com', 'openai-shared-services-sub') as never
+    );
   }
 
   it('refuses the shared-services connect when the connector role was revoked', async () => {
@@ -602,7 +833,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     ]);
     mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
 
-    await expect(openAiSharedServicesSignIn()).resolves.toBe(true);
+    await expect(openAiSharedServicesSignIn()).resolves.toBe('/connected-accounts?linked=openai');
   });
 
   it('admits the shared-services connect for a manager of the parent organization', async () => {
@@ -616,7 +847,32 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       parent_organization_id: '00000000-0000-4000-8000-000000000003',
     } as never);
 
-    await expect(openAiSharedServicesSignIn()).resolves.toBe(true);
+    await expect(openAiSharedServicesSignIn()).resolves.toBe('/connected-accounts?linked=openai');
+  });
+
+  it('refuses the shared-services connect for a platform admin without a managing membership', async () => {
+    const admin = await insertTestUser({
+      google_user_email: `link-admin-${randomUUID()}@example.com`,
+      web_session_pepper: randomUUID(),
+      is_admin: true,
+    });
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: admin.id,
+      targetProvider: 'openai',
+      organizationId: SHARED_SERVICES_ORGANIZATION_ID,
+      chatGptScope: 'shared_services',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: admin } as never);
+    mockGetUserOrgMemberships.mockResolvedValueOnce([]);
+    mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
+    await setOwnerSessionCookie(admin);
+
+    await expect(
+      signIn(openAiLinkCallback('shared-admin@example.com', 'openai-shared-admin-sub') as never)
+    ).resolves.toBe(
+      `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
+    );
   });
 });
 
@@ -709,7 +965,11 @@ describe('authOptions.callbacks.signIn for Claude', () => {
 });
 
 describe('Claude explicit linking persistence', () => {
-  beforeEach(() => {
+  // The owners' domain requires SSO, and its organization allows linking
+  // other sign-in methods.
+  let ssoOrganizationId: string;
+
+  beforeEach(async () => {
     cookieStore.clear();
     mockCreateOrUpdateUser.mockReset();
     mockLinkAccountToExistingUser
@@ -718,10 +978,12 @@ describe('Claude explicit linking persistence', () => {
         jest.requireActual<typeof UserModule>('@/lib/user').linkAccountToExistingUser
       );
     mockGetAccountLinkingSession.mockReset().mockResolvedValue(null);
+    ssoOrganizationId = (await insertSsoOrganization((await insertTestUser()).id, true)).id;
     mockResolveSsoAuthorityForDomain.mockReset().mockResolvedValue({
       status: 'required',
       domain: 'example.com',
-      sourceOrganizationId: SHARED_SERVICES_ORGANIZATION_ID,
+      sourceOrganizationId: ssoOrganizationId,
+      workosOrganizationId: null,
     });
   });
 
@@ -732,13 +994,15 @@ describe('Claude explicit linking persistence', () => {
     });
     async function start() {
       await setSessionCookie(owner.id, {
+        webSessionId: OWNER_WEB_SESSION_ID,
         authProvider: 'workos',
         webSessionPepper: owner.web_session_pepper,
-        ssoSourceOrganizationId: SHARED_SERVICES_ORGANIZATION_ID,
+        ssoSourceOrganizationId: ssoOrganizationId,
       });
       mockGetAccountLinkingSession.mockResolvedValueOnce({
         existingUserId: owner.id,
         targetProvider: 'claude',
+        webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
         createdAt: Date.now(),
       });
     }
@@ -782,6 +1046,7 @@ describe('Claude explicit linking persistence', () => {
       } else {
         const sessionUser = sessionState === 'different' ? await insertTestUser() : link.owner;
         await setSessionCookie(sessionUser.id, {
+          webSessionId: OWNER_WEB_SESSION_ID,
           webSessionPepper:
             sessionState === 'revoked' ? randomUUID() : sessionUser.web_session_pepper,
         });
@@ -806,13 +1071,16 @@ describe('Claude explicit linking persistence', () => {
         status: 'not_required',
         domain: 'example.net',
       });
-      mockGetAccountLinkingSession
-        .mockReset()
-        .mockResolvedValue(
-          intentState === 'different'
-            ? { existingUserId: link.owner.id, targetProvider: 'google', createdAt: Date.now() }
-            : null
-        );
+      mockGetAccountLinkingSession.mockReset().mockResolvedValue(
+        intentState === 'different'
+          ? {
+              existingUserId: link.owner.id,
+              targetProvider: 'google',
+              webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+              createdAt: Date.now(),
+            }
+          : null
+      );
       // Settlement finds the existing account that owns this email and another
       // provider's subject.
       mockCreateOrUpdateUser.mockResolvedValue({
@@ -861,6 +1129,7 @@ describe('Claude explicit linking persistence', () => {
     mockGetAccountLinkingSession.mockReset().mockResolvedValueOnce({
       existingUserId: original.owner.id,
       targetProvider: 'claude',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
       createdAt: Date.now(),
     });
     await original.start();
@@ -886,5 +1155,466 @@ describe('Claude explicit linking persistence', () => {
         provider_account_id: `${CLAUDE_OIDC_ISSUER}#${link.subject}`,
       }),
     ]);
+  });
+});
+
+// The whole NextAuth callback, through the app's route handler: a link must
+// leave the browser on the session it already has. A session that signed in
+// long ago (a copied cookie) must not come back from a link with a new token,
+// a new expiry, or a new sign-in time.
+describe('the NextAuth callback for an account link', () => {
+  const SESSION_COOKIE = 'next-auth.session-token';
+
+  beforeEach(() => {
+    cookieStore.clear();
+    mockCreateOrUpdateUser.mockReset();
+    mockLinkAccountToExistingUser.mockReset();
+    mockGetAccountLinkingSession.mockReset().mockResolvedValue(null);
+    mockResolveSsoAuthorityForDomain.mockReset().mockResolvedValue({
+      status: 'not_required',
+      domain: 'example.com',
+    });
+  });
+
+  /** Posts the fake-login credentials callback with a valid CSRF pair. */
+  async function postFakeLoginCallback(email: string): Promise<Response> {
+    const csrfToken = randomUUID();
+    const csrfHash = createHash('sha256')
+      .update(`${csrfToken}${getEnvVariable('NEXTAUTH_SECRET')}`)
+      .digest('hex');
+    cookieStore.set('next-auth.csrf-token', {
+      name: 'next-auth.csrf-token',
+      value: `${csrfToken}|${csrfHash}`,
+    });
+    const request = new NextRequest('http://localhost:3000/api/auth/callback/fake-login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ email, csrfToken }).toString(),
+    });
+    return nextAuthHttpHandler(request, {
+      params: Promise.resolve({ nextauth: ['callback', 'fake-login'] }),
+    });
+  }
+
+  function setsSessionCookie(response: Response): boolean {
+    return response.headers.getSetCookie().some(cookie => cookie.startsWith(`${SESSION_COOKIE}=`));
+  }
+
+  it('issues a session for a plain sign-in, so the check below can see one', async () => {
+    const email = `plain-${randomUUID()}@example.com`;
+    const user = await insertTestUser({ google_user_email: email });
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'fake-login',
+      provider_account_id: `fake-${email}`,
+      email,
+      avatar_url: '',
+    });
+    mockCreateOrUpdateUser.mockResolvedValueOnce({ success: true, user, isNew: false });
+
+    const response = await postFakeLoginCallback(email);
+
+    expect(setsSessionCookie(response)).toBe(true);
+  });
+
+  it('keeps the existing session when a link completes', async () => {
+    const owner = await insertLinkOwner();
+    const signedInLongAgo = Math.floor(Date.now() / 1000) - 20 * 24 * 60 * 60;
+    await setOwnerSessionCookie(owner, { authenticatedAt: signedInLongAgo });
+    const sessionBefore = cookieStore.get(SESSION_COOKIE)?.value;
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'fake-login',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+      createdAt: Date.now(),
+    });
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
+
+    const response = await postFakeLoginCallback(`linked-${randomUUID()}@example.net`);
+
+    expect(mockLinkAccountToExistingUser).toHaveBeenCalledWith(
+      owner.id,
+      expect.objectContaining({ provider: 'fake-login' })
+    );
+    expect(setsSessionCookie(response)).toBe(false);
+    expect(new URL(response.headers.get('location') ?? '', 'http://localhost:3000').pathname).toBe(
+      '/connected-accounts'
+    );
+    expect(cookieStore.get(SESSION_COOKIE)?.value).toBe(sessionBefore);
+  });
+});
+
+describe('sign-in audit rows', () => {
+  let events: AuthActionEvent[];
+
+  beforeEach(() => {
+    cookieStore.clear();
+    events = [];
+    setAuthActionSinkForTest(event => events.push(event));
+    mockCreateOrUpdateUser.mockReset().mockResolvedValue({
+      success: true,
+      user: { id: 'settled-user', blocked_reason: null } as never,
+      isNew: false,
+    });
+    mockGetAccountLinkingSession.mockReset().mockResolvedValue(null);
+    mockResolveSsoAuthorityForDomain.mockReset().mockResolvedValue({
+      status: 'not_required',
+      domain: 'example.com',
+    });
+  });
+
+  afterEach(() => {
+    setAuthActionSinkForTest(null);
+  });
+
+  async function rowsForEmail(email: string) {
+    const hash = await authAuditEmailHash(email);
+    if (hash === null) throw new Error('the test environment has no email hash key');
+    return db.select().from(auth_audit_logs).where(eq(auth_audit_logs.subject_email_hash, hash));
+  }
+
+  function googleSignIn(email: string) {
+    return signIn({
+      user: { id: 'x', email, name: 'Audit Google', image: '' },
+      account: { provider: 'google', providerAccountId: `sub-${randomUUID()}`, type: 'oauth' },
+      profile: { email_verified: true, email },
+    } as never);
+  }
+
+  /** The jwt callback NextAuth runs after an accepted signIn: it issues the session. */
+  function issueSession(callback: SignInParams) {
+    return authOptions.callbacks!.jwt!({
+      token: {},
+      ...(callback as object),
+      trigger: 'signIn',
+      isNewUser: false,
+      session: undefined,
+    } as never);
+  }
+
+  it('keeps a newer Workspace withdrawal when an older receipt reserves last at the same clock tick', async () => {
+    process.env.UTS_ACCOUNT_IMPORT_RECORD_PROOF = 'on';
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
+    const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
+    const subject = randomUUID();
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'google',
+      provider_account_id: subject,
+      email: user.google_user_email,
+      avatar_url: '',
+      hosted_domain: 'example.test',
+    });
+    const callback = (hd?: string): SignInParams => {
+      const claims = {
+        sub: subject,
+        iss: 'https://accounts.google.com',
+        email: user.google_user_email,
+        email_verified: true,
+        hd,
+      };
+      return {
+        user: { id: subject, email: claims.email, name: 'Google fixture', image: '' },
+        account: { provider: 'google', providerAccountId: subject, type: 'oauth' },
+        profile: claims,
+      };
+    };
+    const stalled = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settled = { success: true, user, isNew: false } as const;
+    mockCreateOrUpdateUser
+      .mockImplementationOnce(async () => {
+        stalled.resolve();
+        await release.promise;
+        return settled;
+      })
+      .mockResolvedValueOnce(settled);
+    const older = callback('example.test');
+    const newer = callback();
+    const fixedTime = new Date().toISOString();
+    const clock = jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime);
+    const allowReservation = Promise.withResolvers<void>();
+    const transaction = db.transaction.bind(db);
+    const holdReservation = jest
+      .spyOn(db, 'transaction')
+      .mockImplementationOnce((...args) =>
+        allowReservation.promise.then(() => transaction(...args))
+      );
+    setValidTurnstileCookie();
+    const olderResult = signIn(older);
+    try {
+      await stalled.promise;
+      expect(holdReservation).toHaveBeenCalledTimes(1);
+      holdReservation.mockRestore();
+      setValidTurnstileCookie();
+      await expect(signIn(newer)).resolves.toBe(true);
+      await issueSession(newer);
+      const newerReceipt = newer.account && (await utsAuthMethodReceipt(newer.account));
+      expect(newerReceipt).toMatchObject({
+        observedAt: fixedTime,
+        receiptOrder: expect.any(String),
+      });
+      allowReservation.resolve();
+      const olderReceipt = older.account && (await utsAuthMethodReceipt(older.account));
+      if (!olderReceipt?.receiptOrder || !newerReceipt?.receiptOrder)
+        throw Error('Missing receipts');
+      expect(BigInt(olderReceipt.receiptOrder)).toBeGreaterThan(BigInt(newerReceipt.receiptOrder));
+    } finally {
+      holdReservation.mockRestore();
+      allowReservation.resolve();
+      release.resolve();
+      try {
+        await expect(olderResult).resolves.toBe(true);
+        await issueSession(older);
+      } finally {
+        clock.mockRestore();
+      }
+    }
+    expect(
+      await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.provider_account_id, subject),
+      })
+    ).toMatchObject({
+      uts_import_proof: {
+        provider: 'google',
+        googleHostedDomain: null,
+        verifiedEmail: user.google_user_email,
+      },
+    });
+  });
+
+  it('records a sign-in once its session is issued, with the account and only a hash of the email', async () => {
+    const { account, callback } = await insertAccountWithGoogleIdentity();
+    mockCreateOrUpdateUser.mockResolvedValueOnce({
+      success: true,
+      user: account,
+      isNew: false,
+    } as never);
+    setValidTurnstileCookie();
+
+    await expect(signIn(callback)).resolves.toBe(true);
+    // The signIn callback accepted; no session exists yet, so no row either.
+    expect(await rowsForEmail(account.google_user_email)).toEqual([]);
+
+    await issueSession(callback);
+
+    const rows = await rowsForEmail(account.google_user_email);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        user_id: account.id,
+        method: 'google',
+        failure_reason: null,
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        userId: account.id,
+        ip: '203.0.113.7',
+      }),
+    ]);
+    expect(JSON.stringify({ rows, events })).not.toContain(account.google_user_email.split('@')[0]);
+  });
+
+  it('records a refusal that resolved no account under a hash of the presented address', async () => {
+    const email = `audit-refused-${randomUUID()}@example.com`;
+
+    const result = await googleSignIn(email);
+
+    expect(result).toEqual(expect.stringContaining('TURNSTILE_REQUIRED'));
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+    const rows = await rowsForEmail(email);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        user_id: null,
+        method: 'google',
+        failure_reason: 'turnstile_required',
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({ outcome: 'failure', failureReason: 'turnstile_required' }),
+    ]);
+    expect(JSON.stringify({ rows, events })).not.toContain(email.split('@')[0]);
+  });
+
+  it('records a magic link that authorize refuses as the log line only, since it names no account', async () => {
+    // A Credentials provider keeps its configured id and authorize under
+    // `options`; next-auth's provider type does not expose that authorize.
+    const emailOptions = await readAuthOptions('email');
+    const provider = emailOptions.providers.find(
+      candidate =>
+        'options' in candidate &&
+        typeof candidate.options === 'object' &&
+        candidate.options !== null &&
+        'id' in candidate.options &&
+        candidate.options.id === 'email'
+    ) as unknown as {
+      options: { authorize: (credentials: { token: string }) => Promise<unknown> };
+    };
+
+    await expect(
+      provider.options.authorize({ token: `unknown-${randomUUID()}` })
+    ).resolves.toBeNull();
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: 'email',
+        failureReason: 'invalid_token',
+        stored: false,
+        persisted: false,
+      }),
+    ]);
+  });
+
+  it("records a refused link under the linked account's email, not the provider identity's", async () => {
+    const owner = await insertLinkOwner();
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+      createdAt: Date.now(),
+    });
+    await setOwnerSessionCookie(owner, { webSessionId: 'web-session-other-browser' });
+    const providerEmail = `provider-identity-${randomUUID()}@example.net`;
+
+    const result = await signIn(openAiLinkCallback(providerEmail, `openai-${randomUUID()}`));
+
+    expect(result).toBe('/connected-accounts?error=LINKING-FAILED');
+    expect(await rowsForEmail(providerEmail)).toEqual([]);
+    expect(await rowsForEmail(owner.google_user_email)).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in_method.link',
+        outcome: 'failure',
+        user_id: owner.id,
+        failure_reason: 'linking_failed',
+      }),
+    ]);
+  });
+
+  /** An account whose Google identity carries an address other than its primary one. */
+  async function insertAccountWithGoogleIdentity() {
+    const account = await insertTestUser({
+      google_user_email: `primary-${randomUUID()}@example.com`,
+    });
+    const providerEmail = `google-identity-${randomUUID()}@example.com`;
+    const sub = `sub-${randomUUID()}`;
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: account.id,
+      provider: 'google',
+      provider_account_id: sub,
+      email: providerEmail,
+      avatar_url: '',
+      hosted_domain: account.hosted_domain,
+    });
+    const callback = {
+      user: { id: 'x', email: providerEmail, name: 'Audit Google', image: '' },
+      account: { provider: 'google', providerAccountId: sub, type: 'oauth' },
+      profile: { email_verified: true, email: providerEmail },
+    } as never;
+    return { account, providerEmail, callback };
+  }
+
+  it("hashes the account's primary email, not the provider's, once the sign-in resolves the account", async () => {
+    const { account, providerEmail, callback } = await insertAccountWithGoogleIdentity();
+    mockCreateOrUpdateUser.mockResolvedValueOnce({
+      success: true,
+      user: account,
+      isNew: false,
+    } as never);
+    setValidTurnstileCookie();
+
+    await expect(signIn(callback)).resolves.toBe(true);
+    await issueSession(callback);
+
+    expect(await rowsForEmail(providerEmail)).toEqual([]);
+    expect(await rowsForEmail(account.google_user_email)).toEqual([
+      expect.objectContaining({ action: 'auth.sign_in', outcome: 'success', user_id: account.id }),
+    ]);
+  });
+
+  it("hashes the account's primary email on a refusal after the account is resolved", async () => {
+    const { account, providerEmail, callback } = await insertAccountWithGoogleIdentity();
+
+    // No Turnstile cookie: refused after the provider identity named the account.
+    expect(await signIn(callback)).toEqual(expect.stringContaining('TURNSTILE_REQUIRED'));
+
+    expect(await rowsForEmail(providerEmail)).toEqual([]);
+    expect(await rowsForEmail(account.google_user_email)).toEqual([
+      expect.objectContaining({
+        outcome: 'failure',
+        user_id: account.id,
+        failure_reason: 'turnstile_required',
+      }),
+    ]);
+  });
+});
+
+describe('OAuth callback refusals before the signIn callback', () => {
+  let events: AuthActionEvent[];
+
+  beforeEach(() => {
+    events = [];
+    setAuthActionSinkForTest(event => events.push(event));
+  });
+
+  afterEach(() => {
+    setAuthActionSinkForTest(null);
+  });
+
+  async function githubCallback(query: Record<string, string>): Promise<Response> {
+    const url = new URL('http://localhost:3000/api/auth/callback/github');
+    for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+    const response = await nextAuthHttpHandler(new NextRequest(url), {
+      params: Promise.resolve({ nextauth: ['callback', 'github'] }),
+    });
+    // The logger records the line without blocking NextAuth; let it finish.
+    await nextMacrotask();
+    return response;
+  }
+
+  it('logs a provider error by its code alone, without the error text', async () => {
+    const response = await githubCallback({
+      error: 'access_denied',
+      error_description: 'The user denied the request',
+    });
+
+    expect(response.status).toBe(302);
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        userId: null,
+        method: 'github',
+        failureReason: 'provider_error',
+        stored: false,
+        ip: '203.0.113.7',
+      }),
+    ]);
+    const logged = JSON.stringify(events);
+    expect(logged).not.toContain('access_denied');
+    expect(logged).not.toContain('denied the request');
+  });
+
+  it('logs a callback whose state check fails', async () => {
+    const response = await githubCallback({ code: 'provider-code', state: 'forged-state' });
+
+    expect(response.status).toBe(302);
+    expect(events).toEqual([
+      expect.objectContaining({
+        method: 'github',
+        failureReason: 'oauth_callback_error',
+        stored: false,
+      }),
+    ]);
+    const logged = JSON.stringify(events);
+    expect(logged).not.toContain('provider-code');
+    expect(logged).not.toContain('forged-state');
   });
 });

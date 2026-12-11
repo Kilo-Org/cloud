@@ -7,6 +7,14 @@ import {
   type VercelUserByokInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
+import {
+  OPENAI_CHATGPT_PROVIDER_ID,
+  OPENAI_CHATGPT_PROVIDER_NAME,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
+import {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  isByokPrivateProviderId,
+} from '@kilocode/db/schema-types';
 
 // Exhaustive map of Vercel BYOK providers to their display names. The `satisfies`
 // clause forces new entries here whenever a provider is added to
@@ -21,16 +29,13 @@ export const VERCEL_BYOK_PROVIDER_NAMES = {
   cohere: 'Cohere',
   deepseek: 'DeepSeek',
   openai: 'OpenAI API key',
-  inception: 'Inception',
   fireworks: 'Fireworks',
-  gmicloud: 'GMI Cloud',
   google: 'Google AI Studio',
   minimax: 'MiniMax',
   mistral: 'Mistral AI',
   moonshotai: 'Moonshot AI',
   nebius: 'Nebius Token Factory',
   novita: 'Novita AI',
-  perplexity: 'Perplexity',
   vertex: 'Google Vertex AI',
   xai: 'SpaceXSI',
   xiaomi: 'Xiaomi (pay as you go)',
@@ -101,7 +106,32 @@ export const ADD_BYOK_PROVIDERS: readonly ByokProviderOption[] = BYOK_PROVIDERS.
   provider => !isLegacyOnlyByokProviderId(provider.id)
 );
 
+/**
+ * Keys the table stores that no list offers. Their own surface owns them, or
+ * their provider was removed and they serve no request, so they never reach a
+ * picker, but a reader who is shown one must still get a name instead of the
+ * row's raw id.
+ */
+const STORED_ONLY_BYOK_PROVIDER_NAMES = new Map<string, string>([
+  [OPENAI_CHATGPT_PROVIDER_ID, OPENAI_CHATGPT_PROVIDER_NAME],
+  // Vercel AI Gateway no longer offers GMI Cloud, so these keys can only be deleted.
+  ['gmicloud', 'GMI Cloud (no longer supported)'],
+  // Perplexity keys went unused, so the provider was removed and these keys can only be deleted.
+  ['perplexity', 'Perplexity (no longer supported)'],
+]);
+
+/**
+ * The display name of a provider. Private providers are named by their organization, which only the key
+ * row knows, so callers that have the row should prefer its name.
+ */
 export function getByokProviderDisplayName(providerId: string): string {
+  const storedOnlyName = STORED_ONLY_BYOK_PROVIDER_NAMES.get(providerId);
+  if (storedOnlyName !== undefined) {
+    return storedOnlyName;
+  }
+  if (isByokPrivateProviderId(providerId)) {
+    return `Private provider ${providerId.slice(BYOK_PRIVATE_PROVIDER_ID_PREFIX.length)}`;
+  }
   const provider = BYOK_PROVIDERS.find(p => p.id === providerId);
   return provider?.name || providerId;
 }

@@ -1,13 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import type { createRoot as createReactRoot, Root } from 'react-dom/client';
+import type { ProfileDetailPane } from '@/components/cloud-agent/profile-editor/ProfileDetailPane';
+import type { ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 import type { CloudAgentSettingsDialog as CloudAgentSettingsDialogComponent } from './CloudAgentSettingsDialog';
 
 const mockUseCloudAgentSettings = jest.fn();
+const mockUseAwsComputeAccess = jest.fn();
+jest.mock('@/hooks/useAwsComputeAccess', () => ({
+  useAwsComputeAccess: (options: unknown) => mockUseAwsComputeAccess(options),
+}));
+jest.mock('./AwsComputeSettings', () => ({
+  AwsComputeSettings: () => createElement('div', { 'data-section': 'aws-compute' }),
+}));
 const mockUseVercelComputeEnrollment = jest.fn();
 const mockUseVercelComputeStatus = jest.fn();
+const mockCombinedProfiles = jest.fn<
+  () => {
+    data: { orgProfiles: ProfileSummaryWithOwner[]; personalProfiles: ProfileSummaryWithOwner[] };
+  }
+>();
+const mockCreateProfile = jest.fn<() => Promise<{ id: string }>>();
+const mockDeleteProfile = jest.fn<() => Promise<void>>();
 
 jest.mock('@/hooks/useVercelComputeStatus', () => ({
   useVercelComputeStatus: (options: unknown) => mockUseVercelComputeStatus(options),
@@ -64,8 +80,19 @@ jest.mock('@kilocode/cloud-agent-profile', () => ({
   ],
 }));
 
-jest.mock('@/components/cloud-agent/profile-editor/ProfilesManager', () => ({
-  ProfilesManager: () => null,
+jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfiles: () => mockCombinedProfiles(),
+  useProfiles: () => ({ data: [] }),
+  useCombinedProfileMutations: () => ({
+    createProfile: { mutateAsync: mockCreateProfile },
+    deleteProfile: { mutateAsync: mockDeleteProfile },
+  }),
+  useProfileMutations: () => ({}),
+}));
+
+jest.mock('@/components/cloud-agent/profile-editor/ProfileDetailPane', () => ({
+  ProfileDetailPane: ({ profileId, onDelete }: React.ComponentProps<typeof ProfileDetailPane>) =>
+    createElement('button', { 'data-profile': profileId, onClick: onDelete }, 'Delete profile'),
 }));
 
 jest.mock('./DefaultSandboxSection', () => ({
@@ -137,6 +164,7 @@ const { parseHTML } = requireFromHere('linkedom') as { parseHTML: LinkedomParseH
 const { window: domWindow, document: domDocument } = parseHTML(
   '<!doctype html><html><body><div id="root"></div></body></html>'
 );
+domDocument.oninput = null;
 
 class StorageEventStub extends domWindow.Event {
   key: string | null;
@@ -158,6 +186,8 @@ const localStorageStub = {
   },
   clear: (): void => {
     storage.clear();
+    mockUseAwsComputeAccess.mockReset();
+    mockUseAwsComputeAccess.mockReturnValue(false);
   },
 };
 
@@ -178,6 +208,9 @@ Object.assign(globalThis, {
   cancelAnimationFrame: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+const { createRoot } = require('react-dom/client') as { createRoot: typeof createReactRoot };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
 const { CloudAgentSettingsDialog } = require('./CloudAgentSettingsDialog') as {
@@ -236,7 +269,14 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
 
   beforeEach(() => {
     storage.clear();
+    mockUseAwsComputeAccess.mockReset();
+    mockUseAwsComputeAccess.mockReturnValue(false);
     mockUseCloudAgentSettings.mockReset();
+    mockCombinedProfiles
+      .mockReset()
+      .mockReturnValue({ data: { orgProfiles: [], personalProfiles: [] } });
+    mockCreateProfile.mockReset().mockResolvedValue({ id: 'created-profile' });
+    mockDeleteProfile.mockReset().mockResolvedValue(undefined);
     mockUseVercelComputeEnrollment.mockReset();
     mockUseVercelComputeEnrollment.mockReturnValue({
       isSuccess: true,
@@ -268,6 +308,150 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
     });
   }
 
+  function renderProfileDialog(
+    initialSection: 'profiles' | 'personal-profiles',
+    initialSelectedProfileId?: string
+  ) {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    act(() => {
+      root.render(
+        createElement(CloudAgentSettingsDialog, {
+          organizationId: 'org-1',
+          open: true,
+          onOpenChange: () => undefined,
+          initialSection,
+          openToNewProfile: initialSelectedProfileId === undefined,
+          initialSelectedProfileId,
+        })
+      );
+    });
+  }
+
+  function activePanel(): HTMLElement {
+    const panel = domDocument.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]');
+    if (!panel || panel.hidden) throw new Error('Missing active settings panel');
+    return panel;
+  }
+
+  function profileName(panel: ParentNode): HTMLInputElement {
+    const input = panel.querySelector('input');
+    if (!input) throw new Error('Missing profile name');
+    return input;
+  }
+
+  function fillProfileName(value: string) {
+    const input = profileName(activePanel());
+    const setter = Object.getOwnPropertyDescriptor(
+      domWindow.HTMLInputElement.prototype,
+      'value'
+    )?.set;
+    if (!setter) throw new Error('Missing input value setter');
+    act(() => {
+      setter.call(input, value);
+      input.dispatchEvent(new domWindow.Event('input', { bubbles: true }));
+    });
+    expect(input.getAttribute('value')).toBe(value);
+    return input;
+  }
+
+  function panelButton(label: string): HTMLButtonElement {
+    const button = Array.from(activePanel().querySelectorAll('button')).find(
+      control => control.textContent?.trim().toLowerCase() === label.toLowerCase()
+    );
+    if (!button || button.disabled) throw new Error(`Missing enabled button: ${label}`);
+    return button;
+  }
+
+  it('preserves both profile drafts and keeps their labels distinct when switching tabs', () => {
+    renderProfileDialog('profiles');
+    const organizationPanel = activePanel();
+    const organizationName = fillProfileName('Shared draft');
+
+    selectTab('Personal profiles');
+    expect(organizationPanel.hidden).toBe(true);
+    const personalPanel = activePanel();
+    act(() => panelButton('New profile').click());
+    const personalName = fillProfileName('Personal draft');
+    expect(organizationName.id).not.toBe(personalName.id);
+    expect(organizationPanel.querySelector('label')?.getAttribute('for')).toBe(organizationName.id);
+    expect(personalPanel.querySelector('label')?.getAttribute('for')).toBe(personalName.id);
+
+    selectTab('Profiles');
+    expect(personalPanel.hidden).toBe(true);
+    expect(profileName(activePanel()).value).toBe('Shared draft');
+    selectTab('Personal profiles');
+    expect(profileName(activePanel()).value).toBe('Personal draft');
+  });
+
+  it.each([
+    ['profiles', 'Profiles', 'Personal profiles'],
+    ['personal-profiles', 'Personal profiles', 'Profiles'],
+  ] as const)(
+    'does not reopen completed initial creation in %s',
+    async (initialSection, firstTab, otherTab) => {
+      renderProfileDialog(initialSection);
+      fillProfileName('Created profile');
+      await act(async () => panelButton('Create').click());
+
+      selectTab(otherTab);
+      selectTab(firstTab);
+      expect(activePanel().querySelector('[data-profile="created-profile"]')).not.toBeNull();
+      expect(activePanel().querySelector('input')).toBeNull();
+    }
+  );
+
+  it('does not reselect a deleted initial profile after switching tabs', async () => {
+    const profile: ProfileSummaryWithOwner = {
+      id: 'initial-profile',
+      name: 'Shared profile',
+      ownerType: 'organization',
+      description: null,
+      isDefault: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      varCount: 0,
+      commandCount: 0,
+      mcpServerCount: 0,
+      skillCount: 0,
+      agentCount: 0,
+      kiloCommandCount: 0,
+      instructionCount: 0,
+    };
+    const remaining = { ...profile, id: 'remaining-profile', name: 'Remaining profile' };
+    mockCombinedProfiles.mockReturnValue({
+      data: { orgProfiles: [profile, remaining], personalProfiles: [] },
+    });
+    mockDeleteProfile.mockImplementation(async () => {
+      mockCombinedProfiles.mockReturnValue({
+        data: { orgProfiles: [remaining], personalProfiles: [] },
+      });
+    });
+    renderProfileDialog('profiles', profile.id);
+    expect(activePanel().querySelector('[data-profile="initial-profile"]')).not.toBeNull();
+    await act(async () => panelButton('Delete profile').click());
+
+    selectTab('Personal profiles');
+    selectTab('Profiles');
+    expect(activePanel().querySelector('[data-profile="initial-profile"]')).toBeNull();
+    expect(activePanel().querySelector('[data-profile="remaining-profile"]')).not.toBeNull();
+  });
+
+  it.each([undefined, 'org-1'])(
+    'shows compute for an AWS-only manager in %s scope',
+    organizationId => {
+      mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+      mockUseAwsComputeAccess.mockReturnValue(true);
+      renderDialog(organizationId, 'compute');
+      expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
+      expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
+      expect(domDocument.querySelector('#compute-settings-heading')?.textContent).toBe('Compute');
+      expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+        'Compute'
+      );
+      expect(mockUseAwsComputeAccess).toHaveBeenCalledWith({ organizationId, enabled: true });
+    }
+  );
+
   it.each([undefined, 'org-1'])(
     'shows compute for an enrolled manager in %s scope',
     organizationId => {
@@ -279,6 +463,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       renderDialog(organizationId, 'compute');
 
       expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
+      expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
       expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
         'Compute'
       );
@@ -288,6 +473,17 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       });
     }
   );
+
+  it('shows both provider sections when both are eligible', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    mockUseAwsComputeAccess.mockReturnValue(true);
+    mockUseVercelComputeEnrollment.mockReturnValue({ isSuccess: true, data: { enrolled: true } });
+    renderDialog('org-1', 'compute');
+
+    expect(domDocument.querySelector('[data-section="vercel-compute"]')).not.toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).not.toBeNull();
+    expect(domDocument.querySelector('#compute-settings-heading')?.textContent).toBe('Compute');
+  });
 
   it.each([
     ['not enrolled', { isSuccess: true, data: { enrolled: false } }],
@@ -303,6 +499,8 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       )
     ).toBe(false);
     expect(domDocument.querySelector('[data-section="vercel-compute"]')).toBeNull();
+    expect(domDocument.querySelector('[data-section="aws-compute"]')).toBeNull();
+    expect(domDocument.querySelector('#compute-settings-heading')).toBeNull();
     expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
   });
 
@@ -364,6 +562,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
         organizationId,
         enabled: false,
       });
+      expect(mockUseAwsComputeAccess).toHaveBeenCalledWith({ organizationId, enabled: false });
       expect(section('session-defaults-heading').textContent).toContain('Default sandbox');
     }
   );

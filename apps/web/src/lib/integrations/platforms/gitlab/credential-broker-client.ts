@@ -1,9 +1,12 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { GITLAB_CREDENTIAL_BROKER_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { toUnenrolledGitTokenPath } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
+import { gitLabForgeBearer, type GitLabCredentialActor } from './forge-grant';
+
+export type { GitLabCredentialActor };
 
 const GITLAB_CREDENTIAL_RESPONSE_MAX_BYTES = 16_384;
 const GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS = 30_000;
@@ -31,6 +34,9 @@ export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status',
       token: z.string().min(1).max(10_000),
       instanceUrl: z.url().max(2048),
       glabIsOAuth2: z.boolean(),
+      // The exact credential the broker released, for a project-exact read.
+      credentialId: z.uuid().optional(),
+      credentialVersion: z.number().int().positive().optional(),
     })
     .strict(),
   z.object({ status: z.literal('invalid_request') }).strict(),
@@ -39,10 +45,6 @@ export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status',
   z.object({ status: z.literal('temporarily_unavailable') }).strict(),
 ]);
 
-export type GitLabCredentialActor = {
-  userId: string;
-  organizationId?: string;
-};
 export type GitLabCredentialSelector = z.infer<typeof GitLabCredentialSelectorSchema>;
 export type GitLabCredentialBrokerResult = z.infer<typeof GitLabCredentialBrokerResultSchema>;
 
@@ -93,39 +95,75 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 
 export async function fetchGitLabCredential(
   actor: GitLabCredentialActor,
-  selector: GitLabCredentialSelector
+  selector: GitLabCredentialSelector,
+  purpose: 'runtime' | 'enrollment' = 'runtime',
+  signal?: AbortSignal
 ): Promise<GitLabCredentialBrokerResult> {
   const parsedSelector = GitLabCredentialSelectorSchema.safeParse(selector);
   if (!parsedSelector.success) return { status: 'invalid_request' };
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
-
-  let serviceToken: string;
-  try {
-    serviceToken = generateBoundedInternalServiceToken(actor.userId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: GITLAB_CREDENTIAL_BROKER_AUDIENCE,
-      organizationId: actor.organizationId,
-    });
-  } catch {
-    return { status: 'temporarily_unavailable' };
-  }
+  const path = '/internal/gitlab/credentials';
+  const body = JSON.stringify(parsedSelector.data);
 
   let response: Response;
+  let utsBearer: string | undefined;
+  let unenrolledFallback = false;
   try {
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}/internal/gitlab/credentials`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${serviceToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(parsedSelector.data),
-      redirect: 'error',
-      signal: AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS),
-    });
+    let sender = actor;
+    if (purpose === 'runtime' && parsedSelector.data.credential === 'project-exact') {
+      const bearer = await gitLabForgeBearer(
+        actor,
+        parsedSelector.data.integrationId,
+        parsedSelector.data.projectId
+      );
+      if (bearer.kind === 'refused') return { status: 'reconnect_required' };
+      if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
+      // An unenrolled connection keeps the caller as the sender and sends no UTS bearer, so the
+      // call rides the Web STS caller token plus the Ed25519 web user assertion. The header lets
+      // the receiver fence that fallback; an older receiver ignores it.
+      if (bearer.kind === 'token') {
+        sender = bearer.actor;
+        utsBearer = bearer.token;
+      } else {
+        unenrolledFallback = true;
+      }
+    }
+    const { headers } = await gitTokenServiceAuth(
+      path,
+      sender.userId,
+      sender.organizationId,
+      body,
+      utsBearer,
+      { unenrolledFallback }
+    );
+    response = await fetch(
+      `${GIT_TOKEN_SERVICE_API_URL}${unenrolledFallback ? toUnenrolledGitTokenPath(path) : path}`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...headers,
+          'Content-Type': 'application/json',
+          // Older receivers omit the identity fields; ask for them so the caller can bind the
+          // exact released credential.
+          'x-kilo-include-credential-identity': '1',
+        },
+        body,
+        redirect: 'error',
+        signal:
+          signal === undefined
+            ? AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS)
+            : AbortSignal.any([AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS), signal]),
+      }
+    );
   } catch {
     return { status: 'temporarily_unavailable' };
   }
+  // A refused workflow token (revoked grant, wrong tenant, project or account) is final.
+  if (utsBearer !== undefined && (response.status === 401 || response.status === 403)) {
+    return { status: 'reconnect_required' };
+  }
+  // An older worker answers the prefixed fallback route with 404 before admitting or dispatching.
   if (!response.ok || response.redirected) return { status: 'temporarily_unavailable' };
 
   try {

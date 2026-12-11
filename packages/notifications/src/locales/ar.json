@@ -7,7 +7,9 @@
       "spendAlert": "إنفاقك يحتاج إلى انتباه",
       "securityFinding": "نتيجة أمان تحتاج إلى انتباه",
       "securityUpdate": "فحص أمان به تحديث",
-      "activeAgentsGlanceable": "الوكلاء النشطون لديهم تحديث"
+      "agentBriefing": "تقرير الوكيل لديك جاهز",
+      "activeAgentsGlanceable": "الوكلاء النشطون لديهم تحديث",
+      "accountSecurity": "حدث نشاط أمني في حسابك"
     }
   },
   "agentSession": {
@@ -30,11 +32,57 @@
     "securityFindingNew": {
       "title": "نتيجة أمان جديدة ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "حرج",
+      "high": "عالٍ",
+      "medium": "متوسط",
+      "low": "منخفض"
+    },
     "securityFindingSlaWarning": {
       "title": "تحذير SLA"
     },
     "securityFindingSlaBreach": {
       "title": "خرق SLA"
+    },
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "تمت إضافة مفتاح مرور إلى حسابك"
+      },
+      "passkeyRemoved": {
+        "title": "تمت إزالة مفتاح مرور من حسابك"
+      },
+      "signInMethodLinked": {
+        "title": "تمت إضافة طريقة تسجيل دخول إلى حسابك"
+      },
+      "signInMethodUnlinked": {
+        "title": "تمت إزالة طريقة تسجيل دخول من حسابك"
+      },
+      "deviceSignInApproved": {
+        "title": "تمت الموافقة على تسجيل الدخول من جهاز"
+      },
+      "apiKeyReset": {
+        "title": "تمت إعادة تعيين رمز API"
+      },
+      "browserSessionsRevoked": {
+        "title": "تم تسجيل الخروج من جميع المتصفحات"
+      },
+      "deviceSessionRevoked": {
+        "title": "تم تسجيل خروج جهاز من حسابك"
+      },
+      "signInResetBySupport": {
+        "title": "أعاد دعم Kilo تعيين تسجيل الدخول"
+      },
+      "newSignIn": {
+        "title": "تسجيل دخول جديد إلى حسابك"
+      },
+      "body": {
+        "deviceAndLocation": "من {{device}} بالقرب من {{location}}. لست أنت؟ راجع أمان حسابك الآن.",
+        "device": "من {{device}}. لست أنت؟ راجع أمان حسابك الآن.",
+        "location": "بالقرب من {{location}}. لست أنت؟ راجع أمان حسابك الآن.",
+        "unknown": "لست أنت؟ راجع أمان حسابك الآن.",
+        "selfNamedDevice": "من جهاز أطلق على نفسه اسم \"{{name}}\". لست أنت؟ راجع أمان حسابك الآن.",
+        "support": "تم ذلك بواسطة دعم Kilo. إذا لم تطلب ذلك، فتواصل مع الدعم."
+      }
     }
   },
   "sessionReady": {

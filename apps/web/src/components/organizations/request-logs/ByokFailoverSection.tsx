@@ -1,11 +1,14 @@
 import { getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import type { RequestLogByokFailoverAttempt } from '@/lib/request-logs/routing-details';
+import { capitalize } from '@/lib/utils';
 import { DetailSection, ToneBadge } from './detail-primitives';
 import { formatDurationMs } from './format';
 import {
-  capitalize,
   gatewayName,
+  isKiloCreditsFallbackAttempt,
   isPartnerFailover,
+  kiloCreditsFallbackBecause,
+  kiloCreditsFallbackScope,
   partnerName,
   type StepTone,
 } from './routing-labels';
@@ -44,6 +47,9 @@ function partnerAttemptName(
 }
 
 function keyName(attempt: RequestLogByokFailoverAttempt): string {
+  if (isKiloCreditsFallbackAttempt(attempt)) return 'Kilo credits fallback';
+  if (attempt.provider_type === 'openai-chatgpt') return 'ChatGPT connection';
+  if (attempt.provider_type === 'claude-billing') return 'Claude organization';
   return attempt.byok_provider_ids.length > 0
     ? attempt.byok_provider_ids.map(getByokProviderDisplayName).join(', ')
     : 'BYOK key';
@@ -51,18 +57,70 @@ function keyName(attempt: RequestLogByokFailoverAttempt): string {
 
 /** A provider key sent through Kilo's Vercel AI Gateway route; the user's own gateway key is the gateway. */
 function isThroughVercel(attempt: RequestLogByokFailoverAttempt): boolean {
+  if (isKiloCreditsFallbackAttempt(attempt)) return false;
   return (
     attempt.provider_type === 'vercel' && !attempt.byok_provider_ids.includes('vercel-ai-gateway')
   );
 }
 
+const BYOK_DESCRIPTION =
+  'The upstream provider returned an error, so Kilo retried with the next BYOK key in route order.';
+
+const ROUTE_DESCRIPTION =
+  'The upstream provider returned an error, so Kilo retried with the next route in order.';
+
+function byokFailoverDescription(
+  attempts: RequestLogByokFailoverAttempt[],
+  kiloCreditsFallback: boolean | undefined,
+  fallbackSource: string | undefined,
+  ownerType: string | null | undefined
+): string {
+  const scope = kiloCreditsFallbackScope(ownerType);
+  if (attempts.some(isKiloCreditsFallbackAttempt)) {
+    const outcome =
+      attempts.at(-1)?.outcome === 'served'
+        ? 'Only the attempt that served is charged.'
+        : 'The Kilo credits fallback failed too, so nothing was served.';
+    return `${ROUTE_DESCRIPTION} Every configured route failed, so Kilo then fell back to Kilo credits because ${kiloCreditsFallbackBecause(fallbackSource, ownerType)}. ${outcome}`;
+  }
+  if (kiloCreditsFallback === false) {
+    return `${BYOK_DESCRIPTION} Failover never uses Kilo credits, because falling back to Kilo credits is off ${scope}.`;
+  }
+  if (kiloCreditsFallback === true) {
+    if (fallbackSource === 'auto-model') {
+      return `${BYOK_DESCRIPTION} Auto models always fall back to Kilo credits, but this request did not use it.`;
+    }
+    return `${BYOK_DESCRIPTION} Falling back to Kilo credits is on ${scope}, but this request did not use it.`;
+  }
+  return `${BYOK_DESCRIPTION} Failover never uses Kilo credits.`;
+}
+
+function partnerFallbackDescription(
+  attempts: RequestLogByokFailoverAttempt[],
+  partnerInferenceProvider: string | undefined
+): string {
+  const intro = `${capitalize(partnerName(partnerInferenceProvider))} returned an error, so Kilo sent the request through its own gateway instead. Both are paid with Kilo credits;`;
+  return attempts.at(-1)?.outcome === 'served'
+    ? `${intro} only the attempt that served is charged.`
+    : `${intro} the gateway failed too, so nothing was served.`;
+}
+
 export function ByokFailoverSection({
   attempts,
   partnerInferenceProvider,
+  kiloCreditsFallback,
+  kiloCreditsFallbackSource,
+  ownerType,
 }: {
   attempts: RequestLogByokFailoverAttempt[];
   /** The partner a partner-first Kilo route tried first, when the routing record names it. */
   partnerInferenceProvider?: string;
+  /** The owner's fall-back-to-Kilo-credits setting as the request applied it. */
+  kiloCreditsFallback?: boolean;
+  /** Why falling back was allowed: the owner's setting, or an auto model request. */
+  kiloCreditsFallbackSource?: string;
+  /** The record's `owner_type`, which decides whose setting the descriptions name. */
+  ownerType?: string | null;
 }) {
   const partner = isPartnerFailover(attempts);
   return (
@@ -70,8 +128,13 @@ export function ByokFailoverSection({
       title={partner ? 'Provider fallback' : 'BYOK failover'}
       description={
         partner
-          ? `${capitalize(partnerName(partnerInferenceProvider))} returned an error, so Kilo sent the request through its own gateway instead. Both are paid with Kilo credits; only the attempt that served is charged.`
-          : 'The upstream provider returned an error, so Kilo retried with the next BYOK key in route order. Failover never uses Kilo credits.'
+          ? partnerFallbackDescription(attempts, partnerInferenceProvider)
+          : byokFailoverDescription(
+              attempts,
+              kiloCreditsFallback,
+              kiloCreditsFallbackSource,
+              ownerType
+            )
       }
     >
       <ol
@@ -80,6 +143,10 @@ export function ByokFailoverSection({
       >
         {attempts.map((attempt, index) => {
           const outcome = partner ? partnerOutcomeOf(attempt.outcome) : outcomeOf(attempt.outcome);
+          const fellBackToKilo =
+            !partner &&
+            attempt.outcome === 'failed-over' &&
+            isKiloCreditsFallbackAttempt(attempts[index + 1]);
           return (
             <li
               key={`${attempt.byok_provider_ids.join('-')}-${index}`}
@@ -97,7 +164,14 @@ export function ByokFailoverSection({
                 {!partner && isThroughVercel(attempt) && (
                   <span className="text-muted-foreground">via Vercel AI Gateway</span>
                 )}
-                <ToneBadge tone={outcome.tone}>{outcome.label}</ToneBadge>
+                {!partner && isKiloCreditsFallbackAttempt(attempt) && attempt.provider_type && (
+                  <span className="text-muted-foreground">
+                    via {gatewayName(attempt.provider_type) ?? 'Kilo gateway'}
+                  </span>
+                )}
+                <ToneBadge tone={outcome.tone}>
+                  {fellBackToKilo ? 'Failed, fell back to Kilo credits' : outcome.label}
+                </ToneBadge>
                 {attempt.status !== undefined && (
                   <span className="font-mono tabular-nums">HTTP {attempt.status}</span>
                 )}

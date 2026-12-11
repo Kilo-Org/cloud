@@ -79,20 +79,16 @@ is rejected, not a path back to preinstalled startup. The renderer emits only th
 
 ### Kilo v2 harness
 
-A downloaded target can also name `kilo2: { orgIds, allSessionOrgIds? }`. Without it, new sandboxes
-select v1. The checked-in default uses `kilo2: { orgIds: "*" }` for all organizations and personal
-accounts, plus `allSessionOrgIds: ["9d278969-5453-4ae3-a51f-a8d2274a7b56"]` for the Kilo
-organization.
-A sandbox's first allocation selects v2 only when every preparing route has the
-worker-owned `billingOrigin: cloud-agent-web`. Its downloaded start must also pass the organization
-rule for `kilo2.orgIds`: `"*"` admits every account; a UUID list requires one listed organization
-across all preparing routes. Native allocations must be isolated. Code reviews, desktop, Agent
-Manager and other origins stay on v1, including routes with a missing origin and sandboxes with mixed
-origins. `kilo2.allSessionOrgIds` admits every origin and native sandbox class for its own accounts,
-and each listed organization must also be inside `kilo2.orgIds` (`"*"` requires `orgIds: "*"`). This
-origin restriction applies only to v2 selection; downloaded v1 startup is available to every account.
-A client-supplied `createdOnPlatform` cannot select v2. Existing routes without a stored
-`billingOrigin` select v1.
+A downloaded target can name `kilo2: { orgIds, allSessionOrgIds? }`. Without it, new sandboxes
+select v1. The checked-in default sets both scopes to `"*"`, so first allocations with preparing
+routes select v2 for every organization, personal account, session origin and native sandbox class.
+
+For narrower rollouts, `kilo2.orgIds` can list UUIDs. All preparing routes must then belong to the
+same listed organization. Outside `kilo2.allSessionOrgIds`, v2 requires every preparing route to
+have the Worker-owned `billingOrigin: cloud-agent-web`, and native sandboxes must be isolated.
+A client-supplied `createdOnPlatform` cannot satisfy the origin check. The all-session scope must
+be within `kilo2.orgIds` (`"*"` requires `orgIds: "*"`).
+
 The Sandbox DO stores that harness, and every later allocation of the
 sandbox uses it, because native history does not move between v1 and v2. A sandbox that allocated
 before this record existed stays on v1. The harness is stored after startup preflight and capacity
@@ -193,9 +189,43 @@ A snapshot trusts host tools like the owner's own container. This rollout does n
 During bootstrap, the short-lived two-object grant is present in PID1 argv and provider start metadata.
 Provider metadata retention remains unmeasured until the approved real-provider check.
 
+## Failure-subtype gate rollout
+
+`CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE=1` is a launch-owned, default-off gate. When it is set for a
+launch, that allocation's wrapper reports the specific `commit_read_timeout` subtype on `session.failed`
+and on its native lifecycle diagnostic. Absent or any value other than `1` keeps the legacy
+`workspace_setup_unknown`. This change sets no production binding.
+
+Enabling the gate requires converged compatible readers first, because an exact-SHA runtime handoff does
+not sequence the Durable Object and queue readers that consume the new value:
+
+1. Deploy compatible versions of the Sandbox DO, the Session DO and the report consumer, including the
+   strict enum paths in `control-diagnostics.ts` and `cloud-agent-queue-report.ts`, the settlement
+   projection and the safe-failure projection.
+2. Record runtime evidence of the effective compatible revision on each reader path: the Sandbox DO,
+   the Session DO (including report outbox replay), the native log batch upload handler, and the report
+   queue consumer. A deployment receipt does not show which revision handles traffic. Cloudflare can
+   defer Durable Object code updates while instances are active. Keep the gate off if evidence is
+   unavailable for any reader or if an older revision can still handle its traffic.
+3. Only then opt launches in. The public callback and polling keep the legacy subtype with the specific
+   sentence, so arbitrary HTTP callback targets and first-party readers (code review, webhook ingest,
+   security analysis, child callbacks, web tRPC) are unaffected.
+
+### Disable and drain
+
+1. Unset the gate. An already opted-in allocation keeps reporting the new subtype until it is replaced,
+   so stop or replace opted-in allocations before treating the fleet as legacy.
+2. Drain queued and DLQ reports, report outboxes and pending native batches, or retain compatible readers
+   for every replay.
+3. Keep the compatible reader revision as the rollback floor while any persisted settlement, route,
+   outbox or retained report can replay. An empty live queue alone is not sufficient.
+4. Restore a writer-free compatible version, never a pre-reader build.
+
 ## Rollback
 
-Roll back by selecting a previously verified source SHA and its retained runtime handoff/base digest.
+If the failure-subtype gate was enabled, follow [Disable and drain](#disable-and-drain) when rolling back.
+While any new-format data can still replay, select only a compatible reader revision. Use a previously
+verified source SHA and its retained runtime handoff/base digest.
 Do not change the catalog to preinstalled or all-in-one; those selections are no longer accepted.
 BYOC Vercel startup also requires that release and the runtime bucket binding.
 Keep earlier descriptors, payloads, handoffs and image digests. Do not delete snapshots or publication

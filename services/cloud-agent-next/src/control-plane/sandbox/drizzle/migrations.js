@@ -7,6 +7,10 @@ import m0004 from './0004_young_inhumans.sql';
 import m0005 from './0005_create_attempt_budget.sql';
 import m0006 from './0006_third_silhouette.sql';
 import m0007 from './0007_workspace_artifacts.sql';
+import m0008 from './0008_sharp_dragon_man.sql';
+import m0009 from './0009_route_failure_subtype.sql';
+import m0010 from './0010_mute_doctor_doom.sql';
+import m0011 from './0011_sandbox_workspace_runtime.sql';
 
 export default {
   journal,
@@ -19,5 +23,9 @@ export default {
     m0005,
     m0006,
     m0007,
+    m0008,
+    m0009,
+    m0010,
+    m0011,
   },
 };

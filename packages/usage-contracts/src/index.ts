@@ -1,3 +1,5 @@
+import { RoutingUsageMetadataSchema } from './routing-metadata';
+export * from './routing-metadata';
 import {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,
@@ -15,6 +17,7 @@ export {
   KiloOrganizationIdSchema,
 } from './schema-types';
 export type { AbuseClassification, GatewayApiKind, KiloOrganizationId } from './schema-types';
+export { taggedQueueMessageSchema } from './queue-envelope';
 export {
   EXA_ALLOWED_PATHS,
   EXA_MAX_COST_MICRODOLLARS_PER_CALL,
@@ -33,6 +36,7 @@ export type {
   ExaUsageWriteResponse,
 } from './exa';
 export {
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
@@ -61,37 +65,26 @@ const CoreUsageSchema = z.object({
   provider: z.string().nullable(),
   model: z.string().nullable(),
   requested_model: z.string().nullable(),
-  cache_discount: bigintAsNumber.nullable(),
   has_error: z.boolean(),
-  abuse_classification: z.enum(ABUSE_CLASSIFICATION),
-  // The `organizations.id` column contract: any stored id passes, so a stricter
-  // check here would reject a legitimate payer. See `KiloOrganizationIdSchema`.
   organization_id: KiloOrganizationIdSchema.nullable(),
   inference_provider: z.string().nullable(),
   project_id: z.string().nullable(),
 });
 
 const UsageMetadataSchema = z.object({
+  ...RoutingUsageMetadataSchema.shape,
   id: z.string(),
-  message_id: z.string(),
   created_at: z.iso.datetime(),
   http_x_forwarded_for: z.string().nullable(),
   http_x_vercel_ip_city: z.string().nullable(),
   http_x_vercel_ip_country: z.string().nullable(),
-  http_x_vercel_ip_latitude: z.number().nullable(),
-  http_x_vercel_ip_longitude: z.number().nullable(),
   http_x_vercel_ja4_digest: z.string().nullable(),
-  user_prompt_prefix: z.string().nullable(),
-  system_prompt_prefix: z.string().nullable(),
   system_prompt_length: z.number().int().nullable(),
   http_user_agent: z.string().nullable(),
   max_tokens: z.number().int().nullable(),
-  has_middle_out_transform: z.boolean().nullable(),
   status_code: z.number().int().nullable(),
-  upstream_id: z.string().nullable(),
   finish_reason: z.string().nullable(),
   latency: z.number().nullable(),
-  moderation_latency: z.number().nullable(),
   generation_time: z.number().nullable(),
   is_byok: z.boolean().nullable(),
   is_user_byok: z.boolean(),
@@ -103,6 +96,9 @@ const UsageMetadataSchema = z.object({
   machine_id: z.string().nullable(),
   feature: z.string().nullable(),
   session_id: z.string().nullable(),
+  // Additive like system_prompt_kind: older senders omit it. The client's
+  // per-message id from `x-kilo-request`, joinable to PostHog parentMessageID.
+  client_request_id: z.string().nullable().default(null),
   mode: z.string().nullable(),
   auto_model: z.string().nullable(),
   // Like bouncer_usage_event, older gateway senders omit this additive field.
@@ -110,12 +106,13 @@ const UsageMetadataSchema = z.object({
   reasoning_setting: z.string().nullable().default(null),
   // Additive like reasoning_setting: older senders omit it.
   inference_region: z.string().nullable().default(null),
-  market_cost: z.number().nullable(),
+  market_cost: bigintAsNumber.nullable(),
   // Additive like reasoning_setting: older senders omit it.
   non_inference_cost: bigintAsNumber.nullable().default(null),
   is_free: z.boolean().nullable(),
-  abuse_delay: z.number().nullable(),
-  abuse_downgraded_from: z.string().nullable(),
+  // Additive like reasoning_setting: older senders omit it. Plain text rather than an enum, so a
+  // kind added on a newer sender never rejects the record on an older receiver.
+  system_prompt_kind: z.string().nullable().default(null),
 });
 
 /**
@@ -140,32 +137,41 @@ export type BouncerUsageEventEnqueue = z.infer<typeof BouncerUsageEventEnqueueSc
  * the lock hold is dominated by transatlantic round trips rather than database
  * work.
  *
- * Selected usage normally goes through the configured queue transport; the
- * production Cloudflare consumer calls the Frankfurt-local endpoint, which
- * persists idempotently by usage ID, so redelivery does not create a second
- * debit. SFO instances call that endpoint directly through
- * `recordUsageInPrimaryRegion` for unselected accounting; Frankfurt instances
- * write unselected accounting locally. Selected usage falls back to a direct
- * write only in the two pre-publication cases where nothing was sent: missing
- * or unparseable publisher configuration and failed lifetime registration. A
- * timeout or other ambiguous publication failure is not a direct-write
- * fallback, because the message may already be queued.
+ * Selected usage is normally published to the configured queue transport, and
+ * the production consumer calls the Frankfurt-local endpoint, which persists
+ * idempotently by usage ID, so a redelivery does not create a second debit. HTTP
+ * 202 means the queue accepted the event, not that a row or debit was
+ * committed. Transport selection per deployment, the SFO handoff and its
+ * fallback, the Frankfurt-local unselected write, and where a selected record
+ * may fall back to a direct write are policy, documented once in
+ * `packages/web-shared/AGENTS.md` ("AI gateway database and Redis access").
  *
  * Invariants this schema deliberately encodes:
  *
  * - Nullable fields use `.nullable()`. Except for additive rollout fields that
  *   default to null, missing keys are rejected: `JSON.stringify` drops
- *   `undefined`-valued keys, and `null` is load-bearing here. For organization
- *   usage `toInsertableDbUsageRecord` explicitly sets `user_prompt_prefix` and
- *   `system_prompt_prefix` to `null` so prompt text is never persisted.
+ *   `undefined`-valued keys, and `null` is load-bearing here.
+ *   The retired metadata keys `user_prompt_prefix`, `system_prompt_prefix`,
+ *   `abuse_delay`, and `abuse_downgraded_from` are no longer in the schema and
+ *   senders no longer put them on the wire. A record from an older sender that
+ *   still carries them, such as one already queued or stored for retry, parses
+ *   with them stripped and they are never persisted.
+ *   The same holds for the keys in `RETIRED_USAGE_KEYS`, except that senders
+ *   still put them on the wire through `toUsageRecordWireBody` until every
+ *   receiver runs this schema. That includes `metadata.message_id`: the upstream
+ *   response id is archived in R2 and never persisted, so a receiver that still
+ *   requires the key gets the `'<missing>'` sentinel.
  * - `created_at` is validated as strict ISO 8601. Both `core.created_at` and
  *   `metadata.created_at` come from `new Date().toISOString()` on the sender, so
  *   this holds by construction. It would NOT hold for a value read back out of
  *   PostgreSQL, which has shape `2026-04-29 01:16:12.945+00` — see
  *   `packages/db/AGENTS.md` "Timestamp boundaries". Keep the strict validator so
  *   a DB-shaped timestamp can never enter this path.
- * - `cost` and the token counts are PostgreSQL `bigint` mapped to JS `number`,
- *   so they are validated as safe integers.
+ * - `core.cost`, the four core token counters,
+ *   `metadata.non_inference_cost`, `metadata.market_cost`, and
+ *   `prior_microdollar_usage` (which is `kilocode_users.microdollars_used`) are
+ *   PostgreSQL `bigint` mapped to JS `number`, so they are validated as safe
+ *   integers.
  *
  * NUL-byte sanitization (`stripNulBytesInPlace`) happens on the sender inside
  * `toInsertableDbUsageRecord`, before serialization. `JSON.stringify` preserves
@@ -175,7 +181,7 @@ export type BouncerUsageEventEnqueue = z.infer<typeof BouncerUsageEventEnqueueSc
 export const UsageRecordRequestSchema = z.object({
   core: CoreUsageSchema,
   metadata: UsageMetadataSchema,
-  prior_microdollar_usage: z.number(),
+  prior_microdollar_usage: bigintAsNumber,
   posthog_distinct_id: z.string().nullable(),
   // Optional, unlike the fields above: a sender from before this field existed omits it, and that
   // must still record the billing row. Null or absent means no outbox row.
@@ -184,9 +190,41 @@ export const UsageRecordRequestSchema = z.object({
 
 export type UsageRecordRequest = z.infer<typeof UsageRecordRequestSchema>;
 
-/** The LLM body on the shared usage queue stays an untagged request for wire compatibility. */
+/** Keys retired from the schema that older receivers still require. */
+const RETIRED_USAGE_KEYS = {
+  core: { cache_discount: null, abuse_classification: ABUSE_CLASSIFICATION.NOT_CLASSIFIED },
+  metadata: {
+    http_x_vercel_ip_latitude: null,
+    http_x_vercel_ip_longitude: null,
+    has_middle_out_transform: null,
+    upstream_id: null,
+    moderation_latency: null,
+    // A string, unlike the null keys above: older receivers declare `message_id: z.string()`, so
+    // null would fail their parse.
+    message_id: '<missing>',
+  },
+} as const;
+
+/**
+ * The body to put on the wire for an LLM usage record. Older receivers still require the retired
+ * keys and new receivers strip them. Remove once every receiver runs a schema without them.
+ */
+export function toUsageRecordWireBody(request: UsageRecordRequest) {
+  return {
+    ...request,
+    core: { ...request.core, ...RETIRED_USAGE_KEYS.core },
+    metadata: { ...request.metadata, ...RETIRED_USAGE_KEYS.metadata },
+  };
+}
+
 export type LlmUsageQueueMessage = UsageRecordRequest;
 
+/**
+ * One message on the shared usage queue. The LLM variant stays an untagged
+ * `UsageRecordRequest` for wire compatibility; every non-LLM usage message is
+ * the tagged envelope built by `taggedQueueMessageSchema`, whose `kind` marks it
+ * apart from the LLM body and whose `v` is the envelope version.
+ */
 export type UsageQueueMessage =
   | LlmUsageQueueMessage
   | EnkryptUsageQueueMessage
@@ -198,12 +236,16 @@ export type UsageQueueMessage =
  * row is persisted and its post-commit side effects ran on the first delivery.
  *
  * `not_recorded` mirrors today's local behaviour where `insertUsageRecord`
- * swallows database errors and returns `null`.
+ * swallows database errors and returns `null`, so no row was committed.
+ *
+ * The status decides the shape: a `recorded` or `duplicate` reply always carries
+ * the `result`, and a `not_recorded` reply carries a null `result`, so a caller
+ * that checks the status never needs a null check.
  */
-export const UsageRecordResponseSchema = z.object({
-  status: z.enum(['recorded', 'duplicate', 'not_recorded']),
-  result: z
-    .object({
+export const UsageRecordResponseSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.enum(['recorded', 'duplicate']),
+    result: z.object({
       // The writer echoes the inserted `microdollar_usage.id`, which is the
       // request's `core.id` (validated as a UUID above) or a generated UUID.
       usageId: z.uuid(),
@@ -212,8 +254,12 @@ export const UsageRecordResponseSchema = z.object({
       // packages/db/AGENTS.md "Timestamp boundaries".
       createdAt: z.string(),
       newMicrodollarsUsed: z.number().nullable(),
-    })
-    .nullable(),
-});
+    }),
+  }),
+  z.object({
+    status: z.literal('not_recorded'),
+    result: z.null(),
+  }),
+]);
 
 export type UsageRecordResponse = z.infer<typeof UsageRecordResponseSchema>;

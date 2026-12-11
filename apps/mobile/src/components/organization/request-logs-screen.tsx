@@ -12,7 +12,7 @@ import { RequestLogRow } from '@/components/organization/request-log-row';
 import { RequestLogsSkeleton } from '@/components/organization/request-logs-skeleton';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
-import { useTabBarBottomPadding } from '@/components/tab-screen';
+import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-screen';
 import { Button } from '@/components/ui/button';
 import {
   DirectionalArrowLeft,
@@ -24,11 +24,18 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { isolateBidiText } from '@/lib/bidi';
 import { formatClockTime, formatDate } from '@/lib/format';
+import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { type OrgRequestLogEntry, useOrgRequestLogs } from '@/lib/hooks/use-org-billing-queries';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
-import { isRetryableTrpcError, trpcErrorVariant, type TrpcErrorVariant } from '@/lib/trpc-error';
+import {
+  classifyReadFailureKind,
+  type ReadFailureKind,
+  readFailureKindIsRetryable,
+  readFailureKindVariant,
+} from '@/lib/query/read-failure-variant';
+import { useSideInsetStyle } from '@/lib/screen-insets';
 import { cn } from '@/lib/utils';
 
 /**
@@ -59,8 +66,7 @@ type RequestLogsBody =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'list'; rows: readonly OrgRequestLogEntry[]; truncated: boolean }>
   | Readonly<{ kind: 'empty' }>
-  | Readonly<{ kind: 'retryable'; variant: TrpcErrorVariant }>
-  | Readonly<{ kind: 'refused'; variant: TrpcErrorVariant }>;
+  | Readonly<{ kind: 'failure'; failure: ReadFailureKind }>;
 
 function requestLogsBody(
   rows: readonly OrgRequestLogEntry[] | undefined,
@@ -74,10 +80,15 @@ function requestLogsBody(
   if (error === null || error === undefined) {
     return { kind: 'loading' };
   }
-  const variant = trpcErrorVariant(error);
-  return isRetryableTrpcError(error)
-    ? { kind: 'retryable', variant }
-    : { kind: 'refused', variant };
+  // The read settles instead of pausing (`SETTLE_WHILE_OFFLINE`), so `isPaused`
+  // is always false here. Connectivity stays `unknown` on purpose: a transport
+  // rejection carries no server answer (`servedAnswer` is false), so it is
+  // already named the connection, while a stale NetInfo report fed in here
+  // could rename a coded refusal.
+  return {
+    kind: 'failure',
+    failure: classifyReadFailureKind({ errors: [error], isPaused: false, connectivity: 'unknown' }),
+  };
 }
 
 /**
@@ -95,6 +106,7 @@ function requestLogsBody(
  */
 export function OrganizationRequestLogsScreen() {
   const { t } = useTranslation();
+  const sideInsetStyle = useSideInsetStyle();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
   // The window's newest end. The anchor is captured once, so "Newer" has a
   // fixed edge to return to instead of sliding with the clock.
@@ -106,6 +118,9 @@ export function OrganizationRequestLogsScreen() {
   const logs = useOrgRequestLogs(organizationId, new Date(windowEndMs).toISOString(), allowed);
   const paddingBottom = useTabBarBottomPadding();
   const body = requestLogsBody(logs.data, logs.error);
+  // The screen's own read can be pulled in place, and a failed pull is
+  // announced: the inert reduced-motion indicator cannot say it.
+  const [refreshing, onRefresh] = useManualRefresh(logs.refetch, t('common.couldNotRefresh'));
 
   // `RequestLogRow` is memoized at module scope, so one identity across data
   // updates keeps every unchanged row from re-rendering.
@@ -142,12 +157,7 @@ export function OrganizationRequestLogsScreen() {
   const windowEnd = new Date(windowEndMs);
   const canStepOlder = canStepOlderTo(windowEndMs - HOUR_MS, anchorMs);
   const canStepNewer = windowEndMs < anchorMs;
-  const refreshControl = (
-    <RefreshControl
-      refreshing={logs.isFetching && !logs.isPending}
-      onRefresh={() => void logs.refetch()}
-    />
-  );
+  const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
 
   // One body per outcome. Each outcome names its own recovery, and a refusal
   // carries none: asking again returns the same verdict.
@@ -156,27 +166,25 @@ export function OrganizationRequestLogsScreen() {
       case 'loading': {
         return <RequestLogsSkeleton />;
       }
-      case 'retryable': {
+      case 'failure': {
+        const { failure } = current;
         return (
           <QueryError
             placement="top"
             inset="gutter"
-            variant={current.variant}
-            message={t('organization.requestLogs.loadError')}
-            onRetry={() => void logs.refetch()}
+            variant={readFailureKindVariant(failure)}
+            // A retryable or terminal failure keeps the screen's own sentence:
+            // the shared server copy would ask for a retry the terminal state
+            // withholds, and the retryable one already points at this read. The
+            // other kinds carry the refusal, the missing item, the wait or the
+            // connection in their own words.
+            message={
+              failure === 'retryable' || failure === 'terminal'
+                ? t('organization.requestLogs.loadError')
+                : undefined
+            }
+            onRetry={readFailureKindIsRetryable(failure) ? () => void logs.refetch() : undefined}
             isRetrying={logs.isFetching}
-            refreshControl={refreshControl}
-          />
-        );
-      }
-      case 'refused': {
-        return (
-          <QueryError
-            placement="top"
-            inset="gutter"
-            variant={current.variant}
-            message={t('organization.requestLogs.loadError')}
-            refreshControl={refreshControl}
           />
         );
       }
@@ -187,11 +195,14 @@ export function OrganizationRequestLogsScreen() {
             inset="gutter"
             icon={DirectionalLogs}
             title={t('organization.requestLogs.emptyTitle')}
-            // The description points at the paging control, so it exists only
-            // while an older hour can still be reached; at the history bound
-            // the scoped title alone is the truth.
-            description={canStepOlder ? t('organization.requestLogs.emptyDescription') : undefined}
-            refreshControl={refreshControl}
+            // The description points at the paging control while an older hour
+            // can still be reached; at the history bound it names the bound
+            // instead, so the state always says why the window is empty.
+            description={
+              canStepOlder
+                ? t('organization.requestLogs.emptyDescription')
+                : t('organization.requestLogs.emptyBoundDescription')
+            }
           />
         );
       }
@@ -226,6 +237,16 @@ export function OrganizationRequestLogsScreen() {
     }
   };
 
+  // The empty hour and the failure body are `placement="top"` states, which
+  // render their own content and no scroller (`empty-state.tsx`), so a
+  // `refreshControl` handed to one would be dropped and a pull over it would
+  // never reach the read. They ride in a scroller instead — the list keeps its
+  // own FlashList pull and is never nested in it — and that scroller's frame
+  // applies the side insets itself, so those two bodies are not wrapped in the
+  // padded view the list and the skeleton need.
+  const bodyPulls = body.kind === 'empty' || body.kind === 'failure';
+  const bodyContent = renderBody(body);
+
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader
@@ -237,65 +258,84 @@ export function OrganizationRequestLogsScreen() {
           is both the time range and the paging. The hint states the window's
           one rule in place, and it never changes, so no row moves when a
           window loads. */}
-      <View className="gap-2 px-4 pt-3">
-        <View className="gap-0.5">
-          <Text className="text-sm font-medium text-foreground">
-            {formatDate(windowStart, i18n.language, WINDOW_DATE)}
-          </Text>
-          {/* Each time is isolated on its own, so the AM/PM marker it carries
-              stays beside its own clock, and the join is the catalog's, so a
-              right-to-left reader gets the pair in that language's order
-              instead of one reversed run. */}
-          <Text variant="caption" className="tabular-nums">
-            {t('common.timeRange', {
-              start: isolateBidiText(formatClockTime(windowStart, i18n.language)),
-              end: isolateBidiText(formatClockTime(windowEnd, i18n.language)),
-            })}
-          </Text>
-        </View>
-        {/* A step with no further hour is still readable: it takes the muted
-            fill and ink at full strength, where the outline variant would halve
-            both into the page. */}
-        <View className="flex-row gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            className={cn('flex-1', !canStepOlder && 'bg-muted opacity-100')}
-            disabled={!canStepOlder}
-            onPress={() => {
-              setWindowEndMs(current => current - HOUR_MS);
-            }}
-            accessibilityLabel={t('organization.requestLogs.older')}
-          >
-            <DirectionalArrowLeft
-              size={16}
-              color={canStepOlder ? colors.foreground : mutedDisabledInk}
-            />
-            <Text className={canStepOlder ? undefined : 'text-muted-foreground'}>
-              {t('organization.requestLogs.older')}
+      <View style={sideInsetStyle}>
+        <View className="gap-2 px-4 pt-3">
+          <View className="gap-0.5">
+            <Text className="text-sm font-medium text-foreground">
+              {formatDate(windowStart, i18n.language, WINDOW_DATE)}
             </Text>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className={cn('flex-1', !canStepNewer && 'bg-muted opacity-100')}
-            disabled={!canStepNewer}
-            onPress={() => {
-              setWindowEndMs(current => Math.min(current + HOUR_MS, anchorMs));
-            }}
-            accessibilityLabel={t('organization.requestLogs.newer')}
-          >
-            <Text className={canStepNewer ? undefined : 'text-muted-foreground'}>
-              {t('organization.requestLogs.newer')}
+            {/* Each time is isolated on its own, so the AM/PM marker it carries
+                stays beside its own clock, and the join is the catalog's, so a
+                right-to-left reader gets the pair in that language's order
+                instead of one reversed run. */}
+            <Text variant="caption" className="tabular-nums">
+              {t('common.timeRange', {
+                start: isolateBidiText(formatClockTime(windowStart, i18n.language)),
+                end: isolateBidiText(formatClockTime(windowEnd, i18n.language)),
+              })}
             </Text>
-            <DirectionalArrowRight
-              size={16}
-              color={canStepNewer ? colors.foreground : mutedDisabledInk}
-            />
-          </Button>
+          </View>
+          {/* A step with no further hour is still readable: it takes the muted
+              fill and ink at full strength, where the outline variant would halve
+              both into the page. */}
+          <View className="flex-row gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className={cn('flex-1', !canStepOlder && 'bg-muted opacity-100')}
+              disabled={!canStepOlder}
+              onPress={() => {
+                setWindowEndMs(current => current - HOUR_MS);
+              }}
+              accessibilityLabel={t('organization.requestLogs.older')}
+            >
+              <DirectionalArrowLeft
+                size={16}
+                color={canStepOlder ? colors.foreground : mutedDisabledInk}
+              />
+              <Text className={canStepOlder ? undefined : 'text-muted-foreground'}>
+                {t('organization.requestLogs.older')}
+              </Text>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className={cn('flex-1', !canStepNewer && 'bg-muted opacity-100')}
+              disabled={!canStepNewer}
+              onPress={() => {
+                setWindowEndMs(current => Math.min(current + HOUR_MS, anchorMs));
+              }}
+              accessibilityLabel={t('organization.requestLogs.newer')}
+            >
+              <Text className={canStepNewer ? undefined : 'text-muted-foreground'}>
+                {t('organization.requestLogs.newer')}
+              </Text>
+              <DirectionalArrowRight
+                size={16}
+                color={canStepNewer ? colors.foreground : mutedDisabledInk}
+              />
+            </Button>
+          </View>
         </View>
       </View>
-      {renderBody(body)}
+      {bodyPulls ? (
+        // `flex-grow` lets short content still pull: a content box only as tall
+        // as the state cannot be dragged far enough to trigger the gesture. The
+        // state draws its own gutter through `inset="gutter"`, so this body
+        // adds none.
+        <TabScreenScrollView
+          className="flex-1"
+          contentContainerClassName="flex-grow"
+          showsVerticalScrollIndicator={false}
+          refreshControl={refreshControl}
+        >
+          {bodyContent}
+        </TabScreenScrollView>
+      ) : (
+        <View className="flex-1" style={sideInsetStyle}>
+          {bodyContent}
+        </View>
+      )}
     </View>
   );
 }

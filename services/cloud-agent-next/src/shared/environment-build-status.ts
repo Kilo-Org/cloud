@@ -27,7 +27,7 @@ export const environmentBuildSummarySchema = z
     state: z.enum(ENVIRONMENT_BUILD_PUBLIC_STATES),
     /** The terminal state a stopping build enters once cleanup is confirmed. */
     outcome: z.enum(['succeeded', 'failed', 'canceled', 'obsolete']).nullable(),
-    step: z.enum(['clone', 'setup', 'cleanup']).nullable(),
+    step: z.enum(['clone', 'setup', 'cleanup', 'archive']).nullable(),
     failureReason: z.string().nullable(),
     failureDetail: z.string().nullable(),
     sourceCommit: z.string().nullable(),
@@ -125,6 +125,8 @@ export const environmentBuildRequestResultSchema = z.discriminatedUnion('status'
       reason: z.enum([
         'not_found',
         'unsupported_provider',
+        'network_secrets_require_cloudflare',
+        'network_secret_configuration_invalid',
         'billing_blocked',
         'container_limit_reached',
         'repository_unauthorized',
@@ -138,3 +140,13 @@ export const environmentBuildCancelResultSchema = z
   .object({ status: z.enum(['canceling', 'canceled', 'not_active']) })
   .strict();
 export type EnvironmentBuildCancelResult = z.infer<typeof environmentBuildCancelResultSchema>;
+
+/**
+ * The AWS SSM parameters a live workspace still pins for one environment. `safe` is false when
+ * the Worker cannot prove it inspected every live workspace; the caller then keeps every
+ * candidate parameter instead of breaking a running sandbox.
+ */
+export const environmentNetworkSecretPinsSchema = z
+  .object({ safe: z.boolean(), parameters: z.array(z.string()) })
+  .strict();
+export type EnvironmentNetworkSecretPins = z.infer<typeof environmentNetworkSecretPinsSchema>;

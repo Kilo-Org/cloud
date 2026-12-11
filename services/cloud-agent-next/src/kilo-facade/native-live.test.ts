@@ -12,18 +12,13 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-const { getSandboxSessionStubMock, withDORetryMock } = vi.hoisted(() => ({
+const { getSandboxSessionStubMock } = vi.hoisted(() => ({
   getSandboxSessionStubMock: vi.fn(),
-  withDORetryMock: vi.fn(),
 }));
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: getSandboxSessionStubMock,
   resolveLegacySessionStub: vi.fn(),
-}));
-
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: withDORetryMock,
 }));
 
 import type { ControlPlaneNativeOperation } from '../shared/control-plane-protocol.js';
@@ -93,6 +88,23 @@ describe('readNativeLiveOperation', () => {
       }))
     );
     expect(outcome).toEqual({ kind: 'ok', body: {} });
+  });
+
+  it('returns only the board owned by the requested session', async () => {
+    const board = { ownerSessionID: kiloSessionId, revision: 0, messages: [], hasMore: false };
+    await expect(
+      readNativeLiveOperation(
+        readParams({ name: 'session.board' }, async () => ({ ok: true, result: board }))
+      )
+    ).resolves.toEqual({ kind: 'ok', body: board });
+    await expect(
+      readNativeLiveOperation(
+        readParams({ name: 'session.board' }, async () => ({
+          ok: true,
+          result: { ...board, ownerSessionID: 'ses_ffffffffffffffffffffffffff' },
+        }))
+      )
+    ).resolves.toMatchObject({ kind: 'failed', code: 'KILO_UPSTREAM_RESPONSE_INVALID' });
   });
 
   it('rejects a native session detail that names a different session', async () => {
@@ -404,9 +416,6 @@ describe('readNativeLiveOperation', () => {
       ok: true as const,
       result: [{ id: 'que_1', sessionID: kiloSessionId }],
     }));
-    withDORetryMock.mockImplementation(async (_stub: unknown, run: (stub: unknown) => unknown) =>
-      run({ kiloRequest })
-    );
     getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
     const read = defaultNativeLiveReader({
       env: {} as never,

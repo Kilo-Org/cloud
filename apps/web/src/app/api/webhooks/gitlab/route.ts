@@ -3,14 +3,33 @@ import { NextResponse } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { verifyGitLabWebhookToken } from '@/lib/integrations/platforms/gitlab/adapter';
 import { MergeRequestPayloadSchema } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
-import { findGitLabIntegrationByWebhookToken } from '@/lib/integrations/db/platform-integrations';
+import {
+  findGitLabIntegrationByWebhookToken,
+  getIntegrationById,
+} from '@/lib/integrations/db/platform-integrations';
+import {
+  deriveGitLabProjectWebhookToken,
+  selectGitLabProjectWebhookSigningKey,
+  gitLabProjectWebhookQuery,
+} from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
+import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { z } from 'zod';
 import { handleMergeRequest } from '@/lib/integrations/platforms/gitlab/webhook-handlers';
 import { PLATFORM, GITLAB_EVENT, GITLAB_ACTION } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { logWebhookEvent, updateWebhookEvent } from '@/lib/integrations/db/webhook-events';
+import {
+  logWebhookEvent,
+  releaseWebhookEvent,
+  updateWebhookEvent,
+} from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
+
+const projectWebhookMetadata = z.object({
+  webhook_secret: z.string().min(1),
+  gitlab_instance_url: z.string().optional(),
+});
 
 /**
  * GitLab Webhook Handler
@@ -33,8 +52,42 @@ export async function POST(request: NextRequest) {
       return new NextResponse('Unauthorized - Missing token', { status: 401 });
     }
 
-    // 2. Find integration by webhook token
-    const integration = await findGitLabIntegrationByWebhookToken(webhookToken);
+    const query = request.nextUrl.searchParams;
+    const scoped = query.has('integration') || query.has('project');
+    const target = scoped
+      ? gitLabProjectWebhookQuery.safeParse(Object.fromEntries(query))
+      : undefined;
+    if (target && (!target.success || [...query].length !== 2)) {
+      return new NextResponse('Unauthorized - Invalid webhook target', { status: 401 });
+    }
+
+    const projectIntegration = target?.success
+      ? await getIntegrationById(target.data.integration)
+      : undefined;
+    const metadata = projectWebhookMetadata.safeParse(projectIntegration?.metadata);
+    const binding =
+      target?.success && projectIntegration?.platform === PLATFORM.GITLAB && metadata.success
+        ? {
+            integration: projectIntegration,
+            projectId: target.data.project,
+            instanceUrl: normalizeGitLabInstanceUrl(metadata.data.gitlab_instance_url),
+          }
+        : undefined;
+    const signing = binding ? await selectGitLabProjectWebhookSigningKey(webhookToken) : null;
+    const integration = target?.success
+      ? binding && metadata.success && signing
+        ? {
+            ...binding.integration,
+            webhook_secret: deriveGitLabProjectWebhookToken(
+              signing,
+              metadata.data.webhook_secret,
+              binding.integration.id,
+              binding.projectId,
+              binding.instanceUrl
+            ),
+          }
+        : null
+      : await findGitLabIntegrationByWebhookToken(webhookToken);
 
     if (!integration) {
       logExceptInTest('No integration found for webhook token');
@@ -71,6 +124,9 @@ export async function POST(request: NextRequest) {
     // 5. Get event type from header
     const eventType = request.headers.get('x-gitlab-event') || '';
     const eventSignature = request.headers.get('x-gitlab-event-uuid') || `gitlab-${Date.now()}`;
+    const deliverySignature = binding
+      ? `gitlab:${binding.integration.id}:${binding.projectId}:${eventSignature}`
+      : eventSignature;
     const headers = redactSensitiveHeaders(Object.fromEntries(request.headers));
 
     if (!eventType) {
@@ -90,28 +146,28 @@ export async function POST(request: NextRequest) {
           ? { type: 'org' as const, id: integration.owned_by_organization_id }
           : ({ type: 'user' as const, id: integration.owned_by_user_id } as Owner);
 
-        const { id, isDuplicate } = await logWebhookEvent({
+        const { event, isDuplicate } = await logWebhookEvent({
           owner,
           platform: PLATFORM.GITLAB,
           event_type: eventType,
           event_action: action,
           payload,
           headers,
-          event_signature: eventSignature,
+          event_signature: deliverySignature,
         });
 
         if (isDuplicate) {
           logExceptInTest('Duplicate webhook event detected');
-          return { isDuplicate: true, webhookEventId: id };
+          return { isDuplicate: true, webhookEvent: event };
         }
-        return { isDuplicate: false, webhookEventId: id };
+        return { isDuplicate: false, webhookEvent: event };
       } catch (error) {
         logExceptInTest('Error logging webhook event:', error);
         captureException(error, {
           tags: { source: 'gitlab_webhook_event_logging' },
           extra: { event_type: eventType, event_action: action },
         });
-        return { isDuplicate: false, webhookEventId: undefined };
+        return { isDuplicate: false, webhookEvent: undefined };
       }
     };
 
@@ -129,6 +185,16 @@ export async function POST(request: NextRequest) {
         });
         return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
       }
+      if (
+        binding &&
+        (parseResult.data.project.id !== binding.projectId ||
+          parseResult.data.object_attributes.target_project_id !== binding.projectId)
+      ) {
+        return NextResponse.json(
+          { error: 'Webhook target does not match merge request' },
+          { status: 403 }
+        );
+      }
 
       const action = parseResult.data.object_attributes.action || 'unknown';
 
@@ -138,17 +204,25 @@ export async function POST(request: NextRequest) {
       }
 
       // Log webhook event
-      const logResult = await logWebhook(action);
-      if (logResult.isDuplicate) {
+      let logResult = binding ? undefined : await logWebhook(action);
+      if (logResult?.isDuplicate) {
         return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
 
-      const result = await handleMergeRequest(parseResult.data, integration);
+      const result = binding
+        ? await handleMergeRequest(parseResult.data, integration, {
+            ...binding,
+            claimDelivery: async () => {
+              logResult = await logWebhook(action);
+              return !logResult.isDuplicate;
+            },
+          })
+        : await handleMergeRequest(parseResult.data, integration);
 
       // Mark webhook event as processed
-      if (logResult.webhookEventId) {
+      if (logResult?.webhookEvent && result.ok) {
         try {
-          await updateWebhookEvent(logResult.webhookEventId, {
+          await updateWebhookEvent(logResult.webhookEvent, {
             processed: true,
             processed_at: new Date().toISOString(),
             handlers_triggered: ['code_review'],
@@ -157,6 +231,10 @@ export async function POST(request: NextRequest) {
         } catch (error) {
           logExceptInTest('Error updating webhook event:', error);
         }
+      }
+
+      if (logResult?.webhookEvent && result.status === 503) {
+        await releaseWebhookEvent(logResult.webhookEvent, deliverySignature);
       }
 
       return result;

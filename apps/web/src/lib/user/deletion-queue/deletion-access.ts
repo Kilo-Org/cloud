@@ -10,6 +10,19 @@ import {
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  captureDeletedUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  userAuthorityActor,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+
+export function accountDeletedAuthorityEvent(actorId: string | null) {
+  return {
+    kind: 'revoke',
+    body: { actor: userAuthorityActor(actorId, 'account-deletion'), reason: 'account_deleted' },
+  } as const;
+}
 
 export async function disableUserAccessForDeletion(
   tx: DrizzleTransaction,
@@ -17,6 +30,7 @@ export async function disableUserAccessForDeletion(
     userId: string;
     requestedByKiloUserId: string | null;
     nowIso: string;
+    prepared?: boolean;
   }
 ): Promise<void> {
   await tx
@@ -30,6 +44,9 @@ export async function disableUserAccessForDeletion(
     })
     .where(eq(kilocode_users.id, params.userId));
 
+  if (!webAuthorityEnabled()) {
+    await revokeInternalReadProxyForSubjects(tx, [params.userId], 'account_deleted');
+  }
   await revokeStepUpProofs(params.userId, 'deletion', tx);
 
   await tx
@@ -65,4 +82,11 @@ export async function disableUserAccessForDeletion(
     );
 
   await tx.delete(native_attested_keys).where(eq(native_attested_keys.kilo_user_id, params.userId));
+  if (!params.prepared) {
+    await captureDeletedUserAuthority(
+      tx,
+      params.userId,
+      accountDeletedAuthorityEvent(params.requestedByKiloUserId).body.actor
+    );
+  }
 }

@@ -46,13 +46,28 @@ concurrent-index migration must therefore survive a retry:
    how long the build can wait.
 3. Precede each `CREATE ... INDEX CONCURRENTLY` with `DROP INDEX CONCURRENTLY
    IF EXISTS` for the same index name, so a retry rebuilds an `INVALID` index.
-4. If the first transaction, before `COMMIT;`, contains DDL that fails when
-   repeated (`CREATE TABLE`, `ADD COLUMN`, `ADD CONSTRAINT`), wrap that
-   unchanged generated DDL in a `DO` block that skips it when its first created
-   object exists. That transaction is atomic, so one object marks whether all
-   of it applied. Skip this step when the migration only builds indexes.
+4. Keep the first transaction, before `COMMIT;`, to DDL that locks only objects
+   the migration creates: new tables, their indexes, and foreign keys between
+   new tables. Wrap that unchanged generated DDL in a `DO` block that skips it
+   when its first created object exists. That transaction is atomic, so one
+   object marks whether all of it applied. Skip this step when the migration
+   only builds indexes.
+5. Give every generated statement that locks an existing table its own
+   transaction (`BEGIN;` … `COMMIT;`), placed after the first transaction and
+   before the concurrent-index group. That covers `ADD COLUMN`, an added foreign
+   key to an existing table, and any other `ALTER` on an existing table. Guard
+   each statement on its own catalog state, such as `pg_attribute` for a column,
+   so a retry skips it without taking a lock. Give each such transaction
+   `SET LOCAL lock_timeout` and retry a bounded number of times inside its `DO`
+   block. A transaction that waits for a lock on one busy table while it holds a
+   traffic-blocking lock on another deadlocks with live traffic that locks the
+   two tables in the opposite order, and PostgreSQL kills one side. A failed
+   attempt releases its lock request, so the retry loop stalls traffic for at
+   most the timeout per attempt. Do not use `ADD COLUMN IF NOT EXISTS` as the
+   guard: it takes the lock before it checks the column.
 
-`0314_scheduled_briefing_snapshots.sql` shows all four. Do not add `IF NOT
+`0314_scheduled_briefing_snapshots.sql` shows the first four, and
+`0370_anthropic_user_profiles.sql` shows the fifth. Do not add `IF NOT
 EXISTS` to the `CREATE ... INDEX CONCURRENTLY` statements instead of step 3: it
 skips an `INVALID` index and leaves it broken.
 
@@ -61,8 +76,23 @@ To recover a deploy that is already failing on a concurrent-index migration:
 - Check `drizzle.__drizzle_migrations` to confirm the migration is not recorded.
 - Check `pg_index.indisvalid` for each of its indexes.
 - Check `pg_stat_activity` for long-running transactions.
+- Check `pg_stat_activity` for a `CREATE INDEX CONCURRENTLY` left behind by a
+  cancelled job. A blocked index build does not notice that its client
+  disconnected, and it holds `SHARE UPDATE EXCLUSIVE` on the table, so a retry
+  waits behind it without a limit.
+- Read the message from the database log. `drizzle-kit migrate` exits with
+  status 1 without printing a failed migration's error, so the provider's
+  Postgres log is the only place that names it.
 - Then make the unrecorded migration retry-safe as above. Editing it is safe
   because drizzle only compares the newest recorded migration timestamp.
+
+While migrations are failing, do not redeploy or promote a deployment from the
+Vercel UI. `deploy-production.yml` promotes only after its migration job
+succeeds, so a failed run leaves a staged but unpromoted deployment whose code
+expects the unapplied schema. Promoting or redeploying it from Vercel skips that
+check and breaks production. The `Redeploy Web to Production` workflow
+(`redeploy-web.yml`) does not run migrations either. Fix the migration and rerun
+`Deploy to Production` instead.
 
 Prefer `timestamp({ withTimezone: true })` over timestamps without time zone.
 Review generated migrations for data loss. Prefer additive or staged schema
@@ -89,6 +119,74 @@ Load `database-migrations` for shared PostgreSQL migration work. Load
 When adding user or account PII to shared PostgreSQL, update `softDeleteUser` in
 `apps/web/src/lib/user/index.ts` to delete or anonymize it and add corresponding
 coverage in `apps/web/src/lib/user/index.test.ts`.
+
+## Partitioned tables
+
+Autovacuum analyzes partitions but never a partitioned parent, so joins and
+grouping on the parent are planned with default estimates. The weekly
+`analyze-partitioned-tables` cron (`apps/web/src/lib/analyze-partitioned-tables.ts`)
+analyzes every partitioned table in `public`, including new ones; a large new
+table must still fit its time budget, because ANALYZE on a parent also
+re-analyzes every partition unless `ANALYZE ONLY` (PostgreSQL 18+) is used.
+
+## Usage rollups
+
+`usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and
+`usage_daily_days`) roll up `microdollar_usage` and
+`microdollar_usage_metadata`. The `usage-hourly-rollup` cron builds them with
+`apps/web/src/lib/usage-hourly-rollup.ts` and `usage-daily-rollup.ts`. Every
+usage report scans them, so a wider row or another grouping key slows all
+readers.
+
+Add only numeric measures (counts and sums of tokens, cost or time) that:
+
+- Are computable from the source tables. Only missing hours are built, so
+  existing hours keep the column default until `rebuildUsageHourlyHour`
+  rebuilds them; readers must not rely on the measure before that.
+- Sum from hours to days: store an average as a sum and a count, like
+  `latency_ms_sum` and `latency_count`. Distinct counts and percentiles need a
+  separate rollup.
+- Go into both tables and both builders' measure lists. `usage_daily` keeps
+  `usage_hourly`'s dimensions and measures; rebuilt hours rebuild their days.
+
+Put new grouping dimensions, arrays, JSON, free text, session or request IDs,
+and data only some rows have in a separate rollup. Key it only by the
+dimensions its readers filter on, write it in the `usage_hourly` hour
+transaction or give it its own completion marker, rebuild whole hours, limit it
+to the source rows that need it, and handle erasure there (`softDeleteUser`) if
+it stores user-linked identifiers. `auto_routing_usage_hourly` is the exception:
+like `usage_hourly`, it is derived billing data and keeps erased users' ids.
+
+Proposals beyond this must include measured row and byte growth and the latency
+of existing reads.
+
+## Enkrypt usage ledger
+
+`enkrypt_usage_v2` has one row per Enkrypt guardrail call, in monthly
+partitions. It bills guardrail charges and feeds the organization request logs,
+and its bytes are paid on every call, in the table and every index. A new
+column:
+
+- Stores repeating text, such as models, projects, sessions, providers,
+  decisions, detectors or error categories, as a lookup id. Reuse
+  `usage_model`, `usage_project`, `usage_session` or `enkrypt_usage_decision`,
+  `_guardrail` and `_detector`, and bound values first, as the writer does for
+  model ids.
+- Uses `organization_numeric_id` and `user_numeric_id`, and the smallest type:
+  `smallint` for closed sets, `integer` for lookups, `bigint` only for ids that
+  grow with traffic.
+- Is null when unknown or absent, never a sentinel such as `0`, an empty array
+  or a nil UUID.
+- Holds nothing available elsewhere. Inference details are one join away
+  through `microdollar_usage_id`; per-scan diagnostics belong in the guardrail
+  report, archived in R2 by `lib/r2/kilo-routing-decision.ts`.
+- Holds no user content (scanned text, prompts, responses, Enkrypt
+  explanations), no JSON, and no arrays except short lists of lookup ids.
+
+Added columns go at the end of the physical row, so check row size with
+`pg_column_size`. Add no foreign keys and no index without a reader. Resolve new
+lookups in the single id statement of `recordEnkryptUsageLocally`. A proposal
+for a new column states its measured bytes per row.
 
 ## User IDs
 

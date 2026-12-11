@@ -1,0 +1,14 @@
+workload: ci-cloud-catalog-merge
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production-catalog-merge
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main]
+  events: [push]
+scopes:
+  - web:mcp-catalog-token.mint
+secrets: []

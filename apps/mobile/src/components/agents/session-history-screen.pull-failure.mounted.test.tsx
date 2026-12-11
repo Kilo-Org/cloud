@@ -18,6 +18,7 @@ const listState = vi.hoisted(() => ({
   isError: false,
   storedIsPending: false,
   storedIsFetching: false,
+  storedIsPaused: false,
 }));
 
 const refetchControl = vi.hoisted(() => {
@@ -186,7 +187,10 @@ vi.mock('@/lib/a11y/status-announcement', () => ({
   useStatusAnnouncement: vi.fn(),
 }));
 vi.mock('@/lib/tab-bar-layout', () => ({ getEffectiveTabBarHeight: () => 60 }));
-vi.mock('@/components/context-control', () => ({ ContextControl: 'ContextControl' }));
+vi.mock('@/components/context-control', () => ({
+  CONTEXT_CONTROL_INLINE_MIN_DP: 21,
+  ContextControl: 'ContextControl',
+}));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/agents/session-filter-button', () => ({
@@ -231,6 +235,7 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
       activeIsError: false,
       storedIsError: listState.isError,
       storedIsPending: listState.storedIsPending,
+      storedIsPaused: listState.storedIsPaused,
       storedIsFetching: listState.storedIsFetching,
       storedFetchedSinceMount: true,
       storedLoadedPageCount: 1,
@@ -246,6 +251,7 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
     isError: false,
     isFetching: false,
     isPending: false,
+    isPaused: false,
     hasNextPage: false,
     isFetchingNextPage: false,
     isFetchNextPageError: false,

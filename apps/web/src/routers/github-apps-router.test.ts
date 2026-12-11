@@ -1,17 +1,37 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration, User } from '@kilocode/db/schema';
+import { admin_action_audit_logs } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, inArray } from 'drizzle-orm';
+import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import type { Owner } from '@/lib/integrations/core/types';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import type {
+  getGitHubAppCredentials,
+  GitHubAppType,
+} from '@/lib/integrations/platforms/github/app-selector';
 import type { UpsertPlatformIntegrationResult } from '@/lib/integrations/db/platform-integrations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
+import type * as UtilsServerModule from '@kilocode/web-shared/lib/utils.server';
+import type * as GithubAppsRouterModule from './github-apps-router';
+import type * as SigningKeyModule from '@/lib/integrations/platforms/github/signing-key';
+import {
+  GITHUB_LISTING_BUDGET_MESSAGE,
+  GitHubListingBudgetExceededError,
+} from '@/lib/integrations/platforms/github/listing-budget';
+import { GitHubSigningKeyError } from '@/lib/integrations/platforms/github/signing-key';
 
 type TestIntegration = {
   id: string;
   platform_installation_id: string;
   platform_account_login: string;
   github_app_type: GitHubAppType | null;
+  owned_by_user_id?: string | null;
+  owned_by_organization_id?: string | null;
 };
 
 type InstallationDetails = {
@@ -79,8 +99,41 @@ const mockEnsureOrganizationAccess =
       roles?: readonly OrganizationRole[]
     ) => Promise<OrganizationRole>
   >();
+const mockRequireOrganizationStaffAuthority =
+  jest.fn<(ctx: { user: User }, organizationId: string) => Promise<unknown>>();
+const mockResolveOrganizationAccess = jest.fn<
+  (
+    ctx: { user: User },
+    organizationId: string,
+    roles?: readonly OrganizationRole[]
+  ) => Promise<OrganizationAccess>
+>(async (ctx, organizationId, roles) => ({
+  kind: 'member',
+  role: await mockEnsureOrganizationAccess(ctx, organizationId, roles),
+}));
+type CreateAuditLog = typeof OrganizationAuditLogsModule.createAuditLog;
+const mockCreateAuditLog = jest.fn<CreateAuditLog>();
+let mockRealCreateAuditLog: CreateAuditLog;
 const mockGetGitHubAppTypeForOrganization =
   jest.fn<(organizationId: string | null) => Promise<GitHubAppType>>();
+const mockListBranches =
+  jest.fn<
+    (
+      owner: Owner,
+      integrationId: string,
+      repositoryFullName: string
+    ) => Promise<{ branches: Array<{ name: string; isDefault: boolean }> }>
+  >();
+const mockLogExceptInTest = jest.fn();
+const mockGetWorkflowGitHubIntegrationById = jest.fn<(integrationId: string) => Promise<unknown>>();
+const mockGetGitHubReviewOrganizationFamily =
+  jest.fn<(...args: unknown[]) => Promise<{ organizationIds: string[] }>>();
+const mockListGitHubReviewRepositoryAssignments =
+  jest.fn<
+    (...args: unknown[]) => Promise<Array<{ repository_id: number; organization_id: string }>>
+  >();
+const mockAssignGitHubReviewRepository = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockUnassignGitHubReviewRepository = jest.fn<(...args: unknown[]) => Promise<boolean>>();
 const mockCreateInstallState =
   jest.fn<
     (input: {
@@ -94,28 +147,129 @@ const mockCreateInstallState =
 const mockObserveGitHubInstallationLifecycle = jest.fn();
 const mockBindGitHubIntegrationToCanonicalInstallation = jest.fn();
 
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  getWorkflowGitHubIntegrationById: (integrationId: string) =>
+    mockGetWorkflowGitHubIntegrationById(integrationId),
+  getGitHubReviewOrganizationFamily: (...args: unknown[]) =>
+    mockGetGitHubReviewOrganizationFamily(...args),
+  listGitHubReviewRepositoryAssignments: (...args: unknown[]) =>
+    mockListGitHubReviewRepositoryAssignments(...args),
+  assignGitHubReviewRepository: (...args: unknown[]) => mockAssignGitHubReviewRepository(...args),
+  unassignGitHubReviewRepository: (...args: unknown[]) =>
+    mockUnassignGitHubReviewRepository(...args),
+  getHealthyOrganizationLinkForInstallation: jest.fn(),
+}));
+
 jest.mock('@/lib/integrations/github-apps-service', () => ({
   listIntegrations: (owner: Owner) => mockListIntegrations(owner),
   listNativelyUninstallableIds: (integrations: readonly PlatformIntegration[]) =>
     mockListNativelyUninstallableIds(integrations),
   uninstallApp: () => mockUninstallApp(),
   checkUserPendingInstallation: (userId: string) => mockCheckUserPendingInstallation(userId),
+  listBranches: (owner: Owner, integrationId: string, repositoryFullName: string) =>
+    mockListBranches(owner, integrationId, repositoryFullName),
   cancelPendingInstallation: (owner: Owner, integrationId: string) =>
     mockCancelPendingInstallation(owner, integrationId),
 }));
 
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: (
-    ctx: { user: User },
-    organizationId: string,
-    roles?: readonly OrganizationRole[]
-  ) => mockEnsureOrganizationAccess(ctx, organizationId, roles),
-}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    // Keep the credential guards real: the tenant-bound cases below must see
+    // the boundary the router applies in production.
+    assertSignedOrganizationTarget: actual.assertSignedOrganizationTarget,
+    assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
+    assertOrganizationSso: actual.assertOrganizationSso,
+    ensureOrganizationAccess: (
+      ctx: { user: User },
+      organizationId: string,
+      roles?: readonly OrganizationRole[]
+    ) => mockEnsureOrganizationAccess(ctx, organizationId, roles),
+    resolveOrganizationAccess: (
+      ctx: { user: User },
+      organizationId: string,
+      roles?: readonly OrganizationRole[]
+    ) => mockResolveOrganizationAccess(ctx, organizationId, roles),
+    requireOrganizationStaffAuthority: (ctx: { user: User }, organizationId: string) =>
+      mockRequireOrganizationStaffAuthority(ctx, organizationId),
+    ensureMemberOrganizationAccess: (
+      user: User,
+      organizationId: string,
+      roles?: readonly OrganizationRole[]
+    ) => mockEnsureOrganizationAccess({ user }, organizationId, roles),
+  };
+});
+
+// Pass through to the real audit writer; only the isolated organization cancel
+// cases below replace it.
+jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => {
+  const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
+    '@kilocode/web-shared/lib/organizations/organization-audit-logs'
+  );
+  mockRealCreateAuditLog = actual.createAuditLog;
+  mockCreateAuditLog.mockImplementation(mockRealCreateAuditLog);
+  return {
+    ...actual,
+    createAuditLog: (entry: Parameters<typeof actual.createAuditLog>[0]) =>
+      mockCreateAuditLog(entry),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const actual = jest.requireActual<typeof UtilsServerModule>(
+    '@kilocode/web-shared/lib/utils.server'
+  );
+  return {
+    ...actual,
+    logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+  };
+});
+
+const mockGetGitHubAppCredentials = jest.fn<typeof getGitHubAppCredentials>();
 
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
-  getGitHubAppCredentials: jest.fn(),
+  getGitHubAppCredentials: (...args: Parameters<typeof getGitHubAppCredentials>) =>
+    mockGetGitHubAppCredentials(...args),
   getGitHubAppTypeForOrganization: (organizationId: string | null) =>
     mockGetGitHubAppTypeForOrganization(organizationId),
+}));
+
+type AuthorizationStatus = {
+  authorizationId: string | null;
+  credentialVersion: number | null;
+  githubLogin: string | null;
+  revokedAt: string | null;
+  credentialSource: 'github_app' | 'provided_token' | null;
+  expiresAt: string | null;
+  connected: boolean;
+  revoked: boolean;
+  grantBound: boolean;
+  grantReconnectRequired: boolean;
+  reconnectRequired: boolean;
+  signingKeyVersion: number;
+  signingKeyEnabled: boolean;
+  signingKey: { publicKey: string; updatedAt: string | null } | null;
+  commitEmail: string | null;
+};
+
+const mockGetGitHubUserAuthorizationStatus =
+  jest.fn<(kiloUserId: string) => Promise<AuthorizationStatus>>();
+const mockCreateGitHubUserAuthorizationState =
+  jest.fn<
+    (userId: string, expected: unknown) => Promise<{ state: string; codeChallenge: string }>
+  >();
+
+jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
+  getGitHubUserAuthorizationStatus: (kiloUserId: string) =>
+    mockGetGitHubUserAuthorizationStatus(kiloUserId),
+  disconnectGitHubUserAuthorization: jest.fn(),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/user-authorization-state', () => ({
+  createGitHubUserAuthorizationState: (userId: string, expected: unknown) =>
+    mockCreateGitHubUserAuthorizationState(userId, expected),
 }));
 
 jest.mock('@/lib/integrations/github/install-state', () => ({
@@ -154,6 +308,7 @@ jest.mock('@/lib/integrations/db/github-installations', () => ({
 }));
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  ...(jest.requireActual('@/lib/integrations/platforms/github/adapter') as object),
   fetchGitHubInstallationDetails: (installationId: string, appType: GitHubAppType) =>
     mockFetchGitHubInstallationDetails(installationId, appType),
   fetchGitHubRepositories: (
@@ -167,8 +322,30 @@ jest.mock('@/lib/github-pr-review/dev-seed', () => ({
   seedUserGithubToken: (...args: [Record<string, unknown>]) => mockSeedUserGithubToken(...args),
 }));
 
-let createCaller: (ctx: { user: User }) => {
+const mockGenerateUserSigningKey =
+  jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
+const mockSetUserSigningKey = jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
+const mockRemoveUserSigningKey =
+  jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
+jest.mock('@/lib/integrations/platforms/github/signing-key', () => {
+  const actual = jest.requireActual(
+    '@/lib/integrations/platforms/github/signing-key'
+  ) as typeof SigningKeyModule;
+  return {
+    ...actual,
+    generateGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
+      mockGenerateUserSigningKey(kiloUserId, input),
+    setGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
+      mockSetUserSigningKey(kiloUserId, input),
+    removeGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
+      mockRemoveUserSigningKey(kiloUserId, input),
+  };
+});
+
+let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
   provideUserToken: (input: unknown) => Promise<unknown>;
+  connectUserAuthorization: () => Promise<{ authorizationUrl: string }>;
+  getUserAuthorization: () => Promise<unknown>;
   listIntegrations: (input?: { organizationId?: string }) => Promise<unknown[]>;
   listOrganizationInstallations: (input: { organizationId: string }) => Promise<{
     canAdd: boolean;
@@ -222,6 +399,36 @@ let createCaller: (ctx: { user: User }) => {
     organizationId?: string;
     integrationId: string;
   }) => Promise<{ success: boolean }>;
+  listBranches: (input: {
+    organizationId?: string;
+    integrationId: string;
+    repositoryFullName: string;
+  }) => Promise<{ branches: Array<{ name: string; isDefault: boolean }> }>;
+  listReviewRepositoryAssignments: (input: {
+    organizationId: string;
+    integrationId: string;
+  }) => Promise<unknown>;
+  assignReviewRepository: (input: {
+    organizationId: string;
+    integrationId: string;
+    repositoryId: number;
+    targetOrganizationId: string;
+  }) => Promise<{ success: boolean }>;
+  unassignReviewRepository: (input: {
+    organizationId: string;
+    integrationId: string;
+    repositoryId: number;
+  }) => Promise<{ success: boolean }>;
+  generateUserSigningKey: (input: {
+    expected: { authorizationId: string; signingKeyVersion: number };
+  }) => Promise<unknown>;
+  setUserSigningKey: (input: {
+    privateKey: string;
+    expected: { authorizationId: string; signingKeyVersion: number };
+  }) => Promise<unknown>;
+  removeUserSigningKey: (input: {
+    expected: { authorizationId: string; signingKeyVersion: number };
+  }) => Promise<unknown>;
 };
 
 describe('personal GitHub token submission', () => {
@@ -263,9 +470,99 @@ describe('personal GitHub token submission', () => {
   });
 });
 
+describe('personal commit signing key mutations', () => {
+  const expected = {
+    authorizationId: '00000000-0000-4000-8000-000000000002',
+    signingKeyVersion: 0,
+  };
+
+  beforeEach(() => {
+    mockGenerateUserSigningKey.mockReset();
+    mockSetUserSigningKey.mockReset();
+    mockRemoveUserSigningKey.mockReset();
+  });
+
+  it('passes the signed-in user and expected revision to the store', async () => {
+    mockGenerateUserSigningKey.mockResolvedValue({
+      publicKey: 'ssh-ed25519 AAAA',
+      signingKeyVersion: 1,
+    });
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    await expect(caller.generateUserSigningKey({ expected })).resolves.toEqual({
+      publicKey: 'ssh-ed25519 AAAA',
+      signingKeyVersion: 1,
+    });
+    expect(mockGenerateUserSigningKey).toHaveBeenCalledWith('personal-user', { expected });
+  });
+
+  it('maps fixed signing-key reasons to fixed tRPC errors', async () => {
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    mockSetUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('invalid_signing_key'));
+    await expect(
+      caller.setUserSigningKey({ privateKey: 'not-a-key', expected })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'invalid_signing_key' });
+
+    mockRemoveUserSigningKey.mockRejectedValueOnce(
+      new GitHubSigningKeyError('connection_conflict')
+    );
+    await expect(caller.removeUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'connection_conflict',
+    });
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('feature_disabled'));
+    await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'feature_disabled',
+    });
+  });
+
+  it('hides storage errors behind a fixed message for every signing mutation', async () => {
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    const storageError = () =>
+      new Error(
+        'Failed query: select "user_github_app_tokens"."id" from "user_github_app_tokens" where "kilo_user_id" = $1 params: personal-user'
+      );
+    const expectFixed = async (call: () => Promise<unknown>) => {
+      const error = await call().catch((failure: unknown) => failure);
+      expect(error).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'signing_key_unavailable',
+      });
+      expect((error as Error).message).not.toContain('personal-user');
+      expect((error as { cause?: unknown }).cause).toBeUndefined();
+    };
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.generateUserSigningKey({ expected }));
+
+    mockSetUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.setUserSigningKey({ privateKey: 'not-a-key', expected }));
+
+    mockRemoveUserSigningKey.mockRejectedValueOnce(storageError());
+    await expectFixed(() => caller.removeUserSigningKey({ expected }));
+  });
+
+  it('rejects private key input outside the strict schema', async () => {
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+    await expect(
+      caller.setUserSigningKey({
+        privateKey: 'x'.repeat(4097),
+        expected,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.setUserSigningKey({ privateKey: 'x', expected, extra: true } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+let githubAppsRouter: typeof GithubAppsRouterModule.githubAppsRouter;
+
 beforeAll(async () => {
   const mod = await import('./github-apps-router');
   createCaller = createCallerFactory(mod.githubAppsRouter);
+  githubAppsRouter = mod.githubAppsRouter;
 });
 
 const organizationId = '00000000-0000-4000-8000-000000000001';
@@ -316,6 +613,98 @@ function organizationIntegration(): PlatformIntegration {
     updated_at: timestamp,
   };
 }
+
+describe('githubAppsRouter review repository assignments', () => {
+  it('denies repository assignment to a caller who cannot manage the installation organization', async () => {
+    mockEnsureOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      })
+    );
+
+    const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+
+    await expect(
+      caller.assignReviewRepository({
+        organizationId,
+        integrationId,
+        repositoryId: 123,
+        targetOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      organizationId,
+      organizationManageRoles
+    );
+  });
+
+  it('refuses with CONFLICT when the assignment moved tenants concurrently', async () => {
+    mockGetWorkflowGitHubIntegrationById.mockResolvedValue({
+      ...organizationIntegration(),
+      github_installation_id: '98765',
+      repositories: [{ id: 123, name: 'widgets', full_name: 'acme/widgets', private: false }],
+    });
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockGetGitHubReviewOrganizationFamily.mockResolvedValue({
+      organizationIds: [organizationId],
+    });
+    mockListGitHubReviewRepositoryAssignments.mockResolvedValue([
+      { repository_id: 123, organization_id: organizationId },
+    ]);
+    mockAssignGitHubReviewRepository.mockResolvedValue(null);
+    const caller = createCaller({
+      user: { id: 'owner-user', is_admin: false } as User,
+      signedOrganizationId: organizationId,
+    });
+
+    await expect(
+      caller.assignReviewRepository({
+        organizationId,
+        integrationId,
+        repositoryId: 123,
+        targetOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mockAssignGitHubReviewRepository).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedOrganizationId: organizationId })
+    );
+  });
+
+  it.each([false, true])(
+    'handles an absent guarded delete (assignment existed: %s)',
+    async exists => {
+      mockGetWorkflowGitHubIntegrationById.mockResolvedValue({
+        ...organizationIntegration(),
+        github_installation_id: '98765',
+      });
+      mockEnsureOrganizationAccess.mockResolvedValue('owner');
+      mockGetGitHubReviewOrganizationFamily.mockResolvedValue({
+        organizationIds: [organizationId],
+      });
+      mockListGitHubReviewRepositoryAssignments.mockResolvedValue(
+        exists ? [{ repository_id: 123, organization_id: organizationId }] : []
+      );
+      mockUnassignGitHubReviewRepository.mockClear().mockResolvedValue(false);
+      const caller = createCaller({
+        user: { id: 'owner-user', is_admin: false } as User,
+        signedOrganizationId: organizationId,
+      });
+      const result = caller.unassignReviewRepository({
+        organizationId,
+        integrationId,
+        repositoryId: 123,
+      });
+      if (exists) {
+        await expect(result).rejects.toMatchObject({ code: 'CONFLICT' });
+      } else {
+        await expect(result).resolves.toEqual({ success: true });
+        expect(mockUnassignGitHubReviewRepository).not.toHaveBeenCalled();
+      }
+    }
+  );
+});
 
 describe('githubAppsRouter organization install capability', () => {
   beforeEach(() => {
@@ -588,6 +977,63 @@ describe('githubAppsRouter organization install capability', () => {
     expect(mockCreateInstallState).not.toHaveBeenCalled();
   });
 
+  it('refuses a credential signed for another organization before minting install state', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    const caller = createCaller({
+      user: { id: 'user-1', is_admin: false } as User,
+      signedOrganizationId: '00000000-0000-4000-8000-00000000000b',
+    });
+
+    await expect(caller.mintInstallState({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    // The tenant guard decides before membership and before any state exists.
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockCreateInstallState).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal install state for a credential that signs an organization', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    const caller = createCaller({
+      user: { id: 'user-1', is_admin: false } as User,
+      signedOrganizationId: organizationId,
+    });
+
+    await expect(caller.mintInstallState({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    // The tenant guard decides before any install state, personal or not, exists.
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockGetGitHubAppTypeForOrganization).not.toHaveBeenCalled();
+    expect(mockCreateInstallState).not.toHaveBeenCalled();
+
+    // A personal credential signs no organization and keeps minting its personal state.
+    const personal = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+    await expect(personal.mintInstallState({})).resolves.toEqual({ token: 'install-token' });
+    expect(mockCreateInstallState).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerType: 'user', ownerId: 'user-1' })
+    );
+  });
+
+  it('mints install state for the organization its credential signs', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    const caller = createCaller({
+      user: { id: 'user-1', is_admin: false } as User,
+      signedOrganizationId: organizationId,
+    });
+
+    await expect(caller.mintInstallState({ organizationId })).resolves.toEqual({
+      token: 'install-token',
+    });
+    expect(mockCreateInstallState).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerId: organizationId })
+    );
+  });
+
   it('preserves upstream uninstall behavior while connection management is disabled', async () => {
     delete process.env.GITHUB_CONNECTION_MANAGEMENT_ENABLED;
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
@@ -720,6 +1166,62 @@ describe('githubAppsRouter.refreshInstallation', () => {
       appType: 'standard',
     });
   });
+
+  it('answers a listing past the pagination budget as PAYLOAD_TOO_LARGE', async () => {
+    mockFetchGitHubRepositories.mockRejectedValue(
+      new GitHubListingBudgetExceededError(
+        'GitHub pagination limit exceeded: repository listing returned more than 100 pages'
+      )
+    );
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+
+    await expect(caller.refreshInstallation()).rejects.toMatchObject({
+      code: 'PAYLOAD_TOO_LARGE',
+      message: GITHUB_LISTING_BUDGET_MESSAGE,
+    });
+
+    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+  });
+
+  it('answers a GitHub organization IP allow-list denial with a clear FORBIDDEN error', async () => {
+    mockFetchGitHubInstallationDetails.mockRejectedValue(
+      Object.assign(
+        new Error('The organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'),
+        { status: 403 }
+      )
+    );
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+
+    await expect(caller.refreshInstallation()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'The GitHub organization IP allow list blocks Kilo from refreshing this integration. Ask a GitHub organization administrator to review the allow list.',
+    });
+
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        '{"event":"github.refresh_installation_ip_allow_list_denied","reason":"github_ip_allow_list"}',
+      ],
+    ]);
+    expect(mockObserveGitHubInstallationLifecycle).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, 'Resource not accessible by integration'],
+    [500, 'The organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'],
+  ])('leaves an unrelated GitHub error (%s) unchanged', async (status, message) => {
+    const failure = Object.assign(new Error(message), { status });
+    mockFetchGitHubInstallationDetails.mockRejectedValue(failure);
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+
+    await expect(caller.refreshInstallation()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message,
+      cause: failure,
+    });
+
+    expect(mockLogExceptInTest).not.toHaveBeenCalled();
+  });
 });
 
 describe('githubAppsRouter.devSeedUserGithubToken', () => {
@@ -834,6 +1336,32 @@ describe('githubAppsRouter.devAddInstallation', () => {
     expect(details).not.toHaveProperty('kiloUserId');
     expect(details).not.toHaveProperty('githubUserId');
   });
+
+  it('answers a listing past the pagination budget as PAYLOAD_TOO_LARGE', async () => {
+    Object.assign(process.env, { NODE_ENV: 'development' });
+    mockFindIntegrationByInstallationId.mockResolvedValue({
+      id: 'integration-1',
+      platform_installation_id: '555',
+      platform_account_login: 'octocat',
+      github_app_type: 'standard',
+      owned_by_user_id: 'user-1',
+    });
+    mockFetchGitHubRepositories.mockRejectedValue(
+      new GitHubListingBudgetExceededError(
+        'GitHub pagination limit exceeded: repository listing returned more than 100 pages'
+      )
+    );
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+
+    await expect(
+      caller.devAddInstallation({ installationId: '555', accountLogin: 'octocat' })
+    ).rejects.toMatchObject({
+      code: 'PAYLOAD_TOO_LARGE',
+      message: GITHUB_LISTING_BUDGET_MESSAGE,
+    });
+
+    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+  });
 });
 
 describe('githubAppsRouter pending installation cancel', () => {
@@ -906,5 +1434,352 @@ describe('githubAppsRouter pending installation cancel', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
+  });
+});
+
+describe('githubAppsRouter listBranches', () => {
+  const githubIpAllowListMessage =
+    'The organization has an IP allow list enabled, and 192.0.2.1 is not permitted.';
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('answers a GitHub organization IP allow-list denial with a clear FORBIDDEN error', async () => {
+    mockListBranches.mockRejectedValue(
+      Object.assign(new Error(githubIpAllowListMessage), { status: 403 })
+    );
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(
+      caller.listBranches({ integrationId, repositoryFullName: 'o/r' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.",
+    });
+
+    expect(mockListBranches).toHaveBeenCalledWith(
+      { type: 'user', id: 'user-1' },
+      integrationId,
+      'o/r'
+    );
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['{"event":"github.list_branches_ip_allow_list_denied","reason":"github_ip_allow_list"}'],
+    ]);
+  });
+
+  it('answers the HTTP endpoint with 403 and the actionable message', async () => {
+    mockListBranches.mockRejectedValue(
+      Object.assign(new Error(githubIpAllowListMessage), { status: 403 })
+    );
+    const router = createTRPCRouter({ githubApps: githubAppsRouter });
+    const input = encodeURIComponent(JSON.stringify({ integrationId, repositoryFullName: 'o/r' }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(`http://example.com/api/trpc/githubApps.listBranches?input=${input}`),
+      router,
+      createContext: async () => ({ user: { id: 'user-1', is_admin: false } as User }),
+    });
+
+    expect(response.status).toBe(403);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      error: {
+        message:
+          "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.",
+        data: { code: 'FORBIDDEN' },
+      },
+    });
+  });
+
+  it.each([
+    [403, 'Resource not accessible by integration'],
+    [500, githubIpAllowListMessage],
+  ])('leaves an unrelated GitHub error (%s) unchanged', async (status, message) => {
+    const failure = Object.assign(new Error(message), { status });
+    mockListBranches.mockRejectedValue(failure);
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(
+      caller.listBranches({ integrationId, repositoryFullName: 'o/r' })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message,
+      cause: failure,
+    });
+
+    expect(mockLogExceptInTest).not.toHaveBeenCalled();
+  });
+});
+
+describe('githubAppsRouter organization pending installation cancel', () => {
+  const otherRequester = {
+    id: integrationId,
+    platform_installation_id: '98765',
+    platform_account_login: 'existing-org',
+    github_app_type: 'standard',
+    kilo_requester_user_id: 'someone-else',
+  };
+  const staffActorIds = ['staff-1', 'user-1'];
+
+  function auditRows() {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'github_app.pending_installation.cancel'),
+          inArray(admin_action_audit_logs.actor_id, staffActorIds)
+        )
+      );
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    delete process.env.SUPPORT_ACCESS_ENABLED;
+    mockGetIntegrationForOwner.mockResolvedValue(otherRequester as TestIntegration);
+    mockCancelPendingInstallation.mockResolvedValue({ success: true });
+    // A real membership unless a test names another access kind.
+    mockResolveOrganizationAccess.mockImplementation(async (ctx, organizationId, roles) => ({
+      kind: 'member',
+      role: await mockEnsureOrganizationAccess(ctx, organizationId, roles),
+    }));
+    // Isolated: records nothing and answers the row the writer would return.
+    mockCreateAuditLog.mockImplementation(async entry => ({
+      id: 'audit-log',
+      created_at: new Date(0).toISOString(),
+      action: entry.action,
+      actor_email: entry.actor_email,
+      actor_id: entry.actor_id,
+      actor_name: entry.actor_name,
+      message: entry.message,
+      organization_id: entry.organization_id,
+      details: entry.details ?? null,
+    }));
+  });
+
+  afterEach(async () => {
+    mockCreateAuditLog.mockImplementation(mockRealCreateAuditLog);
+    await db
+      .delete(admin_action_audit_logs)
+      .where(inArray(admin_action_audit_logs.actor_id, staffActorIds));
+  });
+
+  it.each(['owner', 'admin'] as const)(
+    'lets a staff %s cancel without a staff grant or an admin audit row',
+    async role => {
+      mockEnsureOrganizationAccess.mockResolvedValue(role);
+      const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+      await expect(
+        caller.cancelPendingInstallation({ organizationId, integrationId })
+      ).resolves.toEqual({ success: true });
+
+      expect(mockRequireOrganizationStaffAuthority).not.toHaveBeenCalled();
+      expect(await auditRows()).toHaveLength(0);
+    }
+  );
+
+  it('audits a non-member platform admin whose admission synthesizes an owner role', async () => {
+    mockResolveOrganizationAccess.mockResolvedValue({ kind: 'legacy_admin', role: 'owner' });
+    mockRequireOrganizationStaffAuthority.mockResolvedValue({});
+    const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+    await expect(
+      caller.cancelPendingInstallation({ organizationId, integrationId })
+    ).resolves.toEqual({ success: true });
+
+    const rows = await auditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      actor_id: 'staff-1',
+      action: 'github_app.pending_installation.cancel',
+      outcome: 'success',
+      target_type: 'organization',
+      target_id: organizationId,
+    });
+  });
+
+  it('requires a verified staff grant for a staff member without a managing role', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockRequireOrganizationStaffAuthority.mockResolvedValue({});
+    const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+    await expect(
+      caller.cancelPendingInstallation({ organizationId, integrationId })
+    ).resolves.toEqual({ success: true });
+
+    expect(mockRequireOrganizationStaffAuthority).toHaveBeenCalledTimes(1);
+    expect(mockRequireOrganizationStaffAuthority.mock.calls[0]?.[1]).toBe(organizationId);
+    expect(await auditRows()).toHaveLength(1);
+  });
+
+  it('records a failed staff cancellation as a failure row and rethrows', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockRequireOrganizationStaffAuthority.mockResolvedValue({});
+    mockCancelPendingInstallation.mockRejectedValue(new Error('github down'));
+    const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+    await expect(
+      caller.cancelPendingInstallation({ organizationId, integrationId })
+    ).rejects.toThrow('github down');
+
+    const rows = await auditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      outcome: 'failure',
+      metadata: { integrationId, errorCode: 'Error' },
+    });
+  });
+
+  it('cancels nothing when the staff grant is refused', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockRequireOrganizationStaffAuthority.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Reauthentication required' })
+    );
+    const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+    await expect(
+      caller.cancelPendingInstallation({ organizationId, integrationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Reauthentication required' });
+
+    expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
+    expect(mockCreateAuditLog).not.toHaveBeenCalled();
+    expect(await auditRows()).toHaveLength(0);
+  });
+
+  it('refuses staff without a grant attempt when support access is enabled', async () => {
+    process.env.SUPPORT_ACCESS_ENABLED = 'true';
+    try {
+      mockEnsureOrganizationAccess.mockResolvedValue('member');
+      const caller = createCaller({ user: { id: 'staff-1', is_admin: true } as User });
+
+      await expect(
+        caller.cancelPendingInstallation({ organizationId, integrationId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
+
+      expect(mockRequireOrganizationStaffAuthority).not.toHaveBeenCalled();
+      expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
+      expect(await auditRows()).toHaveLength(0);
+    } finally {
+      delete process.env.SUPPORT_ACCESS_ENABLED;
+    }
+  });
+
+  it('refuses an ordinary member who did not request the install', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(
+      caller.cancelPendingInstallation({ organizationId, integrationId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(mockRequireOrganizationStaffAuthority).not.toHaveBeenCalled();
+    expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
+    expect(await auditRows()).toHaveLength(0);
+  });
+});
+
+describe('githubAppsRouter user authorization', () => {
+  const liveAuthorizationId = '00000000-0000-4000-8000-000000000010';
+
+  function authorizationStatus(overrides: Partial<AuthorizationStatus> = {}): AuthorizationStatus {
+    return {
+      authorizationId: liveAuthorizationId,
+      credentialVersion: 3,
+      githubLogin: 'octocat',
+      revokedAt: null,
+      credentialSource: 'github_app',
+      expiresAt: null,
+      connected: true,
+      revoked: false,
+      grantBound: true,
+      grantReconnectRequired: false,
+      reconnectRequired: false,
+      signingKeyVersion: 0,
+      signingKeyEnabled: false,
+      signingKey: null,
+      commitEmail: null,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetGitHubAppCredentials.mockResolvedValue({
+      appId: '1',
+      privateKey: 'synthetic-private-key',
+      clientId: 'github-client-id',
+      clientSecret: 'synthetic-client-secret',
+      appName: 'KiloConnect',
+      webhookSecret: 'synthetic-webhook-secret',
+    });
+  });
+
+  it('returns the status read verbatim, including the grant binding', async () => {
+    const status = authorizationStatus({ grantBound: false });
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(status);
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    await expect(caller.getUserAuthorization()).resolves.toEqual(status);
+  });
+
+  it('starts a reconnect for a live connection that never bound a grant', async () => {
+    // The legacy fallback keeps serving this connection, so the gate never asks for the reconnect;
+    // the user may still choose it, and the router must allow it.
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(
+      authorizationStatus({ grantBound: false, grantReconnectRequired: false })
+    );
+    mockCreateGitHubUserAuthorizationState.mockResolvedValue({
+      state: 'synthetic-state',
+      codeChallenge: 'synthetic-challenge',
+    });
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    const result = await caller.connectUserAuthorization();
+
+    expect(new URL(result.authorizationUrl).searchParams.get('state')).toBe('synthetic-state');
+    expect(mockCreateGitHubUserAuthorizationState).toHaveBeenCalledWith('personal-user', {
+      authorizationId: liveAuthorizationId,
+      credentialVersion: 3,
+    });
+  });
+
+  it('refuses a second account while the live connection keeps its grant', async () => {
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(authorizationStatus());
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    await expect(caller.connectUserAuthorization()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Disconnect your current GitHub identity before connecting another account',
+    });
+    expect(mockCreateGitHubUserAuthorizationState).not.toHaveBeenCalled();
+  });
+
+  it('connects a first account that has no authorization yet', async () => {
+    mockGetGitHubUserAuthorizationStatus.mockResolvedValue(
+      authorizationStatus({
+        authorizationId: null,
+        credentialVersion: null,
+        githubLogin: null,
+        credentialSource: null,
+        connected: false,
+        grantBound: false,
+      })
+    );
+    mockCreateGitHubUserAuthorizationState.mockResolvedValue({
+      state: 'synthetic-state',
+      codeChallenge: 'synthetic-challenge',
+    });
+    const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
+
+    await caller.connectUserAuthorization();
+
+    expect(mockCreateGitHubUserAuthorizationState).toHaveBeenCalledWith('personal-user', {
+      authorizationId: null,
+      credentialVersion: null,
+    });
   });
 });

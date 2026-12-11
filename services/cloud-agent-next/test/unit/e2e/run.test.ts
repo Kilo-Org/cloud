@@ -1,4 +1,9 @@
+import { once } from 'node:events';
+import { createServer, type RequestListener } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createDeployedScenarioEnvironment } from '../../e2e/capabilities-deployed.js';
+import { DEFAULT_CONFIG, resolveStreamTicket, trpcCall } from '../../e2e/client.js';
 
 import {
   buildDeployedConfig,
@@ -269,7 +274,7 @@ describe('buildDeployedConfig', () => {
   };
   const env = {
     workerUrl: 'https://worker.example.test',
-    backendUrl: 'https://api.kilo.ai',
+    backendUrl: 'https://backend.example.test',
     fakeLlmUrl: 'https://fake.example.test',
     authFile: '/tmp/auth.json',
     fakeLlmAdminToken: 'admin-token',
@@ -277,37 +282,151 @@ describe('buildDeployedConfig', () => {
     auth,
   };
 
-  it('uses the bearer token, no nextAuthSecret, and identity-only user', () => {
-    const config = buildDeployedConfig(env, auth);
+  it('keeps the source bearer out of the Worker config', () => {
+    const config = buildDeployedConfig(env);
 
-    // Never assert on the token value itself: it must not reach assertion output.
-    expect(config.bearerToken).toBeDefined();
-    expect(config.nextAuthSecret).toBeUndefined();
+    expect(config).not.toHaveProperty('bearerToken');
+    expect(config.getBearerToken).toBeTypeOf('function');
+    expect(config).not.toHaveProperty('nextAuthSecret');
     expect('expectControlPlane' in config).toBe(false);
     expect(config.user).not.toHaveProperty('api_token_pepper');
     expect(config.user).toEqual({ id: 'usr_deployed', email: 'deployed@example.test' });
   });
 
-  it('forwards a control-token provider when supplied', () => {
-    const getBearerToken = async () => 'control-token';
-    const config = buildDeployedConfig(env, auth, { getBearerToken });
-    expect(config.getBearerToken).toBe(getBearerToken);
+  it('treats empty deployed overrides as unset so the defaults apply', () => {
+    const config = buildDeployedConfig(env, { gitUrl: '', model: '' });
+
+    expect(config.gitUrl).toBe(DEFAULT_CONFIG.gitUrl);
+    expect(config.model).toBe(DEFAULT_CONFIG.model);
+  });
+
+  async function startServer(listener: RequestListener) {
+    const server = createServer(listener);
+    const listening = once(server, 'listening');
+    server.listen(0, '127.0.0.1');
+    await listening;
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No fixture port');
+    return {
+      origin: `http://127.0.0.1:${address.port}`,
+      async close() {
+        const closed = once(server, 'close');
+        server.close();
+        await closed;
+      },
+    };
+  }
+
+  it('routes the source bearer only to the backend, uses control tokens at the Worker, and stops at redirects', async () => {
+    const redirectHits: string[] = [];
+    const backendCalls: Array<[string | undefined, boolean]> = [];
+    const workerCalls: Array<[string | undefined, string | undefined, boolean]> = [];
+    let redirectBackend = false;
+    let redirectWorker = false;
+    const backend = await startServer((req, res) => {
+      if (req.url === '/redirect-trap') {
+        redirectHits.push('backend');
+        res.writeHead(200).end();
+        return;
+      }
+      backendCalls.push([req.url, req.headers.authorization === `Bearer ${auth.token}`]);
+      if (redirectBackend) {
+        res.writeHead(307, { Location: '/redirect-trap' }).end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify(
+          req.url === '/api/cloud-agent-next/token'
+            ? { token: 'fixture-control', expiresAt: new Date(Date.now() + 600_000).toISOString() }
+            : { ticket: 'fixture-ticket' }
+        )
+      );
+    });
+    try {
+      const worker = await startServer((req, res) => {
+        workerCalls.push([
+          req.method,
+          req.url,
+          req.headers.authorization === 'Bearer fixture-control',
+        ]);
+        if (redirectWorker) {
+          res.writeHead(307, { Location: `${backend.origin}/redirect-trap` }).end();
+          return;
+        }
+        res.setHeader('Content-Type', 'application/json');
+        const payload =
+          req.url === '/__e2e/callbacks'
+            ? {
+                token: 'fixture-callback',
+                callbackUrl: `${worker.origin}/__e2e/callbacks/fixture-callback`,
+              }
+            : req.url?.startsWith('/__e2e/inspect/')
+              ? { logicalSandboxId: 'fixture', physicalProviderRef: null, physicalState: null }
+              : req.url?.startsWith('/__e2e/callbacks/')
+                ? { records: [] }
+                : { result: { data: { ok: true } } };
+        res.end(JSON.stringify(payload));
+      });
+      try {
+        const fixture = { ...env, workerUrl: worker.origin, backendUrl: backend.origin };
+        const config = buildDeployedConfig(fixture);
+        const surface = createDeployedScenarioEnvironment({
+          surfaceUrl: config.workerUrl,
+          internalApiSecret: config.internalApiSecret,
+          getBearerToken: config.getBearerToken,
+        });
+        const session = { cloudAgentSessionId: 'fixture-session', kiloSessionId: 'fixture-root' };
+        await expect(trpcCall(config, 'getSession', {})).resolves.toEqual({ ok: true });
+        await expect(resolveStreamTicket(config, session.cloudAgentSessionId)).resolves.toBe(
+          'fixture-ticket'
+        );
+        await expect(surface.sessionSandbox!.currentContainer(session)).resolves.toBeNull();
+        const callback = await surface.callbacks!.open();
+        await expect(callback.records()).resolves.toEqual([]);
+        await callback.close();
+        expect(backendCalls).toEqual([
+          ['/api/cloud-agent-next/token', true],
+          ['/api/cloud-agent-next/sessions/stream-ticket', true],
+        ]);
+        expect(workerCalls).toEqual([
+          ['POST', '/trpc/getSession', true],
+          ['GET', '/__e2e/inspect/allocation/fixture-session', true],
+          ['POST', '/__e2e/callbacks', true],
+          ['GET', '/__e2e/callbacks/fixture-callback', true],
+          ['DELETE', '/__e2e/callbacks/fixture-callback', true],
+        ]);
+
+        redirectBackend = true;
+        await expect(buildDeployedConfig(fixture).getBearerToken()).rejects.toThrow(/HTTP 307/);
+        await expect(resolveStreamTicket(config, session.cloudAgentSessionId)).rejects.toThrow(
+          /HTTP 307/
+        );
+        redirectWorker = true;
+        await expect(surface.callbacks!.open()).rejects.toThrow(/307/);
+        expect(redirectHits).toEqual([]);
+      } finally {
+        await worker.close();
+      }
+    } finally {
+      await backend.close();
+    }
   });
 
   it('carries the resolved e2e internal secret for prepare and the surface', () => {
-    const config = buildDeployedConfig(env, auth);
+    const config = buildDeployedConfig(env);
     expect(config.internalApiSecret).toBe('e2e-internal-secret-0123456789');
   });
 
   it('skips the balance check so the deployed user needs no funding', () => {
-    const config = buildDeployedConfig(env, auth);
+    const config = buildDeployedConfig(env);
     expect(config.skipBalanceCheck).toBe(true);
   });
 
   it('omits email when the deployed identity does not carry one', () => {
-    const config = buildDeployedConfig(env, {
-      token: 'deployed-token-value',
-      identity: { userId: 'usr_deployed', email: undefined },
+    const config = buildDeployedConfig({
+      ...env,
+      auth: { ...auth, identity: { userId: 'usr_deployed', email: undefined } },
     });
 
     expect(config.user).toEqual({ id: 'usr_deployed' });

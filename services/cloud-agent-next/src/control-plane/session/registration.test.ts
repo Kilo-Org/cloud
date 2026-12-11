@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { relative } from 'node:path';
 import jwt from 'jsonwebtoken';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CurrentSessionMetadataSchema } from '../../persistence/session-metadata.js';
@@ -13,7 +14,9 @@ import { matchesKiloPermissionPattern } from '../../shared/profile-permission-po
 import { buildGitHubReviewBashRules } from '../../shared/github-review-bash-rules.js';
 import { encryptWithPublicKey } from '../../utils/encryption.js';
 import { getSessionWorkspacePath, getWorktreeWorkspacePath } from '../../workspace.js';
+import { parseSessionAttachMcpServers } from '../../mcp-config.js';
 import { buildControlPlaneSessionRegistration } from './registration.js';
+import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import { controlPlaneSandboxSelectionSchema } from './sandbox-selection.js';
 
 function generateKeyPair() {
@@ -301,10 +304,6 @@ describe('egress policy registration', () => {
 
   it.each([
     { provider: 'cloudflare' },
-    {
-      provider: 'vercel',
-      byoc: { userId: 'owner-1', credentialId: '22222222-2222-4222-8222-222222222222' },
-    },
     { provider: 'cloudflare-containers', sandboxKind: 'shared' },
     { provider: 'cloudflare-containers', sandboxKind: 'code-review' },
   ])('restricts allowlist and audit policies to isolated containers: %j', placement => {
@@ -325,6 +324,21 @@ describe('egress policy registration', () => {
       controlPlaneSandboxSelectionSchema.safeParse({ ...placement, egressMode: 'unrestricted' })
         .success
     ).toBe(true);
+  });
+
+  it('accepts an allowlist on an isolated Vercel sandbox, but no audit without one', () => {
+    const vercel = {
+      provider: 'vercel',
+      byoc: { userId: 'owner-1', credentialId: '22222222-2222-4222-8222-222222222222' },
+    };
+    const parses = (policy: object) =>
+      controlPlaneSandboxSelectionSchema.safeParse({ ...vercel, ...policy }).success;
+    expect(parses({ egressMode: 'allowlist' })).toBe(true);
+    expect(parses({ egressMode: 'allowlist', egressAudit: true })).toBe(true);
+    expect(parses({ egressMode: 'unrestricted' })).toBe(true);
+    expect(parses({ egressAudit: true })).toBe(false);
+    expect(parses({ egressMode: 'unrestricted', egressAudit: true })).toBe(false);
+    expect(parses({ egressMode: 'allowlist', sandboxKind: 'shared' })).toBe(false);
   });
 });
 
@@ -407,7 +421,22 @@ describe('migrated origin permissions', () => {
       const { spec } = buildControlPlaneSessionRegistration(input, selection);
       expect(spec.permission).toMatchObject({
         question: 'deny',
-        edit: createdOnPlatform === 'security-remediation' ? 'allow' : 'deny',
+        edit:
+          createdOnPlatform === 'security-remediation'
+            ? {
+                '*': 'allow',
+                '.git': 'deny',
+                '.git/*': 'deny',
+                '*.git': 'deny',
+                '*.git/*': 'deny',
+                '.g?t': 'deny',
+                '.g?t/*': 'deny',
+                '.g*t': 'deny',
+                '.g*t/*': 'deny',
+                '*gitconfig*': 'deny',
+                '*/.git/config*': 'deny',
+              }
+            : 'deny',
         webfetch: 'deny',
         websearch: 'deny',
         codesearch: 'deny',
@@ -418,7 +447,7 @@ describe('migrated origin permissions', () => {
           ? {
               'git push': 'allow',
               'gh pr create': 'allow',
-              'git push --force': 'deny',
+              'git*push* -*': 'deny',
               curl: 'deny',
             }
           : {
@@ -490,6 +519,17 @@ describe('migrated origin permissions', () => {
     expect(Object.keys(agentBash ?? {}).some(pattern => publisherRules.includes(pattern))).toBe(
       true
     );
+    // The pull metadata read is one exact command for this session's own pull
+    // request; any added argument takes no decision.
+    expect(resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42')).toBe(
+      'allow'
+    );
+    expect(
+      resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42 -sX PATCH')
+    ).toBeUndefined();
+    expect(
+      resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/43')
+    ).toBeUndefined();
     // The session policy alone allows the read pattern to swallow the comment
     // write, which the stored entry refuses solely through the publisher rules.
     const command = 'gh pr diff 1 | gh pr comment 2 -b x';
@@ -835,17 +875,19 @@ describe('buildControlPlaneSessionRegistration MCP materialization', () => {
   });
 
   it('rejects a materialized config over the 80 KiB protocol limit with a static reason', () => {
+    // The profile schema applies the same budget, so build the materialized map
+    // directly: the attach frame keeps its own check for every other producer.
     const environment = Object.fromEntries(
       Array.from({ length: 50 }, (_, index) => [`KEY_${index}`, 'x'.repeat(2048)])
     );
-    expect(() =>
-      buildControlPlaneSessionRegistration(
-        metadata({
-          profile: { mcpServers: { local: { type: 'local', command: ['node'], environment } } },
-        }),
-        selection
-      )
-    ).toThrow(/Serialized MCP configuration exceeds the 80 KiB limit/);
+    const materialized = parseSessionAttachMcpServers({
+      local: { type: 'local', command: ['node'], environment },
+    });
+    expect(materialized).toEqual({
+      success: false,
+      reason:
+        'Invalid session.attach payload: Serialized MCP configuration exceeds the 80 KiB limit',
+    });
   });
 });
 
@@ -912,7 +954,11 @@ describe('buildControlPlaneSessionRegistration encrypted secrets', () => {
       task: 'deny',
       lsp: 'deny',
       bash: { '*': 'deny', 'bb pr current': 'allow', '*;*': 'deny' },
-      edit: { '*': 'deny' },
+    });
+    expect(registration.spec.permission?.edit).toEqual({
+      '*': 'deny',
+      [`${relative(registration.spec.directory, '/tmp/bb-12345')}/*`]: 'allow',
+      '/tmp/bb-12345/*': 'allow',
     });
   });
 
@@ -1386,5 +1432,38 @@ describe('continuation marker projection', () => {
   it('omits the marker for a normal session', () => {
     const { spec } = buildControlPlaneSessionRegistration(metadata(), selection);
     expect(spec.continuation).toBeUndefined();
+  });
+});
+
+describe('stored runtime skill projection', () => {
+  const storedSkills = [
+    {
+      name: 'review',
+      rawMarkdown: 'Review',
+      files: { 'legacy/./notes.md': 'legacy', 'scripts/run.sh': 'echo ok' },
+    },
+  ];
+
+  it('keeps the accepted companion entries when a stored route spec is parsed', () => {
+    const { spec } = buildControlPlaneSessionRegistration(metadata(), selection);
+    const parsed = controlPlaneRouteSpecSchema.parse(
+      projectStoredRouteSpec({ ...spec, runtimeSkills: storedSkills })
+    );
+    expect(parsed.runtimeSkills).toEqual([
+      { name: 'review', rawMarkdown: 'Review', files: { 'scripts/run.sh': 'echo ok' } },
+    ]);
+  });
+
+  it('keeps the wire schemas strict for the same skills', () => {
+    const { spec } = buildControlPlaneSessionRegistration(metadata(), selection);
+    expect(
+      controlPlaneRouteSpecSchema.safeParse({ ...spec, runtimeSkills: storedSkills }).success
+    ).toBe(false);
+    expect(
+      controlPlanePrepareInputSchema.safeParse({
+        spec: { ...spec, runtimeSkills: storedSkills },
+        credentials: buildControlPlaneSessionRegistration(metadata(), selection).credentials,
+      }).success
+    ).toBe(false);
   });
 });

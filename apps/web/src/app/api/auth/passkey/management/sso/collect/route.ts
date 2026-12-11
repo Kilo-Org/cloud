@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -9,6 +10,7 @@ import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizat
 import {
   collectPasskeyManagementSsoGrant,
   hasActiveNativeDeviceSession,
+  passkeyManagementBindingOf,
   readPasskeyManagementSsoRequest,
 } from '@/lib/auth/passkey-management';
 
@@ -31,6 +33,7 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
     adminOnly: false,
     requestHeaders: request.headers,
     requestPathname: COLLECT_PATH,
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
@@ -38,11 +41,17 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
   if (!auth.user) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
   }
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
+  const binding = passkeyManagementBindingOf(auth);
+  if (binding === null) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
-  const deviceSessionId = auth.deviceSessionId;
-  if (!(await hasActiveNativeDeviceSession({ deviceSessionId, userId: auth.user.id }))) {
+  if (
+    binding.kind === 'device-session' &&
+    !(await hasActiveNativeDeviceSession({
+      deviceSessionId: binding.deviceSessionId,
+      userId: auth.user.id,
+    }))
+  ) {
     return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
   }
 
@@ -58,7 +67,7 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
   const pending = await readPasskeyManagementSsoRequest({
     requestId: parsed.data.requestId,
     userId: auth.user.id,
-    deviceSessionId,
+    binding,
   });
   if (!pending) {
     return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });
@@ -85,7 +94,7 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
   const grant = await collectPasskeyManagementSsoGrant({
     requestId: parsed.data.requestId,
     userId: auth.user.id,
-    deviceSessionId,
+    binding,
   });
   if (!grant) {
     return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });

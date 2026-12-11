@@ -8,7 +8,19 @@ For `apps/web`, that skill replaces the root `DESIGN.md`. Its `src/tokens.cloud.
 
 ## Web Environment Variables
 
-When a shared web environment variable needs to be added or rotated across tracked dotenv files and Vercel deployments, tell the user to run `pnpm web:env set <VARIABLE>`. To fill a new Vercel project from an existing one, tell the user to run `pnpm web:env copy`. Agents must not run either command, even with `--dry-run`, because they read or prompt for secret values and write to external systems. This rule also applies to work under `scripts/web-env/`. See [DEVELOPMENT.md](../../DEVELOPMENT.md) for the user-run workflow.
+When a shared web environment variable needs to be added or rotated, add or rotate the secret in Infisical under the service's workload folder and grant the STS workload read. See [DEVELOPMENT.md](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret). Non-secret configuration may still be set on the Vercel project.
+
+## Webhook events bucket
+
+`R2_WEBHOOK_EVENTS_BUCKET_NAME` holds the `{ payload, headers }` of GitHub and
+GitLab `webhook_events_v2` rows at `YYYY/MM/DD/<id>.json` (UTC `created_at`).
+
+- Its R2 lifecycle rule must delete objects 30 days after upload, matching
+  `WEBHOOK_EVENTS_RETENTION_DAYS`; change both together. The rule is Cloudflare
+  configuration, not code.
+- Code never deletes these objects, including on release and user deletion.
+- Until the bucket and its access key are configured, rows store the payload
+  and headers instead. Readers check the row first and handle `NoSuchKey`.
 
 ## Client Server State
 

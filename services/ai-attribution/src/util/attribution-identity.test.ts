@@ -1,6 +1,16 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
-import { findAttributionIdentityRefusal } from './attribution-identity';
+
+const mockAdmitsInteractiveOrganizationCredential = jest.fn();
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  admitsInteractiveOrganizationCredential: (...args: unknown[]) =>
+    mockAdmitsInteractiveOrganizationCredential(...args),
+}));
+
+import {
+  findAttributionIdentityVerdict,
+  type AttributionIdentityClaims,
+} from './attribution-identity';
 
 const USER_ID = 'user-123';
 const ORGANIZATION_ID = 'org-123';
@@ -13,7 +23,7 @@ type AccountRow = {
 
 /**
  * Stands in for the two reads the rule makes: the account row from `kilocode_users`, and
- * the membership row that `isOrganizationMember` resolves. A missing membership row is
+ * the membership row that `findOrganizationMemberRole` resolves. A missing membership row is
  * what a removed member, a never-member and a soft-deleted organization all look like.
  */
 function database(rows: { account?: AccountRow[]; membership?: { role: string }[] }) {
@@ -34,39 +44,65 @@ const activeMember = (pepper: string | null): AccountRow[] => [
   { blockedAt: null, blockedReason: null, apiTokenPepper: pepper },
 ];
 
-function claims(apiTokenPepper: string | null | undefined) {
-  return { kiloUserId: USER_ID, organizationId: ORGANIZATION_ID, apiTokenPepper };
+function legacyClaims(apiTokenPepper: string | null | undefined): AttributionIdentityClaims {
+  return {
+    credential: 'legacy',
+    kiloUserId: USER_ID,
+    organizationId: ORGANIZATION_ID,
+    apiTokenPepper,
+  };
 }
 
-describe('findAttributionIdentityRefusal', () => {
-  it('admits an active member of the claimed organization', async () => {
+const utsClaims: AttributionIdentityClaims = {
+  credential: 'uts',
+  kiloUserId: USER_ID,
+  organizationId: ORGANIZATION_ID,
+  amr: undefined,
+  interactive: true,
+  tokenOrganizationId: undefined,
+  ssoOrganizationId: undefined,
+};
+
+const admitted = (organizationRole: string) => ({ admitted: true, organizationRole });
+const refused = (refusal: string) => ({ admitted: false, refusal });
+
+describe('findAttributionIdentityVerdict', () => {
+  beforeEach(() => {
+    mockAdmitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  });
+
+  it('admits an active member of the claimed organization with its live role', async () => {
     const db = database({
       account: activeMember('pepper-current'),
       membership: [{ role: 'member' }],
     });
 
-    await expect(findAttributionIdentityRefusal(db, claims('pepper-current'))).resolves.toBeNull();
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
+    ).resolves.toEqual(admitted('member'));
   });
 
-  it('refuses a token whose pepper is not the account pepper', async () => {
+  it('refuses a legacy token whose pepper is not the account pepper', async () => {
     const db = database({
       account: activeMember('pepper-current'),
       membership: [{ role: 'member' }],
     });
 
-    await expect(findAttributionIdentityRefusal(db, claims('pepper-previous'))).resolves.toBe(
-      'credential_stale'
-    );
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-previous'))
+    ).resolves.toEqual(refused('credential_stale'));
   });
 
-  it('admits a token that carries no pepper claim, as an internal service token does', async () => {
-    const db = database({
-      account: activeMember('pepper-current'),
-      membership: [{ role: 'member' }],
-    });
+  it.each(['pepper-current', null])(
+    'refuses a legacy token that carries no pepper claim when the stored pepper is %s',
+    async pepper => {
+      const db = database({ account: activeMember(pepper), membership: [{ role: 'member' }] });
 
-    await expect(findAttributionIdentityRefusal(db, claims(undefined))).resolves.toBeNull();
-  });
+      await expect(findAttributionIdentityVerdict(db, legacyClaims(undefined))).resolves.toEqual(
+        refused('credential_stale')
+      );
+    }
+  );
 
   it('refuses a null claim against an account that holds a pepper', async () => {
     const db = database({
@@ -74,23 +110,25 @@ describe('findAttributionIdentityRefusal', () => {
       membership: [{ role: 'member' }],
     });
 
-    await expect(findAttributionIdentityRefusal(db, claims(null))).resolves.toBe(
-      'credential_stale'
+    await expect(findAttributionIdentityVerdict(db, legacyClaims(null))).resolves.toEqual(
+      refused('credential_stale')
     );
   });
 
   it('admits a null claim against an account without a pepper', async () => {
     const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
 
-    await expect(findAttributionIdentityRefusal(db, claims(null))).resolves.toBeNull();
+    await expect(findAttributionIdentityVerdict(db, legacyClaims(null))).resolves.toEqual(
+      admitted('member')
+    );
   });
 
   it('reports the credential before the membership lookup', async () => {
     const db = database({ account: activeMember('pepper-current'), membership: [] });
 
-    await expect(findAttributionIdentityRefusal(db, claims('pepper-previous'))).resolves.toBe(
-      'credential_stale'
-    );
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-previous'))
+    ).resolves.toEqual(refused('credential_stale'));
   });
 
   it.each([
@@ -102,24 +140,149 @@ describe('findAttributionIdentityRefusal', () => {
   ])('refuses an account with %s', async (_label, account) => {
     const db = database({ account: [account], membership: [{ role: 'member' }] });
 
-    await expect(findAttributionIdentityRefusal(db, claims(null))).resolves.toBe(
-      'identity_blocked'
+    await expect(findAttributionIdentityVerdict(db, legacyClaims(null))).resolves.toEqual(
+      refused('identity_blocked')
     );
   });
 
   it('refuses an identity with no account row', async () => {
     const db = database({ account: [], membership: [{ role: 'member' }] });
 
-    await expect(findAttributionIdentityRefusal(db, claims('pepper-current'))).resolves.toBe(
-      'identity_missing'
-    );
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
+    ).resolves.toEqual(refused('identity_missing'));
   });
 
   it('refuses an active account with no membership row for the claimed organization', async () => {
     const db = database({ account: activeMember('pepper-current'), membership: [] });
 
-    await expect(findAttributionIdentityRefusal(db, claims('pepper-current'))).resolves.toBe(
-      'membership_missing'
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
+    ).resolves.toEqual(refused('membership_missing'));
+  });
+
+  it.each(['owner', 'member'])('admits a UTS token held by a live %s', async role => {
+    const db = database({ account: activeMember(null), membership: [{ role }] });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(admitted(role));
+  });
+
+  it('admits a UTS token against an account whose stored pepper does not match a claim', async () => {
+    // A UTS token names no pepper: the verifier that admitted it already refused a revoked session
+    // or key, so the pepper comparison is the legacy credential's alone.
+    const db = database({
+      account: activeMember('pepper-current'),
+      membership: [{ role: 'member' }],
+    });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      admitted('member')
     );
+  });
+
+  it.each([
+    [
+      'a blocked account',
+      { blockedAt: null, blockedReason: 'abuse', apiTokenPepper: null },
+      'identity_blocked',
+    ],
+    ['a missing account', undefined, 'identity_missing'],
+  ])('refuses a UTS token from %s', async (_label, account, refusal) => {
+    const db = database({ account: account ? [account] : [], membership: [{ role: 'member' }] });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(refused(refusal));
+  });
+
+  it.each(['admin', 'billing_manager'])(
+    'refuses a UTS token whose live membership role is %s',
+    async role => {
+      const db = database({ account: activeMember(null), membership: [{ role }] });
+
+      await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+        refused('role_not_allowed')
+      );
+    }
+  );
+
+  it('refuses a UTS token whose subject holds no membership in the named organization', async () => {
+    const db = database({ account: activeMember(null), membership: [] });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      refused('membership_missing')
+    );
+  });
+
+  it('refuses an interactive UTS token the live SSO policy does not admit', async () => {
+    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      refused('sso_required')
+    );
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: undefined,
+    });
+  });
+
+  it('admits an interactive UTS token that signed in through SSO', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(
+      findAttributionIdentityVerdict(db, { ...utsClaims, amr: ['sso'] })
+    ).resolves.toEqual(admitted('member'));
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: ['sso'],
+    });
+  });
+
+  it('does not consult the policy for a workload token', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(
+      findAttributionIdentityVerdict(db, { ...utsClaims, interactive: false })
+    ).resolves.toEqual(admitted('member'));
+    expect(mockAdmitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('binds sso_org: mismatched signer is sso_required, matching and legacy admitted', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+    mockAdmitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_other',
+      })
+    ).resolves.toEqual(refused('sso_required'));
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORGANIZATION_ID,
+      ssoOrganizationId: 'org_other',
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_target',
+      })
+    ).resolves.toEqual(admitted('member'));
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+      })
+    ).resolves.toEqual(admitted('member'));
   });
 });

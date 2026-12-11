@@ -1,12 +1,15 @@
-import { and, asc, desc, eq, gt, inArray, lt, or } from 'drizzle-orm';
+import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import { and, asc, desc, eq, gt, inArray, like, lt, lte, or, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import {
   autoAttempts,
   buildLogs,
+  buildRequests,
   builds,
   environmentRecord,
   publishedSnapshot,
+  secretReads,
   type BuildOutcome,
   type BuildState,
 } from './sqlite-schema.js';
@@ -42,6 +45,10 @@ const ACTIVE_STATES: readonly BuildState[] = [
   'publishing',
   'stopping',
 ];
+const snapshotCleanupSchema = z.object({
+  snapshot: publishedSnapshotSchema,
+  nextAt: z.number().int().nonnegative(),
+});
 
 export function isTerminal(state: BuildState): state is BuildOutcome {
   return (TERMINAL_STATES as readonly string[]).includes(state);
@@ -63,6 +70,7 @@ export const buildInputRecordSchema = z.union([
       commands: z.array(z.string()),
       plainVars: z.record(z.string(), z.string()),
       target: environmentBuildTargetSchema.optional(),
+      egressPolicy: egressPolicySchema.optional(),
     })
     .strict(),
   z
@@ -72,6 +80,7 @@ export const buildInputRecordSchema = z.union([
       commands: z.array(z.string()),
       plainVars: z.record(z.string(), z.string()),
       target: environmentBuildTargetSchema.optional(),
+      egressPolicy: egressPolicySchema.optional(),
     })
     .strict(),
 ]);
@@ -100,6 +109,30 @@ export class BuildStore {
 
   buildByRequest(requestId: string): BuildRow | null {
     return this.db.select().from(builds).where(eq(builds.request_id, requestId)).get() ?? null;
+  }
+
+  /** The build one accepted request id resolved to, coalesced requests included. */
+  requestReceipt(requestId: string): { build_id: string; created_at: number } | null {
+    return (
+      this.db
+        .select({ build_id: buildRequests.build_id, created_at: buildRequests.created_at })
+        .from(buildRequests)
+        .where(eq(buildRequests.request_id, requestId))
+        .get() ?? null
+    );
+  }
+
+  insertRequestReceipt(requestId: string, buildId: string, now: number): void {
+    this.db
+      .insert(buildRequests)
+      .values({ request_id: requestId, build_id: buildId, created_at: now })
+      .onConflictDoNothing()
+      .run();
+  }
+
+  /** Receipts older than the reconciliation window resolve no retry. */
+  pruneRequestReceipts(before: number): void {
+    this.db.delete(buildRequests).where(lt(buildRequests.created_at, before)).run();
   }
 
   latestTerminal(): BuildRow | null {
@@ -235,6 +268,37 @@ export class BuildStore {
       .run();
   }
 
+  queueSnapshotCleanup(snapshot: PublishedSnapshot, nextAt: number): void {
+    const id = `cleanup:${snapshot.buildId}`;
+    const descriptor = JSON.stringify(snapshotCleanupSchema.parse({ snapshot, nextAt }));
+    this.db
+      .insert(publishedSnapshot)
+      .values({ id, descriptor })
+      .onConflictDoUpdate({ target: publishedSnapshot.id, set: { descriptor } })
+      .run();
+  }
+
+  snapshotCleanups() {
+    return this.db
+      .select()
+      .from(publishedSnapshot)
+      .where(like(publishedSnapshot.id, 'cleanup:%'))
+      .all()
+      .map(row => snapshotCleanupSchema.parse(JSON.parse(row.descriptor)))
+      .sort((a, b) => a.nextAt - b.nextAt);
+  }
+
+  clearSnapshotCleanup(buildId: string): void {
+    this.db
+      .delete(publishedSnapshot)
+      .where(eq(publishedSnapshot.id, `cleanup:${buildId}`))
+      .run();
+  }
+
+  clearPublishedSnapshot(): void {
+    this.db.delete(publishedSnapshot).where(eq(publishedSnapshot.id, 'current')).run();
+  }
+
   autoAttempt(revision: number): AutoAttempt | null {
     const row = this.db
       .select()
@@ -310,6 +374,60 @@ export class BuildStore {
   }
 
   /**
+   * Record that this owner read the environment's secret references. A repeated read keeps the
+   * later expiry, so concurrent starts never shorten each other's marker and the table stays one
+   * row per owner.
+   */
+  recordSecretRead(
+    ownerType: 'user' | 'organization',
+    ownerId: string,
+    expiresAt: number,
+    now: number
+  ): void {
+    this.pruneExpiredSecretReads(now);
+    this.db
+      .insert(secretReads)
+      .values({ owner_type: ownerType, owner_id: ownerId, expires_at: expiresAt })
+      .onConflictDoUpdate({
+        target: [secretReads.owner_type, secretReads.owner_id],
+        set: { expires_at: sql`max(${secretReads.expires_at}, ${expiresAt})` },
+      })
+      .run();
+  }
+
+  /** Whether this owner has an unexpired marker for this environment after pruning expired ones. */
+  hasRecentSecretRead(ownerType: 'user' | 'organization', ownerId: string, now: number): boolean {
+    this.pruneExpiredSecretReads(now);
+    return (
+      this.db
+        .select({ owner_id: secretReads.owner_id })
+        .from(secretReads)
+        .where(
+          and(
+            eq(secretReads.owner_type, ownerType),
+            eq(secretReads.owner_id, ownerId),
+            gt(secretReads.expires_at, now)
+          )
+        )
+        .get() !== undefined
+    );
+  }
+
+  pruneExpiredSecretReads(now: number): void {
+    this.db.delete(secretReads).where(lte(secretReads.expires_at, now)).run();
+  }
+
+  /** The earliest marker expiry, so the alarm can delete it even when no build timer arms one. */
+  nextSecretReadExpiry(): number | null {
+    const row = this.db
+      .select({ expires_at: secretReads.expires_at })
+      .from(secretReads)
+      .orderBy(asc(secretReads.expires_at))
+      .get();
+    return row?.expires_at ?? null;
+  }
+
+  /**
    * Bound history: keep at most `MAX_TERMINAL_BUILDS` terminal records, none
    * older than the retention window, and their logs. Active builds and the
    * published descriptor are never pruned.
@@ -329,6 +447,9 @@ export class BuildStore {
         )
         .map(row => row.id)
     );
+    const published = this.published();
+    if (published) keep.add(published.buildId);
+    for (const { snapshot } of this.snapshotCleanups()) keep.add(snapshot.buildId);
     const remove = terminal.filter(row => !keep.has(row.id)).map(row => row.id);
     if (remove.length === 0) return;
     for (let index = 0; index < remove.length; index += 50) {
@@ -355,7 +476,7 @@ export class BuildStore {
 
   /** Secret envelopes are kept only while an allocation may still need them. */
   clearSecrets(buildId: string): void {
-    this.update(buildId, { encrypted_secrets: null });
+    this.update(buildId, { encrypted_secrets: null, network_secret_grants: null });
   }
 }
 

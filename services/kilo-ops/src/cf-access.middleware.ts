@@ -66,7 +66,6 @@ export function withCloudflareAccess({
       );
       return c.json({ error: 'Unauthorized' }, 401);
     }
-
     await next();
   };
 }

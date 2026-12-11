@@ -1,4 +1,6 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -6,31 +8,33 @@ import {
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
+import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
+import {
+  cleanupExpiredDesktopPollTokenProvenance,
+  reportDesktopPollProvenanceFailure,
+} from '@/lib/device-auth/desktop-poll-token-provenance';
 import { cleanupExpiredAdmissionChallenges } from '@/lib/auth/native-admission';
+import { cleanupExpiredPendingAuthLinks } from '@/lib/auth/pending-link';
 import { cleanupExpiredDeviceRefreshTokens } from '@/lib/auth/device-sessions';
 import { cleanupExpiredPasskeyRows } from '@/lib/auth/passkey';
 import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
+import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { retireGitHubForgeGrants } from '@/lib/integrations/platforms/github/forge-grant';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-
-const CRON_SECRET = process.env['CRON_SECRET'];
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 /**
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   // Verify authorization
   const authHeader = request.headers.get('authorization');
 
   // Check if authorization header matches the secret
-  // Vercel sends: Authorization: Bearer <CRON_SECRET>
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
-  if (authHeader !== expectedAuth) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     sentryLogger(
       'cron',
       'warning'
@@ -53,6 +57,14 @@ export async function GET(request: Request) {
     const challengesDeleted = await cleanupExpiredAdmissionChallenges();
     sentryLogger('cron', 'info')(`Cleaned up ${challengesDeleted} expired admission challenges`);
 
+    const pendingAuthLinksDeleted = await cleanupExpiredPendingAuthLinks();
+    sentryLogger(
+      'cron',
+      'info'
+    )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
+
+    await cleanupExpiredBrowserAuthorityRows(new Date());
+    await retireGitHubForgeGrants();
     const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',
@@ -91,11 +103,20 @@ export async function GET(request: Request) {
       `Cleaned up ${stepUpDeleted.challenges} expired step-up challenges and ${stepUpDeleted.proofs} proofs`
     );
 
+    try {
+      await cleanupExpiredDesktopPollTokenProvenance();
+    } catch {
+      reportDesktopPollProvenanceFailure('sweep');
+    }
+
+    await flushPendingBotGrantRevocations();
+
     emitScheduledJobEvent(
       buildScheduledJobSuccessEvent(run, {
         deleted_device_auth_request_count: deletedCount,
         deleted_refresh_token_count: refreshTokensDeleted,
         deleted_admission_challenge_count: challengesDeleted,
+        deleted_pending_auth_link_count: pendingAuthLinksDeleted,
         deleted_passkey_challenge_count: passkeyRowsDeleted.challenges,
         deleted_passkey_sign_in_ticket_count: passkeyRowsDeleted.tickets,
         deleted_passkey_management_authorization_count: passkeyRowsDeleted.managementAuthorizations,
@@ -112,6 +133,7 @@ export async function GET(request: Request) {
       deletedCount,
       refreshTokensDeleted,
       challengesDeleted,
+      pendingAuthLinksDeleted,
       passkeyChallengesDeleted: passkeyRowsDeleted.challenges,
       passkeySignInTicketsDeleted: passkeyRowsDeleted.tickets,
       passkeyManagementAuthorizationsDeleted: passkeyRowsDeleted.managementAuthorizations,

@@ -4,7 +4,7 @@ import {
   ENKRYPT_GUARDRAIL_TIMEOUT_MS,
   ENKRYPT_MAX_SCAN_CHARACTERS,
   guardrailBlockMessage,
-  REQUEST_TOO_LARGE_MESSAGE,
+  requestTooLargeMessage,
   scanRequest,
   type EnkryptDetectDependencies,
   type EnkryptGuardrailScan,
@@ -13,6 +13,8 @@ import {
 import { MAX_ENKRYPT_CREDITS_PER_CALL } from '@kilocode/usage-contracts';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.helper';
+
+const REQUEST_TOO_LARGE_MESSAGE = requestTooLargeMessage(ENKRYPT_MAX_SCAN_CHARACTERS);
 
 const mockedWarnExceptInTest = jest.fn();
 
@@ -24,7 +26,7 @@ const config = {
   status: 'ready',
   detectors: {
     injection_attack: { enabled: true, need_explanation: false },
-    pii: { enabled: true, entities: ['secrets'] },
+    pii: { enabled: true, entities: ['api_key'] },
     toxicity: { enabled: true },
     keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix'] },
   },
@@ -34,6 +36,9 @@ const config = {
 function makeScan(overrides: Partial<EnkryptGuardrailScan> = {}): EnkryptGuardrailScan {
   return {
     sessionId: 'ses_e2e',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000003',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'https://github.com/Kilo-Org/cloud.git',
     organizationId: '00000000-0000-4000-8000-000000000002',
     kiloUserId: 'oauth/google:123',
     apiKind: 'chat_completions',
@@ -81,6 +86,7 @@ function deps(
     fetch: jest.fn(fetchImpl) as unknown as typeof fetch,
     timeoutMs: 1_000,
     signal: new AbortController().signal,
+    maxScanCharacters: ENKRYPT_MAX_SCAN_CHARACTERS,
     ...overrides,
   };
 }
@@ -122,6 +128,16 @@ describe('scanRequest', () => {
     });
   });
 
+  it('does not send a request with a malformed API key', async () => {
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      apiKey: 'enkrypt-fixture-first\r\nenkrypt-fixture-second',
+    });
+
+    await scanRequest(makeScan(), dependencies);
+
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['an implausibly large', '1e40', MAX_ENKRYPT_CREDITS_PER_CALL],
     ['a negative', '-3', null],
@@ -154,14 +170,28 @@ describe('scanRequest', () => {
           organizationId: '00000000-0000-4000-8000-000000000002',
           kiloUserId: 'oauth/google:123',
           sessionId: 'ses_e2e',
-          apiKind: 'chat_completions',
+          microdollarUsageId: '00000000-0000-4000-8000-000000000003',
+          requestedModel: 'anthropic/claude-sonnet-4.5',
+          projectId: 'https://github.com/Kilo-Org/cloud.git',
           decision: 'allowed',
           creditsCost: 3,
           scannedCharacters: 11,
-          totalCharacters: 11,
+          addedLatencyMs: expect.any(Number),
         },
       ],
     });
+  });
+
+  it('records the call’s latency on its usage record, the same as the report’s', async () => {
+    jest.spyOn(performance, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(1_237.4);
+
+    const result = await scanRequest(
+      makeScan(),
+      deps(async () => detectResponse({ summary: {} }))
+    );
+
+    expect(result.report.latency_ms).toBe(237);
+    expect(result.usageRecords).toEqual([expect.objectContaining({ addedLatencyMs: 237 })]);
   });
 
   it('reports the scan outcome without request text or Enkrypt messages', async () => {
@@ -301,17 +331,31 @@ describe('scanRequest', () => {
     });
   });
 
-  it("words a block of the model's response for the response", async () => {
+  it('blocks personal data with a specific reason, never showing the redacted text', async () => {
     const result = await scanRequest(
-      makeScan({ coverage: { ...makeScan().coverage, part: 'response' } }),
-      deps(async () => detectResponse({ summary: { toxicity: ['insult'] }, result_message: null }))
+      makeScan({ config: { ...config, blockingDetectors: ['pii'] } }),
+      deps(async () =>
+        detectResponse({
+          summary: { injection_attack: 0, pii: 1 },
+          details: {
+            pii: {
+              entities: { secrets: { '<secrets_0>': 'sk-live-1234' } },
+              text: 'my key is <secrets_0>',
+            },
+          },
+          result_message: 'my key is <secrets_0>',
+        })
+      )
     );
 
     expect(result.verdict).toEqual({
       action: 'block',
       message:
-        "Your organization's Enkrypt AI guardrail blocked the model's response (detected: toxicity). The response was flagged by your organization policy. Rephrase the request and retry.",
+        "Your organization's Enkrypt AI guardrail blocked this request (detected: pii). The request contains personal data or credentials, which your organization does not allow to be sent to AI models. Remove them and retry.",
     });
+    expect(result.usageRecords).toEqual([
+      expect.objectContaining({ decision: 'blocked', detectorsFired: ['pii'] }),
+    ]);
   });
 
   it('blocks a revise-type detector set to block without showing the redacted text', async () => {
@@ -519,7 +563,7 @@ describe('scanRequest', () => {
     expect(result.usageRecords).toHaveLength(1);
     expect(result.usageRecords[0]).not.toHaveProperty('detectorsFired');
     expect(result.usageRecords[0]).toEqual(
-      expect.objectContaining({ decision: 'error', scannedCharacters: 11, totalCharacters: 11 })
+      expect.objectContaining({ decision: 'error', scannedCharacters: 11 })
     );
   });
 
@@ -555,9 +599,7 @@ describe('scanRequest', () => {
       deps(async () => detectResponse({ summary: {} }, { credits: '3' }))
     );
 
-    expect(result.usageRecords).toEqual([
-      expect.objectContaining({ scannedCharacters: 11, totalCharacters: 9_000 }),
-    ]);
+    expect(result.usageRecords).toEqual([expect.objectContaining({ scannedCharacters: 11 })]);
     expect(console.debug).toHaveBeenCalledWith(
       '[enkrypt-guardrail] decision',
       expect.objectContaining({
@@ -650,11 +692,66 @@ describe('scanRequest', () => {
           part,
           decision: 'error_fail_closed',
           error: 'request_too_large',
-          scanned_characters: ENKRYPT_MAX_SCAN_CHARACTERS + 1,
+          scanned_characters: 0,
         });
         expect(dependencies.fetch).not.toHaveBeenCalled();
       }
     );
+  });
+
+  it('applies a configured scan limit, and names it in the block message', async () => {
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      maxScanCharacters: 50_000,
+    });
+
+    const result = await scanRequest(makeScan({ text: 'a'.repeat(50_001) }), dependencies);
+
+    expect(result.verdict).toEqual({
+      action: 'block',
+      message: requestTooLargeMessage(50_000),
+    });
+    expect(requestTooLargeMessage(50_000)).toContain('50,000 characters');
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+  });
+
+  it('fails open without a call when the rate limit refuses it', async () => {
+    const admitCall = jest.fn(() => false);
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      admitCall,
+    });
+
+    const result = await scanRequest(makeScan(), dependencies);
+
+    expect(admitCall).toHaveBeenCalledTimes(1);
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.verdict).toEqual({ action: 'fail_open' });
+    expect(result.usageRecords).toEqual([]);
+    expect(result.report).toMatchObject({
+      decision: 'error_fail_open',
+      error: 'rate_limited',
+      scanned_characters: 0,
+      attempts: 0,
+    });
+    expect(mockedWarnExceptInTest).not.toHaveBeenCalled();
+  });
+
+  it('asks the rate limit only for a call it is about to make', async () => {
+    const admitCall = jest.fn(() => true);
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      admitCall,
+    });
+
+    await scanRequest(makeScan({ text: '' }), dependencies);
+    await scanRequest(
+      makeScan({ text: 'a'.repeat(ENKRYPT_MAX_SCAN_CHARACTERS + 1) }),
+      dependencies
+    );
+    expect(admitCall).not.toHaveBeenCalled();
+
+    const result = await scanRequest(makeScan(), dependencies);
+    expect(admitCall).toHaveBeenCalledTimes(1);
+    expect(dependencies.fetch).toHaveBeenCalledTimes(1);
+    expect(result.verdict).toEqual({ action: 'allow' });
   });
 
   it('says that a too-large request is split into scans, and that retrying unchanged will not help', () => {
@@ -1179,7 +1276,7 @@ describe('scanRequest', () => {
           {
             config: {
               status: 'ready',
-              detectors: { pii: { enabled: true, entities: ['secrets'] } },
+              detectors: { pii: { enabled: true, entities: ['api_key'] } },
               blockingDetectors: [],
             },
           },
@@ -1255,7 +1352,7 @@ describe('scanRequest', () => {
   describe('a log-only scan', () => {
     const logOnlyConfig = {
       status: 'ready',
-      detectors: { pii: { enabled: true, entities: ['secrets'] } },
+      detectors: { pii: { enabled: true, entities: ['api_key'] } },
       blockingDetectors: [],
     } satisfies EnkryptGuardrailScan['config'];
 
@@ -1363,24 +1460,30 @@ describe('scanRequest', () => {
 });
 
 describe('guardrailBlockMessage', () => {
-  it.each(['tools', 'system', 'conversation', undefined] as const)(
-    'words a block of the %s part for the request',
-    part => {
-      expect(guardrailBlockMessage(['pii'], 'redacted text', part)).toBe(
-        "Your organization's Enkrypt AI guardrail blocked this request (detected: pii). The request was flagged by your organization policy."
-      );
-    }
-  );
-
-  it('words the default block reason for a response', () => {
-    expect(guardrailBlockMessage(['pii'], 'redacted text', 'response')).toBe(
-      "Your organization's Enkrypt AI guardrail blocked the model's response (detected: pii). The response was flagged by your organization policy. Rephrase the request and retry."
+  it('uses the default reason when only other revise-type detectors fired', () => {
+    expect(guardrailBlockMessage(['keyword_detector'], 'redacted text')).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: keyword_detector). The request was flagged by your organization policy."
     );
   });
 
-  it("keeps Enkrypt's block message for a response", () => {
-    expect(guardrailBlockMessage(['toxicity'], 'Toxic content.', 'response')).toBe(
-      "Your organization's Enkrypt AI guardrail blocked the model's response (detected: toxicity). Toxic content."
+  it('says what to remove when only PII detection blocked, never showing the redacted text', () => {
+    expect(guardrailBlockMessage(['pii'], 'my key is <secrets_0>')).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: pii). The request contains personal data or credentials, which your organization does not allow to be sent to AI models. Remove them and retry."
+    );
+    expect(guardrailBlockMessage(['pii'], null)).toContain(
+      'The request contains personal data or credentials'
+    );
+  });
+
+  it("keeps Enkrypt's block message when a block-type detector also blocked", () => {
+    expect(guardrailBlockMessage(['injection_attack', 'pii'], 'Prompt injection.')).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: injection_attack, pii). Prompt injection."
+    );
+  });
+
+  it('uses the default reason when a block-type detector blocked without a message', () => {
+    expect(guardrailBlockMessage(['injection_attack', 'pii'], null)).toBe(
+      "Your organization's Enkrypt AI guardrail blocked this request (detected: injection_attack, pii). The request was flagged by your organization policy."
     );
   });
 });

@@ -1,5 +1,5 @@
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { Search, Share2, Terminal } from '@/components/ui/icons';
+import { Share2, Terminal } from '@/components/ui/icons';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
@@ -12,12 +12,14 @@ import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { Input } from '@/components/ui/input';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
+import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { foldForSearch } from '@/i18n/fold-for-search';
 import { formatNumber } from '@/lib/format';
+import { sessionBranchLabel } from '@/lib/session-branch-label';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 import { type ShareCliSpawnRow } from './share-cli-spawn';
@@ -39,28 +41,6 @@ type ShareDestinationListProps = {
   destinationsDisabled: boolean;
   onSpawnInstance: (row: ShareCliSpawnRow) => void;
 };
-
-function DestinationSearch({ onChange }: { onChange: (next: string) => void }) {
-  const colors = useThemeColors();
-  const { t } = useTranslation();
-  return (
-    <View className="mx-4 mb-3 mt-1 flex-row items-center gap-2 rounded-full bg-secondary px-3 py-2">
-      <Search size={18} color={colors.mutedForeground} />
-      <Input
-        placeholder={t('share.searchPlaceholder')}
-        placeholderTextColor={colors.mutedForeground}
-        autoCapitalize="none"
-        autoCorrect={false}
-        clearButtonMode="while-editing"
-        returnKeyType="search"
-        className="flex-1 pl-0 pr-0 text-base text-foreground"
-        style={{ color: colors.foreground }}
-        onChangeText={onChange}
-        accessibilityLabel={t('share.searchPlaceholder')}
-      />
-    </View>
-  );
-}
 
 function SkeletonRows() {
   return (
@@ -150,14 +130,23 @@ export function ShareDestinationList({
   const showSearch = state.kind === 'happy' && destinations.length > SEARCH_THRESHOLD;
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = foldForSearch(search.trim());
     if (q === '') {
       return destinations;
     }
     return destinations.filter(row => {
-      const title = (row.title ?? '').toLowerCase();
-      const branch = (row.git_branch ?? '').toLowerCase();
-      return title.includes(q) || branch.includes(q);
+      // Every compared value folds case and diacritics, the same as the query,
+      // so an unaccented query finds `Revisão do fluxo` and an accented query
+      // still matches an accented branch: folding is a superset of the plain
+      // lowercase comparison, so no match it found is lost.
+      //
+      // The branch appears twice on purpose: both the stored (percent-encoded)
+      // branch and the decoded branch the row paints, so a person finds the
+      // destination by typing either form.
+      const title = foldForSearch(row.title ?? '');
+      const branch = foldForSearch(row.git_branch ?? '');
+      const paintedBranch = foldForSearch(sessionBranchLabel(row.git_branch) ?? '');
+      return title.includes(q) || branch.includes(q) || paintedBranch.includes(q);
     });
   }, [destinations, search]);
 
@@ -273,7 +262,14 @@ export function ShareDestinationList({
     <>
       <View collapsable={false} className="bg-background">
         {headerContent}
-        {showSearch ? <DestinationSearch onChange={setSearch} /> : null}
+        {showSearch ? (
+          <SearchField
+            className="mx-4 mb-3 mt-1"
+            placeholder={t('share.searchPlaceholder')}
+            hasText={search !== ''}
+            onChangeText={setSearch}
+          />
+        ) : null}
       </View>
       {body}
     </>

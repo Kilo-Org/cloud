@@ -240,6 +240,29 @@ describe('runtime profile materialization', () => {
       await fs.rm(home, { recursive: true, force: true });
     }
   });
+
+  it('rematerializes a profile when the restored skills directory cannot be renamed', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-'));
+    try {
+      await createRuntimeProfileMaterializer().materialize(home, previousProfile);
+      const skills = path.join(home, '.kilocode', 'skills');
+      const rename = fs.rename.bind(fs);
+      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (from === skills) throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+        await rename(from, to);
+      });
+      try {
+        await createRuntimeProfileMaterializer().materialize(home, nextProfile);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(await fs.readFile(path.join(skills, 'next', 'SKILL.md'), 'utf8')).toBe('Next');
+      expect(existsSync(path.join(skills, 'previous'))).toBe(false);
+      expect((await fs.readdir(home)).some(name => name.startsWith('.profile-'))).toBe(false);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('runtime profile preparation failures', () => {
@@ -305,31 +328,38 @@ describe('runtime profile preparation failures', () => {
     }
   });
 
-  it('keeps the previous profile when committing the new config fails', async () => {
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-'));
-    try {
-      await materializeRuntimeProfile(home, previousProfile);
-      const previousConfig = await fs.readFile(profileConfigPath(home), 'utf8');
-      const config = profileConfigPath(home);
-      const rename = fs.rename.bind(fs);
-      const configError = new Error('config commit failed');
-      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (to === config) throw configError;
-        await rename(from, to);
-      });
+  it.each(['a writable directory', 'a restored directory'] as const)(
+    'rolls back skills from %s when the new config fails',
+    async directory => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-'));
       try {
-        expect(await captureRejection(materializeRuntimeProfile(home, nextProfile))).toBe(
-          configError
-        );
+        await materializeRuntimeProfile(home, previousProfile);
+        const previousConfig = await fs.readFile(profileConfigPath(home), 'utf8');
+        const config = profileConfigPath(home);
+        const skills = path.join(home, '.kilocode', 'skills');
+        const rename = fs.rename.bind(fs);
+        const configError = new Error('config commit failed');
+        const renameSpy = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+          if (from === skills && directory === 'a restored directory') {
+            throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+          }
+          if (to === config) throw configError;
+          await rename(from, to);
+        });
+        try {
+          expect(await captureRejection(materializeRuntimeProfile(home, nextProfile))).toBe(
+            configError
+          );
+        } finally {
+          renameSpy.mockRestore();
+        }
+        await expectPreviousProfile(home, previousConfig);
+        expect((await fs.readdir(home)).some(name => name.startsWith('.profile-'))).toBe(false);
       } finally {
-        renameSpy.mockRestore();
+        await fs.rm(home, { recursive: true, force: true });
       }
-      await expectPreviousProfile(home, previousConfig);
-      expect((await fs.readdir(home)).some(name => name.startsWith('.profile-'))).toBe(false);
-    } finally {
-      await fs.rm(home, { recursive: true, force: true });
     }
-  });
+  );
 
   it('keeps the previous profile when deleting the config for an empty new profile fails', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-profile-'));
@@ -687,6 +717,12 @@ describe('legacy skill writing', () => {
           files: {
             '../outside.txt': 'unsafe',
             'SKILL.md': 'override',
+            './SKILL.md': 'override',
+            './skill.md': 'override',
+            'a/./SKILL.md': 'override',
+            '.': 'empty name',
+            'A.md': 'first',
+            'a.md': 'second',
             '': 'empty path',
             ['x'.repeat(201)]: 'overlong path',
             ['x'.repeat(200)]: 'valid boundary',
@@ -696,6 +732,10 @@ describe('legacy skill writing', () => {
       ]);
       const skillDir = path.join(home, '.kilocode/skills/review');
       expect(await fs.readFile(path.join(skillDir, 'SKILL.md'), 'utf8')).toBe('# Review');
+      expect(await fs.readFile(path.join(skillDir, 'A.md'), 'utf8')).toBe('first');
+      expect((await fs.readdir(skillDir)).filter(name => name.toLowerCase() === 'a.md')).toEqual([
+        'A.md',
+      ]);
       expect(await fs.readFile(path.join(skillDir, 'nested/guide.txt'), 'utf8')).toBe('safe');
       expect(await fs.readFile(path.join(skillDir, 'x'.repeat(200)), 'utf8')).toBe(
         'valid boundary'

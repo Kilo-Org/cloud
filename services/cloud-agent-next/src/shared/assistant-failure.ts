@@ -5,6 +5,8 @@ import type {
   CloudAgentProviderOwnership,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 
+export const NATIVE_CHATGPT_USAGE_LIMIT_TYPE = 'provider.chatgpt-limit';
+
 const ASSISTANT_FAILURE_MESSAGES = {
   insufficient_credits: 'Assistant request failed: insufficient credits',
   rate_limited: 'Assistant request was rate limited',
@@ -20,6 +22,9 @@ const ASSISTANT_FAILURE_MESSAGES = {
   content_filter: 'The model provider blocked the response under its content policy',
   structured_output: 'The model response did not match the required format',
   model_catalog_unavailable: 'The Kilo model catalog could not be loaded',
+  chatgpt_usage_limit: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
+  organization_unavailable: 'The organization for this session is not available to this account',
+  variant_unsupported: 'The selected model does not support the selected variant',
   unknown: 'Assistant request failed',
 } as const satisfies Record<CloudAgentAssistantFailureReason, string>;
 const BYOK_INVALID_REQUEST_MESSAGE =
@@ -135,7 +140,9 @@ export function isAssistantInterrupt(source: unknown): boolean {
 export function missingAgentSlug(source: unknown): string | undefined {
   const message = assistantFailureText(source).replace(/^\[BYOK\] /, '');
   return (
-    /^Agent not found: "([a-z][a-z0-9-]{0,49})"\./.exec(message)?.[1] ??
+    // Kilo v1 ends the sentence with a period and may list available agents;
+    // Kilo v2's execution failure carries the bare sentence without one.
+    /^Agent not found: "([a-z][a-z0-9-]{0,49})"(?:\.|$)/.exec(message)?.[1] ??
     /^Agent "([a-z][a-z0-9-]{0,49})" was not found in the repository or profile$/.exec(message)?.[1]
   );
 }
@@ -158,6 +165,11 @@ export function classifyAssistantFailure(
       providerOwnership,
     };
   }
+  const isNativeChatGptUsageLimit =
+    typeof source === 'object' &&
+    source !== null &&
+    'type' in source &&
+    source.type === NATIVE_CHATGPT_USAGE_LIMIT_TYPE;
   const messageReason = classifyAssistantFailureText(message);
   const specificMessageReason =
     messageReason !== 'unknown' &&
@@ -169,12 +181,12 @@ export function classifyAssistantFailure(
   // structured `error_type` is the origin tag and is read before that text.
   const reason =
     classifyGatewayOrigin(gatewayErrorType) ??
-    (specificMessageReason
-      ? messageReason
-      : (classifySdkErrorName(source) ??
-        (gatewayErrorType === 'byok_error' ? classifySdkStatus(source) : undefined) ??
-        (messageReason !== 'unknown' ? messageReason : classifySdkStatus(source)) ??
-        'unknown'));
+    (isNativeChatGptUsageLimit ? 'chatgpt_usage_limit' : undefined) ??
+    (specificMessageReason ? messageReason : undefined) ??
+    classifySdkErrorName(source) ??
+    (gatewayErrorType === 'byok_error' ? classifySdkStatus(source) : undefined) ??
+    (messageReason !== 'unknown' ? messageReason : classifySdkStatus(source)) ??
+    'unknown';
   const terminalCode = assistantTerminalCode(reason);
 
   return {
@@ -415,11 +427,30 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
     reason => ASSISTANT_FAILURE_MESSAGES[reason].toLocaleLowerCase() === canonicalMessage
   );
   if (canonicalReason !== undefined) return canonicalReason;
-  // Kilo v2 reports a catalog load failure as `provider.no-route`. Only a 404
-  // is claimed: it means the catalog path is missing on the Kilo side (for
-  // example, refused by the runtime credential proxy). Other statuses keep
-  // their provider, authentication or unknown reasons below.
-  if (/\bfailed to load the kilo model catalog \(http 404\)/.test(message)) {
+  // Kilo v2 reports catalog load failures as `provider.no-route`. Recognize
+  // network failures and missing catalog paths. Other HTTP statuses retain
+  // their existing classification below.
+  if (/\bfailed to load the kilo model catalog \((?:network|http 404)\)/.test(message)) {
+    return 'model_catalog_unavailable';
+  }
+  // Kilo v2 reports each team catalog failure kind with a fixed text that holds
+  // no identifiers. `organization_missing` means the account profile does not
+  // list the organization that admission accepted for the session, so a fresh
+  // session fails the same way. `unauthenticated`, `scope_conflict` and
+  // `personal_unavailable` mean the runtime credential or team scope is wrong.
+  // The platform owns all four kinds.
+  if (
+    /^(?:sessionrunnermodel\.modelunavailableerror: )?the selected kilo team is no longer available\./.test(
+      canonicalMessage
+    )
+  ) {
+    return 'organization_unavailable';
+  }
+  if (
+    /^(?:sessionrunnermodel\.modelunavailableerror: )?(?:not signed in to kilo gateway\. sign in to load the team model catalog|the selected kilo team conflicts with the team of the kilo token|this kilo account has no personal account\. select a team to load its model catalog)\./.test(
+      canonicalMessage
+    )
+  ) {
     return 'model_catalog_unavailable';
   }
   if (
@@ -432,7 +463,18 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
       canonicalMessage
     )
   ) {
-    return 'invalid_request';
+    return 'variant_unsupported';
+  }
+  // The ChatGPT subscription route reports the plan limit, the subscription
+  // sharing limit and the workspace admin limit with these texts. Each limit
+  // belongs to the user's ChatGPT account, so a fresh session reaches it again.
+  // They are checked before the generic rate-limit and credit patterns.
+  if (
+    /\b(?:subscription sharing usage limit|chatgpt usage limit reached|usage limit your chatgpt workspace admin set)\b/.test(
+      message
+    )
+  ) {
+    return 'chatgpt_usage_limit';
   }
   if (/\b(payment required|insufficient (?:credits?|balance|funds))\b/.test(message)) {
     return 'insufficient_credits';

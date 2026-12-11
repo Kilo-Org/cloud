@@ -1,7 +1,30 @@
 import { describe, expect, test } from 'vitest';
+import { z } from 'zod';
 
-import type { KiloOrganizationId } from './schema-types';
-import { UsageRecordRequestSchema, UsageRecordResponseSchema } from './index';
+import { ABUSE_CLASSIFICATION, type KiloOrganizationId } from './schema-types';
+import {
+  RoutingUsageMetadataSchema,
+  UsageRecordRequestSchema,
+  UsageRecordResponseSchema,
+  toUsageRecordWireBody,
+} from './index';
+
+const RETIRED_METADATA_KEYS = [
+  'user_prompt_prefix',
+  'system_prompt_prefix',
+  'abuse_delay',
+  'abuse_downgraded_from',
+] as const;
+
+const RETIRED_CORE_KEYS = ['cache_discount', 'abuse_classification'] as const;
+const RETIRED_USAGE_METADATA_KEYS = [
+  'http_x_vercel_ip_latitude',
+  'http_x_vercel_ip_longitude',
+  'has_middle_out_transform',
+  'upstream_id',
+  'moderation_latency',
+  'message_id',
+] as const;
 
 function validCore() {
   return {
@@ -16,9 +39,7 @@ function validCore() {
     provider: 'openrouter',
     model: 'anthropic/claude-opus-5',
     requested_model: 'anthropic/claude-opus-5',
-    cache_discount: null,
     has_error: false,
-    abuse_classification: 0,
     // Typed wider than the literal so tests can exercise accepted and rejected
     // organization_id shapes.
     organization_id: null as KiloOrganizationId | null,
@@ -30,25 +51,17 @@ function validCore() {
 function validMetadata() {
   return {
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
-    message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',
     http_x_forwarded_for: null,
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
-    http_x_vercel_ip_latitude: null,
-    http_x_vercel_ip_longitude: null,
     http_x_vercel_ja4_digest: null,
-    user_prompt_prefix: null,
-    system_prompt_prefix: null,
     system_prompt_length: null,
     http_user_agent: null,
     max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
-    upstream_id: null,
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     is_byok: null,
     is_user_byok: false,
@@ -60,13 +73,13 @@ function validMetadata() {
     machine_id: null,
     feature: null,
     session_id: null,
+    client_request_id: null,
     mode: null,
     auto_model: null,
     reasoning_setting: null as string | null,
     market_cost: null,
     is_free: null,
-    abuse_delay: null,
-    abuse_downgraded_from: null,
+    system_prompt_kind: null,
   };
 }
 
@@ -80,6 +93,93 @@ function validRequest() {
 }
 
 describe('UsageRecordRequestSchema', () => {
+  test('optional future routing codes do not reject or change the billing record', () => {
+    const original = validRequest();
+    const parsed = UsageRecordRequestSchema.parse({
+      ...original,
+      metadata: {
+        ...original.metadata,
+        task_type: 32767,
+        subtask_type: 'future',
+        risk_level: 2,
+        model_switched: false,
+      },
+    });
+    expect(parsed.core).toEqual(original.core);
+    expect(parsed.metadata).toMatchObject({
+      task_type: null,
+      subtask_type: null,
+      risk_level: 2,
+      model_switched: false,
+    });
+    expect(UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+    expect(
+      UsageRecordRequestSchema.safeParse({ ...parsed, core: { ...parsed.core, cost: 'invalid' } })
+        .success
+    ).toBe(false);
+  });
+  test('malformed reporting scalars and snapshots preserve the complete billing envelope', () => {
+    const original = validRequest();
+    const invalid = Object.fromEntries(
+      Object.keys(RoutingUsageMetadataSchema.shape).map(key => [key, {}])
+    );
+    const parsed = UsageRecordRequestSchema.parse({
+      ...original,
+      metadata: {
+        ...original.metadata,
+        ...invalid,
+        model_switched: false,
+        routing_candidate_count: 0,
+      },
+    });
+    expect(parsed.core).toEqual(original.core);
+    expect(parsed.metadata).toMatchObject({
+      ...RoutingUsageMetadataSchema.parse({}),
+      model_switched: false,
+      routing_candidate_count: 0,
+    });
+    expect(UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+  });
+  test('preserves additive routing fields through the queue wire body', () => {
+    const request = UsageRecordRequestSchema.parse({
+      ...validRequest(),
+      metadata: {
+        ...validMetadata(),
+        fresh_pick_mode: 2,
+        routing_mode_setting: 3,
+        routing_mode_source: 1,
+        routing_mode_override: 2,
+        fresh_pick_model: 'vendor/fresh',
+        fresh_pick_variant: null,
+        routing_candidates: [
+          {
+            model: 'vendor/fresh',
+            variant: null,
+            accuracy: 0,
+            avgCostUsd: 0,
+            estimatedRequestCostUsd: null,
+          },
+        ],
+        routing_candidate_count: 12,
+        model_switched: false,
+        requires_tools: false,
+        task_type: 2,
+        subtask_type: 4,
+        picked_model: 'vendor/router-pick',
+        picked_variant: 'effort:high',
+        routing_outcome: 2,
+        parent_session_id: 'parent/task',
+      },
+    });
+    expect(
+      UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(toUsageRecordWireBody(request))))
+    ).toEqual(request);
+    expect(UsageRecordRequestSchema.parse(validRequest()).metadata).toMatchObject({
+      task_type: null,
+      routing_outcome: null,
+      parent_session_id: null,
+    });
+  });
   test('accepts a well-formed payload', () => {
     expect(UsageRecordRequestSchema.safeParse(validRequest()).success).toBe(true);
   });
@@ -121,32 +221,142 @@ describe('UsageRecordRequestSchema', () => {
     expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
   });
 
-  // JSON.stringify drops undefined-valued keys. For organization usage,
-  // toInsertableDbUsageRecord sets the prompt prefixes to null precisely so
-  // prompt text is never persisted, so a missing key must fail rather than reach
-  // the INSERT as undefined.
-  test.each([
-    'user_prompt_prefix',
-    'system_prompt_prefix',
-    'http_x_forwarded_for',
-    'api_kind',
-    'finish_reason',
-  ])('rejects metadata with %s absent rather than explicitly null', field => {
-    const request = validRequest();
-    delete (request.metadata as Record<string, unknown>)[field];
-    expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
-  });
+  // JSON.stringify drops undefined-valued keys, so a missing key must fail rather
+  // than reach the INSERT as undefined.
+  test.each(['http_x_forwarded_for', 'api_kind', 'finish_reason'])(
+    'rejects metadata with %s absent rather than explicitly null',
+    field => {
+      const request = validRequest();
+      delete (request.metadata as Record<string, unknown>)[field];
+      expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
+    }
+  );
 
   test('rejects a nullable core column that is absent', () => {
     const request = validRequest();
-    delete (request.core as Record<string, unknown>).cache_discount;
+    delete (request.core as Record<string, unknown>).inference_provider;
     expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
   });
 
-  test('preserves an explicit null prompt prefix', () => {
-    const parsed = UsageRecordRequestSchema.parse(validRequest());
-    expect(parsed.metadata.user_prompt_prefix).toBeNull();
-    expect(parsed.metadata.system_prompt_prefix).toBeNull();
+  test.each([
+    ['null', null, null, null, null],
+    ['legacy strings', '🙂 hello', 'You are helpful', 12.5, 'anthropic/claude-opus-5'],
+  ])(
+    'accepts and strips the retired metadata keys from an older sender with %s',
+    (_label, userPromptPrefix, systemPromptPrefix, abuseDelay, abuseDowngradedFrom) => {
+      const request = {
+        ...validRequest(),
+        metadata: {
+          ...validMetadata(),
+          user_prompt_prefix: userPromptPrefix,
+          system_prompt_prefix: systemPromptPrefix,
+          abuse_delay: abuseDelay,
+          abuse_downgraded_from: abuseDowngradedFrom,
+        },
+      };
+      const parsed = UsageRecordRequestSchema.parse(request);
+      expect(parsed.metadata).toEqual(UsageRecordRequestSchema.parse(validRequest()).metadata);
+      for (const key of RETIRED_METADATA_KEYS) expect(parsed.metadata).not.toHaveProperty(key);
+    }
+  );
+
+  test.each([
+    ['null', null, ABUSE_CLASSIFICATION.NOT_CLASSIFIED, null, null, null, null, null, '<missing>'],
+    [
+      'legacy values',
+      -2500,
+      ABUSE_CLASSIFICATION.LIKELY_ABUSE,
+      52.37,
+      4.89,
+      true,
+      'chatcmpl-upstream',
+      12.5,
+      'gen-upstream',
+    ],
+  ])(
+    'accepts and strips the retired usage keys from an older sender with %s',
+    (
+      _label,
+      cacheDiscount,
+      abuseClassification,
+      latitude,
+      longitude,
+      hasMiddleOutTransform,
+      upstreamId,
+      moderationLatency,
+      messageId
+    ) => {
+      const request = {
+        ...validRequest(),
+        core: {
+          ...validCore(),
+          cache_discount: cacheDiscount,
+          abuse_classification: abuseClassification,
+        },
+        metadata: {
+          ...validMetadata(),
+          http_x_vercel_ip_latitude: latitude,
+          http_x_vercel_ip_longitude: longitude,
+          has_middle_out_transform: hasMiddleOutTransform,
+          upstream_id: upstreamId,
+          moderation_latency: moderationLatency,
+          message_id: messageId,
+        },
+      };
+      const parsed = UsageRecordRequestSchema.parse(request);
+      expect(parsed).toEqual(UsageRecordRequestSchema.parse(validRequest()));
+      for (const key of RETIRED_CORE_KEYS) expect(parsed.core).not.toHaveProperty(key);
+      for (const key of RETIRED_USAGE_METADATA_KEYS) {
+        expect(parsed.metadata).not.toHaveProperty(key);
+      }
+    }
+  );
+
+  describe('toUsageRecordWireBody', () => {
+    // The schema before the retirement: older receivers still require these keys.
+    const PreRetirementRequestSchema = UsageRecordRequestSchema.extend({
+      core: UsageRecordRequestSchema.shape.core.extend({
+        cache_discount: z.number().int().safe().nullable(),
+        abuse_classification: z.enum(ABUSE_CLASSIFICATION),
+      }),
+      metadata: UsageRecordRequestSchema.shape.metadata.extend({
+        http_x_vercel_ip_latitude: z.number().nullable(),
+        http_x_vercel_ip_longitude: z.number().nullable(),
+        has_middle_out_transform: z.boolean().nullable(),
+        upstream_id: z.string().nullable(),
+        moderation_latency: z.number().nullable(),
+        message_id: z.string(),
+      }),
+    });
+
+    test('satisfies a receiver that still requires the retired keys', () => {
+      const request = UsageRecordRequestSchema.parse(validRequest());
+      const body = toUsageRecordWireBody(request);
+      const parsed = PreRetirementRequestSchema.safeParse(JSON.parse(JSON.stringify(body)));
+      expect(parsed.success).toBe(true);
+      expect(body.core).toMatchObject({
+        cache_discount: null,
+        abuse_classification: ABUSE_CLASSIFICATION.NOT_CLASSIFIED,
+      });
+      expect(body.metadata).toMatchObject({
+        http_x_vercel_ip_latitude: null,
+        http_x_vercel_ip_longitude: null,
+        has_middle_out_transform: null,
+        upstream_id: null,
+        moderation_latency: null,
+        message_id: '<missing>',
+      });
+    });
+
+    test('is still accepted by the current schema, without the retired keys', () => {
+      const request = UsageRecordRequestSchema.parse(validRequest());
+      const parsed = UsageRecordRequestSchema.parse(toUsageRecordWireBody(request));
+      expect(parsed).toEqual(request);
+    });
+
+    test('a body without the helper fails the pre-retirement schema', () => {
+      expect(PreRetirementRequestSchema.safeParse(validRequest()).success).toBe(false);
+    });
   });
 
   test('rejects a non-integer cost', () => {
@@ -167,6 +377,30 @@ describe('UsageRecordRequestSchema', () => {
     expect(UsageRecordRequestSchema.safeParse(request).success).toBe(true);
   });
 
+  test('rejects a fractional market_cost', () => {
+    const request = validRequest();
+    (request.metadata as Record<string, unknown>).market_cost = 12.5;
+    expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
+  });
+
+  test('rejects a market_cost beyond safe integer range', () => {
+    const request = validRequest();
+    (request.metadata as Record<string, unknown>).market_cost = Number.MAX_SAFE_INTEGER + 2;
+    expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
+  });
+
+  test('rejects a fractional prior_microdollar_usage', () => {
+    const request = validRequest();
+    request.prior_microdollar_usage = 12.5;
+    expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
+  });
+
+  test('rejects a prior_microdollar_usage beyond safe integer range', () => {
+    const request = validRequest();
+    request.prior_microdollar_usage = Number.MAX_SAFE_INTEGER + 2;
+    expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
+  });
+
   test('accepts System One usage for primary-region billing', () => {
     const request = validRequest();
     request.metadata.api_kind = 'systemone';
@@ -177,20 +411,6 @@ describe('UsageRecordRequestSchema', () => {
     const request = validRequest();
     request.metadata.api_kind = 'not_a_real_kind';
     expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
-  });
-
-  test('rejects an unknown abuse_classification', () => {
-    const request = validRequest();
-    request.core.abuse_classification = 7;
-    expect(UsageRecordRequestSchema.safeParse(request).success).toBe(false);
-  });
-
-  test('accepts every real abuse_classification value', () => {
-    for (const value of [-100, -50, 0, 200]) {
-      const request = validRequest();
-      request.core.abuse_classification = value;
-      expect(UsageRecordRequestSchema.safeParse(request).success).toBe(true);
-    }
   });
 
   test('survives a JSON round trip, which is how it travels', () => {
@@ -238,6 +458,27 @@ describe('UsageRecordResponseSchema', () => {
       status: 'not_recorded',
       result: null,
     });
+  });
+
+  test('rejects a recorded reply with a null result', () => {
+    expect(UsageRecordResponseSchema.safeParse({ status: 'recorded', result: null }).success).toBe(
+      false
+    );
+  });
+
+  test('rejects a duplicate reply with a null result', () => {
+    expect(UsageRecordResponseSchema.safeParse({ status: 'duplicate', result: null }).success).toBe(
+      false
+    );
+  });
+
+  test('rejects a not_recorded reply that carries a result', () => {
+    expect(
+      UsageRecordResponseSchema.safeParse({
+        status: 'not_recorded',
+        result: validResponse().result,
+      }).success
+    ).toBe(false);
   });
 
   test('rejects a non-UUID usageId in the result', () => {

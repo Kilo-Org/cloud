@@ -1,7 +1,7 @@
 'use client';
 
-import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import {
@@ -33,10 +33,47 @@ import { createWebSessionTranscriptCache, transcriptCacheScope } from './session
 import { createWebSessionResolver } from './session-resolver';
 import { dbSessionsAtom } from './store/db-session-atoms';
 import { serializeBackgroundActivityReads } from '@kilocode/cloud-agent-sdk/background-activity';
+import {
+  activeSessionsForResolution,
+  useActiveSessionsBrowserFamily,
+} from './active-sessions-query';
+import {
+  cachedWorkspaceCloudSessionId,
+  type WorkspaceSessionCache,
+} from './workspace-session-cache';
+import {
+  createStreamTicketAuthTracker,
+  requestChatStreamTicket,
+  streamTicketAuthRequiredAtom,
+} from './chat-stream-ticket';
 
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
 const CloudAgentContext = createContext<WorktreeReviewSendApi | null>(null);
+/**
+ * The confirmed sign-in recovery state. `authFailureAt` advances when the
+ * browser could not mint a user-socket ticket because its sign-in expired;
+ * `recoveryRequired` is set only after a session check confirms it, and is kept
+ * at the provider so a worktree switch (which remounts the indicator) keeps it.
+ */
+type AuthRecovery = {
+  authFailureAt: number;
+  recoveryRequired: boolean;
+  setRecoveryRequired: (required: boolean) => void;
+};
+const noopAuthRecovery: AuthRecovery = {
+  authFailureAt: 0,
+  recoveryRequired: false,
+  setRecoveryRequired: () => undefined,
+};
+const AuthRecoveryContext = createContext<AuthRecovery>(noopAuthRecovery);
+
+function isUnauthorizedTicketError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if (!('data' in error) || typeof error.data !== 'object' || error.data === null) return false;
+  const data = error.data as { httpStatus?: unknown; code?: unknown };
+  return data.httpStatus === 401 || data.code === 'UNAUTHORIZED';
+}
 
 /** Historical and child transcripts must not inherit live interaction handlers. */
 export function ReadOnlyCloudAgentBoundary({ children }: { children: ReactNode }) {
@@ -78,9 +115,27 @@ function normalizeTransportPayload(payload: TransportSendPayload): SendMessagePa
 
 export function CloudAgentProvider({ children, userId, organizationId }: CloudAgentProviderProps) {
   const storeRef = useRef(createStore());
+  // The notice belongs to the session and request that produced it, so a late
+  // response for another chat cannot replace or clear the current one.
+  const streamTicketAuthTracker = useRef(
+    createStreamTicketAuthTracker(
+      () => storeRef.current.get(streamTicketAuthRequiredAtom),
+      cloudAgentSessionId => storeRef.current.set(streamTicketAuthRequiredAtom, cloudAgentSessionId)
+    )
+  );
   const trpcClient = useRawTRPCClient();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  // Only a ticket request that never reached the server needs this report: the
+  // route logs its own refusals.
+  const reportChatStreamTicketFailure = useMutation(
+    trpc.cloudAgentNext.reportChatStreamTicketFailure.mutationOptions({ retry: false })
+  );
+  const reportChatStreamTicketFailureRef = useRef(reportChatStreamTicketFailure.mutate);
+  reportChatStreamTicketFailureRef.current = reportChatStreamTicketFailure.mutate;
+  const browserFamily = useActiveSessionsBrowserFamily();
+  const rosterTenant = useRef<string | undefined>(undefined);
+  rosterTenant.current = browserFamily === null ? undefined : organizationId;
   const posthog = usePostHog();
   const posthogRef = useRef(posthog);
   posthogRef.current = posthog;
@@ -89,6 +144,8 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
   const transcriptScopeRef = useRef(transcriptCacheScope(userId, organizationId ?? null));
   transcriptScopeRef.current = transcriptCacheScope(userId, organizationId ?? null);
 
+  const [authFailureAt, setAuthFailureAt] = useState(0);
+  const [recoveryRequired, setRecoveryRequired] = useState(false);
   const sharedConnectionRef = useRef<ReturnType<typeof createUserWebConnection> | null>(null);
   if (!SESSION_INGEST_WS_URL) {
     throw new Error('NEXT_PUBLIC_SESSION_INGEST_WS_URL is required for Cloud Agent sessions');
@@ -97,8 +154,17 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
     sharedConnectionRef.current = createUserWebConnection({
       websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
       getAuthToken: async () => {
-        const result = await trpcClient.activeSessions.createWebTicket.mutate();
-        return result.token;
+        try {
+          const result = await trpcClient.activeSessions.createWebTicket.mutate();
+          // A fresh ticket proves the sign-in works again.
+          setRecoveryRequired(false);
+          return result.token;
+        } catch (error) {
+          // Only a confirmed end of the browser session: an access refusal must
+          // not offer a sign-in the user cannot use.
+          if (isUnauthorizedTicketError(error)) setAuthFailureAt(Date.now());
+          throw error;
+        }
       },
       lifecycleHooks: createBrowserLifecycleHooks(),
     });
@@ -175,6 +241,19 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
           if (fetchedSession?.organization_id === (organizationId ?? null)) {
             return fetchedSession.cloud_agent_session_id;
           }
+          const workspaceSessionId = cachedWorkspaceCloudSessionId(
+            kiloSessionId,
+            organizationId ?? null,
+            [
+              ...queryClient.getQueriesData<WorkspaceSessionCache>(
+                trpc.cliSessionsV2.listWorkspaces.pathFilter()
+              ),
+              ...queryClient.getQueriesData<WorkspaceSessionCache>(
+                trpc.cliSessionsV2.workspaceSummaries.pathFilter()
+              ),
+            ]
+          );
+          if (workspaceSessionId) return workspaceSessionId;
           return storeRef.current
             .get(dbSessionsAtom)
             .find(
@@ -183,37 +262,29 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
                 session.organization_id === (organizationId ?? null)
             )?.cloud_agent_session_id;
         },
-        readCachedActiveSessions: () =>
-          queryClient.getQueryData(trpc.activeSessions.list.queryKey())?.sessions ?? [],
         getSession: kiloSessionId =>
           trpcClient.cliSessionsV2.get.query(
             { session_id: kiloSessionId },
             { context: { skipBatch: true } }
           ),
-        listActiveSessions: () =>
-          queryClient.query({
-            ...trpc.activeSessions.list.queryOptions(undefined, {
-              trpc: { context: { skipBatch: true } },
-            }),
-            staleTime: 5000,
-            retry: false,
-            networkMode: 'always',
-          }),
+        ...activeSessionsForResolution(
+          trpc,
+          queryClient,
+          organizationId,
+          () => rosterTenant.current
+        ),
       }),
 
       getTicket: async (sessionId: CloudAgentSessionId) => {
-        const body: Record<string, string> = { cloudAgentSessionId: sessionId };
-        if (organizationId) body.organizationId = organizationId;
-        const response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+        const settleAuth = streamTicketAuthTracker.current.begin(sessionId);
+        return requestChatStreamTicket({
+          cloudAgentSessionId: sessionId,
+          ...(organizationId === undefined ? {} : { organizationId }),
+          onAuthenticationRequired: settleAuth,
+          onRequestFailed: () => {
+            reportChatStreamTicketFailureRef.current({ code: 'request_failed' });
+          },
         });
-        if (!response.ok) {
-          const errorData = (await response.json()) as { error?: string };
-          throw new Error(errorData.error ?? 'Failed to get stream ticket');
-        }
-        return (await response.json()) as { ticket: string; expiresAt: number };
       },
 
       fetchSnapshot: async (id: KiloSessionId) => {
@@ -285,6 +356,21 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
             networkMode: 'always',
           })
         ),
+        getAgentBoard: ({ sessionId, signal }) => {
+          const deadline = AbortSignal.any([
+            ...(signal ? [signal] : []),
+            AbortSignal.timeout(30_000),
+          ]);
+          return organizationId
+            ? trpcClient.organizations.cloudAgentNext.getAgentBoard.query(
+                { cloudAgentSessionId: sessionId, organizationId },
+                { signal: deadline, context: { skipBatch: true } }
+              )
+            : trpcClient.cloudAgentNext.getAgentBoard.query(
+                { cloudAgentSessionId: sessionId },
+                { signal: deadline, context: { skipBatch: true } }
+              );
+        },
         send,
 
         interrupt: async payload => {
@@ -444,7 +530,11 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
       <UserWebConnectionContext.Provider value={sharedConnection}>
         <ManagerContext.Provider value={managerRef.current}>
           <CloudAgentContext.Provider value={reviewSendRef.current}>
-            <MarkdownParseCacheProvider>{children}</MarkdownParseCacheProvider>
+            <AuthRecoveryContext.Provider
+              value={{ authFailureAt, recoveryRequired, setRecoveryRequired }}
+            >
+              <MarkdownParseCacheProvider>{children}</MarkdownParseCacheProvider>
+            </AuthRecoveryContext.Provider>
           </CloudAgentContext.Provider>
         </ManagerContext.Provider>
       </UserWebConnectionContext.Provider>
@@ -470,4 +560,13 @@ export function useManager(): SessionManager {
 
 export function useUserWebConnection(): UserWebConnection | null {
   return useContext(UserWebConnectionContext);
+}
+
+/**
+ * The confirmed sign-in recovery state shared with the sandbox indicator: the
+ * ticket failure token, whether a confirmed recovery is still required, and the
+ * setter that clears it on recovery.
+ */
+export function useAuthRecovery(): AuthRecovery {
+  return useContext(AuthRecoveryContext);
 }

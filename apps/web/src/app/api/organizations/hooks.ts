@@ -1,5 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { adminFetch } from '@/lib/admin/admin-fetch';
+import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import type { Organization } from '@kilocode/db/schema';
 import {
   classifyOrganizationEntitlement,
@@ -386,6 +388,20 @@ export function useUpdateKiloEncrypt() {
   );
 }
 
+export function useUpdateAllowNonSsoSignInMethods() {
+  const trpc = useTRPC();
+  const invalidate = useInvalidateAllOrganizationData();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.admin.updateAllowNonSsoSignInMethods.mutationOptions({
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void invalidate();
+      },
+    })
+  );
+}
+
 export function useUpdateMinimumBalanceAlert() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -617,21 +633,21 @@ export function useGetCustomerPortalUrl() {
 
 /// SSO DOMAIN HOOKS ///
 
-export function useUpdateOrganizationSsoDomain() {
+export function useAddOrganizationSsoDomain() {
   const trpc = useTRPC();
   const onSuccess = useInvalidateOrganizationAndMembers();
   return useMutation(
-    trpc.organizations.sso.updateSsoDomain.mutationOptions({
+    trpc.organizations.sso.addSsoDomain.mutationOptions({
       onSuccess,
     })
   );
 }
 
-export function useClearOrganizationSsoDomain() {
+export function useRemoveOrganizationSsoDomain() {
   const trpc = useTRPC();
   const onSuccess = useInvalidateOrganizationAndMembers();
   return useMutation(
-    trpc.organizations.sso.clearSsoDomain.mutationOptions({
+    trpc.organizations.sso.removeSsoDomain.mutationOptions({
       onSuccess,
     })
   );
@@ -724,12 +740,21 @@ export type OrganizationAIAdoptionProps = Partial<
   ReturnType<typeof useOrganizationAIAdoptionTimeseries>
 >;
 
+// The server caches the result for an hour and the scan behind it is expensive, so a score
+// that is a few minutes old is worth more than a fresh read on every mount.
+const AI_ADOPTION_STALE_TIME_MS = 20 * 60 * 1000;
+// The server does not cache the degraded result, so the client must not hold it either: a short
+// stale time lets the next mount or focus retry the replica.
+const AI_ADOPTION_UNAVAILABLE_STALE_TIME_MS = 60 * 1000;
+
 export function useOrganizationAIAdoptionTimeseries(
   organizationId: string,
   startDate: string,
   endDate: string
 ) {
   const trpc = useTRPC();
+  // Rounded here, not in the shared date hook, so other usage dashboards keep their exact ranges.
+  const range = roundAIAdoptionDateRange({ startDate, endDate });
   const { data, error, isLoading } = useQuery(
     // we previously conditionally enabled this query based on whether or not the
     // user was a kilo admin. We no longer do that, but I'm going to leave the
@@ -738,10 +763,14 @@ export function useOrganizationAIAdoptionTimeseries(
       trpc.organizations.usageDetails.getAIAdoptionTimeseries.queryOptions(
         {
           organizationId,
-          startDate,
-          endDate,
+          startDate: range.startDate,
+          endDate: range.endDate,
         },
         {
+          staleTime: query =>
+            query.state.data?.unavailable
+              ? AI_ADOPTION_UNAVAILABLE_STALE_TIME_MS
+              : AI_ADOPTION_STALE_TIME_MS,
           trpc: {
             context: {
               skipBatch: true,
@@ -797,7 +826,7 @@ export function useOrganizationDefaults(organizationId?: string) {
         return { defaultModel: PRIMARY_DEFAULT_MODEL };
       }
 
-      const response = await fetch(`/api/organizations/${organizationId}/defaults`);
+      const response = await adminFetch(`/api/organizations/${organizationId}/defaults`);
       if (!response.ok) {
         throw new Error(`Failed to fetch defaults: ${response.status} ${response.statusText}`);
       }
@@ -806,4 +835,39 @@ export function useOrganizationDefaults(organizationId?: string) {
     },
     enabled: true,
   });
+}
+
+export function useOrganizationBillingDetails(organizationId: string) {
+  const trpc = useTRPC();
+  return useQuery(trpc.organizations.billingDetails.get.queryOptions({ organizationId }));
+}
+
+const useInvalidateOrganizationBillingDetails = () => {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return function (_: unknown, { organizationId }: { organizationId: string }) {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.billingDetails.get.queryKey({ organizationId }),
+    });
+  };
+};
+
+export function useUpdateOrganizationBillingCustomer() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(
+    trpc.organizations.billingDetails.updateCustomer.mutationOptions({ onSuccess })
+  );
+}
+
+export function useAddOrganizationTaxId() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(trpc.organizations.billingDetails.addTaxId.mutationOptions({ onSuccess }));
+}
+
+export function useDeleteOrganizationTaxId() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(trpc.organizations.billingDetails.deleteTaxId.mutationOptions({ onSuccess }));
 }

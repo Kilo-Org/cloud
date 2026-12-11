@@ -5,14 +5,10 @@ import {
   isLocalFakeTranscriptionModel,
 } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { findCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
-/**
- * Whether Kilo charges nothing for the model, judged by its id alone. Custom
- * LLMs follow the same rule; the admin router rejects pricing on a custom LLM
- * whose id matches it.
- */
-export function isFreeModel(model: string): boolean {
+function matchesFreeModelIdRules(model: string): boolean {
   return (
     ((isLocalFakeDeterministicModel(model) || isLocalFakeTranscriptionModel(model)) &&
       isLocalFakeLlmEnabled()) ||
@@ -25,13 +21,27 @@ export function isFreeModel(model: string): boolean {
 }
 
 /**
+ * Whether Kilo charges nothing for the model. The judgement reads the model id, the exact ids
+ * listed in the custom pricing config's `free_models`, and one process-wide input,
+ * `isLocalFakeLlmEnabled()` (the local fake LLM's enablement), so the same id can answer
+ * differently when local-fake mode is toggled. Custom LLMs follow the same rule; the admin router
+ * rejects pricing on a custom LLM whose id matches it.
+ */
+export async function isFreeModel(model: string): Promise<boolean> {
+  if (matchesFreeModelIdRules(model)) return true;
+  const { free_models } = await getCustomPricingConfig();
+  // Configured ids are lowercase; some callers pass a legacy mixed-case custom LLM id.
+  return free_models.includes(model.toLowerCase());
+}
+
+/**
  * Free models are assumed to train on prompts, and so are custom LLMs unless
  * their definition sets `may_train_on_prompts: false`.
  */
 export async function hasBestEffortGuessDataCollectionRequirement(model: string): Promise<boolean> {
   const customLlm = await findCustomLlm(model);
   if (customLlm) return customLlm.definition.may_train_on_prompts !== false;
-  return isFreeModel(model);
+  return await isFreeModel(model);
 }
 
 /**

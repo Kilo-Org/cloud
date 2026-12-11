@@ -1,0 +1,675 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
+} from '../../src/constants';
+import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
+import { IdentityVerifier } from '../../src/identity/verify';
+import { policyIndex } from '../../src/policy';
+import { loadPolicies } from '../../src/policy/load';
+import {
+  policyFileProblems,
+  Q71_CLOUDFLARE_DEPLOY_CARVE_OUT,
+  type GithubIdentity,
+} from '../../src/policy/schema';
+import { createProvider, providerFetch, signToken } from './support';
+
+const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
+const RUNTIME_PUBLISH =
+  'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main';
+const DEPLOY_O11Y = 'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main';
+const DEPLOY_STS = 'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main';
+const DEPLOY_UTS = 'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main';
+const DEPLOY_UTS_FEED = 'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main';
+const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
+const KILOAPPS_ZONE = '9f7103cbcadbe93a052c120f231e8507';
+const SCRIPTS = 'e086da7e2179491d91ee5f35b3ca210a';
+
+/** A Kilo-Org/cloud deploy policy; each part can be replaced to break one rule. */
+function deployPolicy(
+  parts: {
+    environments?: string;
+    repositoryId?: string;
+    environment?: string;
+    workflow?: string;
+    events?: string;
+    rest?: string;
+  } = {}
+): string {
+  return `workload: ci-deploy-x
+environments: ${parts.environments ?? '[production]'}
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '${parts.repositoryId ?? '1145038391'}'
+  repositoryOwnerId: '201822503'
+${parts.environment ?? '  environment: production\n'}  refs: [refs/heads/main]
+  jobWorkflowRefs: [${parts.workflow ?? DEPLOY_WORKERS}]
+  events: ${parts.events ?? '[workflow_run, schedule, workflow_dispatch]'}
+${
+  parts.rest ??
+  `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+    intendedScripts: [x]
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`
+}`;
+}
+
+function load(source: string) {
+  return loadPolicies({ 'ci-deploy-x.yaml': source });
+}
+
+describe('Kilo-Org/cloud deploy policies', () => {
+  it('ship for deploy-workers.yml in production, the runtime publisher and the catalog index', () => {
+    for (const [environment, workload, githubEnvironment, workflow, events] of [
+      [
+        'production',
+        'ci-deploy-cloud',
+        'production',
+        DEPLOY_WORKERS,
+        ['workflow_run', 'schedule', 'workflow_dispatch'],
+      ],
+      [
+        'production',
+        'ci-deploy-cloud-runtime',
+        'cloud-agent-runtime-publication',
+        RUNTIME_PUBLISH,
+        ['workflow_run', 'workflow_dispatch'],
+      ],
+      [
+        'production',
+        'ci-deploy-cloud-mcp-catalog',
+        'production',
+        'Kilo-Org/cloud/.github/workflows/kilo-mcp-catalog.yml@refs/heads/main',
+        ['push'],
+      ],
+    ] as const) {
+      const policy = policyIndex.get(environment, workload);
+      expect(policy, workload).toMatchObject({
+        environments: [environment],
+        secrets: [],
+        audiences: [],
+        scopes: [],
+        identity: {
+          kind: 'github-oidc',
+          repository: 'Kilo-Org/cloud',
+          repositoryId: '1145038391',
+          repositoryOwnerId: '201822503',
+          environment: githubEnvironment,
+          refs: ['refs/heads/main'],
+          jobWorkflowRefs: [workflow],
+          events,
+        },
+      });
+      expect(policy?.dynamic.map(entry => entry.grant)).toEqual(['cloudflare-deploy']);
+      // Default deny: no other STS environment serves it.
+      for (const other of ['development', 'production'] as const) {
+        if (other !== environment) expect(policyIndex.get(other, workload)).toBeNull();
+      }
+    }
+  });
+
+  it('keeps the exact production deploy and catalog grants', () => {
+    for (const [workload, groups] of [
+      [
+        'ci-deploy-cloud',
+        [
+          ['Workers Scripts Write', 'account'],
+          ['Workers Containers Write', 'account'],
+          ['Workers Routes Write', 'zone'],
+          ['Zone Read', 'zone'],
+          ['Queues Write', 'account'],
+          ['D1 Write', 'account'],
+          ['Workers R2 Storage Write', 'account'],
+        ],
+      ],
+      [
+        'ci-deploy-cloud-runtime',
+        [
+          ['Workers Containers Write', 'account'],
+          ['Workers R2 Storage Write', 'account'],
+        ],
+      ],
+      [
+        'ci-deploy-cloud-mcp-catalog',
+        [
+          ['Vectorize Write', 'account'],
+          ['Vectorize Read', 'account'],
+          ['Workers AI Read', 'account'],
+          ['Workers AI Write', 'account'],
+        ],
+      ],
+    ] as const) {
+      const grant = policyIndex.get('production', workload)?.dynamic[0];
+      expect(
+        grant?.grant === 'cloudflare-deploy' &&
+          grant.permissionGroups.map(group => [group.name, group.scope]),
+        workload
+      ).toEqual(groups);
+      if (workload !== 'ci-deploy-cloud') expect(grant).toMatchObject({ zones: [] });
+    }
+  });
+
+  it('keep every grant within the design limits, and count the Worker deploys per run', () => {
+    const production = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    expect(production).toMatchObject({
+      maxActive: 2,
+      maxPerHour: 12,
+      maxPerRun: 40,
+      ttlSeconds: 3600,
+    });
+  });
+
+  it('maps every production Worker to a distinct script tag for a per-Worker mint', () => {
+    const grant = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
+    const tags = grant.scriptTags ?? {};
+    expect(Object.keys(tags).sort()).toEqual([...grant.intendedScripts].sort());
+    expect(Object.values(tags).every(tag => /^[0-9a-f]{32}$/.test(tag))).toBe(true);
+    // Two Workers sharing one tag would scope a token to the wrong script.
+    expect(new Set(Object.values(tags)).size).toBe(grant.intendedScripts.length);
+    // The account-wide group stays declared: a per-Worker mint replaces it, and Cloudflare's
+    // response must show that replacement (`grant_mismatch` otherwise).
+    expect(
+      grant.permissionGroups.some(
+        group =>
+          group.id === CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId && group.scope === 'account'
+      )
+    ).toBe(true);
+  });
+
+  it('deploys o11y from its own verified identity, not from the shared deploy policy', () => {
+    // The shared policy lists only per-Worker-scoped Workers: a compromised job of it must never
+    // be able to ask for o11y's account-wide token.
+    const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (shared?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
+    expect(shared.intendedScripts).not.toContain('o11y');
+    expect(shared.scriptTags?.o11y).toBeUndefined();
+    const policy = policyIndex.get('production', 'ci-deploy-o11y');
+    const identity = policy?.identity;
+    if (identity?.kind !== 'github-oidc') throw new Error('o11y deploy policy is github-oidc');
+    expect(identity).toMatchObject({
+      kind: 'github-oidc',
+      repository: 'Kilo-Org/cloud',
+      repositoryId: '1145038391',
+      repositoryOwnerId: '201822503',
+      environment: 'production',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: [DEPLOY_O11Y],
+      events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    });
+    // Only the workflows that call deploy-o11y.yml may present this identity.
+    expect(identity.callerWorkflowRefs).toEqual([
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+    ]);
+    const grant = policy?.dynamic[0];
+    expect(grant).toMatchObject({
+      grant: 'cloudflare-deploy',
+      permissionSet: 'cloud-o11y-deploy',
+      zones: ['9f7103cbcadbe93a052c120f231e8507'],
+      intendedScripts: ['o11y'],
+      intendedRoutes: [],
+      ttlSeconds: 3600,
+      maxActive: 1,
+      maxPerHour: 6,
+      maxPerRun: 2,
+    });
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no o11y grant');
+    // Pipelines needs Workers Scripts Write; reconciling its Custom Domain needs zone route write.
+    expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual([
+      ['Workers Scripts Write', 'account'],
+      ['Workers Routes Write', 'zone'],
+      ['Zone Read', 'zone'],
+    ]);
+    // No `scriptTags`: the token is account-wide, which only this identity may mint.
+    expect(grant.scriptTags).toBeUndefined();
+    const account = 'e115e769bcdd4c3d66af59d3332cb394';
+    const policies = deployTokenPolicies(account, grant, { pins: CLOUDFLARE_DEPLOY_PINS });
+    expect(policies).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId }],
+        resources: { [`com.cloudflare.api.account.${account}`]: '*' },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [
+          { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f' },
+        ],
+        resources: {
+          [`com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507`]: '*',
+        },
+      },
+    ]);
+    expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id);
+  });
+
+  it.each(['caller workflows', 'accepted events'])(
+    'refuses o11y account-wide script write when its %s change',
+    changed => {
+      const policy = policyIndex.get('production', 'ci-deploy-o11y');
+      if (policy?.identity.kind !== 'github-oidc') throw new Error('missing o11y deploy policy');
+      const identity =
+        changed === 'caller workflows'
+          ? {
+              ...policy.identity,
+              callerWorkflowRefs: [
+                ...(policy.identity.callerWorkflowRefs ?? []),
+                'Kilo-Org/cloud/.github/workflows/other.yml@refs/heads/main',
+              ],
+            }
+          : {
+              ...policy.identity,
+              events: policy.identity.events.filter(event => event !== 'schedule'),
+            };
+      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
+        'Workers Scripts Write requires scriptTags'
+      );
+    }
+  );
+
+  it('registers sts, uts and uts-feed dedicated identities, one script tag each', () => {
+    // uts and uts-feed deploy from these policies today; ci-deploy-sts is staged for the Phase 2
+    // cutover and already registered so the switch is a workflow-only follow-up.
+    const dedicated = [
+      {
+        workload: 'ci-deploy-sts',
+        workflow: DEPLOY_STS,
+        script: 'sts',
+        tag: '1c85818c62ee49379f27b2592db9330a',
+        permissionSet: 'cloud-sts-deploy',
+        queues: true,
+        ttlSeconds: 1800,
+        maxActive: 2,
+        maxPerHour: 12,
+      },
+      {
+        workload: 'ci-deploy-uts',
+        workflow: DEPLOY_UTS,
+        script: 'uts',
+        tag: 'b9f7077af4ae4addbe235d82385fe75f',
+        permissionSet: 'cloud-uts-deploy',
+        queues: true,
+      },
+      {
+        workload: 'ci-deploy-uts-feed',
+        workflow: DEPLOY_UTS_FEED,
+        script: 'uts-feed',
+        tag: '944c7e786101476f93d024c78517d17b',
+        permissionSet: 'cloud-uts-feed-deploy',
+        queues: false,
+      },
+    ] as const;
+    const callers = [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+    ];
+    for (const entry of dedicated) {
+      const { workload, workflow, script, tag, permissionSet, queues } = entry;
+      const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
+      const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
+      const maxPerHour = 'maxPerHour' in entry ? entry.maxPerHour : 6;
+      const policy = policyIndex.get('production', workload);
+      if (policy?.identity.kind !== 'github-oidc') throw new Error(`${workload} is github-oidc`);
+      expect(policy.identity).toMatchObject({
+        jobWorkflowRefs: [workflow],
+        callerWorkflowRefs: callers,
+        events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+      });
+      const grant = policy.dynamic[0];
+      expect(grant).toMatchObject({
+        grant: 'cloudflare-deploy',
+        permissionSet,
+        zones: [KILOAPPS_ZONE],
+        intendedScripts: [script],
+        intendedRoutes: [],
+        ttlSeconds,
+        maxActive,
+        maxPerHour,
+        maxPerRun: 2,
+      });
+      if (grant?.grant !== 'cloudflare-deploy') throw new Error(`${workload} deploy grant`);
+      expect(grant.scriptTags).toEqual({ [script]: tag });
+      // The policy maps no other Worker's tag, so a mint naming one cannot be scoped to it.
+      for (const other of ['sts', 'uts', 'uts-feed', 'o11y', 'audit-relay']) {
+        if (other !== script) expect(grant.scriptTags?.[other]).toBeUndefined();
+      }
+      expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual(
+        queues
+          ? [
+              ['Workers Scripts Write', 'account'],
+              ['Workers Routes Write', 'zone'],
+              ['Zone Read', 'zone'],
+              ['Queues Write', 'account'],
+            ]
+          : [
+              ['Workers Scripts Write', 'account'],
+              ['Workers Routes Write', 'zone'],
+              ['Zone Read', 'zone'],
+            ]
+      );
+      // The mint replaces the account-wide script group with the per-Worker group on this tag.
+      const policies = deployTokenPolicies(ACCOUNT, grant, {
+        scriptTags: [tag],
+        pins: CLOUDFLARE_DEPLOY_PINS,
+      });
+      expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId);
+      expect(policies).toContainEqual({
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${ACCOUNT}`]: {
+            [`com.cloudflare.edge.worker.script.${tag}`]: '*',
+          },
+        },
+      });
+      expect(policies.some(item => JSON.stringify(item).includes(KILOAPPS_ZONE))).toBe(true);
+    }
+  });
+
+  it('refuses the shared deploy identity a scoped token for sts, uts or uts-feed', () => {
+    const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');
+    for (const script of ['sts', 'uts', 'uts-feed']) {
+      expect(shared.intendedScripts).not.toContain(script);
+      expect(Object.hasOwn(shared.scriptTags ?? {}, script)).toBe(false);
+      expect(shared.scriptTags?.[script]).toBeUndefined();
+    }
+    // DeployTokenDO.mint fails closed on a missing mapping (`script_not_allowed`), so a job under
+    // the shared identity cannot obtain the account-wide set by naming one of these Workers.
+    expect(shared.allowAllScripts).toBeUndefined();
+  });
+
+  it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {
+    expect(load(deployPolicy()).has('ci-deploy-x')).toBe(true);
+    expect(
+      load(
+        deployPolicy({ workflow: RUNTIME_PUBLISH, events: '[workflow_run, workflow_dispatch]' })
+      ).has('ci-deploy-x')
+    ).toBe(true);
+    expect(Q71_CLOUDFLARE_DEPLOY_CARVE_OUT.jobWorkflowRefs).toEqual([
+      DEPLOY_WORKERS,
+      DEPLOY_O11Y,
+      DEPLOY_STS,
+      DEPLOY_UTS,
+      DEPLOY_UTS_FEED,
+      RUNTIME_PUBLISH,
+    ]);
+  });
+
+  it.each([
+    [
+      'another workflow file',
+      { workflow: 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main' },
+      'accepts no other event',
+    ],
+    ['another repository id', { repositoryId: '1145038392' }, 'accepts no other event'],
+    ['push among the events', { events: '[workflow_run, push]' }, 'accepts no other event'],
+    [
+      'a secret beside the deploy grant',
+      {
+        rest: `secrets: [SOME_SECRET]
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: ${SCRIPTS}, name: Workers Scripts Write, scope: account }
+    intendedScripts: [x]
+    maxActive: 1
+    maxPerHour: 12
+`,
+      },
+      'accepts no other event',
+    ],
+    ['no deploy grant', { rest: 'secrets: []\n' }, 'accepts no other event'],
+  ])('keep the Q71 rule for %s', (_name, parts, message) => {
+    expect(() => load(deployPolicy(parts))).toThrow(message);
+    expect(() => load(deployPolicy(parts))).toThrow('cannot grant production');
+  });
+
+  it('keep the environment binding a workflow_run policy needs', () => {
+    expect(() => load(deployPolicy({ environments: '[development]', environment: '' }))).toThrow(
+      'a github-oidc policy that accepts workflow_run must bind identity.environment'
+    );
+  });
+
+  it('share no identity: one policy per GitHub environment and workflow file', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deployPolicy(),
+        'ci-deploy-y.yaml': deployPolicy().replace(
+          'workload: ci-deploy-x',
+          'workload: ci-deploy-y'
+        ),
+      })
+    ).toThrow('declare the same identity');
+  });
+
+  it('refuses account-wide scripts outside the pinned exceptions, even under another label', () => {
+    const unscoped = deployPolicy().replace('09b2857d1c31407795e75e3fed8617a1', SCRIPTS);
+    expect(() => load(unscoped)).toThrow('Workers Scripts Write requires scriptTags');
+  });
+
+  it('refuses Workers Routes Write without an intended zone route, even under another label', () => {
+    const routesWriteWithoutRoute = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `      - { id: '28f4b596e7d643029c524985477ae49a', name: Zone Read, scope: zone }
+    zones: ['${KILOAPPS_ZONE}']
+    intendedScripts: [x]`
+    );
+    expect(() => load(routesWriteWithoutRoute)).toThrow(
+      'Workers Routes Write requires zone patterns'
+    );
+  });
+
+  it('ships Bouncer with exactly two script tags and route write only on the Custom Domain zone', () => {
+    const grant = policyIndex.get('production', 'ci-deploy-bouncer')?.dynamic[0];
+    expect(grant).toMatchObject({
+      allowAllScripts: true,
+      intendedScripts: ['bouncer', 'bouncer-watch'],
+      permissionGroups: [
+        {
+          id: 'bdbcd690c763475a985e8641dddc09f7',
+          name: 'Workers Containers Write',
+          scope: 'account',
+        },
+        {
+          id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
+          name: 'Workers Routes Write',
+          scope: 'zone',
+        },
+      ],
+      scriptTags: {
+        bouncer: 'a542c210332645b7bad8e8424ef5cedb',
+        'bouncer-watch': 'd844de0c3b4b4606bf2bc5ce8f3c381b',
+      },
+      zones: [KILOAPPS_ZONE],
+      intendedRoutes: [],
+    });
+  });
+
+  it('refuses route write for a Custom Domain workload that adds another zone', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+    const grant = policy?.dynamic[0];
+    if (policy === null || grant?.grant !== 'cloudflare-deploy') {
+      throw new Error('missing Bouncer deploy policy');
+    }
+    const extraZone = '1417bcc629d528e478b1da6615ea3799'; // a permitted production zone
+    const widened = { ...policy, dynamic: [{ ...grant, zones: [KILOAPPS_ZONE, extraZone] }] };
+    expect(policyFileProblems(widened).join('\n')).toContain(
+      'Workers Routes Write requires zone patterns'
+    );
+  });
+
+  it.each<[string, Partial<GithubIdentity>]>([
+    ['repository name', { repository: 'Kilo-Org/other' }],
+    ['repository ID', { repositoryId: '1395255493' }],
+    ['owner ID', { repositoryOwnerId: '201822504' }],
+    ['GitHub environment', { environment: 'preview' }],
+    ['ref', { refs: ['refs/heads/deploy'] }],
+    [
+      'job workflow',
+      { jobWorkflowRefs: ['Kilo-Org/bouncer/.github/workflows/other.yml@refs/heads/main'] },
+    ],
+    ['caller workflow', { callerWorkflowRefs: [DEPLOY_WORKERS] }],
+    ['event', { events: ['push', 'workflow_dispatch'] }],
+    [
+      'workflow event override',
+      {
+        jobWorkflowEvents: {
+          'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main': ['workflow_dispatch'],
+        },
+      },
+    ],
+  ])(
+    'refuses the Custom Domain route permission after changing Bouncer’s %s',
+    (_field, override) => {
+      const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+      if (policy?.identity.kind !== 'github-oidc') throw new Error('missing Bouncer deploy policy');
+      const identity = { ...policy.identity, ...override };
+      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
+        'Workers Routes Write requires zone patterns'
+      );
+    }
+  );
+
+  it('refuses the Custom Domain route permission for a widened STS environment', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-bouncer');
+    if (policy === null) throw new Error('missing Bouncer deploy policy');
+    expect(
+      policyFileProblems({ ...policy, environments: ['production', 'development'] }).join('\n')
+    ).toContain('Workers Routes Write requires zone patterns');
+  });
+
+  it('refuses the Custom Domain route permission when a cloud deploy borrows a sibling workflow', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-uts');
+    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing UTS deploy policy');
+    const identity = { ...policy.identity, jobWorkflowRefs: [DEPLOY_UTS_FEED] };
+    expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
+      'Workers Routes Write requires zone patterns'
+    );
+  });
+
+  it.each([
+    '',
+    ' ',
+    'placeholder',
+    '<route>',
+    'example.com/<placeholder>',
+    'https://example.com/?q=*',
+    'example.com/*.jpg',
+    'example.com/*\n',
+  ])('refuses invalid intendedRoutes entries: %j', route => {
+    const source = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x]\n    intendedRoutes: [${JSON.stringify(route)}]`
+    );
+    expect(() => load(source)).toThrow('does not match the policy schema');
+  });
+
+  it('accepts Cloudflare hostname and wildcard route forms', () => {
+    const source = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x]
+    intendedRoutes: ['example.com', '*example.com/*', 'https://*.example.com/path*']`
+    );
+    expect(load(source).get('production', 'ci-deploy-x')?.dynamic[0]).toMatchObject({
+      intendedRoutes: ['example.com', '*example.com/*', 'https://*.example.com/path*'],
+    });
+  });
+
+  it('refuse a set of deploy policies whose tokens together could exceed an environment share', () => {
+    const second = deployPolicy({
+      workflow: RUNTIME_PUBLISH,
+      events: '[workflow_run, workflow_dispatch]',
+    }).replace('workload: ci-deploy-x', 'workload: ci-deploy-y');
+    // 2 x 40 twice: 160 tokens at once, against 100.
+    expect(() =>
+      loadPolicies({ 'ci-deploy-x.yaml': deployPolicy(), 'ci-deploy-y.yaml': second })
+    ).toThrow(
+      "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 100"
+    );
+    // The shipped set fits: 2 x 40 + bouncer 2 + kilo-bench 2 + runtime 1 + catalog 1 in production.
+    expect(policyIndex.has('ci-deploy-cloud')).toBe(true);
+  });
+});
+
+describe('deploy-workers.yml caller pins', () => {
+  const STS_ISSUER = 'https://sts.test';
+  const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+  const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
+
+  function claims(environment: string, caller: string): Record<string, string> {
+    return {
+      sub: `repo:Kilo-Org@201822503/cloud@1145038391:environment:${environment}`,
+      repository: 'Kilo-Org/cloud',
+      repository_id: '1145038391',
+      repository_owner_id: '201822503',
+      environment,
+      ref: 'refs/heads/main',
+      event_name: 'workflow_dispatch',
+      job_workflow_ref: DEPLOY_WORKERS,
+      workflow_ref: `${WORKFLOWS}/${caller}.yml@refs/heads/main`,
+      run_id: '4242',
+    };
+  }
+
+  it.each([
+    [
+      'ci-deploy-cloud',
+      'production',
+      'production',
+      ['deploy-production', 'worker-version-deploy', 'deploy-workers'],
+    ],
+  ] as const)(
+    'admits only the pinned callers of %s, and refuses any other workflow',
+    async (workload, stsEnvironment, githubEnvironment, callers) => {
+      expect(policyIndex.get(stsEnvironment, workload)?.identity, workload).toMatchObject({
+        callerWorkflowRefs: callers.map(caller => `${WORKFLOWS}/${caller}.yml@refs/heads/main`),
+      });
+      const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+      const verifier = new IdentityVerifier({
+        policies: policyIndex.all(),
+        environment: stsEnvironment,
+        audience: STS_ISSUER,
+        fetch: providerFetch([github]).fetch,
+      });
+      for (const caller of callers) {
+        expect(
+          await verifier.verify(await signToken(github, claims(githubEnvironment, caller))),
+          caller
+        ).toMatchObject({ status: 'verified', workload });
+      }
+      for (const caller of ['stale-prs', 'ci', 'deploy-production-staging']) {
+        expect(
+          await verifier.verify(await signToken(github, claims(githubEnvironment, caller))),
+          caller
+        ).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+          subject: { actor: workload, claims: { caller_workflow: 'mismatch' } },
+        });
+      }
+      const { workflow_ref: _missing, ...withoutCaller } = claims(
+        githubEnvironment,
+        'deploy-workers'
+      );
+      expect(await verifier.verify(await signToken(github, withoutCaller))).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload, claims: { caller_workflow: 'missing' } },
+      });
+    }
+  );
+});

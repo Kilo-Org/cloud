@@ -1,4 +1,8 @@
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  normalizeInferenceProviderId,
+  normalizeInferenceProviderIds,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 
 export type OpenRouterModelSlugSnapshot = {
   slug: string;
@@ -32,16 +36,34 @@ export function canonicalizeDenyList(raw: ReadonlyArray<string>): string[] {
   return sortUniqueStrings(raw.map(entry => normalizeModelId(entry)));
 }
 
+/**
+ * The models a draft enabled and disabled compared with the deny list it started from, or
+ * `undefined` when it changed none. The server applies only these, so models the page was not
+ * told about, or that changed on the server since it loaded, keep their saved state.
+ */
+export function modelDenyListChanges(
+  initialModelDenyList: ReadonlyArray<string>,
+  draftModelDenyList: ReadonlyArray<string>
+): { enable: string[]; disable: string[] } | undefined {
+  const initial = new Set(canonicalizeDenyList(initialModelDenyList));
+  const draft = new Set(canonicalizeDenyList(draftModelDenyList));
+  const enable = [...initial].filter(modelId => !draft.has(modelId));
+  const disable = [...draft].filter(modelId => !initial.has(modelId));
+  return enable.length === 0 && disable.length === 0 ? undefined : { enable, disable };
+}
+
 export function canonicalizeProviderAllowList(raw: ReadonlyArray<string> | undefined): string[] {
   if (!raw) return [];
-  return sortUniqueStrings(raw);
+  return sortUniqueStrings(normalizeInferenceProviderIds(raw));
 }
 
 export function deriveProviderAllowListFromLegacyDenyList(
   providerDenyList: ReadonlyArray<string> | undefined,
   allProviderSlugsWithEndpoints: ReadonlyArray<string>
 ): string[] {
-  const denied = new Set(providerDenyList ?? []);
+  const denied = new Set(
+    (providerDenyList ?? []).map(entry => normalizeInferenceProviderId(entry))
+  );
   return sortUniqueStrings(allProviderSlugsWithEndpoints.filter(slug => !denied.has(slug)));
 }
 
@@ -53,11 +75,12 @@ export function buildModelProvidersIndex(
     for (const model of provider.models) {
       if (!model.endpoint) continue;
       const normalizedModelId = normalizeModelId(model.slug);
+      const providerSlug = normalizeInferenceProviderId(provider.slug);
       const existing = index.get(normalizedModelId);
       if (existing) {
-        existing.add(provider.slug);
+        existing.add(providerSlug);
       } else {
-        index.set(normalizedModelId, new Set([provider.slug]));
+        index.set(normalizedModelId, new Set([providerSlug]));
       }
     }
   }
@@ -67,18 +90,25 @@ export function buildModelProvidersIndex(
 export function computeAllProviderSlugsWithEndpoints(
   openRouterProviders: OpenRouterProviderModelsSnapshot
 ): string[] {
-  return openRouterProviders
-    .filter(provider => provider.models.some(model => model.endpoint))
-    .map(provider => provider.slug)
-    .sort((a, b) => a.localeCompare(b));
+  return sortUniqueStrings(
+    openRouterProviders
+      .filter(provider => provider.models.some(model => model.endpoint))
+      .map(provider => normalizeInferenceProviderId(provider.slug))
+  );
 }
 
 export function computeEnabledProviderSlugs(
   draftProviderAllowList: ReadonlyArray<string>,
   allProviderSlugsWithEndpoints: ReadonlyArray<string>
 ): Set<string> {
-  const known = new Set(allProviderSlugsWithEndpoints);
-  return new Set(draftProviderAllowList.filter(slug => known.has(slug)));
+  const known = new Set(
+    allProviderSlugsWithEndpoints.map(slug => normalizeInferenceProviderId(slug))
+  );
+  return new Set(
+    draftProviderAllowList
+      .map(slug => normalizeInferenceProviderId(slug))
+      .filter(slug => known.has(slug))
+  );
 }
 
 export function computeAllowedModelIds(
@@ -109,12 +139,13 @@ export function toggleProviderEnabled(params: {
   draftProviderAllowList: ReadonlyArray<string>;
 }): string[] {
   const { providerSlug, nextEnabled, draftProviderAllowList } = params;
-  const allowed = new Set(draftProviderAllowList);
+  const canonicalSlug = normalizeInferenceProviderId(providerSlug);
+  const allowed = new Set(draftProviderAllowList.map(entry => normalizeInferenceProviderId(entry)));
   if (nextEnabled) {
-    allowed.add(providerSlug);
+    allowed.add(canonicalSlug);
     return sortUniqueStrings([...allowed]);
   }
-  allowed.delete(providerSlug);
+  allowed.delete(canonicalSlug);
   return sortUniqueStrings([...allowed]);
 }
 

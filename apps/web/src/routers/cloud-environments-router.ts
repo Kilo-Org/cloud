@@ -1,26 +1,39 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { cloudEnvironmentSetupRouter } from './cloud-environment-setup-router';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { SELECTABLE_SANDBOX_ALLOCATIONS } from '@kilocode/worker-utils/sandbox-allocation';
-import { egressModeSchema, egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import { setupScriptSchema } from '@kilocode/cloud-agent-profile/setup-script';
+import {
+  egressDomainSchema,
+  egressModeSchema,
+  egressPolicySchema,
+} from '@kilocode/worker-utils/egress-allowlist';
+import {
+  NETWORK_SECRET_LIMITS,
+  networkSecretInputSchema,
+  networkSecretChangeSchema,
+  networkSecretStoredPolicySchema,
+} from '@kilocode/worker-utils/network-secrets';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
   createEnvironment,
   deleteEnvironment,
+  networkSecretWrites,
   getEnvironment,
   listEnvironments,
   listEnvironmentsForOwner,
   updateEnvironment,
   ENVIRONMENT_KEY_PATTERN,
   ENVIRONMENT_LIMITS,
+  ENVIRONMENT_SETUP_LIMITS,
   environmentRepositoryEntrySchema,
   type EnvironmentCreateInput,
-  type EnvironmentOwner,
   type EnvironmentPlatform,
   type EnvironmentRepositoryIdentity,
 } from '@kilocode/cloud-agent-profile';
@@ -31,13 +44,13 @@ import {
   environmentRepositoryListSchema,
   toEnvironmentRepositoryEntry,
 } from '@/lib/cloud-agent/environment-repository-input';
-import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
-import { createEnvironmentBuildClient } from '@/lib/cloud-agent-next/environment-build-client';
+import { getOwner, requireActiveOrganization } from '@/lib/cloud-agent/environment-owner';
+import { awsNetworkSecretStore } from '@/lib/byoc/aws-connection';
+import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-build-client';
 import {
   assertAllocationOffered,
   loadSandboxCapabilities,
 } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
-import type { User } from '@kilocode/db/schema';
 import {
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
@@ -65,7 +78,7 @@ const environmentSecretsSchema = z.record(
   z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH)
 );
 const environmentCommandsSchema = z
-  .array(z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_COMMAND_LENGTH))
+  .array(setupScriptSchema.min(1))
   .max(ENVIRONMENT_LIMITS.MAX_COMMANDS);
 /** A change list can remove every stored secret and add a full set at once. */
 export const environmentSecretChangesSchema = z
@@ -81,6 +94,10 @@ export const environmentSecretChangesSchema = z
   .max(2 * ENVIRONMENT_LIMITS.MAX_VARS);
 
 const environmentSandboxAllocationSchema = z.enum(SELECTABLE_SANDBOX_ALLOCATIONS).nullable();
+
+const environmentRequiredHostsSchema = z
+  .array(egressDomainSchema)
+  .max(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIRED_HOSTS);
 
 const listRepositorySchema = z.discriminatedUnion('platform', [
   z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
@@ -147,10 +164,13 @@ const environmentResponseBaseSchema = {
   commands: z.array(z.string()),
   startCommands: z.array(z.string()),
   secretKeys: z.array(z.string()),
+  networkSecrets: z.array(networkSecretStoredPolicySchema.extend({ key: z.string() })).optional(),
   configurationRevision: z.number(),
   sandboxAllocation: z.string().nullable(),
   egressMode: egressModeSchema.nullable(),
   egressAllowlist: z.array(z.string()).nullable(),
+  egressRequiredHosts: z.array(z.string()),
+  isDraft: z.boolean(),
 };
 
 const environmentResponseSchema = z.union([
@@ -162,40 +182,19 @@ const publicKey = AGENT_ENV_VARS_PUBLIC_KEY ?? '';
 
 const DUPLICATE_ENVIRONMENT_MESSAGE = 'This repository already has an environment.';
 
-function getOwner(organizationId: string | undefined, userId: string): EnvironmentOwner {
-  return organizationId
-    ? { type: 'organization', id: organizationId }
-    : { type: 'user', id: userId };
-}
-
-/** A Worker client acting as the caller, scoped to the organization when one is given. */
-async function environmentBuildClientFor(
-  user: User,
-  headersList: Headers | undefined,
-  organizationId: string | undefined
-) {
-  const { token } = await createControlTokenForRequest(user, 'cloud-agent-next', {
-    headers: headersList,
-    ...(organizationId ? { organizationId } : {}),
-    tokenSource: 'cloud-agent',
-  });
-  return createEnvironmentBuildClient(token);
-}
-
 /**
  * Rejects a sandbox the owner is not offered for every platform the environment
  * contains. Callers check only a newly chosen key: an unchanged saved key may be
  * stale, and sessions skip it, so it must not block an unrelated edit.
  */
 async function assertEnvironmentAllocationOffered(
-  user: User,
-  headersList: Headers | undefined,
+  ctx: Parameters<typeof loadSandboxCapabilities>[0],
   organizationId: string | undefined,
   platforms: EnvironmentPlatform[],
   allocation: string
 ): Promise<void> {
   for (const platform of platforms) {
-    const capabilities = await loadSandboxCapabilities(user, headersList, organizationId, platform);
+    const capabilities = await loadSandboxCapabilities(ctx, organizationId, platform);
     assertAllocationOffered(capabilities, allocation, platform);
   }
 }
@@ -204,12 +203,6 @@ const environmentBuildScopeSchema = z.object({
   organizationId: z.uuid().optional(),
   environmentId: z.uuid(),
 });
-
-async function requireActiveOrganization(organizationId: string): Promise<void> {
-  if (!(await getOrganizationById(organizationId))) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-}
 
 async function listRepositoryIdentity(
   repository: z.infer<typeof listRepositorySchema>,
@@ -239,8 +232,38 @@ async function listRepositoryIdentity(
  * {@link ORGANIZATION_MANAGE_ROLES} to edit. Responses never expose secret
  * values or envelopes, only key names.
  */
+type NetworkSecretPins = { safe: boolean; parameters: string[] };
+
+/**
+ * EC2 environments keep network secret values in the owner's stack SSM. A live workspace pins
+ * the parameter version it started with, so the Worker reports the parameters a live workspace
+ * still names. The report is fetched inside `settle`, after the SQL change, so a session that
+ * takes a pin during the write is still seen; when the report cannot prove safety, every
+ * candidate is kept.
+ */
+function environmentNetworkSecretWrites(
+  owner: ReturnType<typeof getOwner>,
+  pins?: () => Promise<NetworkSecretPins | undefined>
+) {
+  return networkSecretWrites(
+    awsNetworkSecretStore(
+      owner.type === 'organization' ? { organizationId: owner.id } : { userId: owner.id }
+    ),
+    pins === undefined
+      ? undefined
+      : async candidates => {
+          const report = await pins();
+          return report === undefined || !report.safe
+            ? [...candidates]
+            : candidates.filter(parameter => report.parameters.includes(parameter));
+        }
+  );
+}
+
 export const cloudEnvironmentsRouter = createTRPCRouter({
+  setupRuns: cloudEnvironmentSetupRouter,
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ organizationId: z.uuid().optional(), repository: listRepositorySchema }))
     .output(z.array(environmentSummarySchema))
     .query(async ({ ctx, input }) => {
@@ -294,6 +317,10 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
           repositories: environmentRepositoryListSchema.optional(),
           plainVars: environmentPlainVarsSchema.optional(),
           secrets: environmentSecretsSchema.optional(),
+          networkSecrets: z
+            .array(networkSecretInputSchema)
+            .max(NETWORK_SECRET_LIMITS.MAX_SECRETS)
+            .optional(),
           commands: environmentCommandsSchema.optional(),
           startCommands: environmentCommandsSchema.optional(),
           sandboxAllocation: environmentSandboxAllocationSchema.optional(),
@@ -323,8 +350,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       );
       if (input.sandboxAllocation) {
         await assertEnvironmentAllocationOffered(
-          ctx.user,
-          ctx.headersList,
+          ctx,
           input.organizationId,
           [...new Set(entries.map(entry => entry.platform))],
           input.sandboxAllocation
@@ -336,6 +362,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         name: input.name,
         plainVars: input.plainVars,
         secrets: input.secrets,
+        networkSecrets: input.networkSecrets,
         commands: input.commands,
         startCommands: input.startCommands,
         sandboxAllocation: input.sandboxAllocation,
@@ -345,8 +372,11 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const createInput: EnvironmentCreateInput = input.repositories
         ? { ...base, repositories: entries }
         : { ...base, ...entries[0] };
-      return db
-        .transaction(tx => createEnvironment(tx, publicKey, createInput))
+      const writes = environmentNetworkSecretWrites(owner);
+      return writes
+        .settle(db, () =>
+          db.transaction(tx => createEnvironment(tx, publicKey, createInput, writes))
+        )
         .catch(error => {
           if (isUniqueViolation(error)) {
             throw new TRPCError({ code: 'CONFLICT', message: DUPLICATE_ENVIRONMENT_MESSAGE });
@@ -366,9 +396,14 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
           repositories: environmentRepositoryListSchema.optional(),
           plainVars: environmentPlainVarsSchema.optional(),
           secrets: environmentSecretChangesSchema.optional(),
+          networkSecrets: z
+            .array(networkSecretChangeSchema)
+            .max(2 * NETWORK_SECRET_LIMITS.MAX_SECRETS)
+            .optional(),
           commands: environmentCommandsSchema.optional(),
           startCommands: environmentCommandsSchema.optional(),
           sandboxAllocation: environmentSandboxAllocationSchema.optional(),
+          requiredHosts: environmentRequiredHostsSchema.optional(),
         })
         .and(environmentEgressPolicySchema)
     )
@@ -399,28 +434,57 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
             repository => repository.platform
           );
           await assertEnvironmentAllocationOffered(
-            ctx.user,
-            ctx.headersList,
+            ctx,
             input.organizationId,
             [...new Set(platforms)],
             input.sandboxAllocation
           );
         }
       }
-      const { configurationRevision } = await db.transaction(tx =>
-        updateEnvironment(tx, publicKey, {
-          owner,
-          environmentId: input.environmentId,
-          name: input.name,
-          repositories,
-          plainVars: input.plainVars,
-          secrets: input.secrets,
-          commands: input.commands,
-          startCommands: input.startCommands,
-          sandboxAllocation: input.sandboxAllocation,
-          egressMode: input.egressMode,
-          egressAllowlist: input.egressAllowlist,
-        })
+      // A network-secret change retires the SSM parameters it replaced; a live workspace may
+      // still pin one, so the Worker reports after the SQL change which parameters to keep.
+      const pins =
+        input.networkSecrets === undefined
+          ? undefined
+          : async (): Promise<NetworkSecretPins | undefined> => {
+              try {
+                const builds = await environmentBuildClientFor(
+                  ctx.user,
+                  ctx.headersList,
+                  input.organizationId
+                );
+                return await builds.networkSecretPins({
+                  environmentId: input.environmentId,
+                  ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
+                });
+              } catch {
+                return undefined;
+              }
+            };
+      const writes = environmentNetworkSecretWrites(owner, pins);
+      const { configurationRevision } = await writes.settle(db, () =>
+        db.transaction(tx =>
+          updateEnvironment(
+            tx,
+            publicKey,
+            {
+              owner,
+              environmentId: input.environmentId,
+              name: input.name,
+              repositories,
+              plainVars: input.plainVars,
+              secrets: input.secrets,
+              networkSecrets: input.networkSecrets,
+              commands: input.commands,
+              startCommands: input.startCommands,
+              sandboxAllocation: input.sandboxAllocation,
+              egressMode: input.egressMode,
+              egressAllowlist: input.egressAllowlist,
+              requiredHosts: input.requiredHosts,
+            },
+            writes
+          )
+        )
       );
       return { success: true, configurationRevision };
     }),
@@ -433,15 +497,30 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
-      await deleteEnvironment(db, input.environmentId, owner);
+      // A running workspace keeps its pinned SSM parameters; the report is fetched after the
+      // delete commits, and an incomplete report keeps every candidate. The client also
+      // carries the deletion notice below.
+      let builds: Awaited<ReturnType<typeof environmentBuildClientFor>> | undefined;
+      const writes = environmentNetworkSecretWrites(owner, async () => {
+        try {
+          builds ??= await environmentBuildClientFor(
+            ctx.user,
+            ctx.headersList,
+            input.organizationId
+          );
+          return await builds.networkSecretPins({
+            environmentId: input.environmentId,
+            ...(input.organizationId ? { kilocodeOrganizationId: input.organizationId } : {}),
+          });
+        } catch {
+          return undefined;
+        }
+      });
+      await writes.settle(db, () => deleteEnvironment(db, input.environmentId, owner, writes));
       // Prompt build cleanup. Best effort: the coordinator also notices the
       // deletion on its own, so a failed notice changes nothing.
       try {
-        const builds = await environmentBuildClientFor(
-          ctx.user,
-          ctx.headersList,
-          input.organizationId
-        );
+        builds ??= await environmentBuildClientFor(ctx.user, ctx.headersList, input.organizationId);
         await builds.environmentDeleted(input.environmentId);
       } catch {
         // Ignored; see above.
@@ -451,6 +530,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
 
   /** Snapshot build status. Members may read it; it carries no values or handles. */
   buildStatus: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(environmentBuildScopeSchema)
     .output(environmentBuildStatusSchema)
     .query(async ({ ctx, input }) => {
@@ -461,7 +541,8 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const builds = await environmentBuildClientFor(
         ctx.user,
         ctx.headersList,
-        input.organizationId
+        input.organizationId,
+        ctx
       );
       return builds.status({
         environmentId: input.environmentId,
@@ -474,6 +555,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
    * request after a lost response reuses its `requestId`.
    */
   build: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(
       environmentBuildScopeSchema.extend({
         expectedRevision: z.number().int().positive(),
@@ -499,6 +581,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     }),
 
   buildLogs: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(
       environmentBuildScopeSchema.extend({
         buildId: z.uuid(),
@@ -513,7 +596,8 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const builds = await environmentBuildClientFor(
         ctx.user,
         ctx.headersList,
-        input.organizationId
+        input.organizationId,
+        ctx
       );
       return builds.logs({
         environmentId: input.environmentId,
@@ -525,6 +609,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
     }),
 
   cancelBuild: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(environmentBuildScopeSchema.extend({ buildId: z.uuid() }))
     .output(environmentBuildCancelResultSchema)
     .mutation(async ({ ctx, input }) => {

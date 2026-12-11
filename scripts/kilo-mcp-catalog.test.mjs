@@ -9,11 +9,18 @@ import { load } from 'js-yaml';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
-const testPath = 'scripts/kilo-mcp-catalog.test.mjs';
 const prJobName = 'catalog-pr';
+const prepareJobName = 'catalog-prepare';
 const mergeJobName = 'catalog-merge';
+// The index always mints its token through STS; there is no stored-token path.
+const stsIndexJobName = 'catalog-index-sts';
 const dumpCommand = 'pnpm --filter web script src/scripts/mcp-catalog/dump.ts';
+const prDumpCommand = `${dumpCommand} -- --require-committed-summaries`;
 const skillCommand = 'pnpm --filter web script src/scripts/mcp-catalog/skill.ts';
+const catalogScript =
+  'env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL IS_SCRIPT=true ./node_modules/.bin/tsx --tsconfig tsconfig.scripts.json src/scripts/mcp-catalog/';
+const mergeDumpCommand = `${catalogScript}dump.ts`;
+const mergeSkillCommand = `${catalogScript}skill.ts`;
 const wiringCommand = 'node --test scripts/kilo-mcp-catalog.test.mjs';
 // One install pass serves both the wiring check and the dump: the root project
 // the check reads, the web closure the dump parses, and `cloud-agent-next`,
@@ -101,13 +108,12 @@ const kiloInstallCommand = [
   'exit 1',
   '',
 ].join('\n');
-const mintCommand = 'api/internal/mcp-catalog/token';
-const mintSecretEnv = '${{ secrets.MCP_CATALOG_TOKEN_SECRET }}';
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
-const forkCondition = 'github.event.pull_request.head.repo.fork == true';
-const sameRepoCondition = 'github.event.pull_request.head.repo.fork == false';
+const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
+const forkCondition = 'github.event.pull_request.head.repo.id != github.event.repository.id';
 const changeGate = "steps.catalog_changes.outputs.catalog == 'true'";
-const mergeChangeGate = "steps.merge_changes.outputs.catalog == 'true'";
+const prepareChangeGate = "steps.merge_changes.outputs.catalog == 'true'";
+const mergeChangeGate = "needs.catalog-prepare.outputs.catalog == 'true'";
 // The paths the change-detection step must recognise. The workflow-path
 // entries tolerate the grep escaping (`\.yml`, `\.test\.mjs`) so the required
 // check keeps running the dump whenever the catalog can actually change, and
@@ -124,7 +130,7 @@ const catalogPathFragments = [
   // alters catalog.json (inputSchema, tags, searchBlob) without touching
   // apps/web. The derived test below keeps this list honest.
   /services\/cloud-agent-next\/src\/shared\//,
-  /packages\/\(app-shared\|cloud-agent-profile\|cloud-agent-sdk\|kiloclaw-instance-tiers\|kiloclaw-secret-catalog\|organization-entitlement\|session-ingest-contracts\)\/src\//,
+  /packages\/\(app-shared\|auto-routing-contracts\|cloud-agent-profile\|cloud-agent-sdk\|kiloclaw-instance-tiers\|kiloclaw-secret-catalog\|organization-entitlement\|session-ingest-contracts\|sts-contracts\|usage-contracts\|uts-contracts\)\/src\//,
 ];
 // A `git diff --exit-code` that covers both committed artifacts in the order
 // the workflow writes them (catalog first, then the generated skill), so
@@ -154,7 +160,13 @@ function findStep(job, predicate, what) {
  * mismatch, or a tree the binary cannot start from. Only the main-branch job
  * saves the tree; the PR job restores the entry main wrote and saves nothing.
  */
-function assertKiloCliSteps(job, gate, jobName, cacheAction) {
+function assertKiloCliSteps(
+  job,
+  gate,
+  jobName,
+  cacheAction,
+  useCli = step => step.run === dumpCommand
+) {
   const resolve = findStep(
     job,
     step => step.run === kiloVersionCommand,
@@ -227,10 +239,7 @@ function assertKiloCliSteps(job, gate, jobName, cacheAction) {
     resolveIndex < restoreIndex && restoreIndex < installIndex,
     `${jobName}: the version, then its cache entry, then the install`
   );
-  assert.ok(
-    installIndex < job.steps.findIndex(step => step.run === dumpCommand),
-    `${jobName}: the CLI must be installed before the dump shells out to it`
-  );
+  assert.ok(installIndex < job.steps.findIndex(useCli), `${jobName}: install before using the CLI`);
 
   return install;
 }
@@ -255,49 +264,33 @@ function assertSingleKiloCliCacheWriter(workflow) {
   }
   assert.deepEqual(
     writers,
-    [`${mergeJobName}: Restore Kilo CLI`],
+    [`${prepareJobName}: Restore Kilo CLI`],
     `the main-branch job is the only writer of the Kilo CLI tree; a pull_request save is scoped to that PR and every PR restores the main-branch entry`
   );
 }
 
-/**
- * A frozen-lockfile install of the web closure resolves ~2.5k packages. The
- * shared store is content-addressed, so a run that arrives with a new lockfile
- * only adds what it does not hold yet; setup-node's pnpm cache is keyed by the
- * lockfile hash with no restore key, so that run restores no store at all and
- * downloads the whole closure from the registry.
- */
-function assertPnpmStoreSteps(job, gate, jobName) {
+function assertPnpmCacheSteps(job, gate, jobName) {
   const pnpm = findStep(
     job,
     step => (step.uses ?? '').startsWith('pnpm/action-setup@'),
     'sets up pnpm'
   );
-  const mount = findStep(
-    job,
-    step => step.uses === './.github/actions/pnpm-store',
-    'mounts the shared pnpm store'
-  );
-  assert.equal(mount.if, gate, `${jobName}: the store mount is gated on catalog-relevant changes`);
   const node = findStep(
     job,
     step => (step.uses ?? '').startsWith('actions/setup-node@'),
     'sets up Node'
   );
-  assert.equal(
-    node.with?.cache,
-    undefined,
-    `${jobName}: a lockfile-keyed setup-node cache restores nothing on a lockfile move; the store replaces it`
-  );
-  const mountIndex = job.steps.indexOf(mount);
+  assert.equal(node.with?.cache, 'pnpm', `${jobName}: setup-node restores the pnpm cache`);
+  assert.equal(node.if, gate, `${jobName}: the cache is gated on catalog-relevant changes`);
   assert.ok(
-    job.steps.indexOf(pnpm) < mountIndex && mountIndex < job.steps.indexOf(node),
-    `${jobName}: pnpm, then the store mount, then Node`
+    !job.steps.some(step => /(?:^useblacksmith\/stickydisk@|\/pnpm-store$)/.test(step.uses ?? '')),
+    `${jobName}: the cache must not use a shared sticky disk`
   );
+  const nodeIndex = job.steps.indexOf(node);
   const installIndex = job.steps.findIndex(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.ok(
-    mountIndex < installIndex,
-    `${jobName}: the store must be mounted before the install it warms`
+    job.steps.indexOf(pnpm) < nodeIndex && nodeIndex < installIndex,
+    `${jobName}: set up pnpm and restore its cache before the install`
   );
 }
 
@@ -309,11 +302,12 @@ function detectionPattern(step, jobName) {
 }
 
 /**
- * Compiles a `dorny/paths-filter` entry (`**` across directories, `*` within
- * one) into a matcher for a repo-relative path.
+ * Compiles the paths-filter patterns the backend uses: `**` across directories
+ * and `*` within one.
  */
 function globToRegExp(glob) {
-  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const escape = text => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const escaped = escape(glob);
   // One pass: a `**` replaced first would leave a `*` behind for the single
   // star rule to eat.
   const body = escaped.replace(/\*\*\/|\*\*|\*/g, token =>
@@ -416,14 +410,31 @@ function webTestFilterPaths() {
 }
 
 function validate(workflow) {
-  assert.deepEqual(Object.keys(workflow.jobs), [prJobName, mergeJobName], 'exactly two jobs');
+  assert.deepEqual(
+    Object.keys(workflow.jobs),
+    [prJobName, prepareJobName, mergeJobName, stsIndexJobName],
+    'exactly the PR job, preparation, merge job and the index job'
+  );
   const pr = workflow.jobs[prJobName];
+  const prepare = workflow.jobs[prepareJobName];
   const merge = workflow.jobs[mergeJobName];
 
   // Triggers: PRs on every branch head (the check is required and must always
   // report); pushes on main only.
   assert.equal(pr.if, "github.event_name == 'pull_request'", `${prJobName}: PR-event only`);
-  assert.equal(merge.if, mergeGate, `${mergeJobName}: gated to main pushes only (requirement 10)`);
+  assert.deepEqual(pr.permissions, { contents: 'read' });
+  const prCheckout = findStep(pr, step => /\/checkout@/.test(step.uses ?? ''), 'PR checkout');
+  assert.equal(prCheckout.with['persist-credentials'], false);
+  assert.equal(prepare.if, mergeGate, 'only main pushes prepare a catalog workspace');
+  assert.equal(
+    merge.if,
+    verifierGate,
+    'the required verifier runs on main even if preparation fails'
+  );
+  assert.equal(merge.needs, prepareJobName);
+  assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
+  assert.equal(prepare.permissions['id-token'], undefined);
+  assert.equal(merge.permissions['id-token'], 'write');
   assert.ok(
     !workflow.on.pull_request?.paths,
     'pull_request must not filter by path: a skipped required check blocks unrelated PRs'
@@ -453,7 +464,7 @@ function validate(workflow) {
   // the same catalog paths, so an unrelated main push stays cheap (requirement
   // 9/22) without leaving the required check "Expected".
   const mergeDetect = findStep(
-    merge,
+    prepare,
     step => step.id === 'merge_changes',
     'merge change-detection step'
   );
@@ -464,34 +475,38 @@ function validate(workflow) {
       `merge change-detection step must recognise ${fragment}`
     );
   }
-  const mergeGateIndex = merge.steps.indexOf(mergeDetect);
-  for (const step of merge.steps.slice(mergeGateIndex + 1)) {
-    assert.match(
-      step.if ?? '',
-      new RegExp(mergeChangeGate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-      `${step.name ?? step.uses}: every post-detection step in the merge job must be gated on catalog-relevant changes`
+  const mergeGateIndex = prepare.steps.indexOf(mergeDetect);
+  for (const step of prepare.steps.slice(mergeGateIndex + 1)) {
+    assert.ok(
+      step.if?.includes(prepareChangeGate),
+      `${step.name ?? step.uses} escapes the prepare gate`
+    );
+  }
+  const prepError = findStep(
+    merge,
+    step => step.name === 'Require catalog workspace preparation',
+    'preparation failures are not skipped'
+  );
+  assert.equal(prepError.if, "needs.catalog-prepare.result != 'success'");
+  assert.equal(prepError.run, 'exit 1');
+  for (const step of merge.steps.filter(step => step !== prepError)) {
+    assert.ok(
+      step.if?.startsWith(mergeChangeGate),
+      `${step.name ?? step.uses} escapes the catalog gate`
     );
   }
 
-  // The PR job runs the real dump script with a short-lived benchmarking
-  // token mint (requirement 2), never a maintainer's personal credential, and
-  // keeps author edits through the dump's own keep-edit rule (requirement 5).
-  const prDump = findStep(pr, step => step.run === dumpCommand, 'PR job runs the real dump script');
-  const prMint = findStep(pr, step => step.id === 'mint', 'PR job mints a catalog token');
-  assert.equal(
-    prMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    mintSecretEnv,
-    'PR mint reads the shared mint secret from the repo secret'
+  const prDump = findStep(
+    pr,
+    step => step.run === prDumpCommand,
+    'PR dump uses committed summaries'
   );
-  assert.match(prMint.run ?? '', new RegExp(mintCommand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(prMint.run ?? '', /KILO_API_KEY/, 'PR mint exports the short-lived Kilo API key');
   assert.doesNotMatch(
-    JSON.stringify(prDump.env ?? {}),
-    /MCP_CATALOG_KILO_AUTH|KILO_AUTH_CONTENT/,
-    'PR dump must not use the personal CLI credential'
+    JSON.stringify(pr),
+    /\bsecrets\s*(?:\.|\[)|github\.token|id-token|sts-bundle|kilo_cli_|@kilocode\/cli|KILO_API_KEY|KILO_AUTH_CONTENT/,
+    'the PR job needs neither provider auth nor a CLI installation'
   );
-  assertKiloCliSteps(pr, changeGate, 'PR job', kiloCacheRestore);
-  assertPnpmStoreSteps(pr, changeGate, 'PR job');
+  assertPnpmCacheSteps(pr, changeGate, 'PR job');
 
   // One install pass covers the wiring check and the dump. Splitting it back
   // into a root-only pass and a wider pass resolves and links the same
@@ -532,7 +547,7 @@ function validate(workflow) {
   );
   assert.equal(
     prSkill.if,
-    changeGate,
+    `${changeGate} && steps.dump.outcome == 'success'`,
     'PR skill regeneration is gated on catalog-relevant changes'
   );
   assert.ok(
@@ -540,36 +555,17 @@ function validate(workflow) {
     'PR skill regeneration must run after the dump, so it reads the refreshed catalog.json'
   );
 
-  // Fork PRs never receive the mint secret (GitHub withholds secrets from
-  // fork pull_request events), so a fork that adds a query cannot run the dump
-  // at all. Requirement 6 must still fire: the dump is continue-on-error on
-  // forks only, and a fork-conditioned follow-up step posts the self-service
-  // guidance and fails the job before drift detection could silently pass.
-  assert.equal(prDump.id, 'dump', 'PR dump exposes its outcome to later steps');
-  assert.equal(
-    prDump['continue-on-error'],
-    '${{ github.event.pull_request.head.repo.fork == true }}',
-    'PR dump tolerates failure only on fork PRs'
-  );
-  const dumpGuidance = findStep(
-    pr,
-    step =>
-      (step.if ?? '').includes("steps.dump.outcome == 'failure'") &&
-      (step.if ?? '').includes(forkCondition),
-    'fork dump-failure guidance step'
-  );
-  assert.match(dumpGuidance.run ?? '', /gh pr comment/, 'guidance posts a PR comment');
-  assert.match(dumpGuidance.run ?? '', /exit 1/, 'guidance fails the job');
-  assert.match(
-    dumpGuidance.env?.COMMENT_BODY ?? '',
-    /hand-write a summary[\s\S]*services\/kilo-mcp\/catalog\.json/,
-    'guidance names the self-service path in the committed catalog'
-  );
+  assert.equal(prDump.id, 'dump');
+  assert.equal(prDump['continue-on-error'], true);
   const drift = findStep(pr, step => step.id === 'drift', 'drift detection step');
-  assert.ok(
-    pr.steps.indexOf(dumpGuidance) < pr.steps.indexOf(drift),
-    'dump-failure guidance must run before drift detection, or a failed fork dump could pass silently'
+  assert.equal(drift.if, `${changeGate} && steps.dump.outcome == 'success'`);
+  const fail = findStep(pr, step => step.name === 'Fail a missing or stale catalog', 'PR failure');
+  assert.equal(
+    fail.if,
+    `${changeGate} && (steps.dump.outcome == 'failure' || steps.drift.outputs.changed == 'true')`
   );
+  assert.match(fail.run, /exit 1/);
+  assert.match(fail.run, /missing summaries[\s\S]*services\/kilo-mcp\/catalog\.json/);
   assert.match(
     drift.run ?? '',
     /git diff --exit-code/,
@@ -590,20 +586,33 @@ function validate(workflow) {
     );
   }
 
-  // Same-repo drift is committed back under the bot identity: the catalog and
-  // the generated skill (requirement 5).
-  const commit = findStep(
+  const result = findStep(
     pr,
-    step => (step.if ?? '').includes(sameRepoCondition),
-    'same-repo commit step'
+    step => step.name === 'Prepare catalog result for the publisher',
+    'result'
   );
-  assert.match(commit.run, /git add services\/kilo-mcp\/catalog\.json/, 'commit the catalog.json');
-  assert.ok(commit.run.includes(skillPath), 'commit-back must include the generated skill');
-  assert.match(commit.run, /github-actions\[bot\]/, 'bot identity on the commit');
-  assert.match(commit.run, /git push/, 'the commit is pushed to the PR branch');
+  assert.match(result.run, /services\/kilo-mcp\/catalog\.json/);
+  assert.ok(result.run.includes(skillPath), 'include the skill in the publisher result');
+  assert.equal(
+    result.env.SAME_REPOSITORY,
+    '${{ github.event.pull_request.head.repo.id == github.event.repository.id }}'
+  );
+  assert.equal(result.env.CATALOG_BASE_REF, '${{ github.event.pull_request.base.ref }}');
+  assert.equal(result.env.CATALOG_BASE_SHA, undefined);
+  assert.match(result.run, /'rev-parse', 'HEAD', 'HEAD\^1', 'HEAD\^2'/);
+  assert.match(result.run, /mergeSha !== process\.env\.GITHUB_SHA/);
+  const uploadResult = findStep(
+    pr,
+    step => step.name === 'Upload catalog publisher result',
+    'result artifact'
+  );
+  assert.equal(uploadResult.if, result.if);
+  assert.match(uploadResult.if, /steps\.dump\.outcome == 'failure'/);
+  assert.equal(uploadResult.with.name, 'catalog-pr-result-${{ github.run_attempt }}');
+  assert.ok(pr.steps.indexOf(drift) < pr.steps.indexOf(result));
+  assert.ok(pr.steps.indexOf(result) < pr.steps.indexOf(uploadResult));
+  assert.ok(pr.steps.indexOf(uploadResult) < pr.steps.indexOf(fail));
 
-  // Fork drift: patch artifact + one-line PR comment + non-zero exit
-  // (requirement 6).
   const patch = findStep(
     pr,
     step => (step.if ?? '').includes(forkCondition) && /git diff/.test(step.run ?? ''),
@@ -613,52 +622,67 @@ function validate(workflow) {
   assert.ok(patch.run.includes(skillPath), 'fork patch export must include the generated skill');
   const artifact = findStep(
     pr,
-    step => (step.uses ?? '').startsWith('actions/upload-artifact@'),
+    step => step.with?.name === 'catalog.patch',
     'fork patch artifact upload'
   );
   assert.equal(artifact.with.name, 'catalog.patch', 'artifact carries the patch');
-  const comment = findStep(
-    pr,
-    step =>
-      (step.if ?? '').includes('steps.drift.outputs.changed') &&
-      /gh pr comment/.test(step.run ?? ''),
-    'fork PR comment step'
-  );
-  assert.match(comment.env.COMMENT_BODY, /catalog\.patch/, 'comment points at the patch');
-  assert.match(
-    comment.env.COMMENT_BODY,
-    new RegExp(dumpCommand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-    'comment gives the run command'
-  );
-  const fail = findStep(
-    pr,
-    step =>
-      (step.if ?? '').includes('steps.drift.outputs.changed') && /exit 1/.test(step.run ?? ''),
-    'fork job must fail'
-  );
-  assert.ok(fail, 'fork drift exits non-zero');
+  assert.ok(pr.steps.indexOf(artifact) < pr.steps.indexOf(fail));
+  assert.doesNotMatch(JSON.stringify(pr), /gh pr comment|git push/);
 
   // Merge job: dump fills stragglers (requirement 8), the skill is regenerated
   // from it, then the embed script upserts Vectorize with the Cloudflare
   // credentials (requirement 9).
-  const mergeDump = findStep(merge, step => step.run === dumpCommand, 'merge job runs the dump');
-  const mergeMint = findStep(merge, step => step.id === 'mint', 'merge job mints a catalog token');
-  assert.equal(
-    mergeMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    mintSecretEnv,
-    'merge mint reads the shared mint secret from the repo secret'
+  const mergeDump = findStep(
+    merge,
+    step => step.run === mergeDumpCommand,
+    'merge job runs the dump'
   );
+  const mergeMint = findStep(merge, step => step.id === 'mint', 'merge job mints a catalog token');
+  assert.equal(mergeMint.if, mergeChangeGate);
+  assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
+  assert.equal(mergeMint.env, undefined, 'the mint reads no shared secret');
+  assert.equal(mergeMint['continue-on-error'], undefined);
+  assert.deepEqual(mergeDump.env, {
+    KILO_API_KEY: '${{ steps.mint.outputs.token }}',
+    KILO_ORG_ID: '${{ steps.mint.outputs.organization_id }}',
+  });
+  assert.deepEqual(
+    merge.steps.filter(step => JSON.stringify(step).includes('steps.mint.outputs.')),
+    [mergeDump],
+    'only the dump receives the minted credential, not the artifact or skill steps'
+  );
+  const unpack = findStep(
+    merge,
+    step => step.name === 'Verify and unpack catalog workspace',
+    'verify the handoff'
+  );
+  assert.match(unpack.run, /sha256sum --check catalog-sha256\.txt[\s\S]*tar --zstd -xf/);
+  assert.equal(unpack.env.CHECKSUM, '${{ needs.catalog-prepare.outputs.checksum }}');
+  assert.ok(merge.steps.indexOf(mergeMint) < merge.steps.indexOf(unpack));
+  assert.ok(merge.steps.indexOf(unpack) < merge.steps.indexOf(mergeDump));
+  for (const step of merge.steps) {
+    assert.doesNotMatch(
+      JSON.stringify(step),
+      /pnpm (install|run)|npm install|pnpm\/action-setup|\/pnpm-store/
+    );
+  }
   assert.doesNotMatch(
     JSON.stringify(mergeDump.env ?? {}),
     /MCP_CATALOG_KILO_AUTH|KILO_AUTH_CONTENT/,
     'merge dump must not use the personal CLI credential'
   );
-  assertKiloCliSteps(merge, mergeChangeGate, 'merge job', kiloCacheSave);
+  assertKiloCliSteps(
+    prepare,
+    prepareChangeGate,
+    'catalog preparation',
+    kiloCacheSave,
+    step => step.id === 'package'
+  );
   assertSingleKiloCliCacheWriter(workflow);
-  assertPnpmStoreSteps(merge, mergeChangeGate, 'merge job');
+  assertPnpmCacheSteps(prepare, prepareChangeGate, 'catalog preparation');
   const mergeSkill = findStep(
     merge,
-    step => step.run === skillCommand,
+    step => step.run === mergeSkillCommand,
     'merge job regenerates the kilo-mcp skill'
   );
   assert.equal(
@@ -666,16 +690,19 @@ function validate(workflow) {
     mergeChangeGate,
     'merge skill regeneration is gated on catalog-relevant changes'
   );
-  const upsert = findStep(merge, step => step.run === embedCommand, 'merge job upserts Vectorize');
+  assert.ok(
+    merge.steps.every(step => step.run !== embedCommand),
+    'the merge job verifies the catalog; only the index jobs upsert it'
+  );
+  assert.equal(
+    merge.outputs?.catalog,
+    '${{ needs.catalog-prepare.outputs.catalog }}',
+    'the merge job publishes its change gate for the index jobs'
+  );
   const mergeDrift = findStep(
     merge,
     step => /git diff --exit-code[\s\S]*services\/kilo-mcp\/catalog\.json/.test(step.run ?? ''),
     'merge job fails when the regenerated catalog is not the committed one'
-  );
-  assert.ok(
-    merge.steps.indexOf(mergeDump) < merge.steps.indexOf(mergeDrift) &&
-      merge.steps.indexOf(mergeDrift) < merge.steps.indexOf(upsert),
-    'the merge drift check must run between the dump and the Vectorize upsert'
   );
   assert.ok(
     merge.steps.indexOf(mergeDump) < merge.steps.indexOf(mergeSkill) &&
@@ -692,10 +719,28 @@ function validate(workflow) {
     /exit 1/,
     'a catalog changed on main must fail the merge job, not index the stale bundled catalog'
   );
+  const indexJob = workflow.jobs[stsIndexJobName];
+  // Needing the merge job means a failed drift check (or dump) skips the upsert, so the index
+  // never takes a catalog the Worker bundle does not carry.
+  assert.equal(
+    indexJob.needs,
+    mergeJobName,
+    `${stsIndexJobName} runs only after the merge job passed`
+  );
+  assert.equal(
+    indexJob.if,
+    "needs.catalog-merge.outputs.catalog == 'true'",
+    `${stsIndexJobName} runs on catalog-relevant main pushes`
+  );
+  const upsert = findStep(
+    indexJob,
+    step => step.run === embedCommand,
+    `${stsIndexJobName} upserts Vectorize`
+  );
   assert.equal(
     upsert.env?.CLOUDFLARE_API_TOKEN,
-    '${{ secrets.CLOUDFLARE_API_TOKEN }}',
-    'upsert uses the Cloudflare API token secret'
+    '${{ steps.sts.outputs.token }}',
+    `${stsIndexJobName} upsert token`
   );
   assert.ok(upsert.env?.CLOUDFLARE_ACCOUNT_ID, 'upsert gets the Cloudflare account id');
   assert.equal(
@@ -703,15 +748,14 @@ function validate(workflow) {
     'kilo-mcp-catalog',
     'upsert targets the prod index'
   );
-  // The prune's ids come from git history, never from listing the index: a
-  // full list of the production index times out, and a single-step diff would
-  // strand the ids of a run whose prune failed.
+  // The prune's ids come from git history, never from listing the index: a full list of the
+  // production index times out, and a single-step diff would strand the ids of a run whose
+  // prune failed.
   const ids = findStep(
-    merge,
+    indexJob,
     step => step.id === 'prune_ids',
-    'merge job collects every id the index was ever built from'
+    `${stsIndexJobName} collects every id the index was ever built from`
   );
-  assert.equal(ids.if, mergeChangeGate, 'the id collection is gated with the upsert');
   assert.match(
     ids.run ?? '',
     /git log --format=%H -- services\/kilo-mcp\/catalog\.json/,
@@ -719,12 +763,12 @@ function validate(workflow) {
   );
   assert.match(ids.run ?? '', /keys\[\]/, 'each version contributes its procedure paths');
   assert.match(ids.run ?? '', /sort -u/, 'the union is deduped');
-  // `git log` and `git show` walk every commit, so the walk's prerequisite is a
-  // full clone: without it the union silently covers only the pushed range.
-  const mergeCheckout = merge.steps.find(step =>
-    (step.uses ?? '').startsWith('useblacksmith/checkout@')
+  // `git log` and `git show` need both the history and every catalog blob.
+  const checkout = indexJob.steps.find(
+    step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
   );
-  assert.equal(mergeCheckout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
+  assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
+  assert.equal(checkout.with.filter, undefined, 'load historical catalogs before pruning');
   assert.match(
     ids.run ?? '',
     /out="\$RUNNER_TEMP\/catalog-ever-ids\.txt"/,
@@ -736,7 +780,7 @@ function validate(workflow) {
     'the collection publishes its file as the step output'
   );
   assert.ok(
-    merge.steps.indexOf(ids) < merge.steps.indexOf(upsert),
+    indexJob.steps.indexOf(ids) < indexJob.steps.indexOf(upsert),
     'the id list is collected before the upsert reads it'
   );
   assert.equal(
@@ -744,8 +788,44 @@ function validate(workflow) {
     '${{ steps.prune_ids.outputs.file }}',
     'the upsert prunes from the collected id list'
   );
-  const afterIds = merge.steps.slice(merge.steps.indexOf(ids) + 1);
-  assert.equal(afterIds[0] === upsert, true, 'the upsert runs immediately after the id collection');
+  assert.deepEqual(indexJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.equal(
+    indexJob.environment,
+    'production',
+    'the STS policy binds the production environment'
+  );
+  assert.doesNotMatch(
+    JSON.stringify(indexJob),
+    /secrets\./,
+    `${stsIndexJobName} reads no repository secret`
+  );
+  const mint = findStep(indexJob, step => step.id === 'sts', 'the index mints a deploy token');
+  assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
+  assert.equal(mint.env?.STS_ENVIRONMENT, 'production');
+  const aiCheck = findStep(
+    indexJob,
+    step => step.run === 'bash scripts/ci/check-catalog-workers-ai.sh',
+    'the index verifies Workers AI authorization before using it'
+  );
+  assert.equal(aiCheck.env?.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
+  assert.equal(aiCheck.env?.CLOUDFLARE_ACCOUNT_ID, upsert.env?.CLOUDFLARE_ACCOUNT_ID);
+  assert.ok(indexJob.steps.indexOf(mint) < indexJob.steps.indexOf(aiCheck));
+  assert.ok(indexJob.steps.indexOf(aiCheck) < indexJob.steps.indexOf(upsert));
+  const revoke = findStep(
+    indexJob,
+    step => step.run === 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"',
+    'the index revokes its token'
+  );
+  assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
+  assert.equal(indexJob.steps.at(-1), revoke, 'the revoke is the last step');
+  for (const job of [prJobName, prepareJobName]) {
+    assert.equal(workflow.jobs[job].permissions?.['id-token'], undefined, `${job} mints nothing`);
+  }
+  assert.doesNotMatch(
+    JSON.stringify(workflow),
+    /secrets\.CLOUDFLARE_API_TOKEN/,
+    'no job reads a stored Cloudflare token'
+  );
 }
 
 /**
@@ -761,13 +841,13 @@ function uncoveredCatalogInputs(workflow) {
     'PR change-detection step'
   );
   const mergeStep = findStep(
-    workflow.jobs[mergeJobName],
+    workflow.jobs[prepareJobName],
     step => step.id === 'merge_changes',
     'merge change-detection step'
   );
   const prPattern = detectionPattern(pr, prJobName);
   assert.equal(
-    detectionPattern(mergeStep, mergeJobName),
+    detectionPattern(mergeStep, prepareJobName),
     prPattern,
     'the PR and merge change-detection patterns must stay identical'
   );
@@ -802,6 +882,52 @@ test('catalog workflow wiring is valid', () => {
   validate(readWorkflow());
 });
 
+test('the catalog publisher runs trusted main code with job-specific permissions', () => {
+  const workflow = load(
+    readFileSync(
+      new URL('../.github/workflows/kilo-mcp-catalog-publish.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.deepEqual(workflow.on, {
+    workflow_run: { workflows: ['Kilo MCP catalog'], types: ['completed'] },
+  });
+  assert.deepEqual(workflow.permissions, {});
+  for (const [id, mode, permissions, relation] of [
+    [
+      'commit-catalog',
+      'commit',
+      { actions: 'read', contents: 'write', 'pull-requests': 'read' },
+      '==',
+    ],
+    [
+      'comment-on-fork',
+      'comment',
+      { actions: 'read', contents: 'read', 'pull-requests': 'write' },
+      '!=',
+    ],
+  ]) {
+    const job = workflow.jobs[id];
+    assert.deepEqual(job.permissions, permissions);
+    assert.ok(job.if.includes("github.ref == 'refs/heads/main'"));
+    assert.ok(job.if.includes(`head_repository.id ${relation} github.event.repository.id`));
+    const [checkout, publish] = job.steps;
+    assert.equal(job.steps.length, 2);
+    assert.equal(checkout.with.ref, '${{ github.workflow_sha }}');
+    assert.equal(checkout.with['sparse-checkout'], '/scripts/catalog-pr-publish.py');
+    assert.equal(checkout.with['persist-credentials'], false);
+    assert.equal(publish.run, 'python3 scripts/catalog-pr-publish.py');
+    assert.deepEqual(publish.env, { CATALOG_PUBLISH_MODE: mode, GH_TOKEN: '${{ github.token }}' });
+  }
+});
+
+test('the backend filter covers database source', () => {
+  const patterns = webTestFilterPaths().map(globToRegExp);
+  const matches = path => patterns.some(pattern => pattern.test(path));
+  assert.equal(matches('packages/db/src/index.ts'), true);
+  assert.equal(matches('packages/db/src/migrations/0392_restrict_web_browser_readers.sql'), true);
+});
+
 test('change detection covers every workspace a catalog source reads', () => {
   assert.deepEqual(
     uncoveredCatalogInputs(readWorkflow()),
@@ -813,59 +939,57 @@ test('change detection covers every workspace a catalog source reads', () => {
 for (const [name, defect] of [
   [
     'dump step removed',
-    workflow => dropStep(workflow, prJobName, step => step.run === dumpCommand),
-  ],
-  [
-    'Kilo CLI install removed from the PR job',
-    workflow => dropStep(workflow, prJobName, step => step.run === kiloInstallCommand),
+    workflow => dropStep(workflow, prJobName, step => step.run === prDumpCommand),
   ],
   [
     'Kilo CLI install removed from the merge job',
-    workflow => dropStep(workflow, mergeJobName, step => step.run === kiloInstallCommand),
+    workflow => dropStep(workflow, prepareJobName, step => step.run === kiloInstallCommand),
   ],
   [
     'Kilo CLI cache removed from the merge job',
-    workflow => dropStep(workflow, mergeJobName, step => step.uses === kiloCacheSave),
+    workflow => dropStep(workflow, prepareJobName, step => step.uses === kiloCacheSave),
   ],
   [
-    'Kilo CLI cache saved by the PR job',
-    workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.uses === kiloCacheRestore);
-      step.uses = kiloCacheSave;
-    },
+    'PR job installs a Kilo CLI',
+    workflow =>
+      addStep(workflow, prJobName, {
+        id: 'kilo_cli_version',
+        if: changeGate,
+        run: kiloInstallCommand,
+      }),
   ],
   [
     'Kilo CLI cache written only by the PR job',
     workflow => {
-      const step = workflow.jobs[mergeJobName].steps.find(item => item.uses === kiloCacheSave);
+      const step = workflow.jobs[prepareJobName].steps.find(item => item.uses === kiloCacheSave);
       step.uses = kiloCacheRestore;
     },
   ],
   [
     'Kilo CLI version resolution may stall the job',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'kilo_cli_version');
+      const step = workflow.jobs[prepareJobName].steps.find(item => item.id === 'kilo_cli_version');
       delete step['timeout-minutes'];
     },
   ],
   [
     'Kilo CLI cache key without the resolved version',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => kiloCacheAnyAction(item));
+      const step = workflow.jobs[prepareJobName].steps.find(item => kiloCacheAnyAction(item));
       step.with.key = '${{ runner.os }}-${{ runner.arch }}-kilo-cli';
     },
   ],
   [
     'Kilo CLI cache restore may fail the job',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => kiloCacheAnyAction(item));
+      const step = workflow.jobs[prepareJobName].steps.find(item => kiloCacheAnyAction(item));
       delete step['continue-on-error'];
     },
   ],
   [
     'Kilo CLI cache restored before the version is resolved',
     workflow => {
-      const steps = workflow.jobs[prJobName].steps;
+      const steps = workflow.jobs[prepareJobName].steps;
       const restoreIndex = steps.findIndex(item => kiloCacheAnyAction(item));
       const [restore] = steps.splice(restoreIndex, 1);
       steps.unshift(restore);
@@ -886,95 +1010,84 @@ for (const [name, defect] of [
   ],
   [
     'fork patch artifact removed',
-    workflow =>
-      dropStep(workflow, prJobName, step =>
-        (step.uses ?? '').startsWith('actions/upload-artifact@')
-      ),
+    workflow => dropStep(workflow, prJobName, step => step.with?.name === 'catalog.patch'),
   ],
   [
-    'fork comment removed',
+    'publisher result upload removed',
     workflow =>
-      dropStep(
-        workflow,
-        prJobName,
-        step =>
-          (step.if ?? '').includes('steps.drift.outputs.changed') &&
-          /gh pr comment/.test(step.run ?? '')
-      ),
+      dropStep(workflow, prJobName, step => step.name === 'Upload catalog publisher result'),
   ],
   [
-    'fork failure removed',
+    'failure gate omitted',
     workflow =>
-      dropStep(
-        workflow,
-        prJobName,
-        step =>
-          (step.if ?? '').includes('steps.drift.outputs.changed') && /exit 1/.test(step.run ?? '')
-      ),
+      dropStep(workflow, prJobName, step => step.name === 'Fail a missing or stale catalog'),
   ],
   [
-    'fork dump-failure guidance removed',
-    workflow =>
-      dropStep(workflow, prJobName, step =>
-        (step.if ?? '').includes("steps.dump.outcome == 'failure'")
-      ),
-  ],
-  [
-    'fork dump-failure guidance not fatal',
+    'failed regeneration can pass',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item =>
-        (item.if ?? '').includes("steps.dump.outcome == 'failure'")
+      const step = workflow.jobs[prJobName].steps.find(
+        item => item.name === 'Fail a missing or stale catalog'
       );
       step.run = step.run.replace(/exit 1/, 'exit 0');
     },
   ],
   [
-    'fork dump-failure guidance missing the self-service path',
+    'failed dump still feeds skill generation',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item =>
-        (item.if ?? '').includes("steps.dump.outcome == 'failure'")
-      );
-      step.env.COMMENT_BODY = 'The catalog dump failed on this fork PR.';
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === skillCommand);
+      step.if = changeGate;
     },
   ],
   [
-    'fork dump-failure guidance runs after drift detection',
+    'PR checkout persists credentials',
     workflow => {
-      const steps = workflow.jobs[prJobName].steps;
-      const guidance = steps.find(step =>
-        (step.if ?? '').includes("steps.dump.outcome == 'failure'")
-      );
-      const driftIndex = steps.findIndex(step => step.id === 'drift');
-      steps.splice(steps.indexOf(guidance), 1);
-      steps.splice(driftIndex + 1, 0, guidance);
+      const step = workflow.jobs[prJobName].steps.find(item => /\/checkout@/.test(item.uses ?? ''));
+      delete step.with['persist-credentials'];
     },
   ],
   [
-    'dump step fatal on forks too',
+    'PR job holds write permission',
+    workflow => (workflow.jobs[prJobName].permissions.contents = 'write'),
+  ],
+  [
+    'dump step fatal before guidance',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       delete step['continue-on-error'];
     },
   ],
   [
     'dump step outcome not exposed',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       delete step.id;
     },
   ],
   [
-    'bot identity stripped from the commit',
+    'PR job leaks its token to code',
+    workflow =>
+      addStep(workflow, prJobName, {
+        if: changeGate,
+        env: { GH_TOKEN: '${{ github.token }}' },
+        run: 'true',
+      }),
+  ],
+  [
+    'STS index upsert removed',
+    workflow => dropStep(workflow, stsIndexJobName, step => step.run === embedCommand),
+  ],
+  [
+    'index upsert ahead of the merge job',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item =>
-        (item.if ?? '').includes(sameRepoCondition)
-      );
-      step.run = step.run.replace(/github-actions\[bot\]/g, 'someone');
+      delete workflow.jobs[stsIndexJobName].needs;
     },
   ],
   [
-    'merge upsert removed',
-    workflow => dropStep(workflow, mergeJobName, step => step.run === embedCommand),
+    'STS index reading the stored token',
+    workflow => {
+      const step = workflow.jobs[stsIndexJobName].steps.find(item => item.run === embedCommand);
+      step.env.CLOUDFLARE_API_TOKEN = '${{ secrets.CLOUDFLARE_API_TOKEN }}';
+    },
   ],
   [
     'merge drift check removed',
@@ -986,15 +1099,15 @@ for (const [name, defect] of [
   [
     'PR dump reverted to the personal credential',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       step.env = { KILO_AUTH_CONTENT: '${{ secrets.MCP_CATALOG_KILO_AUTH }}' };
     },
   ],
   [
-    'PR mint secret changed',
+    'PR dump may generate summaries',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'mint');
-      step.env.MCP_CATALOG_TOKEN_SECRET = '${{ secrets.SOMETHING_ELSE }}';
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
+      step.run = dumpCommand;
     },
   ],
   [
@@ -1011,19 +1124,19 @@ for (const [name, defect] of [
   [
     'a post-detection step escapes the gate',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[prJobName].steps.find(item => item.run === prDumpCommand);
       delete step.if;
     },
   ],
   ['push paths filter added', workflow => (workflow.on.push.paths = ['apps/web/src/**'])],
   [
     'merge change-detection step removed',
-    workflow => dropStep(workflow, mergeJobName, step => step.id === 'merge_changes'),
+    workflow => dropStep(workflow, prepareJobName, step => step.id === 'merge_changes'),
   ],
   [
     'merge dump step escapes the gate',
     workflow => {
-      const step = workflow.jobs[mergeJobName].steps.find(item => item.run === dumpCommand);
+      const step = workflow.jobs[mergeJobName].steps.find(item => item.run === mergeDumpCommand);
       delete step.if;
     },
   ],
@@ -1033,7 +1146,7 @@ for (const [name, defect] of [
   ],
   [
     'skill regeneration removed from the merge job',
-    workflow => dropStep(workflow, mergeJobName, step => step.run === skillCommand),
+    workflow => dropStep(workflow, mergeJobName, step => step.run === mergeSkillCommand),
   ],
   [
     'skill path dropped from the PR change detection',
@@ -1045,7 +1158,7 @@ for (const [name, defect] of [
   [
     'skill path dropped from the merge change detection',
     workflow => {
-      const step = workflow.jobs[mergeJobName].steps.find(item => item.id === 'merge_changes');
+      const step = workflow.jobs[prepareJobName].steps.find(item => item.id === 'merge_changes');
       step.run = step.run.replace('^\\.kilo/skills/', '^\\.kilo/other/');
     },
   ],
@@ -1059,8 +1172,8 @@ for (const [name, defect] of [
   [
     'skill dropped from the commit-back',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item =>
-        (item.if ?? '').includes(sameRepoCondition)
+      const step = workflow.jobs[prJobName].steps.find(
+        item => item.name === 'Prepare catalog result for the publisher'
       );
       step.run = step.run.replaceAll(skillPath, 'services/kilo-mcp/catalog.json');
     },
@@ -1088,7 +1201,7 @@ for (const [name, defect] of [
     workflow => {
       const steps = workflow.jobs[prJobName].steps;
       const skill = steps.find(step => step.run === skillCommand);
-      const dumpIndex = steps.findIndex(step => step.run === dumpCommand);
+      const dumpIndex = steps.findIndex(step => step.run === prDumpCommand);
       steps.splice(steps.indexOf(skill), 1);
       steps.splice(dumpIndex, 0, skill);
     },
@@ -1110,42 +1223,46 @@ for (const [name, defect] of [
     },
   ],
   [
-    'pnpm store mount removed from the PR job',
-    workflow => dropStep(workflow, prJobName, step => step.uses === './.github/actions/pnpm-store'),
-  ],
-  [
-    'pnpm store mount removed from the merge job',
-    workflow =>
-      dropStep(workflow, mergeJobName, step => step.uses === './.github/actions/pnpm-store'),
-  ],
-  [
-    'pnpm store mount ungated',
+    'the PR job does not restore the pnpm cache',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(
-        item => item.uses === './.github/actions/pnpm-store'
+      const step = workflow.jobs[prJobName].steps.find(item =>
+        item.uses?.startsWith('actions/setup-node@')
+      );
+      delete step.with.cache;
+    },
+  ],
+  [
+    'the preparation job does not restore the pnpm cache',
+    workflow => {
+      const step = workflow.jobs[prepareJobName].steps.find(item =>
+        item.uses?.startsWith('actions/setup-node@')
+      );
+      delete step.with.cache;
+    },
+  ],
+  [
+    'pnpm cache restore is ungated',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item =>
+        item.uses?.startsWith('actions/setup-node@')
       );
       delete step.if;
     },
   ],
   [
-    'pnpm store mounted after the install',
+    'pnpm cache is restored after the install',
     workflow => {
-      const steps = workflow.jobs[mergeJobName].steps;
-      const [mount] = steps.splice(
-        steps.findIndex(item => item.uses === './.github/actions/pnpm-store'),
+      const steps = workflow.jobs[prepareJobName].steps;
+      const [node] = steps.splice(
+        steps.findIndex(item => item.uses?.startsWith('actions/setup-node@')),
         1
       );
-      steps.push(mount);
+      steps.push(node);
     },
   ],
   [
-    'lockfile-keyed setup-node cache restored',
-    workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item =>
-        (item.uses ?? '').startsWith('actions/setup-node@')
-      );
-      step.with.cache = 'pnpm';
-    },
+    'the PR job also mounts a shared pnpm store',
+    workflow => addStep(workflow, prJobName, { uses: './.github/actions/pnpm-store' }),
   ],
 ]) {
   test(`wiring check rejects: ${name}`, () => {
@@ -1159,7 +1276,7 @@ test('derived coverage check rejects a schema workspace dropped from the pattern
   const workflow = readWorkflow();
   for (const [jobName, stepId] of [
     [prJobName, 'catalog_changes'],
-    [mergeJobName, 'merge_changes'],
+    [prepareJobName, 'merge_changes'],
   ]) {
     const step = workflow.jobs[jobName].steps.find(item => item.id === stepId);
     const widened = step.run.replaceAll('^packages/(app-shared|', '^packages/(not-app-shared|');

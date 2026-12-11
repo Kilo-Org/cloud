@@ -1,0 +1,346 @@
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { rootRouter } from '@/routers/root-router';
+import {
+  ALLOWED_ADMIN_ADDRESS,
+  withAdminStepUpEnabled,
+  withEnforcedAdminNetwork,
+} from '@/tests/helpers/admin-network.helper';
+import {
+  kilocode_users,
+  passkey_credentials,
+  session_step_up_proofs,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+  type User,
+} from '@kilocode/db/schema';
+import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { utsCredentialRecoveryOperator } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-operator';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { mintOperatorBrowserToken } from '@/lib/admin/operator-browser-token';
+import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
+
+jest.mock('@/lib/admin/operator-browser-token', () => ({
+  mintOperatorBrowserToken: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/credential-recovery-operator', () => ({
+  utsCredentialRecoveryOperator: { clearCredentialRecovery: jest.fn() },
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/credential-recovery-clear', () => ({
+  clearUtsAccountRecoveryInWeb: jest.fn(),
+}));
+
+const clearCredentialRecovery = jest.mocked(utsCredentialRecoveryOperator.clearCredentialRecovery);
+const mint = jest.mocked(mintOperatorBrowserToken);
+const repairMirror = jest.mocked(clearUtsAccountRecoveryInWeb);
+
+const fixtureIds: string[] = [];
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mint.mockResolvedValue('staff-token');
+  repairMirror.mockResolvedValue(42);
+  clearCredentialRecovery.mockResolvedValue({
+    outcome: 'cleared',
+    answer: { subject: 'unused', replayed: false },
+  });
+});
+
+afterEach(async () => {
+  const ids = fixtureIds.splice(0);
+  if (ids.length === 0) return;
+  for (const id of ids) {
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, id));
+    await db.delete(uts_web_authority_versions).where(eq(uts_web_authority_versions.subject, id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
+  }
+});
+
+async function superadminCaller(sessionId: string, user: User) {
+  return createCallerFactory(rootRouter)({
+    user,
+    credential: 'session',
+    authViaToken: false,
+    webSessionId: sessionId,
+    webSessionPepper: user.web_session_pepper,
+    headersList: new Headers({
+      ...ALLOWED_ADMIN_ADDRESS,
+      cookie: 'kilo-web-binding=x',
+      'sec-fetch-site': 'same-origin',
+    }),
+    ip: ALLOWED_ADMIN_ADDRESS['x-vercel-forwarded-for'],
+  });
+}
+
+/** One operation proof bound to this route and this account, as the step-up dialog mints it. */
+async function insertStepUpProof(operatorId: string, sessionId: string, userId: string) {
+  const [credential] = await db
+    .insert(passkey_credentials)
+    .values({
+      kilo_user_id: operatorId,
+      credential_id: `recovery-clear-${randomUUID()}`,
+      public_key: 'unused',
+    })
+    .returning({ id: passkey_credentials.id });
+  if (!credential) throw new Error('Passkey credential insert returned no row');
+  const now = new Date();
+  await db.insert(session_step_up_proofs).values({
+    kilo_user_id: operatorId,
+    session_id_hash: hashWebSessionId(sessionId),
+    method: 'webauthn_uv',
+    passkey_credential_id: credential.id,
+    purpose: 'operation',
+    action_binding_hash: hashStepUpBinding('sensitive_write', {
+      surface: 'trpc',
+      route: 'admin.utsRecovery.clear',
+      method: 'mutation',
+      target: { kind: 'user', id: userId },
+    }),
+    verified_at: now.toISOString(),
+    expires_at: new Date(now.getTime() + 5 * 60_000).toISOString(),
+  });
+}
+
+/** A target account the operator can clear, plus a stepped-up superadmin caller. */
+async function givenOperatorAndTarget(target: Partial<User> = {}) {
+  const subject = await insertTestUser(target);
+  fixtureIds.push(subject.id);
+  const operator = await insertTestUser({ is_admin: true, is_super_admin: true });
+  fixtureIds.push(operator.id);
+  const sessionId = crypto.randomUUID();
+  await insertStepUpProof(operator.id, sessionId, subject.id);
+  const caller = await superadminCaller(sessionId, operator);
+  return { subject, caller };
+}
+
+const REASON = 'credentials re-proved with staff';
+const OPERATION_ID = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+
+describe('admin.utsRecovery.clear', () => {
+  it('refuses an independent Web block before minting or calling UTS', async () => {
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget({
+          blocked_at: new Date().toISOString(),
+          blocked_reason: 'abuse',
+        });
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED',
+        });
+        expect(mint).not.toHaveBeenCalled();
+        expect(clearCredentialRecovery).not.toHaveBeenCalled();
+      })
+    );
+  });
+
+  it('refuses a pending deletion request before calling UTS', async () => {
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget({
+          account_deletion_requested_at: new Date().toISOString(),
+        });
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED',
+        });
+        expect(clearCredentialRecovery).not.toHaveBeenCalled();
+      })
+    );
+  });
+
+  it.each([
+    ['hold-enrolled', { hold_required: true }],
+    ['deleted', { deleted: true }],
+    ['mailbox-unconfirmed', { mailbox_unconfirmed: true }],
+  ] as const)('refuses a %s mirror before calling UTS', async (_name, columns) => {
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await db.insert(uts_web_authority_versions).values({
+          stream: 'user',
+          subject: subject.id,
+          source_version: 5,
+          ...columns,
+        });
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED',
+        });
+        expect(clearCredentialRecovery).not.toHaveBeenCalled();
+      })
+    );
+  });
+
+  it.each(['credential-removal', 'email'] as const)(
+    'refuses while a live %s event is queued, so cleanup cannot race it',
+    async kind => {
+      await withEnforcedAdminNetwork(() =>
+        withAdminStepUpEnabled(async () => {
+          const { subject, caller } = await givenOperatorAndTarget();
+          await db.insert(uts_web_authority_outbox).values({
+            operation_id: randomUUID(),
+            stream: 'user',
+            subject: subject.id,
+            source_version: 6,
+            kind,
+            body: {},
+          });
+          await expect(
+            caller.admin.utsRecovery.clear({
+              userId: subject.id,
+              reason: REASON,
+              operationId: OPERATION_ID,
+            })
+          ).rejects.toMatchObject({
+            code: 'PRECONDITION_FAILED',
+          });
+          expect(clearCredentialRecovery).not.toHaveBeenCalled();
+        })
+      );
+    }
+  );
+
+  it("clears through UTS with the caller's operation id and the snapshot version", async () => {
+    const previousCopy = process.env.UTS_WEB_ACCOUNT_COPY;
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    try {
+      await withEnforcedAdminNetwork(() =>
+        withAdminStepUpEnabled(async () => {
+          const { subject, caller } = await givenOperatorAndTarget();
+          await db.insert(uts_web_authority_versions).values({
+            stream: 'user',
+            subject: subject.id,
+            source_version: 41,
+          });
+          await expect(
+            caller.admin.utsRecovery.clear({
+              userId: subject.id,
+              reason: REASON,
+              operationId: OPERATION_ID,
+            })
+          ).resolves.toEqual({
+            outcome: 'cleared',
+            sourceVersion: 42,
+          });
+          expect(clearCredentialRecovery).toHaveBeenCalledWith({
+            subject: subject.id,
+            sourceVersion: 41,
+            operationId: OPERATION_ID,
+            staffAccessToken: 'staff-token',
+          });
+          expect(repairMirror).toHaveBeenCalledWith(subject.id, { replayed: false });
+        })
+      );
+    } finally {
+      if (previousCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = previousCopy;
+    }
+  });
+
+  it('repairs the mirror as a replay when UTS answers the receipt of an earlier clear', async () => {
+    clearCredentialRecovery.mockResolvedValue({
+      outcome: 'cleared',
+      answer: { subject: 'unused', replayed: true },
+    });
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).resolves.toEqual({ outcome: 'cleared', sourceVersion: 42 });
+        expect(repairMirror).toHaveBeenCalledWith(subject.id, { replayed: true });
+      })
+    );
+  });
+
+  it('maps the block floor to SERVICE_UNAVAILABLE with the wait', async () => {
+    clearCredentialRecovery.mockResolvedValue({
+      outcome: 'block_too_recent',
+      retryAfterSeconds: 60,
+    });
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: expect.stringContaining('60 seconds'),
+        });
+        expect(repairMirror).not.toHaveBeenCalled();
+      })
+    );
+  });
+
+  it.each([
+    ['hold_active', 'PRECONDITION_FAILED'],
+    ['mailbox_pending', 'PRECONDITION_FAILED'],
+    ['not_quarantined', 'CONFLICT'],
+    ['unknown_subject', 'NOT_FOUND'],
+    ['stale_version', 'CONFLICT'],
+  ] as const)('maps the %s refusal to %s', async (error, code) => {
+    clearCredentialRecovery.mockResolvedValue({ outcome: 'refused', error, httpStatus: 409 });
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({ code });
+        expect(repairMirror).not.toHaveBeenCalled();
+      })
+    );
+  });
+
+  it('maps an unconfirmed UTS answer to SERVICE_UNAVAILABLE instead of the floor', async () => {
+    clearCredentialRecovery.mockResolvedValue({
+      outcome: 'unavailable',
+      error: 'feed_publish_failed',
+    });
+    await withEnforcedAdminNetwork(() =>
+      withAdminStepUpEnabled(async () => {
+        const { subject, caller } = await givenOperatorAndTarget();
+        await expect(
+          caller.admin.utsRecovery.clear({
+            userId: subject.id,
+            reason: REASON,
+            operationId: OPERATION_ID,
+          })
+        ).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: expect.not.stringContaining('too recent'),
+        });
+        expect(repairMirror).not.toHaveBeenCalled();
+      })
+    );
+  });
+});

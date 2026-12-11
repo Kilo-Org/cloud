@@ -16,9 +16,7 @@ import {
   getTokenMintingService,
   PersonalExecutionAuthorizationError,
 } from './services/token-minting-service';
-import { withDORetry } from './util/do-retry';
 import { renderPromptTemplate } from './util/prompt-template';
-import { getSecretValue } from './util/secret';
 
 export class ExistingChatDeliveryError extends Error {
   constructor(
@@ -58,7 +56,7 @@ function sendRejection(status: number): ExistingChatDeliveryError {
 
 export async function deliverExistingChatMessage(
   env: Env,
-  getStub: () => DurableObjectStub<TriggerDO>,
+  stub: DurableObjectStub<TriggerDO>,
   request: CapturedRequest,
   config: TriggerConfig
 ): Promise<void> {
@@ -98,8 +96,7 @@ export async function deliverExistingChatMessage(
       throw error;
     });
 
-  const saveRequest = (updates: RequestUpdates) =>
-    withDORetry(getStub, stub => stub.updateRequest(request.id, updates), 'updateRequest');
+  const saveRequest = (updates: RequestUpdates) => stub.updateRequest(request.id, updates);
   if (request.processStatus === 'captured') {
     const saved = await saveRequest({
       process_status: 'inprogress',
@@ -113,14 +110,12 @@ export async function deliverExistingChatMessage(
 
   const digest = await sha256Hex(`webhook-trigger:${request.id}`);
   const messageId = `msg_${digest.slice(0, 26)}`;
-  const internalApiSecret = await getSecretValue(env.INTERNAL_API_SECRET);
   const response = await env.CLOUD_AGENT.fetch(
     new Request('https://cloud-agent/trpc/send', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
-        'x-internal-api-key': internalApiSecret,
       },
       body: JSON.stringify({
         cloudAgentSessionId,

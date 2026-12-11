@@ -1,0 +1,14 @@
+workload: audit-relay
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - AUDIT_RELAY_AXIOM_TOKEN
+  # Read-only organization token for the EU Infisical audit-log exporter (IMP-04). Absent from
+  # the bundle until provisioned; the scheduled exporter skips cleanly until then.
+  - INFISICAL_EU_AUDIT_READ_TOKEN
+environmentGrants:
+  production:
+    secrets:
+      - O11Y_SLACK_WEBHOOK_PAGE

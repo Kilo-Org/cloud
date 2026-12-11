@@ -1,8 +1,8 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
@@ -22,7 +22,7 @@ import { GET } from './route';
 
 const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
 
-const BATCH_SIZE = 10_000;
+const BATCH_SIZE = 50_000;
 
 function daysAgo(days: number): string {
   const date = new Date();
@@ -52,9 +52,11 @@ async function insertApiRequestLogRecord(created_at: string) {
 }
 
 async function insertApiRequestLogRecords(count: number, created_at: string) {
-  await db
-    .insert(api_request_log_2)
-    .values(Array.from({ length: count }, () => logRecord(created_at)));
+  await db.execute(sql`
+    INSERT INTO ${api_request_log_2} (id, created_at, kilo_user_id, requested_model)
+    SELECT gen_random_uuid(), ${created_at}::timestamptz, 'cleanup-test-user', 'test/model'
+    FROM generate_series(1, ${count})
+  `);
 }
 
 describe('GET /api/cron/cleanup-api-request-log', () => {

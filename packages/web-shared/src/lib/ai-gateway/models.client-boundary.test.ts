@@ -51,12 +51,10 @@ describe('client-safe model imports', () => {
       const modelUtils = jest.requireActual<typeof ModelUtilsModule>(
         '@kilocode/web-shared/lib/ai-gateway/model-utils'
       );
-      expect(
-        customPricing.getCustomPricing(
-          customPricing.EMPTY_CUSTOM_PRICING_CONFIG,
-          'google/gemini-3.8-flash'
-        )
-      ).toBeUndefined();
+      expect(customPricing.EMPTY_CUSTOM_PRICING_CONFIG).toEqual({
+        free_models: [],
+        expensive_models: [],
+      });
       expect(modelUtils.normalizeModelId(google.GEMMA_4_26B_A4B_IT_FREE_ID)).toBe(
         google.GEMMA_4_26B_A4B_IT_ID
       );

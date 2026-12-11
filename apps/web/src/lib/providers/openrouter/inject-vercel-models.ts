@@ -14,11 +14,7 @@ import type {
 import { OrganizationDataRegionSchema, type Endpoint } from '@kilocode/db/schema-types';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import {
-  findVercelOnlyModels,
-  getVendorNamesByModelPrefix,
-  getVercelOnlyModelName,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
+import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import {
   getModelDisplayPricing,
   maxEndpointPricing,
@@ -186,37 +182,53 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
 }
 
 /**
+ * Merges Vercel's endpoint data policy into an existing OpenRouter standard-variant listing so
+ * the snapshot reports the worst guarantee across both gateways. Non-standard variants (such as
+ * `:free`) keep their own policy, since Vercel serves the standard variant.
+ */
+function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: EndpointDataPolicy) {
+  const listed = model.endpoint;
+  if (!listed) return;
+  if (listed.variant && listed.variant !== 'standard') return;
+  listed.data_policy = {
+    training: listed.data_policy?.training === true || dataPolicy.training,
+    retainsPrompts: listed.data_policy?.retainsPrompts === true || dataPolicy.retainsPrompts,
+  };
+}
+
+/**
  * Lists `model` under a provider OpenRouter knows. When OpenRouter already lists it there, the
- * listing keeps OpenRouter's entry with the higher of both gateways' prices.
- * Snapshot models keep the provider's own data policy. A model only Vercel serves takes the worst
- * of the provider's policy and the Vercel endpoint's guarantees, so that every endpoint of the model
- * under the provider must offer a guarantee before it is reported. A model Kilo serves for free is
- * assumed to train on and retain prompts.
+ * listing keeps OpenRouter's entry with the higher of both gateways' prices and the worst data
+ * policy across both gateways. Models injected from Vercel take the worst of the provider's
+ * policy and every Vercel endpoint's guarantees, so that every endpoint of the model under the
+ * provider must offer a guarantee before it is reported. A model Kilo serves for free is assumed
+ * to train on and retain prompts.
  */
 function addToOpenRouterProvider(
   providerData: ProviderData,
   offering: VercelOffering,
   endpoint: Endpoint
 ) {
+  const providerPolicy = providerData.provider.dataPolicy;
+  const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
+  const isFree = offering.isVercelOnly && offering.isFree;
+  const mergedPolicy: EndpointDataPolicy = {
+    training: isFree || providerPolicy.training || endpointPolicy.training,
+    retainsPrompts: isFree || providerPolicy.retainsPrompts || endpointPolicy.retainsPrompts,
+  };
+
   if (!offering.isVercelOnly) {
     const listed = providerData.models.filter(m => m.slug === offering.model.slug);
     if (listed.length > 0) {
-      for (const model of listed) raiseToVercelPricing(model, endpoint);
+      for (const model of listed) {
+        raiseToVercelPricing(model, endpoint);
+        mergeVercelEndpointDataPolicy(model, mergedPolicy);
+      }
       return;
     }
-    providerData.models.push(
-      toVercelEndpointModel(offering.model, endpoint, providerData.provider.displayName)
-    );
-    return;
   }
 
-  const providerPolicy = providerData.provider.dataPolicy;
-  const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
-  addVercelEndpointModel(providerData, offering, endpoint, {
-    training: offering.isFree || providerPolicy.training || endpointPolicy.training,
-    retainsPrompts:
-      offering.isFree || providerPolicy.retainsPrompts || endpointPolicy.retainsPrompts,
-  });
+  addVercelEndpointModel(providerData, offering, endpoint, mergedPolicy);
 }
 
 /**
@@ -257,45 +269,47 @@ function getSnapshotOfferings(
  * Chat models only Vercel serves, under the OpenRouter-style ids that route to them. Their catalog
  * entries come from `getVercelOnlyCatalogModels`, which finds them the same way.
  */
-function getVercelOnlyOfferings(
+async function getVercelOnlyOfferings(
   vercelModels: GatewayModelMap,
   openRouterCatalogModels: readonly { id: string; name: string }[],
   openRouterModelIds: Iterable<string>,
   vercelModelIdOverrides: VercelModelIdOverrides,
   updatedAt: string
-): VercelOffering[] {
-  const vendorNames = getVendorNamesByModelPrefix(openRouterCatalogModels);
-  return findVercelOnlyModels({
+): Promise<VercelOffering[]> {
+  const vercelOnlyModels = findVercelOnlyModels({
     openRouterModelIds,
     openRouterModels: openRouterCatalogModels,
     vercelMetadata: vercelModels,
     overrides: vercelModelIdOverrides,
-  }).map(vercelOnlyModel => {
-    const { id, storedModel, contextWindow, modalities, pricing } = vercelOnlyModel;
-    return {
-      model: {
-        slug: id,
-        name: getVercelOnlyModelName(vercelOnlyModel, vendorNames),
-        author: id.includes('/') ? id.slice(0, id.indexOf('/')) : 'Other',
-        description: storedModel.description ?? '',
-        context_length: contextWindow,
-        input_modalities: modalities.input,
-        output_modalities: modalities.output,
-        group: 'Other',
-        updated_at: updatedAt,
-        endpoint: null,
-      },
-      endpoints: storedModel.endpoints.map(endpoint => ({
-        ...endpoint,
-        pricing: endpoint.pricing ?? {
-          prompt: pricing.input,
-          completion: pricing.output,
-        },
-      })),
-      isVercelOnly: true,
-      isFree: isFreeModel(id),
-    };
   });
+  return await Promise.all(
+    vercelOnlyModels.map(async (vercelOnlyModel): Promise<VercelOffering> => {
+      const { id, name, storedModel, contextWindow, modalities, pricing } = vercelOnlyModel;
+      return {
+        model: {
+          slug: id,
+          name,
+          author: id.includes('/') ? id.slice(0, id.indexOf('/')) : 'Other',
+          description: storedModel.description ?? '',
+          context_length: contextWindow,
+          input_modalities: modalities.input,
+          output_modalities: modalities.output,
+          group: 'Other',
+          updated_at: updatedAt,
+          endpoint: null,
+        },
+        endpoints: storedModel.endpoints.map(endpoint => ({
+          ...endpoint,
+          pricing: endpoint.pricing ?? {
+            prompt: pricing.input,
+            completion: pricing.output,
+          },
+        })),
+        isVercelOnly: true,
+        isFree: await isFreeModel(id),
+      };
+    })
+  );
 }
 
 /**
@@ -304,7 +318,7 @@ function getVercelOnlyOfferings(
  * serves, is listed under the OpenRouter provider it maps to. Endpoints of providers OpenRouter
  * does not list get a provider built from Vercel's data, added after the OpenRouter providers.
  */
-export function injectVercelModels({
+export async function injectVercelModels({
   vercelModels,
   openRouterCatalogModels,
   openRouterModelIds,
@@ -318,7 +332,7 @@ export function injectVercelModels({
   providerModelData: ProviderModelData;
   vercelModelIdOverrides: VercelModelIdOverrides;
   updatedAt: string;
-}) {
+}): Promise<void> {
   const openRouterProvidersByVercelId = new Map<string, ProviderData[]>();
   for (const providerData of providerModelData) {
     const vercelProviderId = openRouterToVercelInferenceProviderId(providerData.provider.slug);
@@ -327,7 +341,7 @@ export function injectVercelModels({
       providerData,
     ]);
   }
-  const vercelOnlyOfferings = getVercelOnlyOfferings(
+  const vercelOnlyOfferings = await getVercelOnlyOfferings(
     vercelModels,
     openRouterCatalogModels,
     openRouterModelIds,

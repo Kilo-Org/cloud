@@ -6,6 +6,8 @@ import type { StoredEvent, StreamFilters } from './types.js';
 import type { SessionId, EventId } from '../types/ids.js';
 import type { EventQueries, EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
+import { logger } from '../logger.js';
+import { setUtsSocketHeaders } from '../uts-socket-revocation.js';
 import { normalize, isChatEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer';
 import { createServiceState } from '../../../../packages/cloud-agent-sdk/src/service-state';
 
@@ -14,7 +16,7 @@ const SESSION_ID = 'sess_test' as SessionId;
 function makeEvent(id: number, payload = '{}'): StoredEvent {
   return {
     id: id,
-    execution_id: 'exec_1',
+    execution_id: 'exc_1',
     session_id: SESSION_ID,
     stream_event_type: 'output',
     payload,
@@ -128,6 +130,35 @@ function parseSentMessages(webSocket: { sentMessages: string[] }): SentStreamMes
 }
 
 describe('stream handler replayEvents', () => {
+  it('stops historical replay between batches when the grant expires', async () => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const queries = makeFakeEventQueries([makeEvent(1, makePayload(1024 * 1024)), makeEvent(2)]);
+      const handler = createStreamHandler(makeFakeState(), queries, SESSION_ID);
+      const ws = makeFakeWebSocket();
+      const send = ws.send.bind(ws);
+      vi.spyOn(ws, 'send').mockImplementation(message => {
+        send(message);
+        clock.mockReturnValue(expiresAt * 1000);
+      });
+      const filters = { sessionId: SESSION_ID };
+      await expect(
+        handler.replayEvents(ws, filters, undefined, undefined, {
+          filters,
+          connectedAt: Date.now(),
+          utsSid: 'abcdefab-0000-4000-8000-000000000001',
+          utsExpiresAt: expiresAt,
+          utsAuthorizedAt: Date.now(),
+        })
+      ).resolves.toBe(false);
+      expect(parseSentMessages(ws).map(message => message.eventId)).toEqual([1]);
+      expect(ws.close).toHaveBeenCalledWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('preserves legacy fromId replay on cursor-enabled sessions', async () => {
     const rows = [
       { ...makeEvent(9), mutation_cursor: 20 },
@@ -348,7 +379,7 @@ describe('worktree changes ready streaming', () => {
       live: true,
     },
     { query: 'eventTypes=kilocode', replayIds: [], live: false },
-    { query: 'executionIds=exec_1', replayIds: [], live: false },
+    { query: 'executionIds=exc_1', replayIds: [], live: false },
     { query: 'startTime=1007&endTime=1007', replayIds: [7], live: true },
     { query: 'endTime=1006', replayIds: [5], live: false },
   ])(
@@ -378,12 +409,95 @@ describe('worktree changes ready streaming', () => {
         deserializeAttachment: () => ({ filters, connectedAt: 0 }),
       });
       vi.spyOn(state, 'getWebSockets').mockReturnValue([liveSocket]);
-      handler.broadcastEvent(readyEvents[1]);
+      await handler.broadcastEvent(readyEvents[1]);
       expect(parseSentMessages(liveSocket)).toEqual(
         live ? [formatStreamEvent(readyEvents[1], SESSION_ID)] : []
       );
     }
   );
+});
+
+describe('broadcastEvent closed sockets', () => {
+  it('skips a closed socket without throwing and still delivers to open clients', () => {
+    const closed = {
+      readyState: WebSocket.CLOSED,
+      send: vi.fn(() => {
+        throw new Error("Can't call WebSocket send() after close().");
+      }),
+      deserializeAttachment: vi.fn(() => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 })),
+    } as unknown as WebSocket;
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({ filters: { sessionId: SESSION_ID }, connectedAt: 0 }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([closed, open]);
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+      expect(() => handler.broadcastEvent(makeEvent(7))).not.toThrow();
+
+      expect(closed.send).not.toHaveBeenCalled();
+      expect(closed.deserializeAttachment).not.toHaveBeenCalled();
+      expect(parseSentMessages(open)).toEqual([formatStreamEvent(makeEvent(7), SESSION_ID)]);
+      const loggedFields = fields.mock.calls.map(([record]) => record as Record<string, unknown>);
+      expect(loggedFields.filter(record => 'error' in record)).toEqual([]);
+      expect(loggedFields).toEqual(
+        expect.arrayContaining([expect.objectContaining({ readyState: WebSocket.CLOSED })])
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
+
+  it('closes an attached stream when its signing key is revoked without sending the frame', async () => {
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsKid: 'uts-token-00-revoked-fixture-key',
+        utsAuthorizedAt: Date.now(),
+        utsRevocationCheckedAt: Date.now() - 31_000,
+      }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async ({ kid }) =>
+        kid === 'uts-token-00-revoked-fixture-key' ? 'revoked' : 'live',
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1008, 'Session revoked');
+    expect(parseSentMessages(open)).toEqual([]);
+  });
+
+  it('closes a UTS socket with a retryable code while the feed is unavailable', async () => {
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsAuthorizedAt: Date.now(),
+        utsRevocationCheckedAt: Date.now() - 31_000,
+      }),
+      serializeAttachment: vi.fn(),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async () => 'unavailable',
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1013, 'Session check unavailable');
+    expect(parseSentMessages(open)).toEqual([]);
+  });
 });
 
 describe('stream handler handleStreamRequest', () => {
@@ -413,6 +527,126 @@ describe('stream handler handleStreamRequest', () => {
       return [{}, serverWs];
     });
   }
+
+  it('rejects a grant that is already expired when history hydration hands over the upgrade', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([makeEvent(1)]), SESSION_ID);
+    const expiresAt = Math.floor(Date.now() / 1000);
+    const headers = new Headers({ Upgrade: 'websocket' });
+    setUtsSocketHeaders(headers, {
+      sid: 'abcdefab-0000-4000-8000-000000000001',
+      sub: 'user-1',
+      issuedAt: expiresAt - 60,
+      expiresAt,
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers })
+    );
+
+    expect(response.status).toBe(401);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('does not send ancillary events or bootstrap status after the grant expires during a read', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue((expiresAt - 1) * 1000);
+    try {
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        sub: 'user-1',
+        issuedAt: expiresAt - 60,
+        expiresAt,
+      });
+      const ancillary = Promise.withResolvers<{
+        events: StoredEvent[];
+        omittedItemCount: number;
+      }>();
+      const readStarted = Promise.withResolvers<void>();
+      const handler = createStreamHandler(
+        makeFakeState(),
+        makeFakeEventQueries([makeEvent(1)]),
+        SESSION_ID,
+        {
+          getAncillaryBootstrap: async () => {
+            readStarted.resolve();
+            return ancillary.promise;
+          },
+        }
+      );
+      const connecting = handler.handleStreamRequest(
+        new Request('https://example.com/stream?bootstrap=true', { headers })
+      );
+      await readStarted.promise;
+      clock.mockReturnValue(expiresAt * 1000);
+      ancillary.resolve({ events: [makeEvent(2)], omittedItemCount: 0 });
+      await connecting;
+
+      expect(parseSentMessages(serverWs).map(frame => frame.eventId)).toEqual([1]);
+      expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1008, 'Session expired');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('rejects invalid filter values before accepting the socket', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=not-an-event', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(state.acceptWebSocket).not.toHaveBeenCalled();
+    expect(serverWs.sentMessages).toEqual([]);
+  });
+
+  it('rethrows a transient handshake failure after closing the server socket', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const transient = Object.assign(new Error('Durable Object reset'), { retryable: true });
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveCloudStatus: async () => {
+        throw transient;
+      },
+    });
+
+    await expect(
+      handler.handleStreamRequest(
+        new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+      )
+    ).rejects.toBe(transient);
+    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+  });
+
+  it('closes the server socket and answers 500 when a snapshot fails mid-handshake', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveCloudStatus: async () => {
+        throw new Error('status projection failed');
+      },
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream', { headers: { Upgrade: 'websocket' } })
+    );
+
+    expect(response.status).toBe(500);
+    await expect(response.text()).resolves.toBe('Stream handshake failed');
+    expect(serverWs.close).toHaveBeenCalledWith(1011, 'Stream handshake failed');
+  });
 
   it('sends bare preparing cloud status in the synthetic connected event', async () => {
     const serverWs = makeFakeWebSocket();
@@ -458,7 +692,19 @@ describe('stream handler handleStreamRequest', () => {
         {
           deriveCloudStatus: async () => ({ type: 'preparing' }),
           readPendingInteractions: () => ({
-            questions: [{ id: 'current-question', sessionID: 'root-1', questions: [] }],
+            questions: [
+              {
+                id: 'current-question',
+                sessionID: 'root-1',
+                questions: [
+                  {
+                    question: 'Continue?',
+                    header: 'Approval',
+                    options: [{ label: 'Yes', description: 'Continue the turn' }],
+                  },
+                ],
+              },
+            ],
             permissions: [],
           }),
           getPreparationSnapshots: async () => [
@@ -1056,7 +1302,7 @@ describe('stream handler handleStreamRequest', () => {
   it.each([
     { query: 'eventTypes=kilocode', replayed: true },
     { query: 'eventTypes=output', replayed: false },
-    { query: 'executionIds=exec_1', replayed: false },
+    { query: 'executionIds=exc_1', replayed: false },
     { query: 'startTime=2001', replayed: false },
     { query: 'endTime=1999', replayed: false },
     { query: 'startTime=2000&endTime=2000', replayed: true },
@@ -1068,7 +1314,19 @@ describe('stream handler handleStreamRequest', () => {
       const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
         reconcileMaterializedEvents: true,
         derivePendingInteractions: async () => ({
-          questions: [{ id: 'question-root', sessionID: 'ses_root', questions: [] }],
+          questions: [
+            {
+              id: 'question-root',
+              sessionID: 'ses_root',
+              questions: [
+                {
+                  question: 'Continue?',
+                  header: 'Approval',
+                  options: [{ label: 'Yes', description: 'Continue the turn' }],
+                },
+              ],
+            },
+          ],
           permissions: [{ id: 'permission-child', sessionID: 'ses_child', permission: 'bash' }],
         }),
       });
@@ -1116,7 +1374,21 @@ describe('stream handler handleStreamRequest', () => {
     await reading.promise;
     expect(status).not.toHaveBeenCalled();
     expect(serverWs.sentMessages).toEqual([]);
-    pending.resolve({ questions: [{ id: 'legacy-question', questions: [] }], permissions: [] });
+    pending.resolve({
+      questions: [
+        {
+          id: 'legacy-question',
+          questions: [
+            {
+              question: 'Continue?',
+              header: 'Approval',
+              options: [{ label: 'Yes', description: 'Continue the turn' }],
+            },
+          ],
+        },
+      ],
+      permissions: [],
+    });
     await connecting;
     expect(status).toHaveBeenCalledOnce();
     expect(parseSentMessages(serverWs).map(frame => frame.streamEventType)).toEqual([
@@ -1469,7 +1741,7 @@ describe('stream handler handleStreamRequest', () => {
     { query: 'eventTypes=cloud.message.queued', expected: ['cloud.message.queued'] },
     { query: 'eventTypes=cloud.message.sent', expected: ['cloud.message.sent'] },
     { query: 'eventTypes=output', expected: [] },
-    { query: 'executionIds=exec_other', expected: [] },
+    { query: 'executionIds=exc_other', expected: [] },
     { query: 'startTime=1001', expected: [] },
     { query: 'endTime=999', expected: [] },
   ])('preserves existing accepted snapshot filters for $query', async ({ query, expected }) => {

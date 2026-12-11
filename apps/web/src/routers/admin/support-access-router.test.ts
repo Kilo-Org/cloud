@@ -11,6 +11,7 @@ import {
   support_access_grants,
 } from '@kilocode/db/schema';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { supportApprovalTargetId } from '@kilocode/web-shared/lib/admin/support-step-up';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
@@ -19,7 +20,7 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createBearerCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 
 async function insertRequester(overrides: Parameters<typeof insertTestUser>[0] = {}) {
   return insertTestUser({
@@ -500,7 +501,9 @@ async function grantOperationStepUp(
 /**
  * A fresh session proof for the read-grade support actions, plus one
  * single-use operation proof for every support write route the caller may take
- * against this organization.
+ * against this organization. An approval proof names one grant and the window
+ * it issues, so the caller gets one for each write grant pending there now,
+ * for the window the grant requested.
  */
 async function grantFreshStepUp(userId: string, organizationId?: string) {
   const credential = await insertStepUpCredential(userId);
@@ -516,6 +519,32 @@ async function grantFreshStepUp(userId: string, organizationId?: string) {
   });
   if (!organizationId) return;
   for (const route of SUPPORT_WRITE_ROUTES) {
+    if (route === 'admin.supportAccess.approve') {
+      const pending = await db
+        .select({
+          id: support_access_grants.id,
+          requested: support_access_grants.requested_duration_seconds,
+        })
+        .from(support_access_grants)
+        .where(
+          and(
+            eq(support_access_grants.organization_id, organizationId),
+            eq(support_access_grants.status, 'pending')
+          )
+        );
+      for (const grant of pending) {
+        await grantOperationStepUp(
+          userId,
+          credential.id,
+          route,
+          supportApprovalTargetId(organizationId, {
+            grantId: grant.id,
+            durationSeconds: grant.requested,
+          })
+        );
+      }
+      continue;
+    }
     await grantOperationStepUp(
       userId,
       credential.id,
@@ -523,6 +552,35 @@ async function grantFreshStepUp(userId: string, organizationId?: string) {
       route === 'admin.supportAccess.review' ? null : organizationId
     );
   }
+}
+
+/** The approval proof `grantFreshStepUp` minted for a grant requested with the default window. */
+async function approvalProof(userId: string, organizationId: string, grantId: string) {
+  const [proof] = await db
+    .select()
+    .from(session_step_up_proofs)
+    .where(
+      and(
+        eq(session_step_up_proofs.kilo_user_id, userId),
+        eq(session_step_up_proofs.purpose, 'operation'),
+        eq(
+          session_step_up_proofs.action_binding_hash,
+          hashStepUpBinding('support_write', {
+            surface: 'trpc',
+            route: 'admin.supportAccess.approve',
+            method: 'mutation',
+            target: {
+              kind: 'organization',
+              id: supportApprovalTargetId(organizationId, {
+                grantId,
+                durationSeconds: SUPPORT_WRITE_MAX_DURATION_SECONDS,
+              }),
+            },
+          })
+        )
+      )
+    );
+  return proof;
 }
 
 async function stepUpCaller(userId: string, organizationId?: string) {
@@ -719,60 +777,55 @@ describe('support write step-up', () => {
     expect(stored?.status).toBe('pending');
   });
 
-  test('one approval proof authorizes exactly one approval', async () => {
+  test('an approval proof names one grant and one window, and approves only those', async () => {
     enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
     const approver = await insertRequester();
     const { organization } = await orgWithOwner();
-    const grantIds: string[] = [];
-    for (const requester of [await insertRequester(), await insertRequester()]) {
-      const pending = await (
-        await stepUpCaller(requester.id, organization.id)
-      ).admin.supportAccess.request({
+    const requestWrite = async () => {
+      const requester = await stepUpCaller((await insertRequester()).id, organization.id);
+      return requester.admin.supportAccess.request({
         organizationId: organization.id,
         actionClass: 'support_write',
         reason: 'fixing a broken organization setting',
       });
-      grantIds.push(pending.id);
-    }
+    };
 
+    // The approver confirms the first grant only; the second is requested afterwards in the
+    // same organization.
+    const confirmed = await requestWrite();
     const caller = await stepUpCaller(approver.id, organization.id);
-    const first = await caller.admin.supportAccess.approve({ grantId: grantIds[0]! });
-    expect(first.status).toBe('active');
+    const other = await requestWrite();
 
+    await expect(caller.admin.supportAccess.approve({ grantId: other.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+    });
+    // A window other than the confirmed one is a different approval.
     await expect(
-      caller.admin.supportAccess.approve({ grantId: grantIds[1]! })
+      caller.admin.supportAccess.approve({ grantId: confirmed.id, durationSeconds: 60 })
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
     });
+    expect(
+      (await approvalProof(approver.id, organization.id, confirmed.id))?.consumed_at
+    ).toBeNull();
+
+    const approved = await caller.admin.supportAccess.approve({ grantId: confirmed.id });
+    expect(approved.status).toBe('active');
+    expect(
+      (await approvalProof(approver.id, organization.id, confirmed.id))?.consumed_at
+    ).not.toBeNull();
+    const stored = await db.query.support_access_grants.findFirst({
+      where: eq(support_access_grants.id, other.id),
+    });
+    expect(stored?.status).toBe('pending');
   });
 
   test('a refused approval keeps its step-up proof unspent', async () => {
     enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
-
-    async function approvalProof(userId: string, organizationId: string) {
-      const [proof] = await db
-        .select()
-        .from(session_step_up_proofs)
-        .where(
-          and(
-            eq(session_step_up_proofs.kilo_user_id, userId),
-            eq(session_step_up_proofs.purpose, 'operation'),
-            eq(
-              session_step_up_proofs.action_binding_hash,
-              hashStepUpBinding('support_write', {
-                surface: 'trpc',
-                route: 'admin.supportAccess.approve',
-                method: 'mutation',
-                target: { kind: 'organization', id: organizationId },
-              })
-            )
-          )
-        );
-      return proof;
-    }
 
     // A requester cannot approve its own request. The request call claims its
     // own route's proof; the approval proof is a separate row.
@@ -784,6 +837,7 @@ describe('support write step-up', () => {
       actionClass: 'support_write',
       reason: 'fixing a broken organization setting',
     });
+    await grantFreshStepUp(requester.id, organization.id);
 
     await expect(
       requesterCaller.admin.supportAccess.approve({ grantId: own.id })
@@ -791,7 +845,7 @@ describe('support write step-up', () => {
       code: 'BAD_REQUEST',
       message: 'A request cannot be approved by its requester',
     });
-    expect((await approvalProof(requester.id, organization.id))?.consumed_at).toBeNull();
+    expect((await approvalProof(requester.id, organization.id, own.id))?.consumed_at).toBeNull();
 
     // A blocked requester answers the service's own error before the proof is
     // claimed.
@@ -817,7 +871,7 @@ describe('support write step-up', () => {
       code: 'FORBIDDEN',
       message: 'Platform admin access required',
     });
-    expect((await approvalProof(approver.id, organization.id))?.consumed_at).toBeNull();
+    expect((await approvalProof(approver.id, organization.id, pending.id))?.consumed_at).toBeNull();
 
     const stored = await db.query.support_access_grants.findFirst({
       where: eq(support_access_grants.id, pending.id),
@@ -851,7 +905,9 @@ describe('support write step-up', () => {
       code: 'CONFLICT',
       message: 'Grant is not pending',
     });
-    expect((await approvalProof(elapsedApprover.id, organization.id))?.consumed_at).toBeNull();
+    expect(
+      (await approvalProof(elapsedApprover.id, organization.id, elapsed.id))?.consumed_at
+    ).toBeNull();
     expect(
       await db.query.support_access_grants.findFirst({
         where: eq(support_access_grants.id, elapsed.id),
@@ -887,7 +943,8 @@ describe('support write step-up', () => {
       message: 'Organization not found',
     });
     expect(
-      (await approvalProof(deletedApprover.id, deletedOrganization.id))?.consumed_at
+      (await approvalProof(deletedApprover.id, deletedOrganization.id, deletedPending.id))
+        ?.consumed_at
     ).toBeNull();
     expect(
       await db.query.support_access_grants.findFirst({
@@ -936,7 +993,7 @@ describe('support access lifecycle switch and step-up failures', () => {
     const { supportStepUpPort } = await import('@kilocode/web-shared/lib/admin/support-step-up');
     const stepUpSpy = jest.spyOn(supportStepUpPort, 'requireFresh');
     const admin = await insertRequester();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const { organization } = await orgWithOwner();
     const grantId = crypto.randomUUID();
 
@@ -971,7 +1028,7 @@ describe('support access lifecycle switch and step-up failures', () => {
   test('ON refuses a bearer write request even with step-up enabled', async () => {
     const admin = await insertRequester();
     const { organization } = await orgWithOwner();
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createBearerCallerForUser(admin.id);
 
     await expect(
       caller.admin.supportAccess.request({
@@ -1216,23 +1273,60 @@ describe('admin.supportAccess list display names', () => {
   });
 });
 
-describe('admin.supportAccess listing status follows the grant window', () => {
+describe('admin.supportAccess listings answer with the grant window still ahead', () => {
   function secondsFromNow(seconds: number): string {
     return new Date(Date.now() + seconds * 1000).toISOString();
   }
 
-  test('a listed grant reflects its own deadline', async () => {
+  test('the pending queue answers with requests whose window is still ahead', async () => {
     const viewer = await insertRequester();
-    const liveHolder = await insertRequester();
-    const endedHolder = await insertRequester();
-    const lapsedRequester = await insertRequester();
+    const currentRequester = await insertRequester();
+    const elapsedRequester = await insertRequester();
     const { organization } = await orgWithOwner();
 
-    const [live, ended, lapsed] = await db
+    const [current, elapsed] = await db
       .insert(support_access_grants)
       .values([
         {
-          actor_kilo_user_id: liveHolder.id,
+          actor_kilo_user_id: currentRequester.id,
+          organization_id: organization.id,
+          action_class: 'support_write',
+          reason: 'fixing a broken organization setting',
+          requested_duration_seconds: 900,
+          status: 'pending',
+          request_expires_at: secondsFromNow(600),
+        },
+        {
+          actor_kilo_user_id: elapsedRequester.id,
+          organization_id: organization.id,
+          action_class: 'support_write',
+          reason: 'fixing a second organization setting',
+          requested_duration_seconds: 900,
+          status: 'pending',
+          request_expires_at: secondsFromNow(-60),
+        },
+      ])
+      .returning();
+
+    const caller = await stepUpCaller(viewer.id);
+    const pending = await caller.admin.supportAccess.listPending();
+    const pendingIds = pending.map(item => item.id);
+
+    expect(pendingIds).toContain(current.id);
+    expect(pendingIds).not.toContain(elapsed.id);
+  });
+
+  test('the active queue answers with grants whose window is still ahead', async () => {
+    const viewer = await insertRequester();
+    const currentHolder = await insertRequester();
+    const elapsedHolder = await insertRequester();
+    const { organization } = await orgWithOwner();
+
+    const [current, elapsed] = await db
+      .insert(support_access_grants)
+      .values([
+        {
+          actor_kilo_user_id: currentHolder.id,
           organization_id: organization.id,
           action_class: 'support_read',
           reason: 'investigating a customer report',
@@ -1242,7 +1336,7 @@ describe('admin.supportAccess listing status follows the grant window', () => {
           expires_at: secondsFromNow(1800),
         },
         {
-          actor_kilo_user_id: endedHolder.id,
+          actor_kilo_user_id: elapsedHolder.id,
           organization_id: organization.id,
           action_class: 'support_read',
           reason: 'investigating a second customer report',
@@ -1251,33 +1345,169 @@ describe('admin.supportAccess listing status follows the grant window', () => {
           issued_at: secondsFromNow(-600),
           expires_at: secondsFromNow(-60),
         },
+      ])
+      .returning();
+
+    const caller = await stepUpCaller(viewer.id);
+    const active = await caller.admin.supportAccess.listActive();
+    const activeIds = active.map(item => item.id);
+
+    expect(activeIds).toContain(current.id);
+    expect(activeIds).not.toContain(elapsed.id);
+  });
+
+  test('the active queue keeps ascending expiry order', async () => {
+    const viewer = await insertRequester();
+    const nearHolder = await insertRequester();
+    const farHolder = await insertRequester();
+    const { organization } = await orgWithOwner();
+
+    const [far, near] = await db
+      .insert(support_access_grants)
+      .values([
         {
-          actor_kilo_user_id: lapsedRequester.id,
+          actor_kilo_user_id: farHolder.id,
           organization_id: organization.id,
-          action_class: 'support_write',
-          reason: 'fixing a broken organization setting',
-          requested_duration_seconds: 900,
-          status: 'pending',
-          request_expires_at: secondsFromNow(-60),
+          action_class: 'support_read',
+          reason: 'investigating a customer report',
+          requested_duration_seconds: 1800,
+          status: 'active',
+          issued_at: secondsFromNow(-60),
+          expires_at: secondsFromNow(1800),
+        },
+        {
+          actor_kilo_user_id: nearHolder.id,
+          organization_id: organization.id,
+          action_class: 'support_read',
+          reason: 'investigating a second customer report',
+          requested_duration_seconds: 1800,
+          status: 'active',
+          issued_at: secondsFromNow(-60),
+          expires_at: secondsFromNow(600),
         },
       ])
       .returning();
 
     const caller = await stepUpCaller(viewer.id);
+    const seeded = (await caller.admin.supportAccess.listActive()).filter(item =>
+      [far.id, near.id].includes(item.id)
+    );
 
-    const active = await caller.admin.supportAccess.listActive();
-    expect(active.find(item => item.id === live.id)?.status).toBe('active');
-    expect(active.find(item => item.id === ended.id)?.status).toBe('expired');
+    expect(seeded.map(item => item.id)).toEqual([near.id, far.id]);
+    const expiries = seeded.map(item => Date.parse(item.expiresAt!));
+    expect(expiries).toEqual([...expiries].sort((left, right) => left - right));
+  });
 
-    const pending = await caller.admin.supportAccess.listPending();
-    expect(pending.find(item => item.id === lapsed.id)?.status).toBe('expired');
+  test('the pending queue keeps ascending request order', async () => {
+    const viewer = await insertRequester();
+    const earlierRequester = await insertRequester();
+    const laterRequester = await insertRequester();
+    const { organization } = await orgWithOwner();
+
+    const [later, earlier] = await db
+      .insert(support_access_grants)
+      .values([
+        {
+          actor_kilo_user_id: laterRequester.id,
+          organization_id: organization.id,
+          action_class: 'support_write',
+          reason: 'fixing a broken organization setting',
+          requested_duration_seconds: 900,
+          status: 'pending',
+          requested_at: secondsFromNow(-60),
+          request_expires_at: secondsFromNow(900),
+        },
+        {
+          actor_kilo_user_id: earlierRequester.id,
+          organization_id: organization.id,
+          action_class: 'support_write',
+          reason: 'fixing a second organization setting',
+          requested_duration_seconds: 900,
+          status: 'pending',
+          requested_at: secondsFromNow(-120),
+          request_expires_at: secondsFromNow(600),
+        },
+      ])
+      .returning();
+
+    const caller = await stepUpCaller(viewer.id);
+    const seeded = (await caller.admin.supportAccess.listPending()).filter(item =>
+      [later.id, earlier.id].includes(item.id)
+    );
+
+    expect(seeded.map(item => item.id)).toEqual([earlier.id, later.id]);
+    const requestedTimes = seeded.map(item => Date.parse(item.requestedAt));
+    expect(requestedTimes).toEqual([...requestedTimes].sort((left, right) => left - right));
+  });
+
+  test('the listings apply the window at read time and leave the stored rows as written', async () => {
+    const viewer = await insertRequester();
+    const currentRequester = await insertRequester();
+    const elapsedRequester = await insertRequester();
+    const currentHolder = await insertRequester();
+    const elapsedHolder = await insertRequester();
+    const { organization } = await orgWithOwner();
+
+    const rows = await db
+      .insert(support_access_grants)
+      .values([
+        {
+          actor_kilo_user_id: currentRequester.id,
+          organization_id: organization.id,
+          action_class: 'support_write',
+          reason: 'fixing a broken organization setting',
+          requested_duration_seconds: 900,
+          status: 'pending',
+          request_expires_at: secondsFromNow(600),
+        },
+        {
+          actor_kilo_user_id: elapsedRequester.id,
+          organization_id: organization.id,
+          action_class: 'support_write',
+          reason: 'fixing a second organization setting',
+          requested_duration_seconds: 900,
+          status: 'pending',
+          request_expires_at: secondsFromNow(-60),
+        },
+        {
+          actor_kilo_user_id: currentHolder.id,
+          organization_id: organization.id,
+          action_class: 'support_read',
+          reason: 'investigating a customer report',
+          requested_duration_seconds: 1800,
+          status: 'active',
+          issued_at: secondsFromNow(-60),
+          expires_at: secondsFromNow(1800),
+        },
+        {
+          actor_kilo_user_id: elapsedHolder.id,
+          organization_id: organization.id,
+          action_class: 'support_read',
+          reason: 'investigating a second customer report',
+          requested_duration_seconds: 1800,
+          status: 'active',
+          issued_at: secondsFromNow(-600),
+          expires_at: secondsFromNow(-60),
+        },
+      ])
+      .returning();
+
+    const caller = await stepUpCaller(viewer.id);
+    await caller.admin.supportAccess.listPending();
+    await caller.admin.supportAccess.listActive();
 
     const stored = await db.query.support_access_grants.findMany({
-      where: inArray(support_access_grants.id, [live.id, ended.id, lapsed.id]),
+      where: inArray(
+        support_access_grants.id,
+        rows.map(row => row.id)
+      ),
     });
     const storedStatuses = new Map(stored.map(row => [row.id, row.status]));
-    expect(storedStatuses.get(live.id)).toBe('active');
-    expect(storedStatuses.get(ended.id)).toBe('active');
-    expect(storedStatuses.get(lapsed.id)).toBe('pending');
+    expect(rows.map(row => row.id).map(id => storedStatuses.get(id))).toEqual([
+      'pending',
+      'pending',
+      'active',
+      'active',
+    ]);
   });
 });

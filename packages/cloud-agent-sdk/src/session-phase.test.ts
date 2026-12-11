@@ -156,8 +156,8 @@ describe('session state transitions', () => {
 
     mockWs.onclose?.({ code: 1008, reason: 'unauthorized', wasClean: false } as CloseEvent);
 
-    // refreshAuthAndReconnect: await refreshTicket() (1 tick for the resolved promise
-    // wrapping getTicket), then connectInternal creates a new WebSocket
+    // The single-flight refresh: await refreshTicket() (1 tick for the resolved
+    // promise wrapping getTicket), then connectInternal creates a new WebSocket
     await Promise.resolve(); // refreshAuth resolves
     await Promise.resolve(); // getTicket promise resolves inside refreshTicket
 
@@ -696,6 +696,28 @@ describe('authoritative message failure settlement', () => {
       }
     }
   );
+
+  it('shows consecutive sandbox failures when cloud status clears on the same socket', async () => {
+    const { manager, store, createEvent } = createManager();
+    try {
+      await manager.switchSession(TEST_KILO_ID);
+      await flushConnect();
+      const failure = { type: 'error', message: 'sandbox_unreachable' };
+      const indicator = () => store.get(manager.atoms.statusIndicator);
+      sendRaw(createEvent('cloud.status', { cloudStatus: failure }));
+      expect(indicator()).toMatchObject(failure);
+
+      sendRaw(createEvent('cloud.status', { cloudStatus: null }));
+      sendRaw(createEvent('cloud.message.queued', { messageId: 'second', content: 'Try again' }));
+      expect(indicator()).toBeNull();
+
+      sendRaw(createEvent('cloud.status', { cloudStatus: failure }));
+      expect(indicator()).toMatchObject(failure);
+      expect(webSocketConstructor).toHaveBeenCalledTimes(1);
+    } finally {
+      manager.destroy();
+    }
+  });
 
   it.each(['preparing', 'finalizing'])(
     'releases stale %s status when the active turn fails',

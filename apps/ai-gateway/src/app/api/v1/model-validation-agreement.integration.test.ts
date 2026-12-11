@@ -9,18 +9,18 @@ jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
 }));
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: jest.fn(async () => null),
-}));
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/openrouter'),
   getEnhancedOpenRouterModels: jest.fn(),
@@ -44,8 +44,9 @@ import { GET as catalog } from './models/route';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { generateApiToken, generateOrganizationApiToken } from '@kilocode/web-shared/lib/tokens';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import { KILO_TOKEN_MAX_LIFETIME_SECONDS } from '@kilocode/worker-utils/kilo-token';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { auto_routing_custom_routers } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -57,7 +58,7 @@ const { getEnhancedOpenRouterModels } = jest.requireMock(
 const deniedModel = 'test/denied-model';
 const allowedModel = 'test/allowed-model';
 
-function makeModel(id: string): OpenRouterModel {
+function makeModel(id: string): OpenRouterCatalogModel {
   return {
     id,
     name: id,
@@ -109,7 +110,11 @@ describe('model validation agrees with the catalog for one credential', () => {
       false
     );
     await addUserToOrganization(organization.id, member.id, 'member');
-    const { token } = generateOrganizationApiToken(member, organization.id, 'member');
+    const token = signTestApiToken(
+      member,
+      { organizationId: organization.id, organizationRole: 'member' },
+      { expiresIn: 15 * 60 }
+    );
     currentHeaders = new Headers({ authorization: `Bearer ${token}` });
 
     const availableIds = await catalogModelIds();
@@ -146,7 +151,11 @@ describe('model validation agrees with the catalog for one credential', () => {
       entries: [{ kind: 'gateway', model: allowedModel }],
       default_entry_key: `gateway:${allowedModel}`,
     });
-    const { token } = generateOrganizationApiToken(member, organization.id, 'member');
+    const token = signTestApiToken(
+      member,
+      { organizationId: organization.id, organizationRole: 'member' },
+      { expiresIn: 15 * 60 }
+    );
     currentHeaders = new Headers({ authorization: `Bearer ${token}` });
 
     const routerModelId = `kilo-auto/custom/org/${slug}`;
@@ -171,7 +180,9 @@ describe('model validation agrees with the catalog for one credential', () => {
       false
     );
     await addUserToOrganization(organization.id, user.id, 'member');
-    currentHeaders = new Headers({ authorization: `Bearer ${generateApiToken(user)}` });
+    currentHeaders = new Headers({
+      authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
+    });
 
     await expect(validate(deniedModel)).resolves.toEqual({
       status: 200,

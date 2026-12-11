@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { USER_DELETION_CUSTOMERIO_TRACK_BASE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import type { DeletionHandler } from '@/lib/user/deletion-queue/handlers/common';
 import {
@@ -22,7 +23,7 @@ export const handleCustomerio: DeletionHandler = async ({ request, context }) =>
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
 
   const siteId = getEnvVariable('CUSTOMERIO_SITE_ID').trim();
-  const apiKey = getEnvVariable('CUSTOMERIO_API_KEY').trim();
+  const apiKey = (await readServerSecret('CUSTOMERIO_API_KEY').catch(() => '')).trim();
   if (!siteId || !apiKey) return configurationMissing();
 
   const url = `${customerioTrackBase()}/api/v1/customers/${encodeURIComponent(emailOrOutcome)}`;

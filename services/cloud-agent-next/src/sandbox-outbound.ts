@@ -3,46 +3,29 @@ import {
   isControlPlaneCredential,
   parseControlPlaneCredential,
 } from './sandbox-control/managed-credential.js';
-import { withDORetry } from './utils/do-retry.js';
+import { resolveOutboundCredential } from './sandbox-control/resolve-outbound-credential.js';
 import {
   classifyScmAuthorization,
   type ResolvedScmCapability,
 } from './scm-broker/authorization.js';
+import { CONTAINER_OUTBOUND_REQUEST_BODY_LIMIT_BYTES } from './scm-broker/container-outbound-body-limit.js';
 import { getSafeRequestLogFields, logDiagnostic } from './scm-broker/diagnostics.js';
-import { forwardResolvedScmCapability } from './scm-broker/managed-forwarding.js';
+import {
+  forwardResolvedScmCapability,
+  type ScmForwardingOptions,
+} from './scm-broker/managed-forwarding.js';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 
 export { MANAGED_SCM_OUTBOUND_HANDLER } from './sandbox-id.js';
 
 const resolvedControlCredentialSchema = z.object({ credential: z.string().min(1) }).strict();
 
-type ControlCredentialResolutionBinding = {
-  resolveCredential(input: {
-    credential: string;
-    outboundContainerId: string;
-    url: string;
-    method: string;
-  }): Promise<unknown>;
-};
-
 type ManagedScmOutboundContext = { containerId: string };
 
-function supportsControlCredentialResolution(
-  service: unknown
-): service is ControlCredentialResolutionBinding {
-  return (
-    typeof service === 'object' &&
-    service !== null &&
-    'resolveCredential' in service &&
-    typeof service.resolveCredential === 'function'
-  );
-}
-
-function sanitizedCredentialResolutionError(error: unknown): Error {
-  return Object.assign(new Error('Control-plane authorization unavailable'), {
-    retryable: error instanceof Error && 'retryable' in error && error.retryable === true,
-  });
-}
+/** This handler is the only managed SCM hop behind the container outbound body cap. */
+const CONTAINER_OUTBOUND_FORWARDING: ScmForwardingOptions = {
+  containerOutboundRequestBodyLimitBytes: CONTAINER_OUTBOUND_REQUEST_BODY_LIMIT_BYTES,
+};
 
 async function handleControlPlaneOutbound(
   request: Request,
@@ -58,29 +41,12 @@ async function handleControlPlaneOutbound(
 
   try {
     const resolved = resolvedControlCredentialSchema.safeParse(
-      await withDORetry(
-        () => {
-          try {
-            return namespace.getByName(parsed.sandboxId);
-          } catch (error) {
-            throw sanitizedCredentialResolutionError(error);
-          }
-        },
-        async stub => {
-          try {
-            if (!supportsControlCredentialResolution(stub)) return null;
-            return await stub.resolveCredential({
-              credential: capability.capability,
-              outboundContainerId: ctx.containerId,
-              url: request.url,
-              method: request.method,
-            });
-          } catch (error) {
-            throw sanitizedCredentialResolutionError(error);
-          }
-        },
-        'resolveControlPlaneCredential'
-      )
+      await resolveOutboundCredential(env, {
+        credential: capability.capability,
+        outboundContainerId: ctx.containerId,
+        url: request.url,
+        method: request.method,
+      })
     );
     if (!resolved.success) {
       return new Response('SCM authorization unavailable', { status: 502 });
@@ -99,7 +65,8 @@ async function handleControlPlaneOutbound(
       request,
       env.GIT_TOKEN_SERVICE,
       { provider: capability.provider, capability: credential },
-      ctx.containerId
+      ctx.containerId,
+      CONTAINER_OUTBOUND_FORWARDING
     );
   } catch {
     return new Response('SCM authorization unavailable', { status: 502 });
@@ -135,5 +102,11 @@ export function handleManagedScmOutbound(
   if (isControlPlaneCredential(capability.capability)) {
     return handleControlPlaneOutbound(request, env, capability, ctx);
   }
-  return forwardResolvedScmCapability(request, env.GIT_TOKEN_SERVICE, capability, ctx.containerId);
+  return forwardResolvedScmCapability(
+    request,
+    env.GIT_TOKEN_SERVICE,
+    capability,
+    ctx.containerId,
+    CONTAINER_OUTBOUND_FORWARDING
+  );
 }

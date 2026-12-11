@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { getAuthorizedOrgContextOrSupport } from '@/lib/organizations/organization-auth';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   getOrganizationGuardrailsPolicy,
   type OrganizationGuardrailsPolicy,
@@ -8,9 +9,9 @@ import {
 
 /**
  * The organization's guardrails for its clients to apply: the MCP allow list and enforcement
- * mode, skill guardrails, and whether input and response scanning are on for the caller. Readable
- * by any member, because every member's client needs it. Organizations without AI Guardrails get
- * everything off.
+ * mode, skill guardrails, and whether input scanning is on for the caller. Response scanning is
+ * always reported off. Readable by any member, because every member's client needs it.
+ * Organizations without AI Guardrails get everything off.
  */
 export async function GET(
   request: NextRequest,
@@ -21,7 +22,7 @@ export async function GET(
     organizationId,
     '/api/organizations/[id]/guardrails',
     undefined,
-    { requestMethod: request.method }
+    { requestMethod: request.method, uts: KILO_API_UTS_SCOPES.organizationsRead }
   );
   if (!success) {
     return nextResponse;

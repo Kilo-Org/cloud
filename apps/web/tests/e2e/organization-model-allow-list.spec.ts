@@ -1,0 +1,279 @@
+import { expect, test, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { createDrizzleClient } from '@kilocode/db/client';
+import {
+  modelsByProvider,
+  organization_audit_logs,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
+import type { NormalizedOpenRouterResponse, OrganizationSettings } from '@kilocode/db/schema-types';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+
+const providerAlpha = 'e2e-alpha';
+const providerBeta = 'e2e-beta';
+const modelA = 'e2e/model-a';
+const modelB = 'e2e/model-b';
+const modelC = 'e2e/model-c';
+
+function buildSnapshot(
+  providers: Array<{ slug: string; models: string[] }>
+): NormalizedOpenRouterResponse {
+  const mapped = providers.map(({ slug, models }) => ({
+    name: slug,
+    displayName: slug,
+    slug,
+    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    models: models.map(modelSlug => ({
+      slug: modelSlug,
+      name: modelSlug,
+      author: slug,
+      description: '',
+      context_length: 0,
+      input_modalities: [],
+      output_modalities: [],
+      group: 'other',
+      updated_at: '',
+      endpoint: {
+        provider_display_name: slug,
+        is_free: false,
+        pricing: { prompt: '0', completion: '0' },
+      },
+    })),
+  }));
+  return {
+    providers: mapped,
+    total_providers: mapped.length,
+    total_models: mapped.reduce((sum, provider) => sum + provider.models.length, 0),
+    generated_at: '2026-01-01T00:00:00Z',
+  };
+}
+
+const snapshot = buildSnapshot([
+  { slug: providerAlpha, models: [modelA, modelB] },
+  { slug: providerBeta, models: [modelC] },
+]);
+
+const baseSettings = {
+  provider_allow_list: [providerAlpha, providerBeta],
+  model_allow_list: [modelA],
+  model_allow_list_version: 1,
+  model_deny_list: [modelB],
+} satisfies OrganizationSettings;
+
+let database: ReturnType<typeof createDrizzleClient> | undefined;
+let snapshotId: number | undefined;
+
+function getDb() {
+  if (!database) throw new Error('The database client is created in beforeAll');
+  return database.db;
+}
+
+async function withOrganization(
+  page: Page,
+  settings: OrganizationSettings,
+  run: (organizationId: string) => Promise<void>
+) {
+  const response = await page.request.get('/api/auth/session');
+  const { kiloUserId } = z.object({ kiloUserId: z.string() }).parse(await response.json());
+  const organizationId = randomUUID();
+  try {
+    await getDb().insert(organizations).values({
+      id: organizationId,
+      name: 'Model allow list e2e organization',
+      created_by_kilo_user_id: kiloUserId,
+      plan: 'enterprise',
+      settings,
+    });
+    await getDb().insert(organization_memberships).values({
+      organization_id: organizationId,
+      kilo_user_id: kiloUserId,
+      role: 'owner',
+    });
+    await run(organizationId);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await getDb()
+      .delete(organization_audit_logs)
+      .where(eq(organization_audit_logs.organization_id, organizationId));
+    await getDb()
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, organizationId));
+    await getDb().delete(organizations).where(eq(organizations.id, organizationId));
+  }
+}
+
+async function readSettings(organizationId: string): Promise<OrganizationSettings> {
+  const [row] = await getDb()
+    .select({ settings: organizations.settings })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+  if (!row) throw new Error(`Organization ${organizationId} not found`);
+  return row.settings;
+}
+
+/** Serves the catalog the page reads from the ai-gateway, which does not run locally. */
+async function mockCatalog(page: Page) {
+  await page.route('**/api/openrouter/models-by-provider', route =>
+    route.fulfill({ json: snapshot })
+  );
+}
+
+async function openProvidersAndModels(page: Page, organizationId: string) {
+  await mockCatalog(page);
+  await page.goto(`/organizations/${organizationId}/providers-and-models`);
+  await expect(page.getByText(modelA, { exact: true }).first()).toBeVisible();
+}
+
+const modelCheckbox = (page: Page, modelId: string) =>
+  page
+    .getByRole('tabpanel', { name: 'Models' })
+    .locator('label')
+    .filter({ has: page.getByText(modelId, { exact: true }) })
+    .getByRole('checkbox');
+
+const providerCheckbox = (page: Page, providerSlug: string) =>
+  page
+    .getByRole('tabpanel', { name: 'Providers' })
+    .locator('label')
+    .filter({ has: page.getByText(providerSlug, { exact: true }) })
+    .getByRole('checkbox');
+
+const batchedInputSchema = z.object({ '0': z.record(z.string(), z.unknown()) });
+
+/** Saves the form and returns the `updateAllowLists` input it sent. */
+async function saveAndCaptureInput(page: Page): Promise<Record<string, unknown>> {
+  const requestPromise = page.waitForRequest(
+    request =>
+      request.method() === 'POST' &&
+      request.url().includes('organizations.settings.updateAllowLists')
+  );
+  const responsePromise = page.waitForResponse(response =>
+    response.url().includes('organizations.settings.updateAllowLists')
+  );
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  const request = await requestPromise;
+  expect((await responsePromise).ok()).toBe(true);
+  await expect(
+    page.getByText('Success! The providers and models have been updated for your organization.')
+  ).toBeVisible();
+  return batchedInputSchema.parse(request.postDataJSON())['0'];
+}
+
+test.describe('organization model allow list', () => {
+  test.describe.configure({ mode: 'default' });
+
+  test.beforeAll(async () => {
+    const connectionString = process.env.POSTGRES_URL;
+    if (!connectionString) throw new Error('POSTGRES_URL is required for this spec');
+    database = createDrizzleClient({ connectionString, poolConfig: { max: 2 } });
+    // The server reads the catalog from the latest snapshot row, so it goes in before any request.
+    const [row] = await getDb()
+      .insert(modelsByProvider)
+      .values({ data: snapshot })
+      .returning({ id: modelsByProvider.id });
+    snapshotId = row.id;
+  });
+
+  test.afterAll(async () => {
+    try {
+      if (snapshotId !== undefined) {
+        await getDb().delete(modelsByProvider).where(eq(modelsByProvider.id, snapshotId));
+      }
+    } finally {
+      await database?.pool.end();
+    }
+  });
+
+  test('a form save applies only the changed model and denies unseen models under disable_new_models', async ({
+    page,
+  }) => {
+    await withOrganization(page, { ...baseSettings, disable_new_models: true }, async id => {
+      await openProvidersAndModels(page, id);
+      await expect(modelCheckbox(page, modelA)).toBeChecked();
+      await expect(modelCheckbox(page, modelB)).not.toBeChecked();
+      // C is on neither list, so the form, which reads only the deny list, shows it enabled.
+      await expect(modelCheckbox(page, modelC)).toBeChecked();
+
+      await modelCheckbox(page, modelB).click();
+      await expect(modelCheckbox(page, modelB)).toBeChecked();
+      const input = await saveAndCaptureInput(page);
+      expect(input).toEqual({
+        organizationId: id,
+        model_changes: { enable: [modelB], disable: [] },
+        provider_allow_list: [providerAlpha, providerBeta],
+      });
+
+      const settings = await readSettings(id);
+      expect(settings.model_allow_list).toEqual([modelA, modelB]);
+      expect(settings.model_allow_list_version).toBe(1);
+      expect(settings.model_deny_list).toEqual([modelC]);
+      expect(settings.provider_allow_list).toEqual([providerAlpha, providerBeta]);
+
+      await page.reload();
+      await expect(modelCheckbox(page, modelB)).toBeChecked();
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
+    });
+  });
+
+  test('a provider-only save sends no model fields and leaves the model lists alone', async ({
+    page,
+  }) => {
+    await withOrganization(page, { ...baseSettings, disable_new_models: true }, async id => {
+      await openProvidersAndModels(page, id);
+      await page.getByRole('tab', { name: 'Providers' }).click();
+      await expect(providerCheckbox(page, providerBeta)).toBeChecked();
+      await providerCheckbox(page, providerBeta).click();
+      await expect(providerCheckbox(page, providerBeta)).not.toBeChecked();
+
+      const input = await saveAndCaptureInput(page);
+      expect(input).toEqual({ organizationId: id, provider_allow_list: [providerAlpha] });
+
+      const settings = await readSettings(id);
+      expect(settings.provider_allow_list).toEqual([providerAlpha]);
+      expect(settings.model_allow_list).toEqual([modelA]);
+      expect(settings.model_allow_list_version).toBe(1);
+      expect(settings.model_deny_list).toEqual([modelB]);
+    });
+  });
+
+  test('a form save adds unseen models to the allow list without disable_new_models', async ({
+    page,
+  }) => {
+    await withOrganization(page, baseSettings, async id => {
+      await openProvidersAndModels(page, id);
+      await modelCheckbox(page, modelB).click();
+      await saveAndCaptureInput(page);
+
+      const settings = await readSettings(id);
+      expect(settings.model_allow_list).toEqual([modelA, modelB, modelC]);
+      expect(settings.model_deny_list).toEqual([]);
+    });
+  });
+
+  test('the defaults endpoint enforces the allow list, not the deny list', async ({ page }) => {
+    const settings = {
+      ...baseSettings,
+      model_allow_list: [modelA, modelB],
+      model_deny_list: [],
+      disable_new_models: true,
+    } satisfies OrganizationSettings;
+    const readDefaultModel = async (id: string) => {
+      const response = await page.request.get(`/api/organizations/${id}/defaults`);
+      expect(response.status()).toBe(200);
+      return z.object({ defaultModel: z.string() }).parse(await response.json()).defaultModel;
+    };
+
+    // C is on neither list, so it is denied and the first allowed snapshot model is used.
+    await withOrganization(page, { ...settings, default_model: modelC }, async id => {
+      expect(await readDefaultModel(id)).toBe(modelA);
+    });
+    await withOrganization(page, { ...settings, default_model: modelB }, async id => {
+      expect(await readDefaultModel(id)).toBe(modelB);
+    });
+    await withOrganization(page, { ...settings, default_model: modelA }, async id => {
+      expect(await readDefaultModel(id)).toBe(modelA);
+    });
+  });
+});

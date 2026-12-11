@@ -7,8 +7,8 @@ import {
   InternalClientEvalPlanRequestSchema,
   InternalClientEvalResultRequestSchema,
   customRouterEntryKey,
-  customRouterEntryRef,
   taxonomyRouteKey,
+  toCustomRouterEntryRef,
   type AutoRouter,
   type BenchmarkConfig,
   type ClientEvalCaseResponse,
@@ -22,7 +22,11 @@ import {
   type InternalClientEvalPlanRequest,
   type InternalClientEvalResultRequest,
 } from '@kilocode/auto-routing-contracts';
-import { UsageRecordRequestSchema, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  UsageRecordRequestSchema,
+  toUsageRecordWireBody,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 import { formatError } from '@kilocode/worker-utils';
 import type { LlmUsageWriteOutcome } from '@kilocode/worker-utils/usage-writer-client';
 import type { Hono } from 'hono';
@@ -56,8 +60,12 @@ import { buildGraderUsage, writeGraderUsage } from './grader-usage';
 import { gradeDeciderOutput, type DeciderJudge } from './grading';
 import type { HonoEnv } from './hono-env';
 import { createSystemOneClient } from './openrouter';
+import { requestContext } from './secrets';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { currentProfileContextFromConfig } from './profiles';
-import { deciderCasesForRouter } from './run';
+import type { DeciderCase } from './datasets/decider-cases';
+import { isProbeCase } from './datasets/probe-cases';
+import { CLIENT_EVAL_REVISION, deciderCasesForRouter } from './measurement-revision';
 
 export class ClientEvalError extends Error {
   constructor(
@@ -76,8 +84,16 @@ export type ClientEvalDeps = {
   now?: () => Date;
 };
 
+// Client eval runs the CLI with the case's prompt, so it covers the prompt cases only; a
+// probe case is a cut of a recorded history, sent through the gateway by the worker.
+function clientEvalCases(router: AutoRouter): DeciderCase[] {
+  return deciderCasesForRouter(router, CLIENT_EVAL_REVISION).filter(
+    (benchCase): benchCase is DeciderCase => !isProbeCase(benchCase)
+  );
+}
+
 function findCase(router: AutoRouter, caseId: string) {
-  const benchCase = deciderCasesForRouter(router).find(c => c.id === caseId);
+  const benchCase = clientEvalCases(router).find(c => c.id === caseId);
   if (!benchCase) {
     throw new ClientEvalError('invalid_request', `Unknown ${router} case: ${caseId}`);
   }
@@ -107,7 +123,7 @@ export async function planClientEval(
       ? item.variants
           .filter(variant => !item.linkedVariants?.has(variant))
           .map(variant => {
-            const entry = customRouterEntryRef(item.entry);
+            const entry = toCustomRouterEntryRef(item.entry);
             return { entry, variant, rows: profiles.get(clientPairKey(entry, variant)) ?? [] };
           })
       : []
@@ -119,7 +135,7 @@ export async function planClientEval(
     })
   );
   const uploaded = await listClientCaseKeys(db, [...currentProfileIds.values()]);
-  const cases = deciderCasesForRouter(request.baseRouter);
+  const cases = clientEvalCases(request.baseRouter);
   const items: ClientEvalPlanItem[] = [];
   const staleEntries: ClientEvalPair[] = [];
   for (const { entry, variant, rows } of pairs) {
@@ -225,7 +241,7 @@ export async function gradeClientEvalResult(
     nowIso
   );
   const caseKey = { profileId: profile.id, caseId: request.caseId, rep: request.rep };
-  const plannedResults = deciderCasesForRouter(request.baseRouter).length * current.repetitions;
+  const plannedResults = clientEvalCases(request.baseRouter).length * current.repetitions;
   const stored = await getClientCase(db, caseKey);
   if (stored?.ran) {
     return settleStoredClientCase(db, profile, caseKey, stored, plannedResults, nowIso, deps);
@@ -305,7 +321,8 @@ export async function gradeClientEvalResult(
       score: grade.score,
       grader_cost_usd: grade.costUsd,
       uploaded_at: nowIso,
-      pending_grader_usage: usage === null ? null : JSON.stringify(usage),
+      // Stored with the retired usage keys, so a rolled-back worker can still settle it.
+      pending_grader_usage: usage === null ? null : JSON.stringify(toUsageRecordWireBody(usage)),
     });
     if (revision === null) {
       await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
@@ -411,7 +428,7 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
   const route = <S extends z.ZodType, R>(
     path: string,
     schema: S,
-    handle: (env: Env, request: z.infer<S>) => Promise<R> | R
+    handle: (env: Env, request: z.infer<S>, ctx?: SecretsExecutionContext) => Promise<R> | R
   ) =>
     app.post(path, async c => {
       const parsed = schema.safeParse(await c.req.json().catch(() => null));
@@ -419,7 +436,7 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
         return c.json(errorBody('invalid_request', 'Invalid client eval request'), 400);
       }
       try {
-        return c.json(await handle(c.env, parsed.data));
+        return c.json(await handle(c.env, parsed.data, requestContext(c)));
       } catch (error) {
         if (error instanceof ClientEvalError) {
           return c.json(
@@ -443,15 +460,15 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
   route(
     CUSTOM_ROUTER_EVAL_RESULT_PATH,
     InternalClientEvalResultRequestSchema,
-    async (env, request) =>
+    async (env, request, ctx) =>
       gradeClientEvalResult(
         env.BENCH_DB,
         await requireConfig(env.BENCH_DB, request.baseRouter),
         request,
         {
           source: { catalogEnv: env },
-          createJudge: async () => createDeciderJudge(await createSystemOneClient(env)),
-          writeUsage: usage => writeGraderUsage(env, usage),
+          createJudge: async () => createDeciderJudge(await createSystemOneClient(env, ctx)),
+          writeUsage: usage => writeGraderUsage(env, usage, ctx),
         }
       )
   );

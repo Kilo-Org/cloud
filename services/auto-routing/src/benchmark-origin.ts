@@ -2,8 +2,12 @@ import {
   BenchmarkRoutingTableResponseSchema,
   ClassifierWinnerResponseSchema,
   CustomRouterBenchmarkContextSchema,
+  CustomRouterTableVersionResponseSchema,
   CustomRoutingTableResponseSchema,
   CUSTOM_ROUTER_TABLE_PATH,
+  CUSTOM_ROUTER_EPOCH_PATH,
+  CUSTOM_ROUTER_TABLE_VERSION_PATH,
+  CustomRouterEpochResponseSchema,
   DEFAULT_AUTO_ROUTER,
   customRouterEntryKey,
   type AutoRouter,
@@ -13,27 +17,67 @@ import {
   type CustomRoutingTable,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
+import {
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+  STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+} from '@kilocode/sts-contracts';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { internalAuthorization } from './internal-authorization';
 
-type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'>;
+/**
+ * This Worker's benchmark-origin reads over `BENCHMARK_SERVICE` (routing table, classifier
+ * winner, custom router table, table version and epoch; the benchmark Worker's
+ * `routingTablesRead` routes) and its client-eval forwards. The benchmark Worker admits only STS
+ * service tokens on those routes in every environment, so each edge sends its scoped token over
+ * the `STS` binding; no shared-secret arm exists.
+ */
+export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> & {
+  /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
+  STS?: MintBinding & BundleBinding;
+};
 
-async function fetchBenchmark(
+function fetchBenchmark(
   env: BenchmarkEnv,
   path: string,
+  authorization: string,
   init?: RequestInit
 ): Promise<Response> {
-  const secret = await env.INTERNAL_API_SECRET_PROD.get();
   return env.BENCHMARK_SERVICE.fetch(`https://auto-routing-benchmark${path}`, {
     ...init,
     headers: {
-      authorization: `Bearer ${secret}`,
+      authorization,
       ...(init?.headers ?? {}),
     },
   });
 }
 
-async function fetchBenchmarkJson(env: BenchmarkEnv, path: string): Promise<unknown> {
-  const res = await fetchBenchmark(env, path);
+/** One read of a `routingTablesRead` route, always under the routing-tables STS token. */
+async function fetchRoutingTables(
+  env: BenchmarkEnv,
+  path: string,
+  init?: RequestInit,
+  ctx?: SecretsExecutionContext
+): Promise<Response> {
+  const authorization = await internalAuthorization(
+    env,
+    'sts',
+    STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+    'auto_routing_benchmark_sender_unavailable',
+    ctx
+  );
+  return fetchBenchmark(env, path, authorization, init);
+}
+
+async function fetchBenchmarkJson(
+  env: BenchmarkEnv,
+  path: string,
+  init?: RequestInit,
+  ctx?: SecretsExecutionContext
+): Promise<unknown> {
+  const res = await fetchRoutingTables(env, path, init, ctx);
   if (!res.ok) {
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     throw new Error(`benchmark origin ${path} responded ${res.status} ${detail}`);
@@ -41,15 +85,19 @@ async function fetchBenchmarkJson(env: BenchmarkEnv, path: string): Promise<unkn
   return res.json();
 }
 
+// The two cached origin reads below are loaded through `ttlCached` (routing-table.ts,
+// classifier-config.ts) on the `/decide` path. Their caches hand the loader the invocation's
+// `ctx`, so a token renewal or a bundle revalidation runs under its `waitUntil`.
 export async function fetchRoutingTableFromOrigin(
   env: BenchmarkEnv,
-  router: AutoRouter = DEFAULT_AUTO_ROUTER
+  router: AutoRouter = DEFAULT_AUTO_ROUTER,
+  ctx?: SecretsExecutionContext
 ): Promise<RoutingTable | null> {
   const path =
     router === DEFAULT_AUTO_ROUTER
       ? '/admin/routing-table'
       : `/admin/routing-table?router=${router}`;
-  const body = await fetchBenchmarkJson(env, path);
+  const body = await fetchBenchmarkJson(env, path, undefined, ctx);
   const parsed = BenchmarkRoutingTableResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new Error(
@@ -60,9 +108,10 @@ export async function fetchRoutingTableFromOrigin(
 }
 
 export async function fetchClassifierWinnerFromOrigin(
-  env: BenchmarkEnv
+  env: BenchmarkEnv,
+  ctx?: SecretsExecutionContext
 ): Promise<ClassifierWinner | null> {
-  const body = await fetchBenchmarkJson(env, '/admin/classifier-winner');
+  const body = await fetchBenchmarkJson(env, '/admin/classifier-winner', undefined, ctx);
   const parsed = ClassifierWinnerResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new Error(
@@ -88,15 +137,80 @@ export function customRouterBenchmarkContext(
   });
 }
 
+/**
+ * The router's readiness epoch through the existing benchmark service binding. `null` means "this
+ * deployment cannot prove the epoch" (an older benchmark Worker answering 404, a 5xx, or an
+ * unreadable body), which the caller must treat as unproven rather than as an unchanged value.
+ */
+export async function fetchCustomRouterEpoch(
+  env: BenchmarkEnv,
+  router: AutoRouter,
+  ctx?: SecretsExecutionContext
+): Promise<number | null> {
+  try {
+    const body = await fetchBenchmarkJson(
+      env,
+      CUSTOM_ROUTER_EPOCH_PATH,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ router }),
+      },
+      ctx
+    );
+    const parsed = CustomRouterEpochResponseSchema.safeParse(body);
+    return parsed.success ? parsed.data.epoch : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCustomRouterTableVersion(
+  env: BenchmarkEnv,
+  context: CustomRouterBenchmarkContext,
+  ctx?: SecretsExecutionContext
+): Promise<string | null> {
+  try {
+    const body = await fetchBenchmarkJson(
+      env,
+      CUSTOM_ROUTER_TABLE_VERSION_PATH,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(context),
+      },
+      ctx
+    );
+    const parsed = CustomRouterTableVersionResponseSchema.safeParse(body);
+    return parsed.success ? parsed.data.readinessVersion : null;
+  } catch {
+    // A version probe failure is not a routing failure: the caller keeps its current table.
+    return null;
+  }
+}
+
+export type CustomRouterTableLoad = {
+  table: CustomRoutingTable | null;
+  servingPins: ReadonlyMap<string, string>;
+  /** Entry keys whose saved pin target left the catalog; the live alias serves instead. */
+  servingFallback: ReadonlySet<string>;
+};
+
 export async function fetchCustomRouterTable(
   env: BenchmarkEnv,
-  context: CustomRouterBenchmarkContext
-): Promise<CustomRoutingTable | null> {
-  const res = await fetchBenchmark(env, CUSTOM_ROUTER_TABLE_PATH, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(context),
-  });
+  context: CustomRouterBenchmarkContext,
+  ctx?: SecretsExecutionContext
+): Promise<CustomRouterTableLoad> {
+  const res = await fetchRoutingTables(
+    env,
+    CUSTOM_ROUTER_TABLE_PATH,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(context),
+    },
+    ctx
+  );
   if (!res.ok) {
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     throw new Error(
@@ -109,16 +223,28 @@ export async function fetchCustomRouterTable(
       `benchmark custom router table response invalid: ${parsed.error.issues[0]?.message ?? 'unknown'}`
     );
   }
-  return parsed.data.table;
+  return {
+    table: parsed.data.table,
+    servingPins: new Map(Object.entries(parsed.data.servingPins ?? {})),
+    servingFallback: new Set(parsed.data.servingFallback ?? []),
+  };
 }
 
 // The benchmark worker owns eval validation and error codes; its status and body pass through.
 export async function forwardClientEval(
   env: BenchmarkEnv,
   path: string,
-  body: unknown
+  body: unknown,
+  ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  const res = await fetchBenchmark(env, path, {
+  const authorization = await internalAuthorization(
+    env,
+    'sts',
+    STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+    'auto_routing_benchmark_sender_unavailable',
+    ctx
+  );
+  const res = await fetchBenchmark(env, path, authorization, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),

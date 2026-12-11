@@ -1,8 +1,17 @@
-import { resolveMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
+import {
+  getGitLabMergeRequestCheckoutRef,
+  resolveMergeRequestHeadRef,
+} from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 
-describe('resolveMergeRequestCheckoutRef', () => {
-  it('uses source_branch for same-project MRs', () => {
-    const result = resolveMergeRequestCheckoutRef({
+describe('getGitLabMergeRequestCheckoutRef', () => {
+  it('uses the merge-request ref for the review session checkout', () => {
+    expect(getGitLabMergeRequestCheckoutRef(42)).toBe('refs/merge-requests/42/head');
+  });
+});
+
+describe('resolveMergeRequestHeadRef', () => {
+  it('keeps the source branch for same-project MRs', () => {
+    const result = resolveMergeRequestHeadRef({
       object_attributes: {
         iid: 42,
         source_branch: 'feature/same-project',
@@ -12,13 +21,13 @@ describe('resolveMergeRequestCheckoutRef', () => {
     });
 
     expect(result).toEqual({
-      checkoutRef: 'feature/same-project',
+      headRef: 'feature/same-project',
       isForkMr: false,
     });
   });
 
   it('uses refs/merge-requests/<iid>/head for fork MRs', () => {
-    const result = resolveMergeRequestCheckoutRef({
+    const result = resolveMergeRequestHeadRef({
       object_attributes: {
         iid: 99,
         source_branch: 'bugfixes',
@@ -28,7 +37,7 @@ describe('resolveMergeRequestCheckoutRef', () => {
     });
 
     expect(result).toEqual({
-      checkoutRef: 'refs/merge-requests/99/head',
+      headRef: 'refs/merge-requests/99/head',
       isForkMr: true,
     });
   });

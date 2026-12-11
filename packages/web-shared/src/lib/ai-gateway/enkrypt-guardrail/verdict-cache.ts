@@ -47,12 +47,19 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  */
 const VERDICT_CACHE_VERSION = 6;
 
-export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * How long a genuine verdict stays cached. An allow stays cached this long after it was last used:
+ * each request that finds it renews it to this TTL; see `refreshRequestVerdicts`. A block is never
+ * renewed and expires this long after its scan, so a false positive lapses even while the content
+ * keeps being sent, which is exactly what hits a block.
+ */
+export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 24 * 60 * 60;
 
 /**
  * How long content whose scan Enkrypt failed is cached as allowed. Deliberately short: long enough
  * that the following steps of a conversation do not resend the same content to an Enkrypt that is
  * already failing, short enough that the content is rescanned soon, once Enkrypt has recovered.
+ * Hits never renew it.
  */
 export const ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS = 5 * 60;
 
@@ -76,6 +83,12 @@ export type EnkryptVerdictCacheStore = {
     value: EnkryptVerdictCacheEntry['verdict'],
     options: { ex: number } & ({ nx: true } | { nx?: never })
   ): Promise<unknown>;
+  /**
+   * Resets the TTL of each of `keys` to `ex` seconds, but only of a key that still holds an allow
+   * and has more than `minRemainingMs` milliseconds left, so neither a block, including one that
+   * replaced the allow since the lookup, nor a failed scan's short-lived allow is ever renewed.
+   */
+  refresh(keys: string[], options: { ex: number; minRemainingMs: number }): Promise<unknown>;
 };
 
 export type EnkryptGuardrailRequest = EnkryptScanContext & {
@@ -93,7 +106,20 @@ export type EnkryptCachedScanResult = Omit<EnkryptGuardrailScanResult, 'report'>
 
 type ReadyConfig = Extract<EnkryptGuardrailConfig, { status: 'ready' }>;
 
-type ScanDependencies = EnkryptDetectDependencies & { store: EnkryptVerdictCacheStore | null };
+type ScanDependencies = EnkryptDetectDependencies & {
+  store: EnkryptVerdictCacheStore | null;
+  /**
+   * Called with a call's cache entry as soon as the call finishes, before the next call starts, so
+   * the entry can be written while the scan goes on. The same object is also in the part's result.
+   */
+  onCacheEntry?: (entry: EnkryptVerdictCacheEntry) => void;
+  /**
+   * Called once, after every lookup and before any call starts, with the keys of the cached allows
+   * the request found, each once, so their TTLs can be renewed with `refreshRequestVerdicts`.
+   * Cached blocks are left out; see `ENKRYPT_VERDICT_CACHE_TTL_SECONDS`.
+   */
+  onCacheHits?: (keys: string[]) => void;
+};
 
 function configHash(config: ReadyConfig): Buffer {
   return createHash('sha256')
@@ -161,8 +187,11 @@ function cachedVerdict(
 
 type CachedVerdict = EnkryptVerdictCacheEntry['verdict'];
 
-/** The verdict cache of a request, when it is used: with a store and a ready configuration. */
-type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig };
+/**
+ * The verdict cache of a request, when it is used: with a store and a ready configuration. `hits`
+ * collects the keys of the allows its lookups found.
+ */
+type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig; hits: Set<string> };
 
 /** A unit and its verdict cache key, or null when the cache is not used. */
 type KeyedUnit = ScanUnit & { key: string | null };
@@ -174,9 +203,10 @@ function keyedUnits(
   request: EnkryptScanContext,
   part: RequestPart,
   segments: RequestSegment[],
-  cache: VerdictCache | null
+  cache: VerdictCache | null,
+  maxScanCharacters: number
 ): KeyedUnit[] {
-  return scanUnits(segments).map(unit => ({
+  return scanUnits(segments, maxScanCharacters).map(unit => ({
     ...unit,
     key: cache ? verdictCacheKey(request, cache.config, part, unit.text) : null,
   }));
@@ -199,7 +229,9 @@ async function lookup(
     const values = await cache.store.mget(keys);
     keys.forEach((key, index) => {
       const verdict = cachedVerdict(values[index], cache.config);
-      if (verdict) verdicts.set(key, verdict);
+      if (!verdict) return;
+      verdicts.set(key, verdict);
+      if (verdict === 'allow') cache.hits.add(key);
     });
     return { status: verdicts.size > 0 ? 'hit' : 'miss', verdicts };
   } catch (error) {
@@ -299,8 +331,13 @@ function newestFirst(scans: EnkryptGuardrailScan[], calls: CallUnit[]): EnkryptG
  * verdict, every later step of the conversation would resend the same content to an Enkrypt that is
  * already failing, and with the usual TTL it would stay unscanned for days. With the short TTL it is
  * rescanned soon anyway.
+ *
+ * A call that was never made is not cached, whether the Enkrypt rate limit refused it or the
+ * request's deadline left no time to start it: it sent nothing to Enkrypt, so caching it spares
+ * Enkrypt nothing and only delays the scan. A later request that sends the content tries it again.
  */
 function isFailedAllow({ verdict, report }: EnkryptGuardrailScanResult): boolean {
+  if (report.attempts === 0) return false;
   if (verdict.action === 'fail_open') return true;
   return (
     verdict.action === 'allow' &&
@@ -337,23 +374,19 @@ function cacheableVerdict(
 }
 
 /**
- * What to cache for the calls of a part, each the scan of one unit: an allow or a genuine block, or
- * for a failed call a short-lived allow, so the next request rescans only the units without a
- * verdict, and a failed unit only once its allow expired. A call that was skipped, because the
- * request was blocked first, caches nothing. Writes are deferred and auto-pipelined, and an
- * allow is never overwritten.
+ * What to cache for a call, the scan of one unit: an allow or a genuine block, or for a failed call
+ * a short-lived allow, so the next request rescans only the units without a verdict, and a failed
+ * unit only once its allow expired. A call that was skipped, because the request was blocked
+ * first, caches nothing. The caller writes each entry as its call finishes, and an allow is never
+ * overwritten.
  */
-function callCacheEntries(
-  calls: KeyedUnit[],
-  results: (EnkryptGuardrailScanResult | null)[],
+function callCacheEntry(
+  { key }: KeyedUnit,
+  result: EnkryptGuardrailScanResult | null,
   cache: VerdictCache | null
-): EnkryptVerdictCacheEntry[] {
-  if (!cache) return [];
-  return calls.flatMap(({ key }, index): EnkryptVerdictCacheEntry[] => {
-    const result = results[index];
-    const cacheable = result ? cacheableVerdict(result, cache.config) : null;
-    return cacheable && key ? [{ key, ...cacheable }] : [];
-  });
+): EnkryptVerdictCacheEntry | null {
+  const cacheable = cache && result ? cacheableVerdict(result, cache.config) : null;
+  return cacheable && key ? { key, ...cacheable } : null;
 }
 
 /** Calls that failed but whose units are cached as allowed briefly anyway; see `isFailedAllow`. */
@@ -363,6 +396,57 @@ function failedCallsCached(
 ): number {
   if (!cache) return 0;
   return results.filter(result => result !== null && isFailedAllow(result)).length;
+}
+
+/** Calls whose verdicts are cached for the usual TTL: a genuine allow or block. */
+function callsCached(
+  results: (EnkryptGuardrailScanResult | null)[],
+  cache: VerdictCache | null
+): number {
+  if (!cache) return 0;
+  return results.filter(
+    result =>
+      result !== null && !isFailedAllow(result) && cacheableVerdict(result, cache.config) !== null
+  ).length;
+}
+
+type CallOutcomes = NonNullable<EnkryptScanReport['call_outcomes']>;
+
+const NO_CALL_OUTCOMES: CallOutcomes = {
+  allowed: 0,
+  flagged: 0,
+  blocked: 0,
+  failed: 0,
+  not_sent: 0,
+};
+
+/** How a call that was not skipped ended. A call that was never sent reports no attempt. */
+function callOutcome({ report }: EnkryptGuardrailScanResult): keyof CallOutcomes {
+  if (report.attempts === 0) return 'not_sent';
+  if (report.decision === 'blocked') return 'blocked';
+  if (report.decision !== 'allowed') return 'failed';
+  return report.detectors_fired.length > 0 ? 'flagged' : 'allowed';
+}
+
+/** The outcomes of a part's calls, one per uncached unit; skipped calls are counted apart. */
+function callOutcomes(
+  calls: KeyedUnit[],
+  results: (EnkryptGuardrailScanResult | null)[]
+): CallOutcomes {
+  const outcomes = { ...NO_CALL_OUTCOMES };
+  if (calls.length === 0) return outcomes;
+  for (const result of results) if (result) outcomes[callOutcome(result)] += 1;
+  return outcomes;
+}
+
+function sumCallOutcomes(each: CallOutcomes[]): CallOutcomes {
+  return {
+    allowed: sum(each.map(outcomes => outcomes.allowed)),
+    flagged: sum(each.map(outcomes => outcomes.flagged)),
+    blocked: sum(each.map(outcomes => outcomes.blocked)),
+    failed: sum(each.map(outcomes => outcomes.failed)),
+    not_sent: sum(each.map(outcomes => outcomes.not_sent)),
+  };
 }
 
 const DECISION_SEVERITY: readonly EnkryptScanReport['decision'][] = [
@@ -436,9 +520,12 @@ type PartPlan = {
   scans: EnkryptGuardrailScan[];
   /** `scans` in the order they run, newest unit first. */
   scanOrder: EnkryptGuardrailScan[];
+  /** The unit each scan that makes a call scans. */
+  unitOfScan: Map<EnkryptGuardrailScan, KeyedUnit>;
   cachedBlock: boolean;
   finish(
-    resultOf: (scan: EnkryptGuardrailScan) => EnkryptGuardrailScanResult | null
+    resultOf: (scan: EnkryptGuardrailScan) => EnkryptGuardrailScanResult | null,
+    entryOf: (scan: EnkryptGuardrailScan) => EnkryptVerdictCacheEntry | null
   ): EnkryptCachedScanResult;
 };
 
@@ -464,6 +551,14 @@ function callScans(
   }));
 }
 
+/** Pairs each scan of `callScans` that makes a call with its unit. */
+function scanUnitEntries(
+  scans: EnkryptGuardrailScan[],
+  calls: KeyedUnit[]
+): [EnkryptGuardrailScan, KeyedUnit][] {
+  return calls.map((call, index) => [required(scans[index]), call]);
+}
+
 /**
  * Plans the system prompt or the conversation. Each segment, or each slice of a segment too long
  * for one Enkrypt call, has its verdict cached on its own; only the units without one are scanned,
@@ -474,10 +569,11 @@ async function planSegmentsPart(
   part: EnkryptSegmentsPart,
   segments: RequestSegment[],
   request: EnkryptScanContext,
-  cache: VerdictCache | null
+  cache: VerdictCache | null,
+  maxScanCharacters: number
 ): Promise<PartPlan> {
   const rendered = segments.map(renderSegment);
-  const keyed = keyedUnits(request, part, segments, cache);
+  const keyed = keyedUnits(request, part, segments, cache, maxScanCharacters);
   const { status, verdicts } = await lookup(request.organizationId, keyed, cache);
   const units = withVerdicts(keyed, verdicts);
   const totalCharacters = joinSegments(rendered).length;
@@ -505,12 +601,15 @@ async function planSegmentsPart(
       latency_ms: 0,
       chunks: skipped,
       failed_calls_cached: 0,
+      calls_cached: 0,
+      call_outcomes: { ...NO_CALL_OUTCOMES },
       calls_skipped: skipped,
     };
     console.debug('[enkrypt-guardrail] decision', { ...scanLogFields(request), ...report });
     return {
       scans: [],
       scanOrder: [],
+      unitOfScan: new Map(),
       cachedBlock: true,
       finish: () => ({
         verdict: { action: 'block', message: guardrailBlockMessage(detectors, null) },
@@ -525,8 +624,9 @@ async function planSegmentsPart(
   return {
     scans,
     scanOrder: newestFirst(scans, calls),
+    unitOfScan: new Map(scanUnitEntries(scans, calls)),
     cachedBlock: false,
-    finish(resultOf) {
+    finish(resultOf, entryOf) {
       const results = scans.map(resultOf);
       const result = combineChunks(scans, results);
       return {
@@ -536,9 +636,11 @@ async function planSegmentsPart(
           part,
           chunks: calls.length,
           failed_calls_cached: failedCallsCached(results, cache),
+          calls_cached: callsCached(results, cache),
+          call_outcomes: callOutcomes(calls, results),
           calls_skipped: skippedCalls(results),
         },
-        cacheEntries: callCacheEntries(calls, results, cache),
+        cacheEntries: scans.flatMap(scan => entryOf(scan) ?? []),
       };
     },
   };
@@ -577,6 +679,8 @@ type ToolOutcome = {
         result: EnkryptGuardrailScanResult;
         cacheEntries: EnkryptVerdictCacheEntry[];
         failedCallsCached: number;
+        callsCached: number;
+        callOutcomes: CallOutcomes;
         calls: number;
         callsSkipped: number;
       };
@@ -631,6 +735,12 @@ function toolsReport(
     failed_calls_cached: sum(
       outcomes.map(({ outcome }) => (outcome.kind === 'scanned' ? outcome.failedCallsCached : 0))
     ),
+    calls_cached: sum(
+      outcomes.map(({ outcome }) => (outcome.kind === 'scanned' ? outcome.callsCached : 0))
+    ),
+    call_outcomes: sumCallOutcomes(
+      outcomes.flatMap(({ outcome }) => (outcome.kind === 'scanned' ? [outcome.callOutcomes] : []))
+    ),
     calls_skipped: sum(outcomes.map(({ outcome }) => outcome.callsSkipped)),
     scanned_characters: sum(reports.map(report => report.scanned_characters)),
     decision: mostSevereDecision([
@@ -681,13 +791,14 @@ type ToolPlan = {
 async function planTools(
   tools: RequestToolDefinition[],
   request: EnkryptScanContext,
-  cache: VerdictCache | null
+  cache: VerdictCache | null,
+  maxScanCharacters: number
 ): Promise<PartPlan> {
   const { config } = request;
   const toolUnits = tools.map(tool => ({
     tool,
     rendered: tool.segments.map(renderSegment),
-    units: keyedUnits(request, 'tools', tool.segments, cache),
+    units: keyedUnits(request, 'tools', tool.segments, cache, maxScanCharacters),
   }));
   const { status, verdicts } = await lookup(
     request.organizationId,
@@ -743,8 +854,11 @@ async function planTools(
     scanOrder: plans
       .toReversed()
       .flatMap(plan => ('scans' in plan ? newestFirst(plan.scans, plan.calls) : [])),
+    unitOfScan: new Map(
+      plans.flatMap(plan => ('scans' in plan ? scanUnitEntries(plan.scans, plan.calls) : []))
+    ),
     cachedBlock: plans.some(plan => 'verdict' in plan && plan.verdict !== 'allow'),
-    finish(resultOf) {
+    finish(resultOf, entryOf) {
       const outcomes = plans.map((plan): ToolOutcome => {
         const { tool, characters, cachedCharacters, totalUnits, cachedUnits } = plan;
         if ('verdict' in plan) {
@@ -767,8 +881,10 @@ async function planTools(
           outcome: {
             kind: 'scanned',
             result: combineChunks(plan.scans, results),
-            cacheEntries: callCacheEntries(plan.calls, results, cache),
+            cacheEntries: plan.scans.flatMap(scan => entryOf(scan) ?? []),
             failedCallsCached: failedCallsCached(results, cache),
+            callsCached: callsCached(results, cache),
+            callOutcomes: callOutcomes(plan.calls, results),
             calls: plan.calls.length,
             callsSkipped: skippedCalls(results),
           },
@@ -831,29 +947,39 @@ async function planTools(
  * no call, so it does not stop the others.
  *
  * Each finished call is cached on its own, so when the deadline cuts a long conversation short, the
- * next request rescans only the calls that did not finish. A call the deadline leaves no time to
- * start is not made, and fails like one that ran out of time. They all share one deadline, started
+ * next request rescans only the calls that did not finish. Its entry goes to `deps.onCacheEntry` as
+ * soon as it finishes, so a concurrent request of the organization, such as a parallel subagent
+ * with the same system prompt and tools, can already use it while this scan goes on; the part's
+ * result holds the same entry object. A call the deadline leaves no time to start is not made, and
+ * fails like one that ran out of time, but caches nothing, so the next request tries it again; see
+ * `isFailedAllow`. They all share one deadline, started
  * before the lookups unless `deps.deadline` is given, so the part results arrive within
  * `deps.timeoutMs` plus the lookup.
  */
 export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
-  { store, ...deps }: ScanDependencies
+  { store, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
     deadline: deps.deadline ?? AbortSignal.timeout(deps.timeoutMs),
   };
   const { config } = request;
-  const cache = store && config.status === 'ready' ? { store, config } : null;
+  const cache =
+    store && config.status === 'ready' ? { store, config, hits: new Set<string>() } : null;
   const [tools, system, conversation] = await Promise.all([
-    parts.tools.length > 0 ? planTools(parts.tools, request, cache) : null,
-    parts.system.length > 0 ? planSegmentsPart('system', parts.system, request, cache) : null,
-    planSegmentsPart('conversation', parts.conversation, request, cache),
+    parts.tools.length > 0 ? planTools(parts.tools, request, cache, deps.maxScanCharacters) : null,
+    parts.system.length > 0
+      ? planSegmentsPart('system', parts.system, request, cache, deps.maxScanCharacters)
+      : null,
+    planSegmentsPart('conversation', parts.conversation, request, cache, deps.maxScanCharacters),
   ]);
+  if (cache && cache.hits.size > 0) onCacheHits?.([...cache.hits]);
   const plans = [tools, system, conversation].filter(plan => plan !== null);
   const scanOrder = [conversation, system, tools].flatMap(plan => plan?.scanOrder ?? []);
+  const unitOfScan = new Map(plans.flatMap(plan => [...plan.unitOfScan]));
   const results = new Map<EnkryptGuardrailScan, EnkryptGuardrailScanResult | null>();
+  const entries = new Map<EnkryptGuardrailScan, EnkryptVerdictCacheEntry>();
   let blocked = plans.some(plan => plan.cachedBlock);
   for (const scan of scanOrder) {
     // A scan of no text makes no call; it only reports a fully cached part.
@@ -864,8 +990,19 @@ export async function scanRequestWithVerdictCache(
     const result = await scanRequest(scan, scanDeps);
     results.set(scan, result);
     blocked ||= result.verdict.action === 'block';
+    const unit = unitOfScan.get(scan);
+    const entry = unit && callCacheEntry(unit, result, cache);
+    if (entry) {
+      entries.set(scan, entry);
+      onCacheEntry?.(entry);
+    }
   }
-  return plans.map(plan => plan.finish(scan => required(results.get(scan))));
+  return plans.map(plan =>
+    plan.finish(
+      scan => required(results.get(scan)),
+      scan => entries.get(scan) ?? null
+    )
+  );
 }
 
 export async function rememberRequestVerdict(
@@ -884,5 +1021,30 @@ export async function rememberRequestVerdict(
       error: error instanceof Error ? error.message : String(error),
     });
     return 'failed';
+  }
+}
+
+/**
+ * Renews the TTL of cached allows a request used, so an allow stays cached for
+ * `ENKRYPT_VERDICT_CACHE_TTL_SECONDS` after its last use. A key that holds a block is not renewed.
+ * Nor is a key with no more than `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS` left: that is the
+ * short-lived allow of a failed scan, which must expire so the content is rescanned, or a genuine
+ * allow unused for nearly the whole TTL, which may as well expire. Never rejects; a failed renewal
+ * is logged.
+ */
+export async function refreshRequestVerdicts(
+  keys: string[],
+  store: EnkryptVerdictCacheStore
+): Promise<void> {
+  try {
+    await store.refresh(keys, {
+      ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+      minRemainingMs: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS * 1_000,
+    });
+  } catch (error) {
+    warnExceptInTest('[enkrypt-guardrail] verdict cache refresh failed', {
+      keys: keys.length,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }

@@ -1,9 +1,9 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { after } from 'next/server';
+import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import {
   rewriteModelResponse,
   logUnrewrittenResponse,
-  redactApiRequestLogRequest,
   type RequestLoggingParams,
 } from './rewriteModelResponse';
 import { rewriteModelResponse_ChatCompletions } from './rewriteModelResponse.chatCompletions';
@@ -15,6 +15,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
+import { applyReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { createDirectByokGatewayProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import openCodeGo from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/opencode-go';
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -28,9 +32,12 @@ import {
   apiRequestLogBlobSchema,
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
-import type { RewriteResponseParams } from './rewriteModelResponse.shared';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import {
+  FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS,
+  KEEP_ALIVE_COMMENT,
+  startFirstByteKeepAlive,
+  type RewriteResponseParams,
+} from './rewriteModelResponse.shared';
 
 jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
   jest
@@ -54,10 +61,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
-  getCustomPricingConfig: jest.fn(async () => ({ models: [] })),
-}));
-
 const mockedOptIn = jest.mocked(getDynamicRequestLoggingMode);
 const mockedLog = jest.mocked(logExceptInTest);
 const mockedAfter = jest.mocked(after);
@@ -67,9 +70,13 @@ const freeUsageContext = {
   is_free: true,
   custom_llm_pricing: null,
   user_byok: false,
-  custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
   api_kind: 'chat_completions',
 } satisfies RewriteResponseParams['usageContext'];
+
+const ignoredResponseIds = {
+  usageId: '00000000-0000-7000-8000-000000000001',
+  onUpstreamId: () => {},
+} satisfies RewriteResponseParams['responseIds'];
 
 beforeEach(() => {
   mockedOptIn.mockClear();
@@ -174,6 +181,7 @@ const rewriters = [
 describe.each(rewriters)('%s SSE proxy headers', (_name, rewrite) => {
   test('keeps event streams uncompressed through external rewrites', async () => {
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: sseResponse(''),
       usageContext: freeUsageContext,
       capture: null,
@@ -193,6 +201,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
     ['TimeoutError', 'timeout', 'timed out'],
   ])('returns structured JSON for %s', async (errorName, errorType, messageFragment) => {
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: failingResponse('application/json', errorName),
       usageContext: freeUsageContext,
       capture: null,
@@ -219,6 +228,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
         new TypeError('terminated', { cause: Object.assign(new Error(), { code: causeCode }) });
 
       const jsonResult = await rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse('application/json', terminated()),
         usageContext: freeUsageContext,
         capture: null,
@@ -233,6 +243,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
       });
 
       const sseResult = await rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse(
           'text/event-stream',
           terminated(),
@@ -254,6 +265,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
   test('still fails the response for an unrecognized JSON read error', async () => {
     await expect(
       rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse('application/json', new TypeError('unexpected')),
         usageContext: freeUsageContext,
         capture: null,
@@ -267,6 +279,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
     'omits effort advice for effort %s',
     async reasoningEffort => {
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse('application/json', 'TimeoutError'),
         usageContext: freeUsageContext,
         capture: null,
@@ -284,6 +297,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
 
   test('includes the vercel request id only in the JSON read error message', async () => {
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: failingResponse('application/json', 'ResponseAborted'),
       usageContext: freeUsageContext,
       capture: null,
@@ -303,6 +317,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
 
   test('includes the vercel request id only in the stream error message', async () => {
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: failingResponse('text/event-stream', 'ResponseAborted'),
       usageContext: freeUsageContext,
       capture: null,
@@ -322,6 +337,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
 
   test('omits the request id suffix when no vercel request id is available', async () => {
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: failingResponse('text/event-stream', 'ResponseAborted'),
       usageContext: freeUsageContext,
       capture: null,
@@ -341,6 +357,7 @@ describe.each(rewriters)('%s response read errors', (_name, rewrite) => {
     'reports the gateway duration limit for a %s body that outlives the upstream budget',
     async contentType => {
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse(contentType, new UpstreamTimeoutError(600_000, 5_000)),
         usageContext: freeUsageContext,
         capture: null,
@@ -412,6 +429,7 @@ describe.each(timeoutEffortRequests)('$name timeout effort guidance', ({ request
     ['text/event-stream', 'ResponseAborted', 'upstream_disconnect'],
   ])('suggests lowering effort for %s %s', async (contentType, errorName, errorType) => {
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: failingResponse(contentType, errorName),
       model: request.body.model ?? 'test-model',
       providerId: 'openrouter',
@@ -454,6 +472,104 @@ describe.each(timeoutEffortRequests)('$name timeout effort guidance', ({ request
 });
 
 describe('rewriteModelResponse_ChatCompletions', () => {
+  test.each([false, true])('round-trips OpenCode Go Argon reasoning (stream: %s)', async stream => {
+    const model = {
+      id: 'gemini-4-argon',
+      name: 'Gemini 4 Argon',
+      context_length: 1_048_576,
+      max_completion_tokens: 65_536,
+    };
+    const upstream = await openCodeGo.resolveUpstream({ credential: 'test-key', model, stream });
+    const provider = createDirectByokGatewayProvider(openCodeGo, model, upstream);
+    const toolCall = {
+      id: 'call-1',
+      type: 'function' as const,
+      function: { name: 'lookup', arguments: '{}' },
+    };
+    const reasoningText = 'I should look up the value.';
+    const message = {
+      role: 'assistant' as const,
+      content: null,
+      reasoning_content: reasoningText,
+      tool_calls: [toolCall],
+    };
+    const deltas = [
+      { role: message.role, reasoning_content: reasoningText },
+      { tool_calls: [{ index: 0, ...toolCall }] },
+    ];
+    const response = stream
+      ? sseResponse(
+          deltas
+            .map(delta => `data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`)
+            .join('') + 'data: [DONE]\n\n'
+        )
+      : jsonResponse({ choices: [{ index: 0, message, finish_reason: 'tool_calls' }] });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response,
+      responseIds: ignoredResponseIds,
+      usageContext: { ...freeUsageContext, requested_model: model.id, user_byok: true },
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: provider.responseTransforms,
+    });
+    const reasoningDetails = [
+      { type: 'reasoning.text', text: reasoningText, index: 0, format: 'unknown' },
+    ];
+    let assistant: Omit<typeof message, 'reasoning_content'> & {
+      reasoning_details: typeof reasoningDetails;
+    };
+    if (stream) {
+      const [reasoningChunk, toolChunk] = dataObjects(await readOutputStream(result)) as [
+        { choices: [{ delta: { role: 'assistant'; reasoning_details: typeof reasoningDetails } }] },
+        { choices: [{ delta: { tool_calls: [typeof toolCall & { index: number }] } }] },
+      ];
+      const reasoningDelta = reasoningChunk.choices[0].delta;
+      const { index, ...replayedToolCall } = toolChunk.choices[0].delta.tool_calls[0];
+      expect(reasoningDelta).toEqual({ role: 'assistant', reasoning_details: reasoningDetails });
+      expect(index).toBe(0);
+      assistant = { ...reasoningDelta, content: null, tool_calls: [replayedToolCall] };
+    } else {
+      assistant = (await result.json()).choices[0].message;
+    }
+    expect(assistant).toEqual({
+      role: 'assistant',
+      content: null,
+      tool_calls: [toolCall],
+      reasoning_details: reasoningDetails,
+    });
+
+    const requestedModel = 'opencode-go/gemini-4-argon';
+    const toolResult = { role: 'tool' as const, tool_call_id: toolCall.id, content: '42' };
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: requestedModel,
+        messages: [assistant, toolResult],
+        reasoning: { effort: 'high' },
+      },
+    };
+    await provider.transformRequest({
+      provider,
+      model: requestedModel,
+      request,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders: {},
+      userByok: null,
+      kilo_user_id: 'test-user',
+      organization_id: null,
+      session_id: 'test-session',
+    });
+    applyReasoningDetailsTransform(provider, request);
+
+    expect(request.body).toEqual({
+      model: model.id,
+      messages: [message, toolResult],
+      reasoning_effort: 'high',
+    });
+  });
+
   describe('JSON responses', () => {
     test('zeroes billed cost for free requests and preserves upstream cost details', async () => {
       const upstream = jsonResponse({
@@ -470,6 +586,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -500,6 +617,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -527,6 +645,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -562,6 +681,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
         });
 
         const result = await rewriteModelResponse_ChatCompletions({
+          responseIds: ignoredResponseIds,
           response: upstream,
           usageContext: freeUsageContext,
           capture: null,
@@ -595,6 +715,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -622,6 +743,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -651,6 +773,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -705,6 +828,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -749,6 +873,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -780,6 +905,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -811,6 +937,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -847,6 +974,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -880,6 +1008,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -908,6 +1037,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -939,6 +1069,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -971,6 +1102,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1006,6 +1138,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1041,6 +1174,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
 
       try {
         const result = await rewriteModelResponse_ChatCompletions({
+          responseIds: ignoredResponseIds,
           response: upstream,
           usageContext: freeUsageContext,
           capture: null,
@@ -1053,7 +1187,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
         expect(result.headers.get('cache-control')).toBe('no-cache, no-transform');
         const first = await reader?.read();
         expect(first?.done).toBe(false);
-        expect(first?.value).toContain('"id":"gen-chat"');
+        expect(first?.value).toContain(`"id":"${ignoredResponseIds.usageId}"`);
         expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 30_000);
 
         upstreamController.current?.close();
@@ -1073,6 +1207,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: { ...freeUsageContext, is_free: isFree },
         capture: null,
@@ -1082,9 +1217,9 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
       const output = await readOutputStream(result);
       expect(dataObjects(output)).toEqual([
-        { id: 'gen-1', choices: [{ index: 0, delta: { content: 'hi' } }] },
+        { id: ignoredResponseIds.usageId, choices: [{ index: 0, delta: { content: 'hi' } }] },
         {
-          id: 'gen-1',
+          id: ignoredResponseIds.usageId,
           choices: [],
           usage: {
             prompt_tokens: 0,
@@ -1109,6 +1244,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1120,7 +1256,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       const events = dataObjects(sse) as Array<{ error?: { code: number; type: string } }>;
 
       expect(events[0]).toMatchObject({ model: 'upstream-model' });
-      expect(events[1]).toMatchObject({ id: 'gen-chat' });
+      expect(events[1]).toMatchObject({ id: ignoredResponseIds.usageId });
       expect(events[1]?.error).toMatchObject({ code: 503, type: errorType });
       expect(dataPayloads(sse)).not.toContain('[DONE]');
     });
@@ -1132,6 +1268,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1158,6 +1295,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1180,6 +1318,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1211,6 +1350,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1261,6 +1401,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1292,6 +1433,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1322,6 +1464,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1353,6 +1496,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1381,6 +1525,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1403,6 +1548,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       const { response: upstream, cancel } = hangingSseResponse(body);
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture,
@@ -1412,7 +1558,9 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
       const sse = await readOutputStream(result);
 
-      expect(dataObjects(sse)).toEqual([{ id: 'gen-chat', model: 'upstream-model', choices: [] }]);
+      expect(dataObjects(sse)).toEqual([
+        { id: ignoredResponseIds.usageId, model: 'upstream-model', choices: [] },
+      ]);
       expect(dataPayloads(sse)).toContain('[DONE]');
       expect(cancel).toHaveBeenCalledTimes(1);
       expect(capture.setBody).toHaveBeenCalledWith(body);
@@ -1434,6 +1582,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1466,6 +1615,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1503,6 +1653,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       const accountingClone = upstream.clone();
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1521,6 +1672,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       );
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1540,6 +1692,7 @@ describe('rewriteModelResponse_ChatCompletions', () => {
       });
 
       const result = await rewriteModelResponse_ChatCompletions({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture: null,
@@ -1559,6 +1712,7 @@ describe('rewriteModelResponse_Messages', () => {
     ['TimeoutError', 'timeout'],
   ])('emits an Anthropic SSE error for %s', async (errorName, errorType) => {
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: failingResponse(
         'text/event-stream',
         errorName,
@@ -1576,12 +1730,12 @@ describe('rewriteModelResponse_Messages', () => {
       {
         type: 'message_start',
         message: {
-          id: 'gen-message',
+          id: ignoredResponseIds.usageId,
           usage: { input_tokens: 1, output_tokens: 0, cost: 0, is_byok: false },
         },
       },
       {
-        id: 'gen-message',
+        id: ignoredResponseIds.usageId,
         type: 'error',
         error: {
           type: 'api_error',
@@ -1606,6 +1760,7 @@ describe('rewriteModelResponse_Messages', () => {
     });
 
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'messages' },
       capture: null,
@@ -1628,6 +1783,7 @@ describe('rewriteModelResponse_Messages', () => {
     });
 
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'messages' },
       capture: null,
@@ -1647,6 +1803,7 @@ describe('rewriteModelResponse_Messages', () => {
     );
 
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'messages' },
       capture: null,
@@ -1681,6 +1838,7 @@ describe('rewriteModelResponse_Messages', () => {
     );
 
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'messages' },
       capture: null,
@@ -1700,6 +1858,7 @@ describe('rewriteModelResponse_Messages', () => {
     const { response: upstream, cancel } = hangingSseResponse(body);
 
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'messages' },
       capture,
@@ -1732,6 +1891,7 @@ describe('rewriteModelResponse_Messages', () => {
     const { response: upstream, cancel } = hangingSseResponse(body);
 
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'messages' },
       capture,
@@ -1754,6 +1914,7 @@ describe('rewriteModelResponse_Responses', () => {
     ['TimeoutError', 'timeout'],
   ])('emits an OpenAI Responses SSE error for %s', async (errorName, errorType) => {
     const result = await rewriteModelResponse_Responses({
+      responseIds: ignoredResponseIds,
       response: failingResponse(
         'text/event-stream',
         errorName,
@@ -1771,10 +1932,10 @@ describe('rewriteModelResponse_Responses', () => {
       {
         type: 'response.created',
         sequence_number: 4,
-        response: { id: 'gen-response' },
+        response: { id: ignoredResponseIds.usageId },
       },
       {
-        id: 'gen-response',
+        id: ignoredResponseIds.usageId,
         type: 'error',
         sequence_number: 5,
         error: {
@@ -1801,6 +1962,7 @@ describe('rewriteModelResponse_Responses', () => {
     });
 
     const result = await rewriteModelResponse_Responses({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'responses' },
       capture: null,
@@ -1831,6 +1993,7 @@ describe('rewriteModelResponse_Responses', () => {
     });
 
     const result = await rewriteModelResponse_Responses({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'responses' },
       capture: null,
@@ -1855,6 +2018,7 @@ describe('rewriteModelResponse_Responses', () => {
     );
 
     const result = await rewriteModelResponse_Responses({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'responses' },
       capture: null,
@@ -1906,6 +2070,7 @@ describe('rewriteModelResponse_Responses', () => {
     );
 
     const result = await rewriteModelResponse_Responses({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: { ...freeUsageContext, api_kind: 'responses' },
       capture: null,
@@ -1943,6 +2108,7 @@ describe('rewriteModelResponse_Responses', () => {
       const { response: upstream, cancel } = hangingSseResponse(body);
 
       const result = await rewriteModelResponse_Responses({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: { ...freeUsageContext, api_kind: 'responses' },
         capture,
@@ -2036,6 +2202,7 @@ async function rewriteUsageFixture(
   const upstream = stream ? sseResponse(`data: ${JSON.stringify(body)}\n\n`) : jsonResponse(body);
   const accountingClone = upstream.clone();
   const result = await shape.rewrite({
+    responseIds: ignoredResponseIds,
     response: upstream,
     usageContext,
     capture: null,
@@ -2069,6 +2236,7 @@ describe('JSON bodies that are not objects', () => {
   )('%s passes the JSON body %s through unchanged', async (_name, text, kind, rewrite) => {
     const setBody = jest.fn();
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: new Response(text, {
         status: 200,
         statusText: 'Fine',
@@ -2159,6 +2327,7 @@ describe('Vercel provider metadata rewriting', () => {
                 ? { type: 'message_start', message: payload }
                 : { type: 'response.completed', response: payload };
           const result = await rewriteModelResponse({
+            upstreamIdCapture: undefined,
             response: stream
               ? sseResponse(`data: ${JSON.stringify(body)}\n\n`)
               : jsonResponse(body),
@@ -2192,6 +2361,7 @@ describe('Vercel provider metadata rewriting', () => {
         choices: [{ index: 0, ...(stream ? { delta: choice } : { message: choice }) }],
       };
       const result = await rewriteModelResponse({
+        upstreamIdCapture: undefined,
         response: stream ? sseResponse(`data: ${JSON.stringify(body)}\n\n`) : jsonResponse(body),
         model: 'requested-model',
         providerId: 'vercel',
@@ -2211,6 +2381,7 @@ describe('Vercel provider metadata rewriting', () => {
 
   test('does not perform archive IO for observed metadata before an upstream disconnect', async () => {
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: failingResponse(
         'text/event-stream',
         'ResponseAborted',
@@ -2231,6 +2402,18 @@ describe('Vercel provider metadata rewriting', () => {
   });
 });
 
+const CUSTOM_LLM_TIERS: CustomPricingTiers = [
+  {
+    start_context_length: 0,
+    pricing: {
+      prompt_per_million: 0.75,
+      completion_per_million: 3.75,
+      input_cache_read_per_million: 0.075,
+      input_cache_write_per_million: 0.0416666666667,
+    },
+  },
+];
+
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
     describe.each(['openrouter', 'vercel'] as const)('%s', provider => {
@@ -2240,20 +2423,22 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
           { name: 'free', model: 'openai/gpt-5', isFree: true, userByok: false, cost: 0 },
           { name: 'user BYOK', model: 'openai/gpt-5', isFree: false, userByok: true, cost: 0 },
           {
-            name: 'custom pricing',
-            model: 'google/gemini-3.8-flash',
+            name: 'custom LLM pricing',
+            model: 'acme/custom-model',
             isFree: false,
             userByok: false,
+            customLlmPricing: CUSTOM_LLM_TIERS,
             cost: 2.419167,
           },
           {
-            name: 'custom pricing with user BYOK',
-            model: 'google/gemini-3.8-flash',
+            name: 'custom LLM pricing with user BYOK',
+            model: 'acme/custom-model',
             isFree: false,
             userByok: true,
+            customLlmPricing: CUSTOM_LLM_TIERS,
             cost: 0,
           },
-        ])('$name', async ({ model, isFree, userByok, cost }) => {
+        ])('$name', async ({ model, isFree, userByok, customLlmPricing, cost }) => {
           const usesMetadataCost = provider === 'vercel' && shape.kind !== 'chat_completions';
           // On BYOK, OpenRouter charges its 5% fee and Vercel charges nothing.
           const gatewayCost = upstreamByok ? (provider === 'openrouter' ? 0.06 : 0) : 1.2;
@@ -2292,9 +2477,8 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
               requested_model: model,
               provider,
               is_free: isFree,
-              custom_llm_pricing: null,
+              custom_llm_pricing: customLlmPricing ?? null,
               user_byok: userByok,
-              custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
               api_kind: shape.kind,
             },
             usage,
@@ -2354,7 +2538,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             custom_llm_pricing: null,
             user_byok: false,
             api_kind: shape.kind,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
           },
           usage,
           provider === 'vercel' ? { provider_metadata: providerMetadata, providerMetadata } : {}
@@ -2380,7 +2563,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             custom_llm_pricing: null,
             user_byok: false,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           {
@@ -2412,7 +2594,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             custom_llm_pricing: null,
             user_byok: false,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           {
@@ -2449,7 +2630,6 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             is_free: false,
             custom_llm_pricing: null,
             user_byok: userByok,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           {
@@ -2506,6 +2686,7 @@ test.each(['openrouter', 'vercel'] as const)(
     };
     const deltaUsage = { output_tokens: 500_000 };
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: sseResponse(
         `event: message_start\ndata: ${JSON.stringify({
           type: 'message_start',
@@ -2519,12 +2700,11 @@ test.each(['openrouter', 'vercel'] as const)(
           'event: message_stop\ndata: {"type":"message_stop"}\n\n'
       ),
       usageContext: {
-        requested_model: 'google/gemini-3.8-flash',
+        requested_model: 'acme/custom-model',
         provider,
         is_free: false,
-        custom_llm_pricing: null,
+        custom_llm_pricing: CUSTOM_LLM_TIERS,
         user_byok: false,
-        custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
         api_kind: 'messages',
       },
       capture: null,
@@ -2558,6 +2738,7 @@ test.each(['provider_metadata', 'providerMetadata'])(
       { type: 'message_stop' },
     ];
     const result = await rewriteModelResponse_Messages({
+      responseIds: ignoredResponseIds,
       response: sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')),
       usageContext: {
         requested_model: 'requested-model',
@@ -2565,7 +2746,6 @@ test.each(['provider_metadata', 'providerMetadata'])(
         is_free: false,
         custom_llm_pricing: null,
         user_byok: false,
-        custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
         api_kind: 'messages',
       },
       capture: null,
@@ -2634,6 +2814,7 @@ describe.each(usageShapes.filter(shape => shape.kind !== 'chat_completions'))(
                 },
               ];
         const result = await shape.rewrite({
+          responseIds: ignoredResponseIds,
           response: sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')),
           usageContext: {
             requested_model: 'requested-model',
@@ -2641,7 +2822,6 @@ describe.each(usageShapes.filter(shape => shape.kind !== 'chat_completions'))(
             is_free: false,
             custom_llm_pricing: null,
             user_byok: false,
-            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
           },
           capture: null,
@@ -2707,6 +2887,7 @@ describe.each([
       const { response: upstream, cancel } = hangingSseResponse(body);
 
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture,
@@ -2747,61 +2928,6 @@ function makeLogging(overrides?: Partial<RequestLoggingParams>): RequestLoggingP
   };
 }
 
-describe('redactApiRequestLogRequest', () => {
-  test('replaces gateway BYOK credentials without mutating the upstream request', () => {
-    const request = {
-      kind: 'chat_completions',
-      body: {
-        model: 'zai/glm-5.2',
-        messages: [{ role: 'user', content: 'hello' }],
-        providerOptions: {
-          gateway: {
-            order: ['friendli', 'novita'],
-            byok: {
-              friendli: [{ apiKey: 'friendli-managed-key', baseURL: 'https://api.friendli.ai' }],
-              bedrock: [
-                {
-                  accessKeyId: 'AKIAEXAMPLE',
-                  secretAccessKey: 'bedrock-secret',
-                  region: 'us-east-1',
-                },
-                { apiKey: 'bedrock-api-key', region: 'us-west-2' },
-              ],
-            },
-          },
-          anthropic: { effort: 'high' },
-        },
-      },
-    } satisfies RequestLoggingParams['request'];
-
-    expect(redactApiRequestLogRequest(request)).toEqual({
-      model: 'zai/glm-5.2',
-      messages: [{ role: 'user', content: 'hello' }],
-      providerOptions: {
-        gateway: {
-          order: ['friendli', 'novita'],
-          byok: {
-            friendli: [{ apiKey: '[redacted]' }],
-            bedrock: [{ apiKey: '[redacted]' }, { apiKey: '[redacted]' }],
-          },
-        },
-        anthropic: { effort: 'high' },
-      },
-    });
-    expect(request.body.providerOptions.gateway.byok.friendli[0].apiKey).toBe(
-      'friendli-managed-key'
-    );
-    expect(request.body.providerOptions.gateway.byok.bedrock[0]).toMatchObject({
-      accessKeyId: 'AKIAEXAMPLE',
-      secretAccessKey: 'bedrock-secret',
-    });
-    expect(request.body.providerOptions.gateway.byok.bedrock[1]).toEqual({
-      apiKey: 'bedrock-api-key',
-      region: 'us-west-2',
-    });
-  });
-});
-
 describe('rewriteModelResponse', () => {
   describe.each(usageShapes)('$kind authoritative request context', shape => {
     test.each([
@@ -2810,6 +2936,7 @@ describe('rewriteModelResponse', () => {
       { isFree: false, userByok: true, cost: 0 },
     ])('uses main model and flags $isFree/$userByok', async ({ isFree, userByok, cost }) => {
       const result = await rewriteModelResponse({
+        upstreamIdCapture: undefined,
         response: jsonResponse({
           model: 'upstream-model',
           usage: { ...shape.tokens, cost: 1.2, is_byok: false },
@@ -2838,6 +2965,7 @@ describe('rewriteModelResponse', () => {
 
   test('rewrites paid-model Kilo organization traffic without stripping cost', async () => {
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({
         model: 'openai/gpt-5',
         usage: {
@@ -2868,6 +2996,7 @@ describe('rewriteModelResponse', () => {
 
   test('rewrites paid-model traffic for other organizations without stripping cost', async () => {
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({
         model: 'openai/gpt-5',
         usage: {
@@ -2897,6 +3026,7 @@ describe('rewriteModelResponse', () => {
 
   test('returns zero cost for free models outside the Kilo organization', async () => {
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({
         model: 'google/gemma-4-26b-a4b-it:free',
         usage: { cost: 0, is_byok: false },
@@ -2920,6 +3050,7 @@ describe('rewriteModelResponse', () => {
 
   test('zeroes upstream cost and normalizes the model for free custom LLMs', async () => {
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'upstream', usage: { cost: 0.5, is_byok: false } }),
       model: 'kilo-internal/custom-model',
       providerId: 'custom',
@@ -2938,24 +3069,24 @@ describe('rewriteModelResponse', () => {
   });
 
   test('returns zero custom-priced cost when no tokens were consumed', async () => {
-    jest.mocked(getCustomPricingConfig).mockResolvedValueOnce(TEST_CUSTOM_PRICING_CONFIG);
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({
-        model: 'google/gemini-3.8-flash',
+        model: 'upstream',
         usage: { cost: 0.5, cost_details: { upstream_inference_cost: 0.4 }, is_byok: false },
       }),
-      model: 'google/gemini-3.8-flash',
-      providerId: 'openrouter',
+      model: 'kilo-internal/custom-model',
+      providerId: 'custom',
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
-      customLlmPricing: null,
+      customLlmPricing: CUSTOM_LLM_TIERS,
       logging: makeLogging(),
       responseTransforms: null,
     });
 
     expect(await result.json()).toEqual({
-      model: 'google/gemini-3.8-flash',
+      model: 'kilo-internal/custom-model',
       usage: { cost: 0, cost_details: { upstream_inference_cost: 0.4 }, is_byok: false },
     });
   });
@@ -2963,6 +3094,7 @@ describe('rewriteModelResponse', () => {
   test('processes paid-model responses when request logging is enabled', async () => {
     mockedOptIn.mockResolvedValueOnce('all');
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'openai/gpt-5' }),
       model: 'openai/gpt-5',
       providerId: 'openrouter',
@@ -2980,6 +3112,7 @@ describe('rewriteModelResponse', () => {
 
   test('does not schedule a log insert without opt-in', async () => {
     await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'openai/gpt-5' }),
       model: 'openai/gpt-5',
       providerId: 'openrouter',
@@ -2999,6 +3132,7 @@ describe('rewriteModelResponse', () => {
     'requires an explicit opt-in for %s',
     async email => {
       await rewriteModelResponse({
+        upstreamIdCapture: undefined,
         response: jsonResponse({ model: 'openai/gpt-5' }),
         model: 'openai/gpt-5',
         providerId: 'openrouter',
@@ -3019,6 +3153,7 @@ describe('rewriteModelResponse', () => {
 
   test('does not log custom models without opt-in', async () => {
     await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'kilo-internal/my-model' }),
       model: 'kilo-internal/my-model',
       providerId: 'custom',
@@ -3037,6 +3172,7 @@ describe('rewriteModelResponse', () => {
   test('logs custom models with opt-in', async () => {
     mockedOptIn.mockResolvedValueOnce('all');
     await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({ model: 'kilo-internal/my-model' }),
       model: 'kilo-internal/my-model',
       providerId: 'custom',
@@ -3205,6 +3341,7 @@ describe('api_request_log_2 storage', () => {
         request: { kind, body: { model: 'kilo-internal/my-model' } } as GatewayRequest,
       });
       const result = await rewriteModelResponse({
+        upstreamIdCapture: undefined,
         response,
         model: 'kilo-internal/my-model',
         providerId: 'custom',
@@ -3289,6 +3426,7 @@ describe('api_request_log_2 storage', () => {
     mockedOptIn.mockResolvedValueOnce('all');
 
     const response = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse(upstream),
       model: request.body.model,
       providerId: 'custom',
@@ -3336,6 +3474,7 @@ describe('api_request_log_2 storage', () => {
       );
       mockedOptIn.mockResolvedValueOnce(mode);
       const response = await rewriteModelResponse({
+        upstreamIdCapture: undefined,
         response: jsonResponse({ model: 'upstream-model', choices: [] }),
         model: 'kilo-internal/my-model',
         providerId: 'custom',
@@ -3369,6 +3508,7 @@ describe('api_request_log_2 storage', () => {
       } as GatewayRequest,
     });
     const result = await rewriteModelResponse({
+      upstreamIdCapture: undefined,
       response: jsonResponse({ id: 'gen\u0000-1', model: 'upstream-model', choices: [] }),
       model: 'kilo-internal/my-model',
       providerId: 'custom',
@@ -3484,6 +3624,7 @@ describe('request log capture', () => {
     const body = { model: 'upstream-model' };
 
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: jsonResponse(body),
       usageContext: freeUsageContext,
       capture,
@@ -3503,6 +3644,7 @@ describe('request log capture', () => {
       'data: {"id":"gen-1","model":"upstream-model","choices":[]}\n\n' + 'data: [DONE]\n\n';
 
     const result = await rewrite({
+      responseIds: ignoredResponseIds,
       response: sseResponse(sseBody),
       usageContext: freeUsageContext,
       capture,
@@ -3522,6 +3664,7 @@ describe('request log capture', () => {
       const capture = makeCapture();
 
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: new Response(null, { headers: { 'content-type': 'text/event-stream' } }),
         usageContext: freeUsageContext,
         capture,
@@ -3542,6 +3685,7 @@ describe('request log capture', () => {
       const receivedChunks = 'data: {"id":"gen-1","choices":[]}\n\n';
 
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse('text/event-stream', 'ResponseAborted', receivedChunks),
         usageContext: freeUsageContext,
         capture,
@@ -3562,6 +3706,7 @@ describe('request log capture', () => {
       const capture = makeCapture();
 
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse('text/event-stream', 'ResponseAborted'),
         usageContext: freeUsageContext,
         capture,
@@ -3582,6 +3727,7 @@ describe('request log capture', () => {
       const capture = makeCapture();
 
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: failingResponse('application/json', 'TimeoutError'),
         usageContext: freeUsageContext,
         capture,
@@ -3602,6 +3748,7 @@ describe('request log capture', () => {
     });
 
     const result = await rewriteModelResponse_ChatCompletions({
+      responseIds: ignoredResponseIds,
       response: upstream,
       usageContext: freeUsageContext,
       capture,
@@ -3624,6 +3771,7 @@ describe('request log capture', () => {
       const { response: upstream } = hangingSseResponse(receivedChunks);
 
       const result = await rewrite({
+        responseIds: ignoredResponseIds,
         response: upstream,
         usageContext: freeUsageContext,
         capture,
@@ -3639,4 +3787,810 @@ describe('request log capture', () => {
       expect(capture.setBody).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('first-byte keep-alive for the Cloud Agent runtime proxy', () => {
+  type Rewrite = (params: RewriteResponseParams) => Promise<Response>;
+  const rewriters: [string, Rewrite][] = [
+    [
+      'chat_completions',
+      params => rewriteModelResponse_ChatCompletions({ ...params, responseTransforms: null }),
+    ],
+    ['responses', rewriteModelResponse_Responses],
+    ['messages', rewriteModelResponse_Messages],
+  ];
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  function heldUpstream(status = 200) {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+    });
+    return {
+      response: new Response(body, { status, headers: { 'content-type': 'text/event-stream' } }),
+      send: (text: string) => controller.enqueue(new TextEncoder().encode(text)),
+      fail: (error: Error) => controller.error(error),
+    };
+  }
+
+  function params(response: Response, keepAliveUntilFirstByte?: boolean): RewriteResponseParams {
+    return {
+      responseIds: ignoredResponseIds,
+      response,
+      usageContext: freeUsageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      keepAliveUntilFirstByte,
+    };
+  }
+
+  /** Reads what the client receives within `ms` of fake time; one pending read carries over. */
+  function clientReader(response: Response) {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let pending: Promise<ReadableStreamReadResult<unknown>> | undefined;
+    return {
+      reader,
+      async within(ms: number): Promise<string | undefined> {
+        let settled: ReadableStreamReadResult<unknown> | undefined;
+        pending ??= reader.read();
+        void pending.then(result => {
+          settled = result;
+        });
+        await jest.advanceTimersByTimeAsync(ms);
+        if (!settled) return undefined;
+        pending = undefined;
+        if (settled.done) return 'done';
+        const value = settled.value;
+        return value instanceof Uint8Array ? decoder.decode(value) : String(value);
+      },
+    };
+  }
+
+  test.each(rewriters)(
+    '%s: sends a comment at once, then every 2 s until the first upstream byte',
+    async (_kind, rewrite) => {
+      const upstream = heldUpstream();
+      const client = clientReader(await rewrite(params(upstream.response, true)));
+
+      expect(await client.within(0)).toBe(KEEP_ALIVE_COMMENT);
+      expect(await client.within(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS - 1)).toBeUndefined();
+      expect(await client.within(1)).toBe(KEEP_ALIVE_COMMENT);
+
+      // An upstream comment is the first upstream byte; the gateway forwards it as before.
+      upstream.send(': OPENROUTER PROCESSING\n\n');
+      expect(await client.within(0)).toBe(KEEP_ALIVE_COMMENT);
+      expect(await client.within(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS * 5)).toBeUndefined();
+    }
+  );
+
+  test('chat_completions: passes the first event through and sends nothing after it', async () => {
+    const upstream = heldUpstream();
+    const client = clientReader(
+      await rewriteModelResponse_ChatCompletions({
+        ...params(upstream.response, true),
+        responseTransforms: null,
+      })
+    );
+    expect(await client.within(0)).toBe(KEEP_ALIVE_COMMENT);
+
+    upstream.send('data: {"id":"gen-1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n');
+    expect(await client.within(0)).toContain('"content":"hi"');
+    expect(await client.within(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS * 5)).toBeUndefined();
+  });
+
+  test('chat_completions: keeps the comments going while the first event is still incomplete', async () => {
+    const upstream = heldUpstream();
+    const client = clientReader(
+      await rewriteModelResponse_ChatCompletions({
+        ...params(upstream.response, true),
+        responseTransforms: null,
+      })
+    );
+    expect(await client.within(0)).toBe(KEEP_ALIVE_COMMENT);
+
+    // The parser buffers a partial event and forwards nothing, so the client still needs bytes.
+    upstream.send('data: {"id":"gen-1","choices":[{"index":0,');
+    expect(await client.within(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS)).toBe(KEEP_ALIVE_COMMENT);
+
+    upstream.send('"delta":{"content":"hi"}}]}\n\n');
+    expect(await client.within(0)).toContain('"content":"hi"');
+    expect(await client.within(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS * 5)).toBeUndefined();
+  });
+
+  test.each(rewriters)(
+    '%s: sends no comment without the runtime proxy claim',
+    async (_kind, rewrite) => {
+      const upstream = heldUpstream();
+      const client = clientReader(await rewrite(params(upstream.response)));
+
+      expect(await client.within(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS * 3)).toBeUndefined();
+    }
+  );
+
+  test.each(rewriters)('%s: sends no comment for a non-2xx answer', async (_kind, rewrite) => {
+    const upstream = heldUpstream(500);
+    const client = clientReader(await rewrite(params(upstream.response, true)));
+
+    expect(await client.within(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS * 3)).toBeUndefined();
+  });
+
+  test.each(rewriters)('%s: a client close stops the keep-alive timer', async (_kind, rewrite) => {
+    const timer = keepAliveTimer();
+    const upstream = heldUpstream();
+    const client = clientReader(await rewrite(params(upstream.response, true)));
+    expect(await client.within(0)).toBe(KEEP_ALIVE_COMMENT);
+    expect(timer.stopped()).toBe(false);
+
+    await client.reader.cancel('client closed');
+    expect(timer.stopped()).toBe(true);
+  });
+});
+
+/** Watches the interval that the keep-alive starts, apart from any other timer of the stream. */
+function keepAliveTimer() {
+  const setIntervalSpy = jest.spyOn(globalThis, 'setInterval');
+  const clearIntervalSpy = jest.spyOn(globalThis, 'clearInterval');
+  return {
+    stopped(): boolean {
+      const index = setIntervalSpy.mock.calls.findIndex(
+        ([, delay]) => delay === FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS
+      );
+      expect(index).toBeGreaterThanOrEqual(0);
+      const handle: unknown = setIntervalSpy.mock.results[index]?.value;
+      return clearIntervalSpy.mock.calls.some(([cleared]) => cleared === handle);
+    },
+  };
+}
+
+describe('startFirstByteKeepAlive', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  function clientStream() {
+    let controller!: ReadableStreamDefaultController<string>;
+    const reader = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+    }).getReader();
+    return { controller, reader };
+  }
+
+  test('starts only for an enabled caller and a 2xx answer', () => {
+    const { controller } = clientStream();
+    const ok = new Response('');
+    const failed = new Response('', { status: 500 });
+
+    expect(startFirstByteKeepAlive(controller, { enabled: undefined, response: ok })).toBeNull();
+    expect(startFirstByteKeepAlive(controller, { enabled: false, response: ok })).toBeNull();
+    expect(startFirstByteKeepAlive(controller, { enabled: true, response: failed })).toBeNull();
+    expect(startFirstByteKeepAlive(controller, { enabled: true, response: ok })).not.toBeNull();
+  });
+
+  test('the first forwarded write stops the comments', async () => {
+    const timer = keepAliveTimer();
+    const { controller, reader } = clientStream();
+    const keepAlive = startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+    });
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+
+    keepAlive?.output.enqueue('data: {}\n\n');
+    expect(timer.stopped()).toBe(true);
+    await expect(reader.read()).resolves.toEqual({ done: false, value: 'data: {}\n\n' });
+  });
+
+  test('stops its timer when the client stream no longer accepts a comment', async () => {
+    const timer = keepAliveTimer();
+    const { controller, reader } = clientStream();
+    startFirstByteKeepAlive(controller, { enabled: true, response: new Response('') });
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+
+    // A cancelled stream refuses the next comment; the timer ends instead of firing forever.
+    await reader.cancel('client closed');
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    expect(timer.stopped()).toBe(true);
+  });
+});
+
+describe('response ids', () => {
+  const USAGE_ID = '0198f2a4-7b3c-7d11-9e55-3a1f2b4c5d6e';
+  const UPSTREAM_ID = 'gen-upstream-1';
+
+  function idRewrite() {
+    const upstreamIds: string[] = [];
+    return {
+      upstreamIds,
+      responseIds: {
+        usageId: USAGE_ID,
+        onUpstreamId: (id: string) => upstreamIds.push(id),
+      } satisfies RewriteResponseParams['responseIds'],
+    };
+  }
+
+  function sse(events: unknown[], eventNames = false): string {
+    return events
+      .map(event => {
+        const type = (event as { type?: string }).type;
+        return (
+          (eventNames && type ? `event: ${type}\n` : '') + `data: ${JSON.stringify(event)}\n\n`
+        );
+      })
+      .join('');
+  }
+
+  const chatToolCall = {
+    index: 0,
+    id: 'call_abc123',
+    type: 'function',
+    function: { name: 'lookup', arguments: '{}' },
+  };
+
+  describe('Chat Completions', () => {
+    test('JSON: the client sees the usage id and the upstream id is reported', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const capture = makeCapture();
+      const result = await rewriteChatCompletionsWithoutTransforms({
+        responseIds,
+        response: jsonResponse({
+          id: UPSTREAM_ID,
+          generationId: UPSTREAM_ID,
+          model: 'upstream-model',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [{ ...chatToolCall, index: undefined }],
+              },
+            },
+          ],
+        }),
+        usageContext: freeUsageContext,
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const json = await result.json();
+
+      expect(json.id).toBe(USAGE_ID);
+      expect(json).not.toHaveProperty('generationId');
+      expect(JSON.stringify(json)).not.toContain(UPSTREAM_ID);
+      expect(json.choices[0].message.tool_calls[0].id).toBe('call_abc123');
+      expect(upstreamIds).toEqual([UPSTREAM_ID]);
+      expect(capture.setGenerationId).toHaveBeenCalledWith(UPSTREAM_ID);
+    });
+
+    test('JSON: a body without an id gets none', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const result = await rewriteChatCompletionsWithoutTransforms({
+        responseIds,
+        response: jsonResponse({ model: 'upstream-model', choices: [] }),
+        usageContext: freeUsageContext,
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+
+      expect(await result.json()).not.toHaveProperty('id');
+      expect(upstreamIds).toEqual([]);
+    });
+
+    test('SSE: every chunk carries the usage id and tool call ids are untouched', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const capture = makeCapture();
+      const result = await rewriteChatCompletionsWithoutTransforms({
+        responseIds,
+        response: sseResponse(
+          sse([
+            {
+              id: UPSTREAM_ID,
+              generationId: UPSTREAM_ID,
+              model: 'upstream-model',
+              choices: [{ index: 0, delta: { role: 'assistant', content: 'hi' } }],
+            },
+            {
+              id: UPSTREAM_ID,
+              choices: [{ index: 0, delta: { tool_calls: [chatToolCall] } }],
+            },
+            { choices: [{ index: 0, delta: { content: 'no id here' } }] },
+            {
+              id: UPSTREAM_ID,
+              choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, cost: 0.01 },
+            },
+          ]) + 'data: [DONE]\n\n'
+        ),
+        usageContext: freeUsageContext,
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const output = await readOutputStream(result);
+      const chunks = dataObjects(output) as Record<string, unknown>[];
+
+      expect(chunks).toHaveLength(4);
+      expect(chunks.map(chunk => chunk.id)).toEqual([USAGE_ID, USAGE_ID, undefined, USAGE_ID]);
+      expect(chunks[2]).not.toHaveProperty('id');
+      for (const chunk of chunks) expect(chunk).not.toHaveProperty('generationId');
+      expect(output).not.toContain(UPSTREAM_ID);
+      expect(output).toContain('"id":"call_abc123"');
+      expect(dataPayloads(output).at(-1)).toBe('[DONE]');
+      expect(new Set(upstreamIds)).toEqual(new Set([UPSTREAM_ID]));
+      expect(upstreamIds).toHaveLength(3);
+      expect(capture.setGenerationId).toHaveBeenCalledWith(UPSTREAM_ID);
+    });
+
+    test('SSE: the read error event carries the usage id once an upstream id was seen', async () => {
+      const { responseIds } = idRewrite();
+      const result = await rewriteChatCompletionsWithoutTransforms({
+        responseIds,
+        response: failingResponse(
+          'text/event-stream',
+          'TimeoutError',
+          sse([{ id: UPSTREAM_ID, choices: [] }])
+        ),
+        usageContext: freeUsageContext,
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const events = dataObjects(await readOutputStream(result));
+
+      expect(events).toEqual([
+        { id: USAGE_ID, choices: [] },
+        { id: USAGE_ID, error: expect.objectContaining({ type: 'timeout' }) },
+      ]);
+    });
+
+    test('SSE: the read error event has no id when the upstream sent none', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const result = await rewriteChatCompletionsWithoutTransforms({
+        responseIds,
+        response: failingResponse('text/event-stream', 'TimeoutError'),
+        usageContext: freeUsageContext,
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const events = dataObjects(await readOutputStream(result));
+
+      expect(events).toEqual([{ error: expect.objectContaining({ type: 'timeout' }) }]);
+      expect(upstreamIds).toEqual([]);
+    });
+  });
+
+  describe('Responses', () => {
+    const outputItems = [
+      { type: 'reasoning', id: 'rs_001', summary: [] },
+      { type: 'message', id: 'msg_001', role: 'assistant', content: [] },
+      { type: 'function_call', id: 'fc_001', call_id: 'call_xyz', name: 'lookup', arguments: '{}' },
+    ];
+
+    test('JSON: the client sees the usage id and item ids are untouched', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const capture = makeCapture();
+      const result = await rewriteModelResponse_Responses({
+        responseIds,
+        response: jsonResponse({
+          id: UPSTREAM_ID,
+          generationId: UPSTREAM_ID,
+          model: 'upstream-model',
+          output: outputItems,
+        }),
+        usageContext: { ...freeUsageContext, api_kind: 'responses' },
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const json = await result.json();
+
+      expect(json.id).toBe(USAGE_ID);
+      expect(json).not.toHaveProperty('generationId');
+      expect(json.output).toEqual(outputItems);
+      expect(JSON.stringify(json)).not.toContain(UPSTREAM_ID);
+      expect(upstreamIds).toEqual([UPSTREAM_ID]);
+      expect(capture.setGenerationId).toHaveBeenCalledWith(UPSTREAM_ID);
+    });
+
+    test('JSON: a body without an id gets none', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Responses({
+        responseIds,
+        response: jsonResponse({ model: 'upstream-model', output: [] }),
+        usageContext: { ...freeUsageContext, api_kind: 'responses' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+
+      expect(await result.json()).not.toHaveProperty('id');
+      expect(upstreamIds).toEqual([]);
+    });
+
+    test('SSE: every event carrying a response has the usage id and item ids are untouched', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const capture = makeCapture();
+      const response = { id: UPSTREAM_ID, generationId: UPSTREAM_ID, model: 'upstream-model' };
+      const result = await rewriteModelResponse_Responses({
+        responseIds,
+        response: sseResponse(
+          sse(
+            [
+              {
+                type: 'response.created',
+                sequence_number: 0,
+                response: { ...response, output: [] },
+              },
+              {
+                type: 'response.in_progress',
+                sequence_number: 1,
+                response: { ...response, output: [] },
+              },
+              {
+                type: 'response.output_item.added',
+                sequence_number: 2,
+                output_index: 0,
+                item: outputItems[1],
+              },
+              {
+                type: 'response.output_text.delta',
+                sequence_number: 3,
+                item_id: 'msg_001',
+                delta: 'hi',
+              },
+              {
+                type: 'response.output_item.done',
+                sequence_number: 4,
+                output_index: 2,
+                item: outputItems[2],
+              },
+              {
+                type: 'response.completed',
+                sequence_number: 5,
+                response: {
+                  ...response,
+                  output: outputItems,
+                  usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost: 0.01 },
+                },
+              },
+            ],
+            true
+          )
+        ),
+        usageContext: { ...freeUsageContext, api_kind: 'responses' },
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const output = await readOutputStream(result);
+      const events = dataObjects(output) as {
+        type: string;
+        response?: { id?: string; output?: unknown[] };
+        item?: unknown;
+        item_id?: string;
+      }[];
+
+      expect(events.map(event => event.type)).toEqual([
+        'response.created',
+        'response.in_progress',
+        'response.output_item.added',
+        'response.output_text.delta',
+        'response.output_item.done',
+        'response.completed',
+      ]);
+      expect(events.filter(event => event.response).map(event => event.response?.id)).toEqual([
+        USAGE_ID,
+        USAGE_ID,
+        USAGE_ID,
+      ]);
+      expect(events[2].item).toEqual(outputItems[1]);
+      expect(events[3].item_id).toBe('msg_001');
+      expect(events[4].item).toEqual(outputItems[2]);
+      expect(events[5].response?.output).toEqual(outputItems);
+      expect(output).not.toContain('generationId');
+      expect(output).not.toContain(UPSTREAM_ID);
+      expect(upstreamIds).toEqual([UPSTREAM_ID, UPSTREAM_ID, UPSTREAM_ID]);
+      expect(capture.setGenerationId).toHaveBeenCalledWith(UPSTREAM_ID);
+    });
+
+    test('SSE: a response without an id gets none', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Responses({
+        responseIds,
+        response: sseResponse(
+          sse(
+            [{ type: 'response.completed', response: { model: 'upstream-model', output: [] } }],
+            true
+          )
+        ),
+        usageContext: { ...freeUsageContext, api_kind: 'responses' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const [event] = dataObjects(await readOutputStream(result)) as { response: object }[];
+
+      expect(event.response).not.toHaveProperty('id');
+      expect(upstreamIds).toEqual([]);
+    });
+
+    test('SSE: the read error event carries the usage id once an upstream id was seen', async () => {
+      const { responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Responses({
+        responseIds,
+        response: failingResponse(
+          'text/event-stream',
+          'TimeoutError',
+          sse([{ type: 'response.created', response: { id: UPSTREAM_ID } }], true)
+        ),
+        usageContext: { ...freeUsageContext, api_kind: 'responses' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const events = dataObjects(await readOutputStream(result));
+
+      expect(events).toEqual([
+        { type: 'response.created', response: { id: USAGE_ID } },
+        expect.objectContaining({ type: 'error', id: USAGE_ID }),
+      ]);
+    });
+
+    test('SSE: the read error event has no id when the upstream sent none', async () => {
+      const { responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Responses({
+        responseIds,
+        response: failingResponse('text/event-stream', 'TimeoutError'),
+        usageContext: { ...freeUsageContext, api_kind: 'responses' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const events = dataObjects(await readOutputStream(result));
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).not.toHaveProperty('id');
+    });
+  });
+
+  describe('Messages', () => {
+    const toolUse = { type: 'tool_use', id: 'toolu_01abc', name: 'lookup', input: {} };
+
+    test('JSON: the client sees the usage id and content block ids are untouched', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const capture = makeCapture();
+      const result = await rewriteModelResponse_Messages({
+        responseIds,
+        response: jsonResponse({
+          id: UPSTREAM_ID,
+          generationId: UPSTREAM_ID,
+          type: 'message',
+          model: 'upstream-model',
+          content: [toolUse],
+        }),
+        usageContext: { ...freeUsageContext, api_kind: 'messages' },
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const json = await result.json();
+
+      expect(json.id).toBe(USAGE_ID);
+      expect(json).not.toHaveProperty('generationId');
+      expect(json.content).toEqual([toolUse]);
+      expect(JSON.stringify(json)).not.toContain(UPSTREAM_ID);
+      expect(upstreamIds).toEqual([UPSTREAM_ID]);
+      expect(capture.setGenerationId).toHaveBeenCalledWith(UPSTREAM_ID);
+    });
+
+    test('JSON: a body without an id gets none', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Messages({
+        responseIds,
+        response: jsonResponse({ type: 'message', model: 'upstream-model', content: [] }),
+        usageContext: { ...freeUsageContext, api_kind: 'messages' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+
+      expect(await result.json()).not.toHaveProperty('id');
+      expect(upstreamIds).toEqual([]);
+    });
+
+    test('SSE: message_start has the usage id and content block ids are untouched', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const capture = makeCapture();
+      const result = await rewriteModelResponse_Messages({
+        responseIds,
+        response: sseResponse(
+          sse(
+            [
+              {
+                type: 'message_start',
+                message: {
+                  id: UPSTREAM_ID,
+                  generationId: UPSTREAM_ID,
+                  type: 'message',
+                  model: 'upstream-model',
+                  content: [],
+                  usage: { input_tokens: 1, output_tokens: 0 },
+                },
+              },
+              { type: 'content_block_start', index: 0, content_block: toolUse },
+              {
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'input_json_delta', partial_json: '{}' },
+              },
+              { type: 'content_block_stop', index: 0 },
+              {
+                type: 'message_delta',
+                delta: { stop_reason: 'tool_use' },
+                usage: { output_tokens: 2 },
+              },
+              { type: 'message_stop' },
+            ],
+            true
+          )
+        ),
+        usageContext: { ...freeUsageContext, api_kind: 'messages' },
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const output = await readOutputStream(result);
+      const events = dataObjects(output) as {
+        type: string;
+        message?: { id?: string };
+        content_block?: unknown;
+      }[];
+
+      expect(events.map(event => event.type)).toEqual([
+        'message_start',
+        'content_block_start',
+        'content_block_delta',
+        'content_block_stop',
+        'message_delta',
+        'message_stop',
+      ]);
+      expect(events[0].message?.id).toBe(USAGE_ID);
+      expect(events[1].content_block).toEqual(toolUse);
+      expect(output).not.toContain('generationId');
+      expect(output).not.toContain(UPSTREAM_ID);
+      expect(upstreamIds).toEqual([UPSTREAM_ID]);
+      expect(capture.setGenerationId).toHaveBeenCalledWith(UPSTREAM_ID);
+    });
+
+    test('SSE: a message_start without an id gets none', async () => {
+      const { upstreamIds, responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Messages({
+        responseIds,
+        response: sseResponse(
+          sse([{ type: 'message_start', message: { type: 'message', content: [] } }], true)
+        ),
+        usageContext: { ...freeUsageContext, api_kind: 'messages' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const [event] = dataObjects(await readOutputStream(result)) as { message: object }[];
+
+      expect(event.message).not.toHaveProperty('id');
+      expect(upstreamIds).toEqual([]);
+    });
+
+    test('SSE: the read error event carries the usage id once an upstream id was seen', async () => {
+      const { responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Messages({
+        responseIds,
+        response: failingResponse(
+          'text/event-stream',
+          'TimeoutError',
+          sse([{ type: 'message_start', message: { id: UPSTREAM_ID } }], true)
+        ),
+        usageContext: { ...freeUsageContext, api_kind: 'messages' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const events = dataObjects(await readOutputStream(result));
+
+      expect(events).toEqual([
+        { type: 'message_start', message: { id: USAGE_ID } },
+        expect.objectContaining({ type: 'error', id: USAGE_ID }),
+      ]);
+    });
+
+    test('SSE: the read error event has no id when the upstream sent none', async () => {
+      const { responseIds } = idRewrite();
+      const result = await rewriteModelResponse_Messages({
+        responseIds,
+        response: failingResponse('text/event-stream', 'TimeoutError'),
+        usageContext: { ...freeUsageContext, api_kind: 'messages' },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const events = dataObjects(await readOutputStream(result));
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).not.toHaveProperty('id');
+    });
+  });
+
+  describe('rewriteModelResponse', () => {
+    type ClientBody = { id?: string; response?: { id?: string }; message?: { id?: string } };
+    const cases = [
+      {
+        kind: 'chat_completions',
+        json: { id: UPSTREAM_ID, model: 'upstream-model', choices: [] },
+        stream: sse([{ id: UPSTREAM_ID, choices: [] }]),
+        clientId: (body: ClientBody) => body.id,
+      },
+      {
+        kind: 'responses',
+        json: { id: UPSTREAM_ID, model: 'upstream-model', output: [] },
+        stream: sse([{ type: 'response.created', response: { id: UPSTREAM_ID } }], true),
+        clientId: (body: ClientBody) => body.response?.id ?? body.id,
+      },
+      {
+        kind: 'messages',
+        json: { id: UPSTREAM_ID, type: 'message', model: 'upstream-model', content: [] },
+        stream: sse([{ type: 'message_start', message: { id: UPSTREAM_ID } }], true),
+        clientId: (body: ClientBody) => body.message?.id ?? body.id,
+      },
+    ] as const;
+
+    describe.each(cases)('$kind', ({ kind, json, stream, clientId }) => {
+      test.each([false, true])(
+        'returns the logging usage id and reports the upstream id, stream=%s',
+        async isStream => {
+          const upstreamIdCapture = {
+            captureUpstreamId: jest.fn(),
+            captureUpstreamIdFallback: jest.fn(),
+          };
+          const logging = makeLogging({ usage_id: USAGE_ID });
+          const result = await rewriteModelResponse({
+            upstreamIdCapture,
+            response: isStream ? sseResponse(stream) : jsonResponse(json),
+            model: 'requested-model',
+            providerId: 'openrouter',
+            kind,
+            isFree: false,
+            userByok: false,
+            customLlmPricing: null,
+            logging,
+            responseTransforms: null,
+          });
+          const body = isStream
+            ? (dataObjects(await readOutputStream(result))[0] as ClientBody)
+            : await result.json();
+
+          expect(clientId(body)).toBe(USAGE_ID);
+          expect(upstreamIdCapture.captureUpstreamId).toHaveBeenCalledTimes(1);
+          expect(upstreamIdCapture.captureUpstreamId).toHaveBeenCalledWith(UPSTREAM_ID);
+        }
+      );
+    });
+  });
 });

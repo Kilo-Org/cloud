@@ -9,6 +9,7 @@ import { organizations, platform_integrations, type User } from '@kilocode/db/sc
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { TEST_SLACK_CREDENTIAL_KEYSET_JSON } from '@/lib/integrations/platforms/slack/credential-test-keyset';
 
 const mockInstallations = new Map<string, unknown>();
 const mockIdentityLinks = new Map<string, Set<string>>();
@@ -33,25 +34,16 @@ const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true)
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => {
-  // Test-only envelope keyset; a jest factory cannot import the module above.
-  const slackTestKeyset = jest.requireActual(
-    '@/lib/integrations/platforms/slack/credential-test-keyset'
-  ) as { TEST_SLACK_CREDENTIAL_KEYSET_JSON: string };
-  return {
-    ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-    LINEAR_CLIENT_ID: 'test-linear-client-id',
-    LINEAR_CLIENT_SECRET: 'test-linear-client-secret',
-    SLACK_CLIENT_ID: 'test-slack-client-id',
-    SLACK_CLIENT_SECRET: 'test-slack-client-secret',
-    SLACK_CREDENTIAL_KEYSET_JSON: slackTestKeyset.TEST_SLACK_CREDENTIAL_KEYSET_JSON,
-  };
-});
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
+  LINEAR_CLIENT_ID: 'test-linear-client-id',
+  SLACK_CLIENT_ID: 'test-slack-client-id',
+}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
@@ -76,8 +68,8 @@ jest.mock('@linear/sdk', () => ({
 jest.mock('@slack/web-api', () => ({
   WebClient: jest.fn(() => ({ oauth: { v2: { access: mockSlackAccess } } })),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(() => ({
       getInstallation: (installationId: string) => mockGetInstallation(installationId),
@@ -86,22 +78,23 @@ jest.mock('@/lib/bot', () => ({
       deleteInstallation: (installationId: string) => mockDeleteInstallation(installationId),
     })),
     getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(async () => undefined),
   unlinkTeamKiloUsers: (state: unknown, platform: string, teamId: string) =>
     mockUnlinkTeamKiloUsers(state, platform, teamId),
 }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
-  verifyLinearBotLinkState: jest.fn(() => null),
+  verifyLinearBotLinkState: jest.fn(async () => null),
 }));
 jest.mock('@/lib/bot/platform-helpers', () => ({
   getPlatformIntegrationById: jest.fn(),
   canKiloUserAccessPlatformIntegration: jest.fn(),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: { require: jest.fn() },
+  getBotPlatform: jest.fn(),
 }));
 jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   consumeProviderOAuthAttempt: (input: unknown) => mockConsumeProviderOAuthAttempt(input),
@@ -110,8 +103,8 @@ jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
-const createProviderState = (userId: string, platform: 'linear' | 'slack') =>
-  createOAuthState(`user_${userId}`, userId, undefined, {
+const createProviderState = async (userId: string, platform: 'linear' | 'slack') =>
+  await createOAuthState(`user_${userId}`, userId, undefined, {
     provider: platform,
     purpose: 'provider_install',
   });
@@ -181,6 +174,12 @@ let owner: User;
 let otherOwner: User;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    LINEAR_CLIENT_SECRET: 'fixture-linear-client-secret',
+    SLACK_CLIENT_SECRET: 'fixture-slack-client-secret',
+    SLACK_CREDENTIAL_KEYSET_JSON: TEST_SLACK_CREDENTIAL_KEYSET_JSON,
+  });
   mockInstallations.clear();
   mockIdentityLinks.clear();
   jest.clearAllMocks();
@@ -224,6 +223,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   for (const user of [owner, otherOwner]) {
     await db
       .delete(platform_integrations)
@@ -239,7 +239,7 @@ describe('Linear install callback against the real integration row', () => {
 
     const response = await callCallback(
       'linear',
-      `?code=abc&state=${createProviderState(otherOwner.id, 'linear')}`
+      `?code=abc&state=${await createProviderState(otherOwner.id, 'linear')}`
     );
 
     expect(redirectPath(response)).toBe('/integrations/linear?error=workspace_already_connected');
@@ -266,7 +266,7 @@ describe('Linear install callback against the real integration row', () => {
 
     const response = await callCallback(
       'linear',
-      `?code=abc&state=${createProviderState(otherOwner.id, 'linear')}`
+      `?code=abc&state=${await createProviderState(otherOwner.id, 'linear')}`
     );
 
     expect(redirectPath(response)).toBe('/integrations/linear?success=installed');
@@ -294,7 +294,7 @@ describe('Slack install callback against the real integration row', () => {
 
     const response = await callCallback(
       'slack',
-      `?code=abc&state=${createProviderState(otherOwner.id, 'slack')}`
+      `?code=abc&state=${await createProviderState(otherOwner.id, 'slack')}`
     );
 
     expect(redirectPath(response)).toBe('/integrations/slack?error=workspace_already_connected');
@@ -330,7 +330,7 @@ describe('Slack install callback against the real integration row', () => {
 
     const response = await callCallback(
       'slack',
-      `?code=abc&state=${createProviderState(otherOwner.id, 'slack')}`
+      `?code=abc&state=${await createProviderState(otherOwner.id, 'slack')}`
     );
 
     expect(redirectPath(response)).toBe('/integrations/slack?error=workspace_already_connected');
@@ -377,7 +377,7 @@ describe('Slack install callback against the real integration row', () => {
 
     const response = await callCallback(
       'slack',
-      `?code=abc&state=${createProviderState(otherOwner.id, 'slack')}`
+      `?code=abc&state=${await createProviderState(otherOwner.id, 'slack')}`
     );
 
     expect(redirectPath(response)).toBe('/integrations/slack?error=workspace_already_connected');
@@ -420,7 +420,7 @@ describe('Slack install callback against the real integration row', () => {
 
     const response = await callCallback(
       'slack',
-      `?code=abc&state=${createProviderState(otherOwner.id, 'slack')}`
+      `?code=abc&state=${await createProviderState(otherOwner.id, 'slack')}`
     );
 
     expect(redirectPath(response)).toBe('/integrations/slack?success=installed');
@@ -457,7 +457,7 @@ describe('Slack install callback against the real integration row', () => {
 
     const response = await callCallback(
       'slack',
-      `?code=abc&state=${createProviderState(otherOwner.id, 'slack')}`
+      `?code=abc&state=${await createProviderState(otherOwner.id, 'slack')}`
     );
 
     expect(redirectPath(response)).toBe('/integrations/slack?success=installed');
@@ -492,7 +492,7 @@ describe('Slack install callback against the real integration row', () => {
           metadata: { model_slug: 'test/selected-model' },
         })
         .returning();
-      const state = createOAuthState(`org_${organization.id}`, otherOwner.id, undefined, {
+      const state = await createOAuthState(`org_${organization.id}`, otherOwner.id, undefined, {
         provider: 'slack',
         purpose: 'provider_install',
       });
@@ -535,13 +535,13 @@ test.each(['slack', 'linear'] as const)(
 
     const winner = callCallback(
       platform,
-      `?code=first&state=${createProviderState(owner.id, platform)}`
+      `?code=first&state=${await createProviderState(owner.id, platform)}`
     );
     await firstWrite.promise;
     const storedInstallation = mockInstallations.get(installationId);
     const contender = callCallback(
       platform,
-      `?code=second&state=${createProviderState(otherOwner.id, platform)}`
+      `?code=second&state=${await createProviderState(otherOwner.id, platform)}`
     );
 
     const abort = new AbortController();

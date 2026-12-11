@@ -244,8 +244,6 @@ function withEnrichmentAndConnectionId(
   const status = effectiveStatus(row.status, current?.status);
   return {
     id: row.id,
-    // Sticky attention: a non-attention WS status must not clear a held
-    // question/permission. "stored" for WS paths is the cached row status.
     status,
     // The tray title is DB-authoritative (the router enriches it from
     // cli_sessions_v2), so once a row has been through a tRPC fetch a heartbeat's
@@ -352,9 +350,21 @@ export function applySessionStatusUpdated(
 ): CachedActiveSession[] {
   const scheduledAt = update.status === 'scheduled' ? (update.scheduledAt ?? undefined) : undefined;
   const statusUpdatedAt = update.statusUpdatedAt;
+  const updateAt =
+    statusUpdatedAt === undefined ? undefined : parseTimestamp(statusUpdatedAt).getTime();
   return current.map(row => {
     if (row.id !== update.sessionId) {
       return row;
+    }
+    // A delayed event that predates the row the server already returned must
+    // not undo that newer status: the event says "needs input" while the row
+    // already moved on, and applying it would hold the row there until the next
+    // refresh. An event without a usable time keeps the old behaviour.
+    if (updateAt !== undefined && Number.isFinite(updateAt) && row.statusUpdatedAt !== undefined) {
+      const rowAt = parseTimestamp(row.statusUpdatedAt).getTime();
+      if (Number.isFinite(rowAt) && updateAt < rowAt) {
+        return row;
+      }
     }
     if (
       row.status === update.status &&

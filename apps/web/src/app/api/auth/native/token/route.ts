@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -18,7 +19,7 @@ import {
   hosted_domain_specials,
   SIGNUP_STEP_UP_METHODS,
 } from '@kilocode/web-shared/lib/auth/constants';
-import { consumeSignInTicket } from '@/lib/auth/passkey';
+import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   createOrUpdateUser,
@@ -28,25 +29,34 @@ import {
   type CreateOrUpdateUserResult,
 } from '@/lib/user';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
-  requireAdmissionPayload,
+  classifyAdmissionPayload,
   countAdmissionCondition,
+  reportAttestedKeyCollision,
+  requireAdmissionPayload,
   verifyAdmissionAsync,
   persistAttestedKey,
   KeyCollisionError,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import {
+  startNativeTokenTelemetry,
+  type NativeTokenTelemetry,
+} from '@/lib/auth/native-admission-telemetry';
+import {
   createDeviceSession,
   issueSessionCredentials,
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
   revokeDeviceSession,
+  type DeviceSessionClaim,
 } from '@/lib/auth/device-sessions';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import {
   isNativeTokenAddressRateLimited,
   isNativeTokenUserRateLimited,
@@ -59,7 +69,14 @@ import {
 } from '@/lib/auth/pending-link';
 import { captureMessage } from '@sentry/nextjs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
+import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
+import { nativeSignInDevice } from '@/lib/auth/sign-in-context';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  auditAuthRoute,
+  authAuditRequestFromHeaders,
+  type AuthAuditAttempt,
+} from '@/lib/auth/auth-audit';
 
 const posthogClient = PostHogClient();
 
@@ -154,9 +171,33 @@ async function userRateLimitResponse(request: Request, kiloUserId: string) {
   return undefined;
 }
 
+/**
+ * Checks a sign-in whose credentials this response delivers for a new device
+ * on a new network. The check runs after the response and never fails it.
+ */
+function checkNativeSignIn(
+  request: Request,
+  user: User,
+  method: string,
+  admission: VerifyAdmissionOk
+) {
+  return scheduleNewSignInCheck({
+    user,
+    method,
+    device: nativeSignInDevice(admission),
+    headers: request.headers,
+  });
+}
+
+/**
+ * Refuses a provider identity whose account is blocked or not eligible. The
+ * account it names becomes the attempt's subject, so a refusal row carries
+ * that account and its email.
+ */
 async function checkExistingProviderAccount(
   provider: 'apple' | 'google',
-  providerAccountId: string
+  providerAccountId: string,
+  attempt: AuthAuditAttempt
 ) {
   const userId = await findUserIdByAuthProvider(provider, providerAccountId);
   if (!userId) {
@@ -166,6 +207,8 @@ async function checkExistingProviderAccount(
   if (!user) {
     throw new Error(`Auth provider references missing user ${userId}`);
   }
+  attempt.userId = user.id;
+  attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
@@ -174,19 +217,24 @@ async function checkExistingProviderAccount(
 }
 
 /**
- * Mint the long-lived credential returned to a sign-in that does not receive a
+ * Mint the 30-day credential returned to a sign-in that does not receive a
  * refresh pair. The response shape stays the same, and the credential carries
  * the device session resolved by the caller.
  */
-function legacyTokenResponse(params: {
+async function legacyTokenResponse(params: {
   user: User;
   deviceSessionId: string;
   created: boolean;
   pendingLink?: PendingLinkResult;
 }) {
   captureMessage('native_token_legacy_long_lived_count: 1');
-  const token = generateApiToken(params.user, { deviceSessionId: params.deviceSessionId });
-  return NextResponse.json(
+  const token = await generateApiToken(
+    params.user,
+    { deviceSessionId: params.deviceSessionId },
+    { expiresIn: TOKEN_EXPIRY.thirtyDays }
+  );
+  // The session is committed and the 30-day key signed before this response exists.
+  const response = NextResponse.json(
     {
       token,
       created: params.created,
@@ -194,6 +242,11 @@ function legacyTokenResponse(params: {
     },
     { status: 200 }
   );
+  const record = credentialIssuanceRecorder();
+  if (record) {
+    await record({ route: 'native_token', returnedRefresh: false });
+  }
+  return response;
 }
 
 const pendingLinkTokenSchema = z.string().trim().min(1).max(512).optional();
@@ -265,19 +318,64 @@ const requestSchema = z.discriminatedUnion('provider', [
  *   503 { error: 'NONCE_STORE_UNAVAILABLE' }
  *   403/503 { error: 'BLOCKED' | 'SSO_ERROR', ssoOrganizationId? }
  *   403 { error: AuthErrorType }
- *   403 { error: 'ADMISSION_REQUIRED' }
+ *   403 { error: 'ADMISSION_REQUIRED', recovery?: 'IOS_ASSERTION_UNKNOWN_KEY' }
+ *       `recovery` appears only when the device's assertion named a key id this
+ *       database has never seen, and only before any provider call, OTP
+ *       reservation, ticket consumption, or settlement. The client may drop its
+ *       stored key id and retry once with a fresh proof; no other refusal
+ *       carries the field.
  *   400 invalid request body
  *   500 admission provider or identity provider infrastructure error
  */
 export const POST = withRestTiming('/api/auth/native/token', async (request: Request) => {
-  const body = await request.json().catch(() => undefined);
+  // One record per request for the allowlisted mobile cohort. Created before
+  // any branch so an early refusal is counted too; every call is a no-op for
+  // other clients. A thrown request is still recorded, as the 500 it surfaces.
+  const telemetry = startNativeTokenTelemetry(request);
+  // One audit row per request, success or the refusal code the response carries.
+  const attempt: AuthAuditAttempt = { action: 'auth.sign_in', metadata: { client: 'native' } };
+  try {
+    const response = await auditAuthRoute(
+      authAuditRequestFromHeaders(request.headers, '/api/auth/native/token'),
+      attempt,
+      () => runNativeTokenExchange(request, telemetry, attempt)
+    );
+    telemetry.emit(response.status);
+    return response;
+  } catch (error) {
+    telemetry.emit(500);
+    throw error;
+  }
+});
+
+async function runNativeTokenExchange(
+  request: Request,
+  telemetry: NativeTokenTelemetry,
+  attempt: AuthAuditAttempt
+): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) {
+    telemetry.requestRejected('legacy_credential_issuance_retired');
+    return refusal;
+  }
+
+  // A body that did not parse is a transport error; a body that parsed but did
+  // not match the schema is a request error. They stay separate so neither is
+  // reported as an admission stage.
+  let parsed = true;
+  const body = await request.json().catch(() => {
+    parsed = false;
+    return undefined;
+  });
   const validation = requestSchema.safeParse(body);
 
   if (!validation.success) {
+    telemetry.requestRejected(parsed ? 'invalid_request' : 'invalid_json');
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
   const data = validation.data;
+  attempt.method = data.provider;
 
   // ── Step 0: Client-address rate limit ────────────────────────────────────
   // Counted before the admission gate so one address cannot spend the provider
@@ -285,6 +383,7 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
   // answered may let the exchange through: a rule that is not configured
   // refuses here, before any of that work, and is reported.
   if (await isNativeTokenAddressRateLimited(request)) {
+    telemetry.addressRateLimited();
     return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
   }
 
@@ -292,6 +391,14 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
   const admissionPayload = requireAdmissionPayload(body);
   if (!admissionPayload) {
     countAdmissionCondition('native_admission_missing');
+    // Only a refused request pays for this second classification: it names the
+    // shape rule that refused, so a record separates an absent field from a
+    // malformed one. The gate above decided; nothing here changes the response.
+    const refusal = classifyAdmissionPayload(body['admission']);
+    // A gate that refused without a matching shape rule cannot happen in
+    // production (both call the same classifier); leaving the branch
+    // unrecorded surfaces it as `incomplete` instead of inventing a reason.
+    if (!refusal.ok) telemetry.admissionMissing(refusal.reason);
     return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
   }
 
@@ -303,11 +410,20 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
     const verified = await verifyAdmissionAsync(admissionPayload);
     if (!verified.ok) {
       countAdmissionCondition('native_admission_refused');
-      return NextResponse.json({ error: verified.errorCode }, { status: 403 });
+      telemetry.admissionRefused(verified.detail);
+      return NextResponse.json(
+        {
+          error: verified.errorCode,
+          ...(verified.recovery ? { recovery: verified.recovery } : {}),
+        },
+        { status: 403 }
+      );
     }
     admissionVerification = verified;
+    telemetry.admissionPassed(verified.platform);
   } catch {
     captureMessage('native_admission_unavailable');
+    telemetry.admissionProviderFault();
     return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 });
   }
 
@@ -321,15 +437,18 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
   let autoLinkToExistingUser: boolean;
 
   if (data.provider === 'passkey') {
-    // The ticket is single-use and short-lived, and was minted only after a
-    // WebAuthn assertion verified against a server-stored challenge, so
-    // redeeming it is the identity proof. A replay consumes no row.
-    const ticket = await consumeSignInTicket(data.ticket);
+    // The ticket is the identity proof: it was minted only after a WebAuthn
+    // assertion verified against a server-stored challenge. It is read here and
+    // redeemed only once this request is going to succeed, so a refusal or a
+    // provider fault below leaves the client's only proof usable.
+    const ticket = await readSignInTicket(data.ticket);
     if (!ticket) {
       return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
     }
 
     const user = await findUserById(ticket.kilo_user_id);
+    attempt.userId = ticket.kilo_user_id;
+    attempt.email = user?.google_user_email ?? null;
     if (!user) {
       return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
     }
@@ -354,16 +473,31 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
     let sessionId: string | undefined;
 
     try {
-      const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
+      // The redemption is the session's claim: it runs after the insert (and
+      // the cap enforcement) inside the session's transaction, so a lost
+      // redemption rolls the session back and resolves to null with nothing
+      // left to revoke — the session-limit eviction rides the same rollback.
+      const claim: DeviceSessionClaim = tx => consumeSignInTicket(data.ticket, tx);
 
       if (data.supportsRefresh) {
         const credentials = await createDeviceSessionWithCredentials({
           userId: user.id,
           userAgent: request.headers.get('user-agent') ?? undefined,
           user,
+          claim,
         });
+        if (!credentials) {
+          return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+        }
         sessionId = credentials.sessionId;
-        return NextResponse.json(
+        // The pending link is resolved only after the redemption settled and
+        // the session committed — the email branch's ordering, so the link is
+        // claimed by the request that owns the ticket.
+        const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
+        await checkNativeSignIn(request, user, 'passkey', admissionVerification);
+
+        // The ticket redemption and the session pair committed before this response exists.
+        const response = NextResponse.json(
           {
             token: credentials.token,
             refreshToken: credentials.refreshToken,
@@ -373,14 +507,26 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
           },
           { status: 200 }
         );
+        const record = credentialIssuanceRecorder();
+        if (record) {
+          await record({ route: 'native_token', returnedRefresh: true });
+        }
+        return response;
       }
 
-      sessionId = await createDeviceSession({
+      const session = await createDeviceSession({
         userId: user.id,
         userAgent: request.headers.get('user-agent') ?? undefined,
+        claim,
       });
+      if (!session) {
+        return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+      }
+      sessionId = session;
+      const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
+      await checkNativeSignIn(request, user, 'passkey', admissionVerification);
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user,
         deviceSessionId: sessionId,
         created: false,
@@ -406,11 +552,17 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
       return NextResponse.json({ error: 'INVALID_TOKEN' }, { status: 401 });
     }
 
+    // The presented address until an account is resolved.
+    attempt.email = verified.email;
     const eligibility = await checkDomainSignInEligibility(verified.email);
     if (!eligibility.ok) {
       return eligibilityResponse(eligibility);
     }
-    const existingAccountResponse = await checkExistingProviderAccount('apple', verified.sub);
+    const existingAccountResponse = await checkExistingProviderAccount(
+      'apple',
+      verified.sub,
+      attempt
+    );
     if (existingAccountResponse) {
       return existingAccountResponse;
     }
@@ -453,11 +605,17 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
       return NextResponse.json({ error: 'INVALID_TOKEN' }, { status: 401 });
     }
 
+    // The presented address until an account is resolved.
+    attempt.email = verified.email;
     const eligibility = await checkDomainSignInEligibility(verified.email);
     if (!eligibility.ok) {
       return eligibilityResponse(eligibility);
     }
-    const existingAccountResponse = await checkExistingProviderAccount('google', verified.sub);
+    const existingAccountResponse = await checkExistingProviderAccount(
+      'google',
+      verified.sub,
+      attempt
+    );
     if (existingAccountResponse) {
       return existingAccountResponse;
     }
@@ -471,8 +629,12 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
       provider_account_id: verified.sub,
       display_name: null,
     };
-    // Verified id token enforces email_verified, so the credential proves the email.
-    autoLinkToExistingUser = true;
+    // A verified id token proves the address only where Google is authoritative for it: a Gmail
+    // address or a Workspace account (`hd`).
+    autoLinkToExistingUser = googleEmailIsAuthoritative(
+      getDeliveredEmailAddress(verified.email),
+      !!verified.hd
+    );
   } else {
     // Email sign-in code path: reserve → settle → commit.
     // The code is bound to the address it was delivered to, so the account is
@@ -480,6 +642,8 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
     // a different address: it settles the alias, and the signup rules refuse it
     // when the normalized address is already taken.
     const existingUser = await findUserBySignInCodeEmail(data.email);
+    attempt.userId = existingUser?.id ?? null;
+    attempt.email = existingUser?.google_user_email ?? data.email;
     const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
 
     const reserveResult = await reserveSignInCode(data.email, data.code, data.challengeId);
@@ -530,6 +694,10 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         true,
         verifyNewAccountAdmission
       );
+      if (result.success) {
+        attempt.userId = result.user.id;
+        attempt.email = result.user.google_user_email;
+      }
       if (!result.success) {
         phase = 'release';
         return settlementFailureResponse(result, args);
@@ -555,6 +723,7 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         admissionVerification.existingKeyUserId !== result.user.id
       ) {
         captureMessage('native_attested_key_ownership_mismatch');
+        countAdmissionCondition('native_admission_refused');
         phase = 'release';
         return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
       }
@@ -575,7 +744,6 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         // Bind key persistence and session creation in one transaction.
         try {
           const combined = await createDeviceSessionWithAttestedKey({
-            userId: result.user.id,
             userAgent: request.headers.get('user-agent') ?? undefined,
             user: result.user,
             verification: admissionVerification,
@@ -588,7 +756,7 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
           };
         } catch (err) {
           if (err instanceof KeyCollisionError) {
-            captureMessage('native_attested_key_cross_user_collision');
+            reportAttestedKeyCollision();
             phase = 'release';
             return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
           }
@@ -600,7 +768,7 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
           await persistAttestedKey(result.user.id, admissionVerification);
         } catch (err) {
           if (err instanceof KeyCollisionError) {
-            captureMessage('native_attested_key_cross_user_collision');
+            reportAttestedKeyCollision();
             phase = 'release';
             return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
           }
@@ -638,9 +806,11 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         posthogClient.capture(result.deferredSignInEvent);
       }
       const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, result.user.id);
+      await checkNativeSignIn(request, result.user, 'email', admissionVerification);
 
       if (preparedCredentials) {
-        return NextResponse.json(
+        // The sign-in code is committed and the pair signed before this response exists.
+        const response = NextResponse.json(
           {
             token: preparedCredentials.token,
             refreshToken: preparedCredentials.refreshToken,
@@ -650,9 +820,14 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
           },
           { status: 200 }
         );
+        const record = credentialIssuanceRecorder();
+        if (record) {
+          await record({ route: 'native_token', returnedRefresh: true });
+        }
+        return response;
       }
 
-      return legacyTokenResponse({
+      return await legacyTokenResponse({
         user: result.user,
         deviceSessionId: preparedSessionId,
         created: result.isNew,
@@ -687,6 +862,10 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
     true,
     verifyNewAccountAdmission
   );
+  if (result.success) {
+    attempt.userId = result.user.id;
+    attempt.email = result.user.google_user_email;
+  }
   if (!result.success) {
     return settlementFailureResponse(result, args);
   }
@@ -715,6 +894,7 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
     admissionVerification.existingKeyUserId !== result.user.id
   ) {
     captureMessage('native_attested_key_ownership_mismatch');
+    countAdmissionCondition('native_admission_refused');
     return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
   }
 
@@ -728,7 +908,6 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
       // Bind key persistence and session creation in one transaction.
       try {
         const combined = await createDeviceSessionWithAttestedKey({
-          userId: result.user.id,
           userAgent: request.headers.get('user-agent') ?? undefined,
           user: result.user,
           verification: admissionVerification,
@@ -741,7 +920,7 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         };
       } catch (err) {
         if (err instanceof KeyCollisionError) {
-          captureMessage('native_attested_key_cross_user_collision');
+          reportAttestedKeyCollision();
           return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
         }
         captureMessage('native_attested_key_persist_failed_after_settlement');
@@ -751,7 +930,7 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         await persistAttestedKey(result.user.id, admissionVerification);
       } catch (err) {
         if (err instanceof KeyCollisionError) {
-          captureMessage('native_attested_key_cross_user_collision');
+          reportAttestedKeyCollision();
           return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
         }
         captureMessage('native_attested_key_persist_failed_after_settlement');
@@ -765,7 +944,9 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
     const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, result.user.id);
 
     if (refreshCredentials) {
-      return NextResponse.json(
+      await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
+      // The attested session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: refreshCredentials.token,
           refreshToken: refreshCredentials.refreshToken,
@@ -775,6 +956,11 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_token', returnedRefresh: true });
+      }
+      return response;
     }
 
     if (data.supportsRefresh) {
@@ -784,7 +970,9 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         user: result.user,
       });
       sessionId = credentials.sessionId;
-      return NextResponse.json(
+      await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
+      // The device session and its signed pair are committed before this response exists.
+      const response = NextResponse.json(
         {
           token: credentials.token,
           refreshToken: credentials.refreshToken,
@@ -794,13 +982,19 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'native_token', returnedRefresh: true });
+      }
+      return response;
     }
 
     sessionId ??= await createDeviceSession({
       userId: result.user.id,
       userAgent: request.headers.get('user-agent') ?? undefined,
     });
-    return legacyTokenResponse({
+    await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
+    return await legacyTokenResponse({
       user: result.user,
       deviceSessionId: sessionId,
       created: result.isNew,
@@ -810,4 +1004,4 @@ export const POST = withRestTiming('/api/auth/native/token', async (request: Req
     await revokeAbandonedSession(sessionId);
     throw error;
   }
-});
+}

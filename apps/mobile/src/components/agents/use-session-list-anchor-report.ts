@@ -26,14 +26,17 @@ const ANCHOR_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 50 } satisfies 
 function firstViewableAnchorMessageId<T>(viewableItems: readonly ViewToken<T>[]): string | null {
   let bestIndex = Number.POSITIVE_INFINITY;
   let bestId: string | null = null;
-  for (const token of viewableItems.filter(entry => entry.isViewable)) {
-    // Only the session screen passes `onAnchorChange`, always with transcript
-    // items; the assertion is confined to that path.
-    const id = getSessionTranscriptItemMessageId(token.item as SessionTranscriptItem);
+  for (const token of viewableItems) {
     const index = token.index ?? Number.POSITIVE_INFINITY;
-    if (id !== null && index < bestIndex) {
-      bestIndex = index;
-      bestId = id;
+    // FlashList resolves delayed viewability indices against the current data.
+    if (token.isViewable && token.item !== undefined && index < bestIndex) {
+      // Only the session screen passes `onAnchorChange`, always with transcript
+      // items; the assertion is confined to that path.
+      const id = getSessionTranscriptItemMessageId(token.item as SessionTranscriptItem);
+      if (id !== null) {
+        bestIndex = index;
+        bestId = id;
+      }
     }
   }
   return bestId;

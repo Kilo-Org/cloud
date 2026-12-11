@@ -1,0 +1,508 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  FEED_FETCH_TIMEOUT_MS,
+  FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
+  FEED_MAX_FUTURE_MS,
+  FEED_MAX_RETRY_MS,
+  FEED_REFRESH_AFTER_MS,
+  FEED_RETRY_MS,
+  FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
+  FEED_WAIT_AFTER_MS,
+  createVerifier,
+  type VerifyResult,
+} from '../src/index';
+import { maxHeadAgeForLifetime } from '../src/revocation';
+import {
+  SCOPE,
+  UTS_FEED_KID,
+  UTS_ISSUER,
+  bearer,
+  createIssuer,
+  drain,
+  emptyList,
+  freezeHeartbeats,
+  gate,
+  harness,
+  nowSeconds,
+  sign,
+  utsClaims,
+  type Harness,
+} from './helpers';
+
+// Design 5.6 and 7: request-driven revalidation of the revocation feed, the head and list checks,
+// and the head-age limits.
+
+let h: Harness;
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+  h = await harness();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function advance(ms: number): void {
+  vi.setSystemTime(Date.now() + ms);
+}
+
+/** A UTS access token living `lifetimeSeconds`, issued now. */
+async function verify(lifetimeSeconds = 600): Promise<VerifyResult> {
+  const token = await sign(h.uts, utsClaims({ exp: nowSeconds() + lifetimeSeconds }));
+  return await h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+}
+
+const unavailable = {
+  ok: false,
+  status: 503,
+  error: 'temporarily_unavailable',
+  reason: 'feed_unavailable',
+};
+
+describe('request-driven revalidation', () => {
+  // `waits`: whether the request waits for the fetch it starts (held open by a gate) or answers
+  // from its copy while the fetch runs in the background under its waitUntil.
+  it.each([
+    ['a request inside 10 s of the last fetch uses the copy', FEED_REFRESH_AFTER_MS - 1, 1, false],
+    [
+      'a request 10 s after the last fetch answers at once and refreshes in the background',
+      FEED_REFRESH_AFTER_MS,
+      2,
+      false,
+    ],
+    ['a request with a head over 30 s old waits for the refresh', FEED_WAIT_AFTER_MS + 1, 2, true],
+  ])('%s', async (_name, after, fetches, waits) => {
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(h.feed.calls).toBe(1);
+    advance(after);
+    const held = gate();
+    h.feed.gate = held;
+    let settled = false;
+    const pending = verify().then(result => {
+      settled = true;
+      return result;
+    });
+    if (waits) {
+      await vi.waitFor(() => expect(h.feed.calls).toBe(fetches));
+      expect(settled).toBe(false);
+      held.release();
+      expect(await pending).toMatchObject({ ok: true });
+    } else {
+      expect(await pending).toMatchObject({ ok: true });
+      expect(h.background).toHaveLength(fetches - 1);
+      held.release();
+    }
+    await drain(h.background);
+    expect(h.feed.calls).toBe(fetches);
+  });
+
+  it('fetches the list only when the head names a new hash, and applies it', async () => {
+    await verify();
+    advance(FEED_REFRESH_AFTER_MS);
+    await verify();
+    await drain(h.background);
+    expect(h.feed.listsSent).toBe(1);
+
+    h.feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    advance(FEED_REFRESH_AFTER_MS);
+    await verify();
+    await drain(h.background);
+    expect(h.feed.listsSent).toBe(2);
+    expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+  });
+
+  it('rejects an issued child as soon as its distinct workflow root is revoked', async () => {
+    const root = '96e54677-4ce1-448f-9bdd-d6fed6443364';
+    const token = await sign(h.uts, {
+      ...utsClaims({ exp: nowSeconds() + 300, sid: 'child-1' }),
+      workflow_grant: true,
+      workflow_root: root,
+    });
+    const use = () => h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+    expect(await use()).toMatchObject({ ok: true });
+    h.feed.list = { ...emptyList(), revokedSids: new Set([root]) };
+    advance(FEED_WAIT_AFTER_MS + 1);
+    expect(await use()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+  });
+
+  it('preserves the signed bot purpose and provider for the inference receiver', async () => {
+    const scope = 'kilo-gateway:inference';
+    const sid = '60223b50-29a9-491c-aa4e-22e9921874bf';
+    const signed = await sign(
+      h.uts,
+      utsClaims({
+        aud: 'kilo-gateway',
+        scope,
+        sid,
+        exp: nowSeconds() + 300,
+        workflow_grant: true,
+        workflow_root: '96e54677-4ce1-448f-9bdd-d6fed6443364',
+        target: `workspace_${sid}`,
+        bot_purpose: 'discord-bot',
+        bot_provider: 'discord',
+      })
+    );
+    const verifier = createVerifier({
+      audience: 'kilo-gateway',
+      environment: 'production',
+      resourceMetadataUrl: 'https://example.test/resource',
+      uts: {
+        issuer: UTS_ISSUER,
+        jwks: h.utsJwks.source,
+        scopeRegistry: () => ({ requiresSession: true, patEligible: false }),
+        revocation: h.feed.source,
+      },
+    });
+    expect(await verifier.verify(bearer(signed), { issuer: 'uts', scope }, h.ctx)).toMatchObject({
+      ok: true,
+      claims: { bot_purpose: 'discord-bot', bot_provider: 'discord' },
+    });
+  });
+
+  it('re-checks the token time after a wait for the feed, so a token past its skew never passes', async () => {
+    const now = nowSeconds();
+    // Valid by 1 s when the request starts (the 60 s skew), expired after the 2 s wait below.
+    const token = await sign(h.uts, utsClaims({ iat: now - 300, exp: now - 59 }));
+    h.feed.gate = gate();
+    const pending = h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+    await vi.waitFor(() => expect(h.feed.calls).toBe(1));
+    advance(2_000);
+    h.feed.gate.release();
+    expect(await pending).toMatchObject({ ok: false, status: 401, reason: 'expired' });
+  });
+
+  it('merges concurrent cold reads into one fetch', async () => {
+    h.feed.gate = gate();
+    const pending = Array.from({ length: 10 }, () => verify());
+    await vi.waitFor(() => expect(h.feed.calls).toBe(1));
+    h.feed.gate.release();
+    const results = await Promise.all(pending);
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(h.feed.calls).toBe(1);
+    expect(h.utsJwks.calls).toBe(1);
+  });
+});
+
+describe('heads and lists that do not count', () => {
+  it('counts a fetched head over 30 s old as a failed fetch', async () => {
+    h.feed.headAgeMs = FEED_MAX_FETCHED_HEAD_AGE_MS + 1_000;
+    expect(await verify()).toMatchObject(unavailable);
+  });
+
+  it('refuses a head older than the one it holds', async () => {
+    const firstHeadAt = Date.now();
+    await verify();
+    advance(FEED_REFRESH_AFTER_MS);
+    h.feed.headIssuedAt = firstHeadAt - 1_000;
+    h.feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    await verify();
+    await drain(h.background);
+    // The replayed head was dropped, so its list never applied.
+    expect(await verify()).toMatchObject({ ok: true });
+  });
+
+  it('keeps the held list when a head of the same second covers another list', async () => {
+    h.feed.headIssuedAt = Date.now();
+    h.feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(await verify()).toMatchObject({ ok: false, reason: 'revoked_session' });
+    // The other feed object signed, in the same second, a list without that revocation.
+    h.feed.list = emptyList();
+    advance(FEED_REFRESH_AFTER_MS);
+    await verify();
+    await drain(h.background);
+    expect(h.feed.listsSent).toBe(2);
+    expect(await verify()).toMatchObject({ ok: false, reason: 'revoked_session' });
+    // A head of a later second decides, after the retry wait.
+    h.feed.headIssuedAt = null;
+    advance(FEED_RETRY_MS);
+    await verify();
+    await drain(h.background);
+    expect(await verify()).toMatchObject({ ok: true });
+  });
+
+  it('answers 503 once a hung first fetch passes its timeout', async () => {
+    h.feed.mode = 'hang';
+    const pending = verify();
+    await vi.waitFor(() => expect(h.feed.calls).toBe(1));
+    advance(FEED_FETCH_TIMEOUT_MS);
+    expect(await pending).toMatchObject(unavailable);
+  });
+
+  it('outlasts the feed Worker fail-over, so a head after the first object’s 1 s still counts', async () => {
+    // The feed Worker reads its second object when the first misses 1 s; a 1 s verifier budget
+    // would turn that normal fail-over into 503. Advance the fake clock past 1 s before resolving
+    // the stubbed head fetch to prove the 2.5 s fetch deadline stays open.
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const head = h.feed.source.head.bind(h.feed.source);
+    vi.spyOn(h.feed.source, 'head').mockImplementation(async signal => {
+      entered.resolve();
+      await gate.promise;
+      return await head(signal);
+    });
+    const pending = verify();
+    await entered.promise;
+    advance(1_100);
+    gate.resolve();
+    expect(await pending).toMatchObject({ ok: true });
+  });
+
+  it('gives a changed-list fetch its own timeout budget so the waiting caller gets the fresh list', async () => {
+    // Seed a warm feed first, age past FEED_WAIT_AFTER_MS so the next request waits on refresh,
+    // then publish a changed list whose head and list fetches each take 1.3 s (2.6 s combined >
+    // one 2.5 s head budget). The attempt extends its deadline when the list stage starts, so the
+    // original waiting request itself returns the new revocation instead of 503.
+    expect(await verify()).toMatchObject({ ok: true });
+    h.feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    const headEntered = Promise.withResolvers<void>();
+    const headGate = Promise.withResolvers<void>();
+    const listEntered = Promise.withResolvers<void>();
+    const listGate = Promise.withResolvers<void>();
+    const head = h.feed.source.head.bind(h.feed.source);
+    const list = h.feed.source.list.bind(h.feed.source);
+    vi.spyOn(h.feed.source, 'head').mockImplementation(async signal => {
+      headEntered.resolve();
+      await headGate.promise;
+      return await head(signal);
+    });
+    vi.spyOn(h.feed.source, 'list').mockImplementation(async (hash, signal) => {
+      listEntered.resolve();
+      await listGate.promise;
+      return await list(hash, signal);
+    });
+    advance(61_000);
+    const pending = verify();
+    await headEntered.promise;
+    advance(1_300);
+    headGate.resolve();
+    await listEntered.promise;
+    advance(1_300);
+    // Let the real 25 ms waiter tick past the original 2.5 s head deadline while the list is still
+    // gated so the test proves the extended list deadline keeps the caller waiting instead of 503.
+    const waiterTick = Promise.withResolvers<void>();
+    setTimeout(() => waiterTick.resolve(), 40);
+    await waiterTick.promise;
+    listGate.resolve();
+    expect(await pending).toMatchObject({ ok: false, reason: 'revoked_session' });
+  });
+
+  it.each<[string, (h: Harness) => Promise<void> | void]>([
+    [
+      'a head signed by a key the UTS key set does not hold',
+      async h => {
+        h.feed.signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+      },
+    ],
+    [
+      'a head signed by a UTS token key',
+      h => {
+        h.feed.signer = h.uts;
+      },
+    ],
+    [
+      'a head under a feed kid but signed by another key',
+      async h => {
+        h.feed.signer = { ...(await createIssuer(UTS_ISSUER)), kid: h.feedSigner.kid };
+      },
+    ],
+    [
+      'a head with a crit header',
+      h => {
+        h.feed.header = { crit: ['exp'] };
+      },
+    ],
+    [
+      'a head of another JWS type',
+      h => {
+        h.feed.header = { typ: 'at+jwt' };
+      },
+    ],
+    [
+      'list bytes that do not match the head hash',
+      h => {
+        h.feed.tamperList = true;
+      },
+    ],
+  ])('counts %s as a failed fetch', async (_name, setup) => {
+    await setup(h);
+    expect(await verify()).toMatchObject(unavailable);
+    expect(h.feed.calls).toBe(1);
+  });
+});
+
+describe('heads from the future (design 5.6 clock skew)', () => {
+  it('counts a head more than 5 s in the future as a failed fetch', async () => {
+    // The design 5.6 clock skew is 5 s.
+    expect(FEED_MAX_FUTURE_MS).toBe(5_000);
+    h.feed.headIssuedAt = Date.now() + 6_000;
+    expect(await verify()).toMatchObject(unavailable);
+  });
+
+  it('takes a head up to 5 s in the future, but ages it from its fetch time', async () => {
+    h.feed.headIssuedAt = Date.now() + 5_000;
+    expect(await verify(3600)).toMatchObject({ ok: true });
+    h.feed.mode = 'fail';
+    // A 1-hour token refuses 60 s after the fetch, not 65 s.
+    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    expect(await verify(3600)).toMatchObject(unavailable);
+  });
+});
+
+describe('head-age limits while the feed is down', () => {
+  it.each(['workflow_grant', 'sandbox_grant'])(
+    'fails closed for %s after an unseen revocation, as every credential class does',
+    async marker => {
+      const token = await sign(h.uts, {
+        ...utsClaims({ exp: nowSeconds() + 300, client_id: 'kilo-web', sid: 'durable-grant-1' }),
+        [marker]: true,
+        act: { sub: 'web' },
+        req: 'web',
+      });
+      const use = () => h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+      expect(await use()).toMatchObject({ ok: true });
+      h.feed.list = { ...emptyList(), revokedSids: new Set(['durable-grant-1']) };
+      h.feed.mode = 'fail';
+      advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+      expect(await use()).toMatchObject(unavailable);
+      // One ceiling for every credential: a direct short bearer refuses the same head.
+      expect(await verify(300)).toMatchObject(unavailable);
+      h.feed.mode = 'ok';
+      advance(FEED_MAX_RETRY_MS + 1);
+      expect(await use()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    }
+  );
+
+  it.each([
+    [
+      'a 10-minute token accepts a head at its ceiling',
+      600,
+      FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
+      { ok: true },
+    ],
+    [
+      'a 10-minute token refuses a head past its ceiling',
+      600,
+      FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
+      unavailable,
+    ],
+    [
+      'a 1-hour CI token accepts a head at its ceiling',
+      3600,
+      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+      { ok: true },
+    ],
+    [
+      'a 1-hour CI token refuses a head past its ceiling',
+      3600,
+      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
+      unavailable,
+    ],
+  ])('%s', async (_name, lifetime, headAge, expected) => {
+    await verify(lifetime);
+    h.feed.mode = 'fail';
+    advance(headAge);
+    expect(await verify(lifetime)).toMatchObject(expected);
+  });
+
+  it('refuses a long-lived credential past its ceiling even when the copy was just checked', async () => {
+    await verify(3600);
+    h.feed.mode = 'fail';
+    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS - 1);
+    expect(await verify(3600)).toMatchObject({ ok: true });
+    advance(2);
+    expect(await verify(3600)).toMatchObject(unavailable);
+  });
+
+  it('sends Retry-After until the next fetch and does not retry inside the backoff', async () => {
+    await verify(3600);
+    h.feed.mode = 'fail';
+    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    const refused = await verify(3600);
+    if (refused.ok) throw new Error('expected a failure');
+    expect(refused.headers['retry-after']).toBe(String(FEED_RETRY_MS / 1000));
+    const calls = h.feed.calls;
+    await verify(3600);
+    expect(h.feed.calls).toBe(calls);
+  });
+
+  it('extends the warm feed retry interval when the HTTPS source is throttled', async () => {
+    await verify(3600);
+    const head = vi.spyOn(h.feed.source, 'head');
+    head.mockRejectedValueOnce(
+      Object.assign(new Error('feed answered HTTP 503'), { retryAfterSeconds: 10 })
+    );
+    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '10' } });
+    advance(FEED_RETRY_MS);
+    expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '5' } });
+    expect(head).toHaveBeenCalledTimes(1);
+    advance(5_000);
+    expect(await verify(3600)).toMatchObject({ ok: true });
+    expect(head).toHaveBeenCalledTimes(2);
+  });
+
+  it('doubles the retry wait per failure, clamped so a probe runs before the ceiling', async () => {
+    await verify();
+    h.feed.mode = 'fail';
+    advance(FEED_WAIT_AFTER_MS + 1);
+    const waits: number[] = [];
+    // Two doublings fit inside the held copy's lifetime: 5 s, then 10 s.
+    for (const wait of [5_000, 10_000]) {
+      const calls = h.feed.calls;
+      expect(await verify()).toMatchObject({ ok: true });
+      expect(h.feed.calls).toBe(calls + 1);
+      advance(wait - 1);
+      expect(await verify()).toMatchObject({ ok: true });
+      expect(h.feed.calls).toBe(calls + 1);
+      advance(1);
+      waits.push(wait);
+    }
+    expect(waits).toEqual([5_000, 10_000]);
+    // At 46 s the next pause would double to 20 s and pass the ceiling, so it is clamped to the
+    // 9 s the held copy has left: the probe runs at the ceiling instead of being suppressed past
+    // it. A pause that is not clamped would answer the 53 s request from the copy with no fetch.
+    const calls = h.feed.calls;
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(h.feed.calls).toBe(calls + 1);
+    advance(7_000);
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(h.feed.calls).toBe(calls + 1);
+    // At 56 s a 20-second pause would still hold; the clamped 9-second one has expired, so the
+    // probe runs. Past the ceiling every credential refuses, on the cold 5-second retry floor.
+    advance(3_000);
+    const closed = await verify();
+    expect(h.feed.calls).toBe(calls + 2);
+    if (closed.ok) throw new Error('expected a failure');
+    expect(closed).toMatchObject(unavailable);
+    expect(closed.headers['retry-after']).toBe('5');
+  });
+
+  it('chooses the limit by token lifetime', () => {
+    expect(maxHeadAgeForLifetime(600)).toBe(FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS);
+    expect(maxHeadAgeForLifetime(601)).toBe(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS);
+  });
+});
+
+describe('a cancelled request', () => {
+  it('cannot make the feed refetch sooner than its retry wait', async () => {
+    await verify();
+    freezeHeartbeats();
+    h.feed.mode = 'hang';
+    const token = await sign(h.uts, utsClaims());
+    advance(FEED_REFRESH_AFTER_MS);
+    // Each request starts or meets a background refresh that its cancelled owner never answers;
+    // 1.5 s apart, past the 1 s abandonment mark, while the copy is under 30 s old.
+    const windowMs = 18_000;
+    const results: VerifyResult[] = [];
+    for (let elapsed = 0; elapsed <= windowMs; elapsed += 1_500) {
+      results.push(await h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx));
+      advance(1_500);
+    }
+    expect(results.every(result => result.ok)).toBe(true);
+    // At most one fetch per retry wait: the cold fetch plus one per started 5 s.
+    expect(h.feed.calls - 1).toBeLessThanOrEqual(Math.ceil(windowMs / FEED_RETRY_MS));
+  });
+});

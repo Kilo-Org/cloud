@@ -105,7 +105,8 @@ test(
         undefined,
         `pwd > ${JSON.stringify(marker)}`
       );
-      for (let i = 0; i < 20 && !fs.existsSync(marker); i++) await sleep(50);
+      const markerDeadline = startupDeadline();
+      while (!fs.existsSync(marker) && Date.now() < markerDeadline) await sleep(50);
       assert.equal(fs.readFileSync(marker, 'utf8').trim(), repoRoot);
       assert.doesNotMatch(
         tmuxOutput('capture-pane', '-p', '-J', '-t', `${sessionName}:${windowIndex}.0`),
@@ -158,6 +159,16 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// Bound startup polls by wall clock, not by an iteration count. Starting a tmux
+// server, a login-shell wrapper, a pty client or a fixture process can take far
+// longer than a handful of polls on a loaded CI machine, which turned those
+// fixed counts into flakes.
+const STARTUP_DEADLINE_MS = 15_000;
+
+function startupDeadline(): number {
+  return Date.now() + STARTUP_DEADLINE_MS;
+}
+
 test(
   'captureServicePane follows a service after the dashboard moves its pane',
   { skip: !hasTmux },
@@ -192,14 +203,13 @@ test(
       assert.match(captureServicePane(sessionName, serviceName, 20), /worktree-mobile-pane/);
       pipeServicePane(sessionName, serviceName, buildFollowLogPipeCommand(output, followOutput));
       tmux('send-keys', '-t', `${sessionName}:0.1`, 'printf "followed-pane\\n"', 'Enter');
-      for (
-        let i = 0;
-        i < 60 &&
+      const followDeadline = startupDeadline();
+      while (
         (!fs.existsSync(followOutput) ||
           !fs.readFileSync(followOutput, 'utf8').includes('followed-pane') ||
           !fs.existsSync(output) ||
-          !fs.readFileSync(output, 'utf8').includes('followed-pane'));
-        i++
+          !fs.readFileSync(output, 'utf8').includes('followed-pane')) &&
+        Date.now() < followDeadline
       ) {
         execFileSync('sleep', ['0.05']);
       }
@@ -207,11 +217,10 @@ test(
       assert.match(fs.readFileSync(followOutput, 'utf8'), /followed-pane/);
       pipeServicePane(sessionName, serviceName, buildLogPipeCommand(output));
       tmux('send-keys', '-t', `${sessionName}:0.1`, 'printf "replacement-pane\\n"', 'Enter');
-      for (
-        let i = 0;
-        i < 60 &&
-        (!fs.existsSync(output) || !fs.readFileSync(output, 'utf8').includes('replacement-pane'));
-        i++
+      const replacementDeadline = startupDeadline();
+      while (
+        (!fs.existsSync(output) || !fs.readFileSync(output, 'utf8').includes('replacement-pane')) &&
+        Date.now() < replacementDeadline
       ) {
         execFileSync('sleep', ['0.05']);
       }
@@ -306,7 +315,7 @@ test(
 test(
   'breakPane creates the window in the requested session when a real foreign client is attached',
   { skip: !hasTmux || !hasScript },
-  () => {
+  async () => {
     const sessionName = `kilo-tmux-test-${process.pid}-${Date.now()}`;
     const decoySession = `kilo-tmux-test-decoy-${process.pid}-${Date.now()}`;
     const serviceName = 'nextjs';
@@ -344,9 +353,17 @@ test(
 
     const savedTmux = process.env.TMUX;
     try {
-      // Wait for the decoy client to attach (up to 2 s).
+      // Wait for the decoy client to attach, bounded by wall clock rather than
+      // a loop count: starting script, tmux and the client can take seconds on
+      // a loaded machine.
       let clientReady = false;
-      for (let i = 0; i < 20 && !clientReady; i++) {
+      const clientDeadline = startupDeadline();
+      while (!clientReady && Date.now() < clientDeadline) {
+        if (clientProc.exitCode !== null || clientProc.signalCode !== null) {
+          assert.fail(
+            `decoy tmux client exited (code ${clientProc.exitCode}, signal ${clientProc.signalCode}) before attaching to ${decoySession}`
+          );
+        }
         try {
           const attached = tmuxOutput(
             'display-message',
@@ -359,7 +376,7 @@ test(
         } catch {
           // Session not yet visible.
         }
-        if (!clientReady) execFileSync('sleep', ['0.1']);
+        if (!clientReady) await sleep(100);
       }
       assert.ok(clientReady, 'decoy session must have an attached client');
 
@@ -497,16 +514,16 @@ test(
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-tmux-test-env-'));
     const marker = path.join(tempDir, 'env-value');
     const envValue = "space ' quote $dollar; semicolon";
-    const fakeTsx = path.join(tempDir, 'tsx');
+    const fakeNode = path.join(tempDir, 'node');
     const foregroundProcess = path.join(tempDir, 'foreground-process');
     const tmux = (...args: string[]) => execFileSync('tmux', args, { stdio: 'ignore' });
 
-    fs.writeFileSync(fakeTsx, `#!/bin/sh\nprintf '%s' "$KILO_TEST_VALUE" > "$KILO_TEST_MARKER"\n`);
+    fs.writeFileSync(fakeNode, `#!/bin/sh\nprintf '%s' "$KILO_TEST_VALUE" > "$KILO_TEST_MARKER"\n`);
     fs.writeFileSync(
       foregroundProcess,
       "#!/bin/sh\ntrap 'exit 0' INT TERM\nwhile :; do sleep 1; done\n"
     );
-    fs.chmodSync(fakeTsx, 0o755);
+    fs.chmodSync(fakeNode, 0o755);
     fs.chmodSync(foregroundProcess, 0o755);
 
     try {
@@ -524,7 +541,8 @@ test(
         'Enter'
       );
       let fixtureUp = false;
-      for (let i = 0; i < 20 && !fixtureUp; i++) {
+      const fixtureDeadline = startupDeadline();
+      while (!fixtureUp && Date.now() < fixtureDeadline) {
         const panePid = execFileSync(
           'tmux',
           ['display-message', '-p', '-t', `${sessionName}:${serviceWindow.index}.0`, '#{pane_pid}'],
@@ -546,7 +564,8 @@ test(
       });
 
       assert.equal(outcome, 'relaunched');
-      for (let i = 0; i < 20 && !fs.existsSync(marker); i++) await sleep(50);
+      const envMarkerDeadline = startupDeadline();
+      while (!fs.existsSync(marker) && Date.now() < envMarkerDeadline) await sleep(50);
       assert.equal(fs.readFileSync(marker, 'utf-8'), envValue);
     } finally {
       fs.rmSync(tempDir, { force: true, recursive: true });
@@ -577,23 +596,30 @@ test(
     // The relaunch must be observed by what it DOES, not by what the pane
     // echoes: a login shell that does not echo typed input (e.g. a harness
     // wrapper as $SHELL) leaves capture-pane silent while the command still
-    // ran. A fake `tsx` on PATH records the relaunch command's execution.
+    // ran. A fake `node` on PATH records the relaunch command's execution.
     const relaunchMarker = path.join(tempDir, 'relaunched');
-    const fakeTsx = path.join(tempDir, 'tsx');
+    const readyMarker = path.join(tempDir, 'ready');
+    const fakeNode = path.join(tempDir, 'node');
     fs.writeFileSync(
       script,
       `const fs = require('node:fs');
 process.stdin.setRawMode(true);
+fs.writeFileSync(${JSON.stringify(readyMarker)}, 'ready');
 process.stdin.on('data', d => {
   if (d.includes(3)) { setTimeout(() => process.exit(0), 3000); return; }
   fs.appendFileSync(${JSON.stringify(swallowedMarker)}, d);
 });`
     );
-    fs.writeFileSync(fakeTsx, `#!/bin/sh\ntouch "${relaunchMarker}"\n`);
-    fs.chmodSync(fakeTsx, 0o755);
+    fs.writeFileSync(fakeNode, `#!/bin/sh\ntouch "${relaunchMarker}"\n`);
+    fs.chmodSync(fakeNode, 0o755);
 
     try {
       tmux('new-session', '-d', '-s', sessionName, '-n', 'dashboard', 'sleep 120');
+      // Start the pane at an interactive prompt, then type the fixture into it.
+      // Starting the fixture as the wrapper's startup command leaves a window
+      // where the wrapper shell has run the fixture but not yet exec'd the
+      // interactive shell; keystrokes typed there can be swallowed. The real
+      // dashboard types into an existing prompt too.
       tmux(
         'new-window',
         '-d',
@@ -601,11 +627,39 @@ process.stdin.on('data', d => {
         sessionName,
         '-n',
         serviceName,
-        buildInteractiveShellCommand(`'${process.execPath}' '${script}'`)
+        buildInteractiveShellCommand('true')
       );
 
       const serviceWindow = listWindows(sessionName).find(window => window.name === serviceName);
       assert.ok(serviceWindow);
+
+      const promptDeadline = startupDeadline();
+      while (Date.now() < promptDeadline) {
+        const captured = execFileSync(
+          'tmux',
+          ['capture-pane', '-p', '-t', `${sessionName}:${serviceWindow.index}.0`],
+          { encoding: 'utf8' }
+        ).trim();
+        if (captured !== '') break;
+        await sleep(100);
+      }
+      tmux(
+        'send-keys',
+        '-t',
+        `${sessionName}:${serviceWindow.index}.0`,
+        `'${process.execPath}' '${script}'`,
+        'Enter'
+      );
+
+      // The fixture owns the tty in raw mode, so ctrl-c arrives as byte 0x03
+      // and the shell survives the interrupt.
+      let fixtureUp = false;
+      const slowFixtureDeadline = startupDeadline();
+      while (!fixtureUp && Date.now() < slowFixtureDeadline) {
+        fixtureUp = fs.existsSync(readyMarker);
+        if (!fixtureUp) await sleep(100);
+      }
+      assert.ok(fixtureUp, 'slow-shutdown fixture process should start');
 
       tmux(
         'join-pane',
@@ -616,22 +670,9 @@ process.stdin.on('data', d => {
         `${sessionName}:0.0`
       );
       tmux('select-pane', '-t', `${sessionName}:0.1`, '-T', serviceName);
-
-      // The wrapper is a login shell whose startup (version managers etc.)
-      // can take seconds; the interrupt must land while the service process
-      // is alive, otherwise this degenerates into the pane-death scenario.
-      // Anchor the pattern to the node binary — the wrapper shell's own
-      // cmdline also contains the script path and must not match.
-      let fixtureUp = false;
-      for (let i = 0; i < 40 && !fixtureUp; i++) {
-        try {
-          execFileSync('pgrep', ['-f', `^${process.execPath} .*${script}`], { stdio: 'ignore' });
-          fixtureUp = true;
-        } catch {
-          await sleep(250);
-        }
-      }
-      assert.ok(fixtureUp, 'slow-shutdown fixture process should start');
+      // The dashboard identifies joined panes by service identity; a prompt
+      // that rewrites the title must not look like a vanished service.
+      setPaneServiceIdentity(sessionName, 0, 1, serviceName);
 
       // A second restart before the first settles must take over the poll —
       // otherwise both would relaunch, and the slower one would interrupt
@@ -641,28 +682,29 @@ process.stdin.on('data', d => {
         PATH: `${tempDir}:${process.env.PATH ?? ''}`,
       });
       assert.equal(await supersededRestart, 'superseded');
-      assert.ok(
-        outcome === 'relaunched' || outcome === 'recreated',
-        `restart should settle with a relaunch, got '${outcome}'`
-      );
+      // The fixture owns the tty in raw mode, so the shell survives ctrl-c.
+      // This test covers the relaunch into that surviving shell; pane
+      // recreation has its own test below.
+      assert.equal(outcome, 'relaunched', 'the surviving shell should be relaunched');
 
-      // Depending on the wrapper shell's SIGINT semantics the pane either
-      // survives (relaunch typed into its shell) or closes with the process
-      // (service window recreated). Both count as a restart; the old fixed
-      // 1s delay produced neither — the keystrokes vanished into the dying
-      // process and the service stayed stopped. Whichever branch ran, the
-      // relaunch command must have executed: poll for the marker the fake
-      // `tsx` writes (the recreated window inherits the same PATH).
+      // The old fixed delay fed the keystrokes into the dying process: the
+      // relaunch never ran and the service stayed stopped. The typed relaunch
+      // carries the fake `node` on PATH, so its marker proves execution.
       assert.ok(
         !fs.existsSync(swallowedMarker),
         'relaunch keystrokes must not be fed to the still-running process'
       );
-      let relaunchRan = false;
-      for (let i = 0; i < 40 && !relaunchRan; i++) {
-        relaunchRan = fs.existsSync(relaunchMarker);
-        if (!relaunchRan) await sleep(250);
+      let relaunched = fs.existsSync(relaunchMarker);
+      const relaunchDeadline = startupDeadline();
+      while (!relaunched && Date.now() < relaunchDeadline) {
+        await sleep(250);
+        relaunched = fs.existsSync(relaunchMarker);
       }
-      assert.ok(relaunchRan, 'service should be relaunched after the slow shutdown completes');
+      assert.ok(
+        relaunched,
+        `service should be relaunched after the slow shutdown completes (marker=${fs.existsSync(relaunchMarker)}, ` +
+          `windows=${JSON.stringify(listWindows(sessionName))})`
+      );
     } finally {
       fs.rmSync(script, { force: true });
       fs.rmSync(swallowedMarker, { force: true });
@@ -743,7 +785,8 @@ test(
       // Leftover login shell, exactly what an interrupted service leaves behind.
       tmux('send-keys', '-t', paneTarget, '/bin/sh -l', 'Enter');
       let leftoverShellUp = false;
-      for (let i = 0; i < 40 && !leftoverShellUp; i++) {
+      const leftoverShellDeadline = startupDeadline();
+      while (!leftoverShellUp && Date.now() < leftoverShellDeadline) {
         const panePid = execFileSync(
           'tmux',
           ['display-message', '-p', '-t', paneTarget, '#{pane_pid}'],

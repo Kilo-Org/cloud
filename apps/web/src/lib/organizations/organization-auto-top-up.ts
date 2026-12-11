@@ -1,5 +1,6 @@
 import 'server-only';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { formatCents } from '@/lib/utils';
@@ -16,6 +17,7 @@ import {
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
+import { getOrganizationPaymentTrustMetadata } from './organization-billing';
 
 export async function isOrgAutoTopUpFeatureEnabled(organizationId: string): Promise<boolean> {
   return (
@@ -24,7 +26,7 @@ export async function isOrgAutoTopUpFeatureEnabled(organizationId: string): Prom
   );
 }
 
-function createOrgAutoTopUpFeeDeps(): ServiceFeeCheckoutDependencies {
+function createOrgAutoTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
   const stores = createServiceFeeStores();
   return {
     store: stores.assessments,
@@ -55,7 +57,9 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
   const paidCreditTerms = getPaidCreditTerms('stripe');
   const amountLabel = formatCents(amountCents);
   const thresholdLabel = formatCents(thresholdCents);
-  const feeDeps = createOrgAutoTopUpFeeDeps();
+  const client = await getStripeClient();
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
+  const feeDeps = createOrgAutoTopUpFeeDeps(client);
   const prepared = await prepareTopUpCheckoutFee({
     flow: 'organization_auto_top_up_setup',
     principalMinor: amountCents,
@@ -113,6 +117,7 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
           kiloUserId,
           organizationId,
           paid_credit_policy: paidCreditTerms,
+          ...trustMetadata,
         },
         prepared.commercialMetadata
       ),
@@ -125,6 +130,7 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
             amountCents: String(amountCents),
             paid_credit_policy: paidCreditTerms,
             thresholdCents: String(thresholdCents),
+            ...trustMetadata,
           },
           prepared.commercialMetadata
         ),

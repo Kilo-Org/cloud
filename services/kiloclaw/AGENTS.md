@@ -165,6 +165,62 @@ The alarm runs for ALL statuses (not just `running`). `destroying` short-circuit
 | `INTERNAL_API_SECRET` | Platform API auth key |
 | `GATEWAY_TOKEN_SECRET` | HMAC secret for per-user gateway tokens |
 
+### Shared core secrets and their exit path
+
+`kiloclaw` holds no STS policy, so these two values arrive as plain `wrangler secret put` copies of
+the core Kilo Cloud secrets. Both are live production readers, so neither can be dropped without a
+cutover. The exact paths:
+
+| Secret | Production readers |
+|---|---|
+| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`) and signs the legacy auth cookie in `redeemCodeAndSetCookie`; `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). It is also the signer for every per-user `KILOCODE_API_KEY`: `mintFreshApiKey` signs a Kilo token for the machine (`src/durable-objects/kiloclaw-instance/config.ts:91-124`), `buildUserEnvVars` mints at startup and on every config rebuild (`config.ts:131-190`), `gateway/env.ts:178-180` injects it as `KILOCODE_API_KEY`, and the reconciler mints a fresh key when one approaches expiry (`reconcile.ts:282-303`). |
+| `INTERNAL_API_SECRET` | `internalApiMiddleware` compares `x-internal-api-key` on `/api/platform/*` (`src/auth/middleware.ts:120-133`); the controller check-in and scheduled action notices send it to the backend (`src/routes/controller.ts:453`, `src/scheduled/scheduled-action-notices.ts:258,438,449`). Inbound senders are `gmail-push` (`status` and `gmail-oidc-email` lookups), `kiloclaw-billing` (`billing-side-effects` and machine requests), `kiloclaw-inbound-email` (`inbound-email`), and Web's `KiloClawInternalClient` (`apps/web/src/lib/kiloclaw/kiloclaw-internal-client.ts:134-166`), which calls `/api/platform/*` with the same header. Each sender is a live production caller. |
+
+Cutover, in the order that keeps every caller working:
+
+1. `NEXTAUTH_SECRET` track: add an STS read over the `SecretsBroker` binding (`workload:
+   kiloclaw`, `identity: worker-binding`, `secrets: [NEXTAUTH_SECRET]`, resolving from `/shared`)
+   plus that binding in `wrangler.jsonc` (`props.caller: kiloclaw`), and read the signer through
+   it. That keeps the JWT contract while removing the plain copy from the Worker's own bindings;
+   the value still lives in `/shared` and is rotated once for every legacy verifier.
+   The end state is UTS access tokens (`@kilocode/verify` / `@kilocode/worker-uts-auth`), which
+   removes the signer from `kiloclaw` entirely. That step must also replace the **machine API-key
+   mint**, not only request auth: `mintFreshApiKey` has no UTS alternative today, so startup and
+   the reconciler refresh keep signing with `NEXTAUTH_SECRET` until they mint from UTS (or the
+   machine identity is cut over). The **access-gateway** legacy cookie mint is a third reader that
+   must migrate with them. Do not delete the signer while any of `config.ts`, `env.ts`,
+   `reconcile.ts` or `routes/access-gateway.ts` still calls it.
+2. `INTERNAL_API_SECRET` track: replace the raw `x-internal-api-key` compare with
+   `createInternalServiceReceiver` (STS service tokens, one scope per route family) and move the
+   outbound backend calls to STS service tokens. All four inbound senders already run STS
+   workloads, so they mint the token instead of sending the shared key. Only then does `kiloclaw`
+   stop reading the shared internal key; a plain copy of it is not a de-privileging step, because
+   the value would still be the core secret.
+3. Dual admission has to be explicit. `internalCredentialAcceptance` reads every accept mode but
+   `disabled` as `sts-only` when the receiver is built with `production: true`, so setting
+   `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` on the production deployment does NOT create a dual
+   window. For the cutover release, build the receiver without the production pin (or with a
+   temporary `KILOCLAW_PLATFORM_DUAL_ACCEPT=1` that bypasses it), deploy it, and prove every
+   sender's call and the STS proof route; then redeploy with the production pin and `sts-only`.
+   Remove the temporary switch in the same PR that removes the legacy compare.
+4. `validateRequiredEnv` (`src/index.ts:126-138`) and the platform branch of `requireEnvVars`
+   (`src/index.ts:327-353`) must check the STS binding instead of the plain variables at that
+   point, and rotating either core value in `/shared` no longer requires touching `kiloclaw`.
+
+The `access-gateway` routes are mounted before `requireEnvVars`, so they never reach that check:
+`redeemCodeAndSetCookie` answers `500 Server configuration error.` when `NEXTAUTH_SECRET` is absent
+and keeps the legacy auth-cookie mint on the signer until it moves to UTS.
+
+For the routes `requireEnvVars` guards, a missing value answers `503` with `Retry-After: 5` and
+`{ "error": "Configuration error" }`: for a platform route the check names
+`INTERNAL_API_SECRET`, `HYPERDRIVE`, `NEXTAUTH_SECRET` and `GATEWAY_TOKEN_SECRET`; for a protected
+user route it runs `validateRequiredEnv` (`NEXTAUTH_SECRET`, `GATEWAY_TOKEN_SECRET`,
+`KILOCLAW_INSTANCE_HOST_SUFFIX`, `KILOCLAW_INSTANCE_URL_SCHEME`). The `access-gateway` routes are
+not guarded by it and answer `500` as described above.
+
+Do not delete the plain bindings or the reads before the replacement is live: every path above is a
+production path.
+
 ### Optional
 
 | Variable | Purpose |
@@ -346,9 +402,9 @@ The Dockerfile has two cache bust mechanisms:
 
 ### Files COPYed into the image
 
-These files are COPYed by the Dockerfile and hashed by CI (`deploy-kiloclaw.yml`) to
+These files are COPYed by the Dockerfile and hashed by `scripts/image-content-hash.sh` to
 produce the content-hash image tag. If you add or remove a COPY in the Dockerfile,
-update the `find` command in the workflow's "Compute source content hash" step to match.
+update that script to match.
 
 | Path | Purpose |
 |---|---|

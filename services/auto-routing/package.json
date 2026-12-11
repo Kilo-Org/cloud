@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "replay": "tsx scripts/decide-replay.ts",
     "types": "wrangler types --include-runtime=false",
     "typecheck": "tsgo --noEmit",
@@ -15,7 +15,13 @@
   "dependencies": {
     "@kilocode/auto-routing-contracts": "workspace:*",
     "@kilocode/db": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/usage-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",

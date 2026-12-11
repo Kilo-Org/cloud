@@ -5,11 +5,10 @@ import {
   formatError,
   INTERRUPT_ABORT_SUPPRESSION_MS,
   type SessionManagerConfig,
-  type FetchedSessionData,
-  type AssociatedPrData,
   type StoredMessage,
   type SnapshotHistoryFailure,
 } from './session-manager';
+import type { FetchedSessionData, AssociatedPrData } from './types';
 import {
   createCloudAgentSession,
   REMOTE_SESSION_EXIT_NOT_SUPPORTED,
@@ -53,6 +52,7 @@ import type {
   SessionInfo,
   SessionSnapshotPage,
   SessionSnapshotPageOutcome,
+  UnreadableQuestionState,
   UnreadablePermissionState,
 } from './types';
 import type { RemoteModelState } from './remote-model-catalog';
@@ -137,6 +137,7 @@ const mockSession = {
     getQuestion: jest.fn(() => null),
     getSessionInfo: jest.fn(() => null),
     getPermission: jest.fn(() => null),
+    getUnreadableQuestions: jest.fn<readonly UnreadableQuestionState[], []>(() => []),
     getUnreadablePermissions: jest.fn<readonly UnreadablePermissionState[], []>(() => []),
     getSuggestion: jest.fn(() => null),
     getPendingMessages: jest.fn<ReadonlyMap<string, MessageDeliveryState>, []>(() => new Map()),
@@ -159,8 +160,8 @@ const mockSessionCallbacks: {
   onResolved?: (resolved: ResolvedSession) => void;
   onRemoteModelStateChange?: (state: RemoteModelState) => void;
   onRemoteCommandStateChange?: (state: RemoteCommandState) => void;
-  onTransportCapabilityChange?: () => void;
-  onTransportCapabilitiesChange?: (capabilities: { attachments?: boolean } | undefined) => void;
+  onCliCapabilitiesReported?: (capabilities: { attachments?: boolean } | undefined) => void;
+  onComposerCapabilityChange?: () => void;
   onEvent?: (event: NormalizedEvent) => void;
   onMessageQueued?: (messageId: string) => void;
   onMessageCompleted?: (messageId: string) => void;
@@ -198,8 +199,8 @@ jest.mock('./session', () => ({
       onResolved?: (resolved: ResolvedSession) => void;
       onRemoteModelStateChange?: (state: RemoteModelState) => void;
       onRemoteCommandStateChange?: (state: RemoteCommandState) => void;
-      onTransportCapabilityChange?: () => void;
-      onTransportCapabilitiesChange?: (capabilities: { attachments?: boolean } | undefined) => void;
+      onCliCapabilitiesReported?: (capabilities: { attachments?: boolean } | undefined) => void;
+      onComposerCapabilityChange?: () => void;
       onEvent?: (event: NormalizedEvent) => void;
       onMessageQueued?: (messageId: string) => void;
       onMessageCompleted?: (messageId: string) => void;
@@ -265,9 +266,8 @@ jest.mock('./session', () => ({
       mockSessionCallbacks.onResolved = sessionConfig.onResolved;
       mockSessionCallbacks.onRemoteModelStateChange = sessionConfig.onRemoteModelStateChange;
       mockSessionCallbacks.onRemoteCommandStateChange = sessionConfig.onRemoteCommandStateChange;
-      mockSessionCallbacks.onTransportCapabilityChange = sessionConfig.onTransportCapabilityChange;
-      mockSessionCallbacks.onTransportCapabilitiesChange =
-        sessionConfig.onTransportCapabilitiesChange;
+      mockSessionCallbacks.onComposerCapabilityChange = sessionConfig.onComposerCapabilityChange;
+      mockSessionCallbacks.onCliCapabilitiesReported = sessionConfig.onCliCapabilitiesReported;
       mockSessionCallbacks.onEvent = sessionConfig.onEvent;
       mockSessionCallbacks.onMessageQueued = sessionConfig.onMessageQueued;
       mockSessionCallbacks.onMessageCompleted = sessionConfig.onMessageCompleted;
@@ -469,8 +469,8 @@ describe('createSessionManager', () => {
     mockSessionCallbacks.onReplayComplete = undefined;
     mockSessionCallbacks.onResolved = undefined;
     mockSessionCallbacks.onRemoteModelStateChange = undefined;
-    mockSessionCallbacks.onTransportCapabilityChange = undefined;
-    mockSessionCallbacks.onTransportCapabilitiesChange = undefined;
+    mockSessionCallbacks.onComposerCapabilityChange = undefined;
+    mockSessionCallbacks.onCliCapabilitiesReported = undefined;
     mockSessionCallbacks.onEvent = undefined;
     mockSessionCallbacks.onMessageQueued = undefined;
     mockSessionCallbacks.onMessageCompleted = undefined;
@@ -2094,7 +2094,7 @@ describe('createSessionManager', () => {
         expect(mockSession.send).toHaveBeenCalledTimes(1);
 
         mockSession.canSend = false;
-        mockSessionCallbacks.onTransportCapabilityChange?.();
+        mockSessionCallbacks.onComposerCapabilityChange?.();
         expect(config.store.get(mgr.atoms.canSend)).toBe(false);
         mockSession.canSend = true;
         mockSessionCallbacks.onResolved?.({ type: 'read-only', kiloSessionId: kiloId('ses-1') });
@@ -2355,12 +2355,12 @@ describe('createSessionManager', () => {
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
 
       mockSession.canSend = false;
-      mockSessionCallbacks.onTransportCapabilityChange?.();
+      mockSessionCallbacks.onComposerCapabilityChange?.();
       expect(atomValue(config.store, mgr.atoms.canSend)).toBe(false);
       expect(atomValue(config.store, mgr.atoms.isReadOnly)).toBe(false);
 
       mockSession.canSend = true;
-      mockSessionCallbacks.onTransportCapabilityChange?.();
+      mockSessionCallbacks.onComposerCapabilityChange?.();
       expect(atomValue(config.store, mgr.atoms.canSend)).toBe(true);
     });
 
@@ -2958,6 +2958,43 @@ describe('createSessionManager', () => {
       });
     });
 
+    it('keeps a cli-catalog override through an empty-catalog error that retains the catalog', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: 'owner-a',
+        protocol: 'v1',
+        catalog: remoteCatalog,
+        refresh: 'idle',
+      });
+      mgr.setRemoteModelOverride({
+        source: 'cli-catalog',
+        selection: {
+          model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+          variant: 'high',
+        },
+      });
+
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: 'owner-a',
+        protocol: 'v1',
+        catalog: remoteCatalog,
+        refresh: 'error',
+        error: 'Remote model catalog is empty',
+      });
+
+      expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toEqual({
+        source: 'cli-catalog',
+        selection: {
+          model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+          variant: 'high',
+        },
+      });
+    });
+
     it('clears remote model state and override immediately when switching sessions', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
@@ -2998,7 +3035,7 @@ describe('createSessionManager', () => {
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
 
       // Only an explicit negative downgrades.
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: false });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: false });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(false);
 
       mockSessionCallbacks.onResolved?.({ type: 'read-only', kiloSessionId: kiloId('ses-1') });
@@ -4507,6 +4544,30 @@ describe('createSessionManager', () => {
 
       await mgr.send({
         payload: {
+          type: 'command',
+          command: 'review',
+          arguments: 'main',
+          mode: 'locked-bot',
+          model: 'payload/model',
+          variant: 'payload-variant',
+        },
+      });
+      expect(mockSession.send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          payload: {
+            type: 'command',
+            command: 'review',
+            arguments: 'main',
+            mode: 'locked-bot',
+            model: { providerID: 'kilo', modelID: 'openai/gpt-5' },
+            variant: 'high',
+          },
+        })
+      );
+      expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(override);
+
+      await mgr.send({
+        payload: {
           type: 'prompt',
           prompt: 'pinned without variant',
           mode: 'plain-bot',
@@ -4935,11 +4996,14 @@ describe('createSessionManager', () => {
           data: { code: 'BAD_REQUEST', httpStatus: 400 },
         })
       );
+      const onModelUnavailable = jest.fn();
       const accepted = await mgr.send({
         payload: { type: 'prompt', prompt: 'Hello', mode: 'code', model: 'removed-model' },
+        onModelUnavailable,
       });
 
       expect(accepted).toBe(false);
+      expect(onModelUnavailable).toHaveBeenCalledTimes(1);
       expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('Hello');
       expect(
         atomValue<{ type: string; message: string } | null>(config.store, mgr.atoms.statusIndicator)
@@ -5504,6 +5568,44 @@ describe('createSessionManager', () => {
       expect(streamingAfter).toBeDefined();
       expect(streamingAfter).not.toBe(streamingBefore);
       expect((streamingAfter?.parts[0] as TextPart | undefined)?.text).toBe('hello');
+    });
+
+    it('a row-only update republishes the list without touching the unrelated row', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      mockSession.connect.mockImplementation(() => {
+        mockSessionCallbacks.onSessionCreated?.({ id: 'ses-root' });
+      });
+
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+
+      const updated = createStoredMessage('msg-updated', 'ses-root', 'assistant', 1);
+      const untouched = createStoredMessage('msg-untouched', 'ses-root', 'assistant', 2);
+      latestStorage.upsertMessage(updated.info);
+      latestStorage.upsertMessage(untouched.info);
+
+      const before = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+      const updatedBefore = before.find(m => m.info.id === updated.info.id);
+      const untouchedBefore = before.find(m => m.info.id === untouched.info.id);
+      if (updatedBefore?.info.role !== 'assistant') throw new Error('expected an assistant row');
+
+      // A `message.updated` that only rewrites the row's own fields stores a new
+      // info object and leaves every parts array alone. Without a messages
+      // revision read, the stable messages map would make the atom return the
+      // stale array and the new cost would never reach the reader.
+      latestStorage.upsertMessage({ ...updatedBefore.info, cost: 7 });
+
+      const after = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+      const updatedAfter = after.find(m => m.info.id === updated.info.id);
+      const untouchedAfter = after.find(m => m.info.id === untouched.info.id);
+      if (updatedAfter?.info.role !== 'assistant') throw new Error('expected an assistant row');
+
+      expect(updatedAfter.info.cost).toBe(7);
+      expect(updatedAfter).not.toBe(updatedBefore);
+      expect(untouchedAfter).toBe(untouchedBefore);
+      expect(atomValue<number>(config.store, mgr.atoms.totalCost)).toBe(8);
     });
 
     it('a no-parts row keeps object identity across a delta on another row', async () => {
@@ -6284,9 +6386,12 @@ describe('createSessionManager', () => {
       const childHydrationState = atomValue<
         (childSessionId: string) => { status: string; message?: string }
       >(config.store, mgr.atoms.childSessionHydrationState);
-      expect(childHydrationState('child-retry')).toEqual(
-        expect.objectContaining({ status: 'error' })
-      );
+      // A thrown read carries no typed history kind: the state names no kind.
+      expect(childHydrationState('child-retry')).toEqual({
+        status: 'error',
+        kind: null,
+        message: 'Connection lost. Please retry in a moment.',
+      });
 
       await mgr.hydrateChildSession(kiloId('child-retry'));
 
@@ -6369,6 +6474,7 @@ describe('createSessionManager', () => {
       );
       expect(state('child-null')).toEqual({
         status: 'error',
+        kind: null,
         message: 'This session is no longer available.',
       });
     });
@@ -6387,8 +6493,36 @@ describe('createSessionManager', () => {
         config.store,
         mgr.atoms.childSessionHydrationState
       );
-      expect(state('child-fail')).toEqual(expect.objectContaining({ status: 'error' }));
+      // The machine kind decides the Retry, and the canonical history copy
+      // replaces the generic one for the same read.
+      expect(state('child-fail')).toEqual({
+        status: 'error',
+        kind: 'retryable_failure',
+        message: 'Session history temporarily unavailable',
+      });
     });
+
+    it.each(['invalid_data', 'too_large'] as const)(
+      'names a terminal %s first child page as unavailable history',
+      async kind => {
+        const fetchSnapshotPage = createPageFetchMock(async () => ({ kind }));
+        const config = createMockConfig({ fetchSnapshotPage });
+        const mgr = createSessionManager(config);
+
+        await mgr.switchSession(kiloId('ses-root'));
+        await mgr.hydrateChildSession(kiloId(`child-${kind}`));
+
+        const state = atomValue<(childSessionId: string) => { status: string; message?: string }>(
+          config.store,
+          mgr.atoms.childSessionHydrationState
+        );
+        expect(state(`child-${kind}`)).toEqual({
+          status: 'error',
+          kind,
+          message: sessionSnapshotFailureMessage(kind).message,
+        });
+      }
+    );
 
     it('clears a stored first-page hydration error when a live child chat event arrives', async () => {
       const fetchSnapshotPage = createPageFetchMock(async () => ({
@@ -6685,6 +6819,66 @@ describe('createSessionManager', () => {
       expect(
         atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
       ).toBeNull();
+    });
+
+    it('loadOlderChildMessages clears isLoadingOlder and reports a retryable error when the child page replay throws', async () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const fetchSnapshotPage = createPageFetchMock(async (id, options) => {
+          if (id === 'ses-root') return makePage({ kiloSessionId: id, nextCursor: null });
+          if (!options.cursor) return makePage({ kiloSessionId: id, nextCursor: 'cursor-A' });
+          return {
+            ...makePage({ kiloSessionId: id, nextCursor: null }),
+            messages: new Proxy([], {
+              get(target, property, receiver) {
+                if (property === Symbol.iterator || property === 'map') {
+                  throw new Error('poisoned child page');
+                }
+                return Reflect.get(target, property, receiver);
+              },
+            }) as unknown as SessionSnapshotPage['messages'],
+          };
+        });
+
+        const config = createMockConfig({ fetchSnapshotPage });
+        const mgr = createSessionManager(config);
+
+        await mgr.switchSession(kiloId('ses-root'));
+        await mgr.hydrateChildSession(kiloId('child-poisoned'));
+        await mgr.loadOlderChildMessages(kiloId('child-poisoned'));
+
+        const state = atomValue<
+          (childSessionId: string) => {
+            status: string;
+            cursor?: string | null;
+            hasOlder?: boolean;
+            isLoadingOlder?: boolean;
+            olderError?: unknown;
+          }
+        >(config.store, mgr.atoms.childSessionHydrationState);
+        expect(state('child-poisoned')).toEqual({
+          status: 'ready',
+          cursor: 'cursor-A',
+          hasOlder: true,
+          isLoadingOlder: false,
+          olderError: { kind: 'retryable' },
+          omittedItemCount: 0,
+        });
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Failed to apply an older child page'),
+          expect.any(Error)
+        );
+
+        // Retryable: the cursor survives, so a retry re-fetches the same page.
+        await mgr.loadOlderChildMessages(kiloId('child-poisoned'));
+        const childCalls = fetchSnapshotPage.mock.calls.filter(([id]) => id === 'child-poisoned');
+        expect(childCalls[childCalls.length - 1]).toEqual([
+          kiloId('child-poisoned'),
+          { cursor: 'cursor-A' },
+        ]);
+      } finally {
+        errorSpy.mockRestore();
+      }
     });
 
     it('loadOlderChildMessages surfaces invalid_data as a non-retryable older error', async () => {
@@ -7225,6 +7419,199 @@ describe('createSessionManager', () => {
   });
 
   describe('interrupt', () => {
+    const stopRetryMessage = 'Could not stop workspace preparation. Try Stop again.';
+
+    it('keeps the retry after one chat becomes ready and clears it only when the workspace settles', async () => {
+      const notify: Array<() => void> = [];
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notify.push(callback);
+        callback();
+        return () => {};
+      });
+      const chatA = createMockConfig();
+      const managerA = createSessionManager(chatA);
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing' });
+      await managerA.switchSession(kiloId('ses-1'));
+      const receiveA = mockSessionCallbacks.onEvent;
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(stopRetryMessage), { data: { code: 'CONFLICT' } })
+      );
+      await managerA.interrupt();
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+
+      const chatB = createMockConfig();
+      const managerB = createSessionManager(chatB);
+      await managerB.switchSession(kiloId('ses-2'));
+      expect(chatB.store.get(managerB.atoms.cloudStatus)?.type).toBe('preparing');
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'ready' });
+      expect(notify).toHaveLength(2);
+      notify[0]?.();
+      expect(chatA.store.get(managerA.atoms.cloudStatus)?.type).toBe('ready');
+      expect(chatB.store.get(managerB.atoms.cloudStatus)?.type).toBe('preparing');
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+      notify[1]?.();
+      expect(chatB.store.get(managerB.atoms.cloudStatus)?.type).toBe('ready');
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+
+      receiveA?.({ type: 'workspace.preparation.settled', cloudSessionId: 'agent-1' });
+      expect(chatA.store.get(managerA.atoms.statusIndicator)).toBeNull();
+      mockSession.send.mockResolvedValueOnce(undefined);
+      await managerA.send({
+        payload: { type: 'prompt', prompt: 'Continue', mode: 'code', model: 'test-model' },
+      });
+      expect(mockSession.send).toHaveBeenCalledTimes(1);
+      expect(chatA.store.get(managerA.atoms.statusIndicator)?.message).not.toBe(stopRetryMessage);
+    });
+
+    it.each([false, true])(
+      'handles local readiness before the 409 (workspace settled: %s)',
+      async settled => {
+        let notifyStateChange: (() => void) | undefined;
+        mockSession.state.subscribe.mockImplementation(callback => {
+          notifyStateChange = callback;
+          callback();
+          return () => {};
+        });
+        mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing' });
+        const config = createMockConfig();
+        const manager = createSessionManager(config);
+        await manager.switchSession(kiloId('ses-1'));
+        const response = deferred<never>();
+        mockSession.interrupt.mockReturnValueOnce(response.promise);
+        const interrupt = manager.interrupt();
+        mockSession.state.getCloudStatus.mockReturnValue({ type: 'ready' });
+        notifyStateChange?.();
+        expect(config.store.get(manager.atoms.cloudStatus)?.type).toBe('ready');
+        if (settled) {
+          mockSessionCallbacks.onEvent?.({
+            type: 'workspace.preparation.settled',
+            cloudSessionId: 'agent-1',
+          });
+        }
+        response.reject(Object.assign(new Error(stopRetryMessage), { data: { code: 'CONFLICT' } }));
+        await interrupt;
+        expect(config.store.get(manager.atoms.statusIndicator)?.message === stopRetryMessage).toBe(
+          !settled
+        );
+      }
+    );
+
+    it('replaces the retry prompt with a terminal runtime error in the same cloud phase', async () => {
+      let notifyStateChange: (() => void) | undefined;
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notifyStateChange = callback;
+        callback();
+        return () => {};
+      });
+      const cloudStatus = { type: 'ready' } as const;
+      mockSession.state.getCloudStatus.mockReturnValue(cloudStatus);
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(stopRetryMessage), { data: { code: 'CONFLICT' } })
+      );
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.interrupt();
+      expect(config.store.get(mgr.atoms.statusIndicator)?.message).toBe(stopRetryMessage);
+      const message = 'Agent runtime failed';
+      mockSessionCallbacks.onError?.(message);
+      mockSession.state.getStatus.mockReturnValue({ type: 'error', message });
+      notifyStateChange?.();
+      expect(config.store.get(mgr.atoms.cloudStatus)).toBe(cloudStatus);
+      expect(config.store.get(mgr.atoms.statusIndicator)).toMatchObject({ type: 'error', message });
+    });
+
+    it('shows the workspace Stop retry prompt and restores Stop', async () => {
+      let notifyStateChange = (): void => {
+        throw new Error('Expected service state subscription');
+      };
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notifyStateChange = callback;
+        callback();
+        return () => {};
+      });
+      mockSession.state.getActivity.mockReturnValue({ type: 'busy' });
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing', step: 'clone' });
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      const message = 'Could not stop workspace preparation. Try Stop again.';
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(message), { data: { code: 'CONFLICT' } })
+      );
+
+      await mgr.switchSession(kiloId('ses-1'));
+      expect(atomValue(config.store, mgr.atoms.isStreaming)).toBe(true);
+      await mgr.interrupt();
+
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({
+        type: 'error',
+        message,
+      });
+      expect(atomValue(config.store, mgr.atoms.canInterrupt)).toBe(true);
+      expect(atomValue(config.store, mgr.atoms.isStreaming)).toBe(true);
+      mockSession.state.getCloudStatus.mockReturnValue({
+        type: 'preparing',
+        step: 'setup_commands',
+        message: 'Installing dependencies',
+      });
+      notifyStateChange();
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({
+        type: 'error',
+        message,
+      });
+      expect(atomValue(config.store, mgr.atoms.canInterrupt)).toBe(true);
+      await mgr.interrupt();
+      expect(mockSession.interrupt).toHaveBeenCalledTimes(2);
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({
+        code: 'session-stopped',
+      });
+    });
+
+    it.each([
+      'workspace settled',
+      'stopped',
+      'disconnected',
+      'interrupt unavailable',
+      'switched',
+    ] as const)('clears the workspace Stop retry prompt when %s', async reason => {
+      let notifyStateChange = (): void => {
+        throw new Error('Expected service state subscription');
+      };
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notifyStateChange = callback;
+        callback();
+        return () => {};
+      });
+      mockSession.state.getCloudStatus.mockReturnValue({ type: 'preparing', step: 'clone' });
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      const message = 'Could not stop workspace preparation. Try Stop again.';
+      mockSession.interrupt.mockRejectedValueOnce(
+        Object.assign(new Error(message), { data: { code: 'CONFLICT' } })
+      );
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.interrupt();
+      expect(atomValue(config.store, mgr.atoms.statusIndicator)).toMatchObject({ message });
+
+      if (reason === 'switched') {
+        await mgr.switchSession(kiloId('ses-2'));
+      } else if (reason === 'workspace settled') {
+        mockSessionCallbacks.onEvent?.({
+          type: 'workspace.preparation.settled',
+          cloudSessionId: 'agent-1',
+        });
+      } else {
+        if (reason === 'stopped')
+          mockSession.state.getStatus.mockReturnValue({ type: 'interrupted' });
+        if (reason === 'disconnected')
+          mockSession.state.getStatus.mockReturnValue({ type: 'disconnected' });
+        if (reason === 'interrupt unavailable') mockSession.canInterrupt = false;
+        notifyStateChange();
+      }
+
+      expect(config.store.get(mgr.atoms.statusIndicator)?.message).not.toBe(message);
+    });
+
     it('calls session.interrupt and sets info indicator', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
@@ -7984,6 +8371,44 @@ describe('createSessionManager', () => {
 
       mockSessionCallbacks.onQuestionResolved?.('req-1');
       expect(atomValue(config.store, mgr.atoms.activeQuestion)).toBeNull();
+    });
+
+    it('tracks unreadable question notices from the service state', async () => {
+      let notifyStateChange: (() => void) | undefined;
+      const unreadable = jest.fn<readonly { requestId: string }[], []>(() => []);
+      mockSession.state.subscribe.mockImplementation(callback => {
+        notifyStateChange = callback;
+        callback();
+        return () => {};
+      });
+      mockSession.state.getUnreadableQuestions.mockImplementation(unreadable);
+      try {
+        const config = createMockConfig();
+        const mgr = createSessionManager(config);
+        await mgr.switchSession(kiloId('ses-1'));
+        expect(atomValue(config.store, mgr.atoms.unreadableQuestions)).toEqual([]);
+
+        unreadable.mockReturnValue([{ requestId: 'req-1' }, { requestId: 'req-2' }]);
+        notifyStateChange?.();
+        expect(atomValue(config.store, mgr.atoms.unreadableQuestions)).toEqual([
+          { requestId: 'req-1' },
+          { requestId: 'req-2' },
+        ]);
+
+        // A fresh array with the same ids in the same order keeps the atom
+        // identity, so unrelated state notifications do not repaint the notice.
+        unreadable.mockImplementation(() => [{ requestId: 'req-1' }, { requestId: 'req-2' }]);
+        const stable = atomValue(config.store, mgr.atoms.unreadableQuestions);
+        notifyStateChange?.();
+        expect(atomValue(config.store, mgr.atoms.unreadableQuestions)).toBe(stable);
+
+        unreadable.mockReturnValue([]);
+        notifyStateChange?.();
+        expect(atomValue(config.store, mgr.atoms.unreadableQuestions)).toEqual([]);
+        mgr.destroy();
+      } finally {
+        mockSession.state.getUnreadableQuestions.mockImplementation(() => []);
+      }
     });
 
     it('tracks unreadable permission notices from the service state', async () => {
@@ -11194,6 +11619,175 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
     expect(atomValue<boolean>(config.store, mgr.atoms.isLoadingOlderMessages)).toBe(false);
   });
 
+  it('loadOlderMessages keeps the rest of a page when one replayed row throws', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+        options.cursor
+          ? makePage({
+              messages: [
+                makePageMessage('msg-old-1', 'ses-1', 'first older row'),
+                makePageMessage('msg-old-2', 'ses-1', 'poisoned older row'),
+                makePageMessage('msg-old-3', 'ses-1', 'third older row'),
+              ],
+              nextCursor: 'cursor-C',
+            })
+          : makePage({
+              messages: [makePageMessage('msg-initial', 'ses-1', 'initial row')],
+              nextCursor: 'cursor-A',
+            })
+      );
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      const storage = latestStorage;
+      if (!storage) throw new Error('expected session storage');
+      // The manager replays through the storage instance it holds on
+      // `sessionStorageAtom`, which is this same object: overriding the method
+      // in place is what its chat processor calls for each row.
+      expect(storage).toBe(mockSession.storage);
+      const realUpsertMessage = storage.upsertMessage.bind(storage);
+      let replayedRows = 0;
+      storage.upsertMessage = info => {
+        replayedRows += 1;
+        if (info.id === 'msg-old-2') throw new Error('storage exploded');
+        realUpsertMessage(info);
+      };
+
+      await mgr.loadOlderMessages();
+
+      // The override is the path the replay takes: every page row reached it,
+      // and the poisoned one is the only row it refused.
+      const rows = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+      expect(rows.map(row => row.info.id).sort()).toEqual([
+        'msg-initial',
+        'msg-old-1',
+        'msg-old-3',
+      ]);
+      expect(replayedRows).toBe(3);
+      expect(rows.find(row => row.info.id === 'msg-old-1')?.parts.map(part => part.id)).toEqual([
+        'msg-old-1-text',
+      ]);
+      // Rows after the refused one still arrive.
+      expect(rows.find(row => row.info.id === 'msg-old-3')?.parts.map(part => part.id)).toEqual([
+        'msg-old-3-text',
+      ]);
+
+      expect(atomValue<boolean>(config.store, mgr.atoms.isLoadingOlderMessages)).toBe(false);
+      expect(
+        atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
+      ).toBeNull();
+      expect(atomValue<boolean>(config.store, mgr.atoms.hasOlderMessages)).toBe(true);
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to replay'),
+        expect.any(Error)
+      );
+      // The page advanced past itself: the next load continues from its cursor.
+      await mgr.loadOlderMessages();
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith('ses-1', { cursor: 'cursor-C' });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('loadOlderMessages clears the loader and keeps the cursor when applying a page throws', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+        options.cursor
+          ? {
+              ...makePage({ kiloSessionId: 'ses-1', nextCursor: 'cursor-B' }),
+              // A page the replay cannot iterate at all: `for…of` throws out of
+              // `replayMessagesIntoStorage`, so `applyPage` never applies it.
+              messages: new Proxy([], {
+                get(target, property, receiver) {
+                  if (property === Symbol.iterator || property === 'map') {
+                    throw new Error('poisoned page');
+                  }
+                  return Reflect.get(target, property, receiver);
+                },
+              }) as unknown as SessionSnapshotPage['messages'],
+            }
+          : makePage({
+              messages: [makePageMessage('msg-initial', 'ses-1', 'initial row')],
+              nextCursor: 'cursor-A',
+            })
+      );
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      await expect(mgr.loadOlderMessages()).resolves.toBeUndefined();
+
+      expect(atomValue<boolean>(config.store, mgr.atoms.isLoadingOlderMessages)).toBe(false);
+      expect(
+        atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
+      ).toEqual({ kind: 'retryable' });
+      // A failed page must not claim the history is exhausted.
+      expect(atomValue<boolean>(config.store, mgr.atoms.hasOlderMessages)).toBe(true);
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith('ses-1', { cursor: 'cursor-A' });
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to apply an older page'),
+        expect.any(Error)
+      );
+
+      await expect(mgr.loadOlderMessages()).resolves.toBeUndefined();
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith('ses-1', { cursor: 'cursor-A' });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('keeps a page whose row the replay skips and stores the rest', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+        options.cursor
+          ? {
+              ...makePage({ kiloSessionId: 'ses-1', nextCursor: 'cursor-B' }),
+              // A row with no info is one the replay deliberately skips. It
+              // must not abort the page, and it must not be named in the
+              // retained-history entry either.
+              messages: [
+                makePageMessage('msg-good-1', 'ses-1', 'good row one'),
+                { parts: [] } as unknown as SessionSnapshotPage['messages'][number],
+                makePageMessage('msg-good-2', 'ses-1', 'good row two'),
+              ],
+            }
+          : makePage({
+              messages: [makePageMessage('msg-initial', 'ses-1', 'initial row')],
+              nextCursor: 'cursor-A',
+            })
+      );
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      await expect(mgr.loadOlderMessages()).resolves.toBeUndefined();
+
+      expect(atomValue<boolean>(config.store, mgr.atoms.isLoadingOlderMessages)).toBe(false);
+      // The page was applied: both readable rows are stored and no error is
+      // reported for the row the transcript cannot describe.
+      expect(
+        atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
+      ).toBeNull();
+      expect(
+        atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(m => m.info.id)
+      ).toEqual(['msg-good-1', 'msg-good-2', 'msg-initial']);
+      // The page was applied, so its cursor is consumed and the next load
+      // continues past it instead of retrying it.
+      expect(atomValue<boolean>(config.store, mgr.atoms.hasOlderMessages)).toBe(true);
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith('ses-1', { cursor: 'cursor-A' });
+
+      await mgr.loadOlderMessages();
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith('ses-1', { cursor: 'cursor-B' });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('does not let a late initial page from an earlier switchSession clobber the active session when both target the same session id', async () => {
     // Regression: the initial-page callback used to read `loadOlderGeneration`
     // at invocation time. A second `switchSession` to the same session id
@@ -11788,7 +12382,7 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
 
       // An absent heartbeat / sessions.list capability stays supported.
-      mockSessionCallbacks.onTransportCapabilitiesChange?.(undefined);
+      mockSessionCallbacks.onCliCapabilitiesReported?.(undefined);
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
     });
 
@@ -11815,7 +12409,7 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
 
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
 
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: false });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: false });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(false);
     });
 
@@ -11825,10 +12419,10 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
 
       await mgr.switchSession(kiloId('ses-1'));
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: false });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: false });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(false);
 
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: true });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: true });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
     });
 
@@ -11839,10 +12433,10 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
       await mgr.switchSession(kiloId('ses-1'));
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
 
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: true });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: true });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
 
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: false });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: false });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(false);
     });
 
@@ -11853,10 +12447,10 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
       await mgr.switchSession(kiloId('ses-1'));
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
 
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: true });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: true });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
 
-      mockSessionCallbacks.onTransportCapabilitiesChange?.(undefined);
+      mockSessionCallbacks.onCliCapabilitiesReported?.(undefined);
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(true);
     });
 
@@ -11897,9 +12491,9 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(false);
 
       // No capability value makes it supported for that consumer.
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: true });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: true });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(false);
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: false });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: false });
       expect(atomValue<boolean>(config.store, mgr.atoms.supportsAttachments)).toBe(false);
 
       // cloud-agent still flows through the cloud-only field it does know.
@@ -11981,7 +12575,7 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
 
       await mgr.switchSession(kiloId('ses-1'));
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: false });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: false });
       mockSession.send.mockResolvedValue(undefined);
 
       const attachmentParts: RemoteAttachmentPart[] = [
@@ -12023,7 +12617,7 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
 
       await mgr.switchSession(kiloId('ses-1'));
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: true });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: true });
       mockSession.send.mockResolvedValue(undefined);
 
       const attachmentParts: RemoteAttachmentPart[] = [
@@ -12156,7 +12750,7 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
 
       await mgr.switchSession(kiloId('ses-1'));
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
-      mockSessionCallbacks.onTransportCapabilitiesChange?.({ attachments: true });
+      mockSessionCallbacks.onCliCapabilitiesReported?.({ attachments: true });
       mockSession.send.mockResolvedValue(undefined);
 
       const attachmentParts: RemoteAttachmentPart[] = [

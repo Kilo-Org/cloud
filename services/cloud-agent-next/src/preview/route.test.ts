@@ -14,7 +14,10 @@ import type {
 } from '../control-plane/sandbox/preview-target.js';
 import { PREVIEW_COOKIE_NAME, PREVIEW_HOST_COOKIE_NAME } from '../shared/preview-headers.js';
 import type { Env } from '../types.js';
+import * as utsLocalCredentials from '../uts-local-credentials.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './container-port-fetch.js';
+import * as utsSession from './uts-session.js';
+import * as sandboxAuth from '../v1/auth.js';
 import {
   PREVIEW_ENTER_PATH,
   PREVIEW_TICKET_USED_TEXT,
@@ -147,6 +150,105 @@ function fixture(
     fetchUpstream,
   };
 }
+
+it('preserves the one-use entry until the target is ready', async () => {
+  const { deps, resolvePreviewTarget } = fixture();
+  resolvePreviewTarget.mockResolvedValueOnce({ status: 'not_ready' });
+  const inspect = vi.spyOn(utsSession, 'inspectUtsPreviewEntry').mockResolvedValue({
+    status: 'ok',
+    value: { userId: 'fixture-owner', cloudAgentSessionId: SESSION_ID, port: PORT },
+  });
+  const issue = vi.spyOn(utsSession, 'issueUtsPreviewSession').mockResolvedValue({
+    status: 'ok',
+    value: {
+      credential: `kilo_pvs_${'a'.repeat(43)}`,
+      expiresAt: Math.floor(Date.now() / 1000) + 60,
+    },
+  });
+  try {
+    const selected = { ...env, ENVIRONMENT: 'production' };
+    const url = `https://${HOST}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`;
+    const unavailable = await handlePreviewRequest(new Request(url), selected, deps);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('Retry-After')).toBe('1');
+    expect(issue).not.toHaveBeenCalled();
+    const ready = await handlePreviewRequest(new Request(url), selected, deps);
+    expect(ready.status).toBe(303);
+    expect(ready.headers.get('Set-Cookie')).toContain('; Secure');
+    expect(issue).toHaveBeenCalledOnce();
+  } finally {
+    inspect.mockRestore();
+    issue.mockRestore();
+  }
+});
+
+it('refuses selected preview entry and cookies over non-loopback HTTP', async () => {
+  const { deps, resolvePreviewTarget } = fixture();
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const entry = new Request(`${ORIGIN}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`);
+  expect((await handlePreviewRequest(entry, selected, deps)).status).toBe(401);
+  expect(
+    (await handlePreviewRequest(proxyRequest(`kilo_pvs_${'a'.repeat(43)}`), selected, deps)).status
+  ).toBe(401);
+  expect(resolvePreviewTarget).not.toHaveBeenCalled();
+});
+
+it('forwards only the verified preview parent on WebSocket upgrades', async () => {
+  const { deps } = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  const parentSession = {
+    sub: 'fixture-owner',
+    sid: '22222222-2222-4222-8222-222222222222',
+    issuedAt: now - 60,
+  };
+  const verify = vi.spyOn(utsLocalCredentials, 'requestUtsLocalCredential').mockResolvedValue({
+    status: 'ok',
+    body: {
+      provider: FENCE.provider,
+      logicalSandboxId: FENCE.logicalSandboxId,
+      allocationRef: FENCE.allocationRef,
+      userId: parentSession.sub,
+      targetId: SESSION_ID,
+      host: HOST,
+      port: PORT,
+      expiresAt: now + 60,
+    },
+    headers: new Headers({
+      'x-kilo-preview-parent-sid': parentSession.sid,
+      'x-kilo-preview-parent-issued-at': String(parentSession.issuedAt),
+    }),
+  });
+  const upstream = vi.mocked(deps.fetchUpstream);
+  const origin = `https://${HOST}`;
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const headers = {
+    Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`,
+    'x-kilo-preview-parent-sid': 'untrusted',
+  };
+  try {
+    expect(
+      (
+        await handlePreviewRequest(
+          new Request(origin, { headers: { ...headers, Upgrade: 'websocket', Origin: origin } }),
+          selected,
+          deps
+        )
+      ).status
+    ).toBe(200);
+    const upgrade = upstream.mock.calls[0]?.[2];
+    expect(upgrade?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
+    expect(upgrade?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(upgrade?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(parentSession.issuedAt)
+    );
+    expect(
+      (await handlePreviewRequest(new Request(origin, { headers }), selected, deps)).status
+    ).toBe(200);
+    expect(upstream.mock.calls[1]?.[2].headers.has('x-kilo-preview-parent-sid')).toBe(false);
+  } finally {
+    verify.mockRestore();
+  }
+});
 
 function entryRequest(ticket: string | null, init: RequestInit = {}): Request {
   const url =
@@ -591,26 +693,26 @@ describe('preview proxy denials that never reach the resolver or stub', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('retries a retryable resolver error and proxies once it succeeds', async () => {
+  it('answers 503 after one retryable resolver error without an application retry', async () => {
     const { deps, resolvePreviewTarget, getSessionStub, fetchUpstream } = fixture();
     resolvePreviewTarget.mockRejectedValueOnce(
       Object.assign(new Error('DO reset'), { retryable: true })
     );
     const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
-    expect(response.status).toBe(200);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
-    expect(getSessionStub).toHaveBeenCalledTimes(2);
-    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+    expect(getSessionStub).toHaveBeenCalledTimes(1);
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('answers 503 once retryable resolver errors exhaust the retries', async () => {
+  it('answers 503 once a retryable resolver error is reported', async () => {
     const { deps, resolvePreviewTarget, fetchUpstream } = fixture();
     resolvePreviewTarget.mockRejectedValue(
       Object.assign(new Error('DO reset'), { retryable: true })
     );
     const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
     expect(response.status).toBe(503);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
@@ -749,6 +851,80 @@ describe('preview workspace resolution errors', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('1');
     expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+});
+
+describe('sandbox v1 preview entry', () => {
+  const generation = 'allocation-1';
+  const credential = { kind: 'pat', patId: 'pat-1', exp: Math.floor(Date.now() / 1000) + 300 };
+  const entry = (organizationId?: string) => {
+    const ticket = workspaceEntryTicket({
+      allocationGeneration: generation,
+      credential,
+      organizationId,
+    });
+    return new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`);
+  };
+  const target: ResolvedPreviewTarget = {
+    status: 'ok',
+    coordinates: FENCE,
+    allocationGeneration: generation,
+  };
+
+  it.each([undefined, crypto.randomUUID()])(
+    'opens a workspace without consulting a chat for organization %s',
+    async organizationId => {
+      const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+      const { deps, getSessionStub, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+      try {
+        const response = await handlePreviewRequest(entry(organizationId), env, deps);
+        expect(response.status).toBe(303);
+        expect(response.headers.get('set-cookie')).toContain(PREVIEW_COOKIE_NAME);
+        expect(proof).toHaveBeenCalledWith(
+          env,
+          { userId: 'user-1', orgId: organizationId ?? null },
+          credential,
+          undefined
+        );
+        expect(resolveWorkspaceTarget).toHaveBeenCalledWith(
+          expect.objectContaining({
+            worktreeId: WORKTREE_ID,
+            expectedOrganizationId: organizationId ?? null,
+          })
+        );
+        expect(getSessionStub).not.toHaveBeenCalled();
+      } finally {
+        proof.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    ['stopped', { status: 'not_running' }, true, 409],
+    ['replaced', { ...target, allocationGeneration: 'allocation-2' }, true, 409],
+    ['revoked', target, false, 401],
+  ] as const)(
+    'refuses a %s entry without consuming its ticket',
+    async (_name, workspaceTarget, live, status) => {
+      const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(live);
+      const { deps, consumeTicketNonce } = fixture({ workspaceTarget });
+      try {
+        const response = await handlePreviewRequest(entry(), env, deps);
+        expect(response.status).toBe(status);
+        expect(response.headers.get('set-cookie')).toBeNull();
+        expect(consumeTicketNonce).not.toHaveBeenCalled();
+      } finally {
+        proof.mockRestore();
+      }
+    }
+  );
+
+  it('refuses an unfurl HEAD on the open hop', async () => {
+    const ticket = workspaceEntryTicket({ allocationGeneration: generation, credential });
+    const request = new Request(`https://worker.example.test/preview/open?ticket=${ticket}`, {
+      method: 'HEAD',
+    });
+    expect((await handlePreviewOpen(request, env)).status).toBe(405);
   });
 });
 

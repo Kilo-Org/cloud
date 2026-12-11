@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { eq } from 'drizzle-orm';
@@ -202,6 +203,7 @@ function settingsPayload(
 
 export const spendAlertRouter = createTRPCRouter({
   get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
     .input(GetInputSchema)
     .output(SpendAlertOutputSchema)
     .query(async ({ input, ctx }): Promise<SpendAlertOutput> => {
@@ -254,6 +256,7 @@ export const spendAlertRouter = createTRPCRouter({
     }),
 
   save: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingWrite })
     .input(SaveInputSchema)
     .output(SpendAlertOutputSchema)
     .mutation(async ({ input, ctx }): Promise<SpendAlertOutput> => {

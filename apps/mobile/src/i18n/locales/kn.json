@@ -19,7 +19,9 @@
     "presenceStatus": "ಹೋಸ್ಟ್‌ಗಳು: {{connection}}",
     "commandStatus": "ಕಮಾಂಡ್ ವಿತರಣೆ: {{status}}",
     "delivered": "ತಲುಪಿಸಲಾಗಿದೆ",
-    "expired": "ಅವಧಿ ಮುಗಿದಿದೆ"
+    "expired": "ಅವಧಿ ಮುಗಿದಿದೆ",
+    "recoveryGaps_one": "ಈ ಪ್ರತಿಲೇಖನದ {{displayCount}} ಭಾಗ ಕಾಣೆಯಾಗಿದೆ.",
+    "recoveryGaps_other": "ಈ ಪ್ರತಿಲೇಖನದ {{displayCount}} ಭಾಗಗಳು ಕಾಣೆಯಾಗಿವೆ."
   },
   "common": {
     "manageOnWeb": "ವೆಬ್‌ನಲ್ಲಿ ನಿರ್ವಹಿಸಿ",
@@ -57,6 +59,7 @@
     "link": "ಲಿಂಕ್",
     "takingLonger": "ಇದು ನಿರೀಕ್ಷೆಗಿಂತ ಹೆಚ್ಚು ಸಮಯ ತೆಗೆದುಕೊಳ್ಳುತ್ತಿದೆ. ನೀವು ಇದನ್ನು ಮುಚ್ಚಿ ಮತ್ತೆ ಪರಿಶೀಲಿಸಬಹುದು.",
     "model": "ಮಾದರಿ",
+    "notSelected": "ಆಯ್ಕೆ ಮಾಡಿಲ್ಲ",
     "accessDenied": "ಪ್ರವೇಶಕ್ಕೆ ಅನುಮತಿ ಇಲ್ಲ.",
     "allRepositories": "ಎಲ್ಲಾ ರೆಪೊಸಿಟರಿಗಳು",
     "personal": "ವೈಯಕ್ತಿಕ",
@@ -87,7 +90,9 @@
     "details": "ವಿವರಗಳು",
     "draft": "ಕರಡು",
     "enabled": "ಸಕ್ರಿಯಗೊಳಿಸಲಾಗಿದೆ",
+    "fileUnavailable": "ಈ ಫೈಲ್ ಇನ್ನು ಡೌನ್‌ಲೋಡ್‌ಗೆ ಲಭ್ಯವಿಲ್ಲ",
     "github": "GitHub",
+    "image": "ಚಿತ್ರ",
     "imageUnavailable": "ಚಿತ್ರ ಲಭ್ಯವಿಲ್ಲ.",
     "loading": "ಲೋಡ್ ಆಗುತ್ತಿದೆ…",
     "loadMore": "ಇನ್ನಷ್ಟು ಲೋಡ್ ಮಾಡಿ",
@@ -119,10 +124,10 @@
     "connectProvider": "ಸೇವಾ ಪೂರೈಕೆದಾರರನ್ನು ಸಂಪರ್ಕಿಸಿ",
     "contentTruncated": "ವಿಷಯವನ್ನು ಮೊಟಕುಗೊಳಿಸಲಾಗಿದೆ",
     "copyLink": "ಲಿಂಕ್ ನಕಲಿಸಿ",
+    "couldNotLoad": "ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
+    "couldNotLoadMore": "ಇನ್ನಷ್ಟು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
     "couldNotLoadOrganizations": "ಸಂಸ್ಥೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
     "couldNotLoadSessions": "ಸೆಷನ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
-    "couldnTLoad": "ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
-    "couldnTLoadMore": "ಇನ್ನಷ್ಟು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
     "deviceSessions": "ಸಾಧನ ಸೆಷನ್‌ಗಳು",
     "disabled": "ನಿಷ್ಕ್ರಿಯಗೊಳಿಸಲಾಗಿದೆ",
     "email": "ಇಮೇಲ್",
@@ -137,6 +142,7 @@
     "keepRunning": "ಚಾಲನೆಯಲ್ಲಿರಲಿ",
     "newSession": "ಹೊಸ ಸೆಷನ್",
     "noModelsAvailable": "ಯಾವುದೇ ಮಾದರಿಗಳು ಲಭ್ಯವಿಲ್ಲ",
+    "modelRetires": "{{date}} ರಂದು ನಿವೃತ್ತಿಯಾಗುತ್ತದೆ",
     "notFound": "ಕಂಡುಬಂದಿಲ್ಲ.",
     "online": "ಆನ್‌ಲೈನ್",
     "open": "{{name}} ತೆರೆಯಿರಿ",
@@ -147,6 +153,7 @@
     "performance": "ಕಾರ್ಯಕ್ಷಮತೆ",
     "preferences": "ಆದ್ಯತೆಗಳು",
     "privacyPolicy": "ಗೌಪ್ಯತಾ ನೀತಿ",
+    "termsOfService": "ಸೇವಾ ನಿಯಮಗಳು",
     "profile": "ಪ್ರೊಫೈಲ್",
     "reactions": "ಪ್ರತಿಕ್ರಿಯೆಗಳು",
     "recent": "ಇತ್ತೀಚಿನ",
@@ -170,6 +177,7 @@
     "generating": "ರಚಿಸಲಾಗುತ್ತಿದೆ…",
     "working": "ಕೆಲಸ ಮಾಡುತ್ತಿದೆ",
     "yourOwnRepositories": "ನಿಮ್ಮ ಸ್ವಂತ ರೆಪೊಸಿಟರಿಗಳು",
+    "organizationRepositories": "ಸಂಸ್ಥೆಯ ರೆಪೊಸಿಟರಿಗಳು",
     "dismissed": "ಕಡೆಗಣಿಸಲಾಗಿದೆ",
     "agent": "ಏಜೆಂಟ್",
     "durationMinuteShort": "min",
@@ -178,7 +186,32 @@
     "organizationTrialEnded": "ಸಂಸ್ಥೆಯ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ ಮುಗಿದಿದೆ ಮತ್ತು ಅದಕ್ಕೆ ಯಾವುದೇ ಸಕ್ರಿಯ ಯೋಜನೆ ಇಲ್ಲ. ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು kilo.ai ನಲ್ಲಿ ಬಿಲ್ಲಿಂಗ್ ನವೀಕರಿಸಬಹುದು, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "privateRepositoryA11y": "{{name}}, ಖಾಸಗಿ ರೆಪೊಸಿಟರಿ",
     "legalDocumentEnglishOnly": "ಈ ದಾಖಲೆ ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ ಮಾತ್ರ ಲಭ್ಯವಿದೆ.",
-    "organizationTrialEndedBilling": "ಸಂಸ್ಥೆಯ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ ಮುಗಿದಿದೆ ಮತ್ತು ಅದಕ್ಕೆ ಯಾವುದೇ ಸಕ್ರಿಯ ಯೋಜನೆ ಇಲ್ಲ. ನೀವು ಬಿಲ್ಲಿಂಗ್ ನವೀಕರಿಸಬಹುದು, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+    "organizationTrialEndedBilling": "ಸಂಸ್ಥೆಯ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ ಮುಗಿದಿದೆ ಮತ್ತು ಅದಕ್ಕೆ ಯಾವುದೇ ಸಕ್ರಿಯ ಯೋಜನೆ ಇಲ್ಲ. ನೀವು ಬಿಲ್ಲಿಂಗ್ ನವೀಕರಿಸಬಹುದು, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "organizationTrialEndedBillingAtKiloAi": "ಸಂಸ್ಥೆಯ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ ಮುಗಿದಿದೆ ಮತ್ತು ಅದಕ್ಕೆ ಯಾವುದೇ ಸಕ್ರಿಯ ಯೋಜನೆ ಇಲ್ಲ. ನೀವು kilo.ai ನಲ್ಲಿ ಬಿಲ್ಲಿಂಗ್ ನವೀಕರಿಸಬಹುದು, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "viewOnGitHub": "GitHubನಲ್ಲಿ PR ವೀಕ್ಷಿಸಿ",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "ಬುಲೆಟ್ ಪಾಯಿಂಟ್",
+        "nestedBulletPoint": "ನೆಸ್ಟೆಡ್ ಬುಲೆಟ್ ಪಾಯಿಂಟ್",
+        "orderedItem": "ಪಟ್ಟಿ ಐಟಂ {n}",
+        "nestedOrderedItem": "ನೆಸ್ಟೆಡ್ ಪಟ್ಟಿ ಐಟಂ {n}"
+      },
+      "blockquote": {
+        "quote": "ಉಲ್ಲೇಖ",
+        "nestedQuote": "ನೆಸ್ಟೆಡ್ ಉಲ್ಲೇಖ"
+      },
+      "table": {
+        "row": "ಸಾಲು {n}: {content}"
+      },
+      "math": {
+        "equation": "ಗಣಿತ: {latex}"
+      },
+      "rotor": {
+        "headings": "ಶೀರ್ಷಿಕೆಗಳು",
+        "links": "ಲಿಂಕ್‌ಗಳು",
+        "images": "ಚಿತ್ರಗಳು"
+      }
+    }
   },
   "language": {
     "restarting": "ಆಯ್ಕೆ ಮಾಡಿದ ಭಾಷೆಯನ್ನು ಅನ್ವಯಿಸಲು ಮರುಪ್ರಾರಂಭಿಸಲಾಗುತ್ತಿದೆ",
@@ -193,15 +226,8 @@
   },
   "login": {
     "welcome": "ಸುಸ್ವಾಗತ",
-    "retrySignIn": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
     "logo": "Kilo ಲೋಗೋ",
-    "continuingSignIn": "ನಿಮ್ಮ ಸೈನ್ ಇನ್ ಪ್ರಕ್ರಿಯೆ ಮುಂದುವರಿಯುತ್ತಿದೆ.",
-    "signInCode": "ನಿಮ್ಮ ಸೈನ್ ಇನ್ ಕೋಡ್:",
-    "signInCodeAccessibility": "ಸೈನ್ ಇನ್ ಕೋಡ್: {{code}}",
     "openSignInPageInBrowser": "ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಸೈನ್ ಇನ್ ಪುಟವನ್ನು ತೆರೆಯಿರಿ",
-    "copySignInLink": "ಸೈನ್ ಇನ್ ಲಿಂಕ್ ನಕಲಿಸಿ",
-    "cancelSignIn": "ಸೈನ್ ಇನ್ ಪ್ರಕ್ರಿಯೆಯನ್ನು ರದ್ದುಗೊಳಿಸಿ",
-    "startingSignIn": "ಸೈನ್ ಇನ್ ಪ್ರಾರಂಭವಾಗುತ್ತಿದೆ…",
     "organizationUsesSso": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯು ಸಿಂಗಲ್ ಸೈನ್-ಆನ್ ಬಳಸುತ್ತದೆ.",
     "continueWithSso": "SSO ನೊಂದಿಗೆ ಮುಂದುವರಿಸಿ",
     "useDifferentEmail": "ಬೇರೆ ಇಮೇಲ್ ಬಳಸಿ",
@@ -216,8 +242,8 @@
     "verifyCode": "ಕೋಡ್ ಪರಿಶೀಲಿಸಿ",
     "resendCode": "ಕೋಡ್ ಮತ್ತೆ ಕಳುಹಿಸಿ",
     "termsPrefix": "ಮುಂದುವರಿಸುವ ಮೂಲಕ ನೀವು ನಮ್ಮ ",
+    "termsInSentence": "ಸೇವಾ ನಿಯಮಗಳು",
     "terms": "ನಿಯಮಗಳು",
-    "termsInSentence": "ನಿಯಮಗಳು",
     "termsConnector": " ಮತ್ತು ",
     "termsSuffix": "ಗೆ ಒಪ್ಪುತ್ತೀರಿ.",
     "moreSignInOptions": "ಇನ್ನಷ್ಟು ಸೈನ್ ಇನ್ ಆಯ್ಕೆಗಳು",
@@ -230,7 +256,6 @@
     "signInCodeExpired": "ನಿಮ್ಮ ಸೈನ್ ಇನ್ ಕೋಡ್‌ನ ಅವಧಿ ಮೀರಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "accessDenied": "ಪ್ರವೇಶವನ್ನು ನಿರಾಕರಿಸಲಾಗಿದೆ.",
     "codeSent": "ಕೋಡ್ ಕಳುಹಿಸಲಾಗಿದೆ",
-    "accountCreated": "ಖಾತೆ ರಚಿಸಲಾಗಿದೆ. Kilo ಗೆ ಸುಸ್ವಾಗತ.",
     "pleaseEnterEmail": "ದಯವಿಟ್ಟು ನಿಮ್ಮ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ನಮೂದಿಸಿ.",
     "signInCodeField": "ಸೈನ್ ಇನ್ ಕೋಡ್",
     "or": "ಅಥವಾ"
@@ -272,9 +297,13 @@
     "credits": "ಕ್ರೆಡಿಟ್‌ಗಳು",
     "failedToLoadBalance": "ಉಳಿಕೆಯನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಟ್ಯಾಪ್ ಮಾಡಿ.",
     "balanceLoadFailed": "ಉಳಿಕೆಯನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+    "balanceUnreachable": "ಸರ್ವರ್ ತಲುಪಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "balanceAccessDenied": "ಈ ಬ್ಯಾಲೆನ್ಸ್ ನೋಡಲು ನಿಮಗೆ ಅನುಮತಿ ಇಲ್ಲ.",
+    "balanceUnavailable": "ಬ್ಯಾಲೆನ್ಸ್ ಲೋಡ್ ಆಗಲಿಲ್ಲ.",
     "hideBalance": "ಉಳಿಕೆ ಮರೆಮಾಡಿ",
     "showBalance": "ಉಳಿಕೆ ತೋರಿಸಿ",
     "balanceHidden": "ಉಳಿಕೆ ಮರೆಮಾಡಲಾಗಿದೆ",
+    "availableToSpendInOrganization": "ಈ ಸಂಸ್ಥೆಯಲ್ಲಿ ಖರ್ಚು ಮಾಡಲು ಲಭ್ಯವಿದೆ",
     "signOutTitle": "ಸೈನ್ ಔಟ್ ಮಾಡಬೇಕೆ?",
     "signOutMessage": "ನಿಮ್ಮ ಕಾರ್ಯಸ್ಥಳವನ್ನು ಪ್ರವೇಶಿಸಲು ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಬೇಕು.",
     "deleteAccountTitle": "ಖಾತೆಯನ್ನು ಅಳಿಸಬೇಕೆ?",
@@ -416,6 +445,15 @@
       "location": "Vertex ಸ್ಥಳ",
       "clientEmail": "ಸೇವಾ ಖಾತೆಯ ಇಮೇಲ್",
       "privateKey": "ಸೇವಾ ಖಾತೆಯ ಖಾಸಗಿ ಕೀ",
+      "privateKeyBlockRequired": "BEGIN ಸಾಲಿನಿಂದ END ಸಾಲಿನವರೆಗಿನ ಸಂಪೂರ್ಣ ಕೀ ಬ್ಲಾಕ್ ಅನ್ನು ಪೇಸ್ಟ್ ಮಾಡಿ.",
+      "privateKeyEncrypted": "ಈ ಕೀ ಬ್ಲಾಕ್ ಪಾಸ್ಫ್ರೇಸ್‌ನಿಂದ ರಕ್ಷಿಸಲಾಗಿದೆ. ಪಾಸ್ಫ್ರೇಸ್ ಇಲ್ಲದ ಸೇವಾ ಖಾತೆಯ ಕೀಯನ್ನು ಪೇಸ್ಟ್ ಮಾಡಿ.",
+      "names": {
+        "codestral": "ಹಳೆಯ Codestral ಮಾತ್ರ",
+        "openai": "OpenAI API",
+        "openaiChatgpt": "OpenAI (ChatGPT ಮೂಲಕ ಸೈನ್ ಇನ್ ಮಾಡಿ)",
+        "xiaomi": "Xiaomi (ಬಳಕೆ ಆಧಾರಿತ ಪಾವತಿ)",
+        "zai": "Z.ai (ಬಳಕೆ ಆಧಾರಿತ ಪಾವತಿ)"
+      },
       "modelMappings": "ಮಾಡೆಲ್ ಮ್ಯಾಪಿಂಗ್‌ಗಳು",
       "modelMappingsDescription": "ಗೇಟ್‌ವೇ ಮಾಡೆಲ್ ಅನ್ನು ಕಸ್ಟಮ್ ಡಿಪ್ಲಾಯ್‌ಮೆಂಟ್ ಹೆಸರಿಗೆ ಕಳುಹಿಸಿ.",
       "mappingTitle": "ಮ್ಯಾಪಿಂಗ್ {{number}}",
@@ -446,7 +484,7 @@
       "download": "ಫೈಲ್ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ",
       "downloadFailed": "ರಫ್ತನ್ನು ಡೌನ್‌ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "unavailableTitle": "ಡೇಟಾ ರಫ್ತು ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ",
-      "unavailableDescription": "ಡೇಟಾ ರಫ್ತು ಹಂತಹಂತವಾಗಿ ಬಿಡುಗಡೆಯಾಗುತ್ತಿದೆ. ಶೀಘ್ರದಲ್ಲೇ ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ."
+      "unavailableDescription": "ಈ ವೈಶಿಷ್ಟ್ಯ ಹಂತಹಂತವಾಗಿ ಬಿಡುಗಡೆಯಾಗುತ್ತಿದೆ. ಶೀಘ್ರದಲ್ಲೇ ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ."
     },
     "blockedPeople": {
       "title": "ನಿರ್ಬಂಧಿಸಿದ ಮತ್ತು ಮ್ಯೂಟ್ ಮಾಡಿದ ವ್ಯಕ್ತಿಗಳು",
@@ -476,12 +514,13 @@
       "receiptLabel": "ರಸೀದಿ",
       "copyReceiptId": "ರಸೀದಿ ಐಡಿ ನಕಲಿಸಿ",
       "appealLabel": "ಮೇಲ್ಮನವಿ",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "ಸ್ವೀಕರಿಸಲಾಗಿದೆ",
       "triageOpen": "ಪರಿಶೀಲನೆಯಲ್ಲಿದೆ",
       "triageActioned": "ಎತ್ತಿಹಿಡಿಯಲಾಗಿದೆ",
       "triageRejected": "ಎತ್ತಿಹಿಡಿಯಲಾಗಿಲ್ಲ",
       "appealNone": "ಯಾವುದನ್ನೂ ಸಲ್ಲಿಸಲಾಗಿಲ್ಲ",
-      "appealSubmitted": "ಪರಿಶೀಲನೆಯಲ್ಲಿದೆ",
+      "appealSubmitted": "ಮೇಲ್ಮನವಿ ಪರಿಶೀಲನೆಯಲ್ಲಿದೆ",
       "appealAccepted": "ಅಂಗೀಕರಿಸಲಾಗಿದೆ",
       "appealRejected": "ತಿರಸ್ಕರಿಸಲಾಗಿದೆ",
       "appeal": "ಈ ನಿರ್ಧಾರದ ವಿರುದ್ಧ ಮೇಲ್ಮನವಿ ಸಲ್ಲಿಸಿ",
@@ -493,7 +532,25 @@
       "nextStepInReview": "ಫಲಿತಾಂಶವು ಈ ಪರದೆಯಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತದೆ ಮತ್ತು ನಿರ್ಧಾರದ ನಂತರ ನೀವು ಮೇಲ್ಮನವಿ ಸಲ್ಲಿಸಬಹುದು.",
       "nextStepAppeal": "ಮೇಲ್ಮನವಿಯ ಫಲಿತಾಂಶವು ಈ ಪರದೆಯಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತದೆ.",
       "nextStepFinal": "ಮೇಲ್ಮನವಿಯ ನಿರ್ಧಾರವು ಅಂತಿಮವಾಗಿದೆ. ಇನ್ನು ಮೇಲ್ಮನವಿ ಸಲ್ಲಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ.",
-      "viewReceipt": "ರಸೀದಿ ವೀಕ್ಷಿಸಿ"
+      "viewReceipt": "ರಸೀದಿ ವೀಕ್ಷಿಸಿ",
+      "targetLabel": "ವರದಿ ಮಾಡಿದ ಅಂಶ",
+      "reasonLabel": "ವರದಿಯ ಕಾರಣ",
+      "targetMessage": "AI ಪ್ರತಿಕ್ರಿಯೆ",
+      "targetComment": "ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್ ಕಾಮೆಂಟ್",
+      "targetUser": "ಬಳಕೆದಾರ",
+      "reasonHarmful": "ಹಾನಿಕಾರಕ ವಿಷಯ",
+      "reasonIllegal": "ಕಾನೂನುಬಾಹಿರ ವಿಷಯ",
+      "reasonHarassment": "ಕಿರುಕುಳ",
+      "reasonSpam": "ಅನಪೇಕ್ಷಿತ ಜಾಹೀರಾತು",
+      "reasonOther": "ಇತರ ಕಾರಣ"
+    },
+    "reportReceipts": {
+      "title": "ವರದಿಗಳು",
+      "rowSubtitle": "ನೀವು ಸಲ್ಲಿಸಿದ ವರದಿಗಳು ಮತ್ತು ಅವುಗಳ ಫಲಿತಾಂಶಗಳು",
+      "emptyTitle": "ಇನ್ನೂ ಯಾವುದೇ ವರದಿಗಳಿಲ್ಲ",
+      "emptyDescription": "ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್ ಚರ್ಚೆಯಲ್ಲಿನ ಕಾಮೆಂಟ್‌ನಿಂದ ಅಥವಾ ಏಜೆಂಟ್ ಸೆಶನ್ನಲ್ಲಿ ಬಂದ AI ಪ್ರತಿಕ್ರಿಯೆಯಿಂದ ನೀವು ಸಲ್ಲಿಸುವ ವರದಿಗಳು ಅವುಗಳ ಫಲಿತಾಂಶಗಳೊಂದಿಗೆ ಇಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತವೆ.",
+      "couldNotLoad": "ನಿಮ್ಮ ವರದಿಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+      "capped": "ನಿಮ್ಮ ಇತ್ತೀಚಿನ ವರದಿಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ."
     },
     "changelog": "ಹೊಸತೇನಿದೆ",
     "changelogVersionPending": "{{version}} ಆವೃತ್ತಿಯ ಟಿಪ್ಪಣಿಗಳು ಮುಂದಿನ ಆ್ಯಪ್ ಅಪ್‌ಡೇಟ್‌ನೊಂದಿಗೆ ಬರುತ್ತವೆ.",
@@ -502,7 +559,10 @@
     "changelogFixesPolish": "ಆ್ಯಪ್‌ನಾದ್ಯಂತ ದೋಷ ಪರಿಹಾರಗಳು ಮತ್ತು ಸುಧಾರಣೆಗಳು.",
     "changelogAreas": {
       "signIn": "ಸೈನ್ ಇನ್",
-      "profileOrganizations": "ಪ್ರೊಫೈಲ್ ಮತ್ತು ಸಂಸ್ಥೆಗಳು"
+      "profileOrganizations": "ಪ್ರೊಫೈಲ್ ಹಾಗೂ ಸಂಸ್ಥೆಗಳು",
+      "chat": "ಚಾಟ್",
+      "notifications": "ಅಧಿಸೂಚನೆಗಳು",
+      "integrations": "ಏಕೀಕರಣಗಳು"
     }
   },
   "preferences": {
@@ -521,6 +581,7 @@
     "appearanceDark": "ಗಾಢ",
     "account": "ಖಾತೆ",
     "accountSubtitle": "ಭಾಷೆ, ವಿಶ್ವಾಸಾರ್ಹ ಹೋಸ್ಟ್‌ಗಳು ಮತ್ತು ಸಾಧನ ಸೆಷನ್‌ಗಳು",
+    "accountNotifications": "ಖಾತೆ ಮತ್ತು ಅಧಿಸೂಚನೆಗಳು",
     "prReviewAttribution": "PR ಪರಿಶೀಲನೆಗಳಿಗೆ ಅಪ್ಲಿಕೇಶನ್ ಉಲ್ಲೇಖ ಸೇರಿಸಿ",
     "prReviewAttributionSubtitle": "ನೀವು ಪರಿಶೀಲನೆಯನ್ನು ಸಲ್ಲಿಸಿದಾಗ ಕೊನೆಯಲ್ಲಿ Kilo ಮೂಲಕ ಪರಿಶೀಲಿಸಲಾಗಿದೆ ಎಂಬ ಸಾಲನ್ನು ಸೇರಿಸಿ.",
     "returnSendsMessage": "ರಿಟರ್ನ್ ಕೀಲಿಯು ಸಂದೇಶ ಕಳುಹಿಸುತ್ತದೆ",
@@ -564,11 +625,30 @@
       "viewedOfListed": "ಪಟ್ಟಿಯಲ್ಲಿರುವ {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{viewed}} ವೀಕ್ಷಿಸಲಾಗಿದೆ",
       "viewedOfListed_one": "ಪಟ್ಟಿಯಲ್ಲಿರುವ {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{viewed}} ವೀಕ್ಷಿಸಲಾಗಿದೆ",
       "viewedOfListed_other": "ಪಟ್ಟಿಯಲ್ಲಿರುವ {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{viewed}} ವೀಕ್ಷಿಸಲಾಗಿದೆ",
-      "loadingFiles": "{{total}}ರಲ್ಲಿ {{loaded}} ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ…",
+      "loadingFilesProgress": "{{total}}ರಲ್ಲಿ {{loaded}} ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ…",
       "failedToLoadAllFiles": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "couldNotLoadMoreFiles": "ಇನ್ನಷ್ಟು ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "retryLoadingAllFiles": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
       "retryLoadingMoreFiles": "ಇನ್ನಷ್ಟು ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
+      "loadingMoreFiles": "ಇನ್ನಷ್ಟು ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ…",
+      "failedToLoadMoreFiles": "ಇನ್ನಷ್ಟು ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ — ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಟ್ಯಾಪ್ ಮಾಡಿ",
+      "retryLoadingNextPage": "ಮುಂದಿನ ಪುಟವನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
+      "loadingAllFiles": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ — {{loaded}}…",
+      "loadingAllFilesOf": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ — {{total}}ರಲ್ಲಿ {{loaded}}…",
+      "loadedOfTotalFiles": "ಫೈಲ್‌ಗಳು ಲೋಡ್ ಆಗಿವೆ: {{loaded}} / {{total}}",
+      "loadedOfTotalFiles_one": "ಫೈಲ್‌ಗಳು ಲೋಡ್ ಆಗಿವೆ: {{loaded}} / {{total}}",
+      "loadedOfTotalFiles_other": "ಫೈಲ್‌ಗಳು ಲೋಡ್ ಆಗಿವೆ: {{loaded}} / {{total}}",
+      "loadAllFiles": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಿ",
+      "loadAll": "ಎಲ್ಲವನ್ನೂ ಲೋಡ್ ಮಾಡಿ",
+      "fileLoadedCount": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
+      "fileLoadedCount_one": "{{displayCount}} ಫೈಲ್ ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
+      "fileLoadedCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
+      "fileLoadedOfTotalCount": "ಒಟ್ಟು {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{displayCount}} ಲೋಡ್ ಆಗಿವೆ",
+      "fileLoadedOfTotalCount_one": "ಒಟ್ಟು {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{displayCount}} ಫೈಲ್ ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
+      "fileLoadedOfTotalCount_other": "ಒಟ್ಟು {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{displayCount}} ಲೋಡ್ ಆಗಿವೆ",
+      "filesStillLoading": "ಫೈಲ್‌ಗಳು ಇನ್ನೂ ಲೋಡ್ ಆಗುತ್ತಿವೆ. ರಿಫ್ರೆಶ್ ಮಾಡಲು ಕೆಳಗೆ ಎಳೆಯಿರಿ.",
+      "goToOverview": "ಅವಲೋಕನಕ್ಕೆ ಹೋಗಿ",
+      "goToOverviewTab": "ಅವಲೋಕನ ಟ್ಯಾಬ್‌ಗೆ ಹೋಗಿ",
       "noMatches": "\"{{query}}\"ಗೆ ಹೊಂದುವ ಫೈಲ್‌ಗಳಿಲ್ಲ.",
       "diffTooLarge": "ಬದಲಾವಣೆಗಳ ಹೋಲಿಕೆ ತುಂಬಾ ದೊಡ್ಡದಾಗಿದೆ",
       "openFile": "{{path}} ತೆರೆಯಿರಿ",
@@ -607,23 +687,6 @@
       "expandLinesOfContext": "ಸುತ್ತಲಿನ {{displayCount}} ಸಾಲುಗಳನ್ನು ತೋರಿಸಿ",
       "expandAll": "ಎಲ್ಲವನ್ನೂ ವಿಸ್ತರಿಸಿ",
       "expandAllLines": "ಎಲ್ಲಾ {{displayCount}} ಸಾಲುಗಳನ್ನು ತೋರಿಸಿ",
-      "loadingMoreFiles": "ಇನ್ನಷ್ಟು ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ…",
-      "retryLoadingNextPage": "ಮುಂದಿನ ಪುಟವನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
-      "failedToLoadMoreFiles": "ಇನ್ನಷ್ಟು ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ — ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಟ್ಯಾಪ್ ಮಾಡಿ",
-      "loadingAllFiles": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ — {{loaded}}…",
-      "loadingAllFilesOf": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ — {{total}}ರಲ್ಲಿ {{loaded}}…",
-      "loadedOfTotalFiles": "ಫೈಲ್‌ಗಳು ಲೋಡ್ ಆಗಿವೆ: {{loaded}} / {{total}}",
-      "loadAllFiles": "ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಿ",
-      "loadAll": "ಎಲ್ಲವನ್ನೂ ಲೋಡ್ ಮಾಡಿ",
-      "fileLoadedCount_one": "{{displayCount}} ಫೈಲ್ ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
-      "fileLoadedCount": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
-      "fileLoadedCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
-      "fileLoadedOfTotalCount_one": "ಒಟ್ಟು {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{displayCount}} ಫೈಲ್ ಲೋಡ್ ಮಾಡಲಾಗಿದೆ",
-      "fileLoadedOfTotalCount": "ಒಟ್ಟು {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{displayCount}} ಲೋಡ್ ಆಗಿವೆ",
-      "fileLoadedOfTotalCount_other": "ಒಟ್ಟು {{total}} ಫೈಲ್‌ಗಳಲ್ಲಿ {{displayCount}} ಲೋಡ್ ಆಗಿವೆ",
-      "filesStillLoading": "ಫೈಲ್‌ಗಳು ಇನ್ನೂ ಲೋಡ್ ಆಗುತ್ತಿವೆ. ರಿಫ್ರೆಶ್ ಮಾಡಲು ಕೆಳಗೆ ಎಳೆಯಿರಿ.",
-      "goToOverview": "ಅವಲೋಕನಕ್ಕೆ ಹೋಗಿ",
-      "goToOverviewTab": "ಅವಲೋಕನ ಟ್ಯಾಬ್‌ಗೆ ಹೋಗಿ",
       "expandAllLines_one": "ಎಲ್ಲಾ {{displayCount}} ಸಾಲು ತೋರಿಸಿ",
       "expandAllLines_other": "ಎಲ್ಲಾ {{displayCount}} ಸಾಲುಗಳನ್ನು ತೋರಿಸಿ",
       "expandLines_one": "{{displayCount}} ಸಾಲು ತೋರಿಸಿ ({{start}}–{{end}})",
@@ -631,9 +694,7 @@
       "expandLinesOfContext_one": "ಸುತ್ತಲಿನ {{displayCount}} ಸಾಲು ತೋರಿಸಿ",
       "expandLinesOfContext_other": "ಸುತ್ತಲಿನ {{displayCount}} ಸಾಲುಗಳನ್ನು ತೋರಿಸಿ",
       "expandMoreLines_one": "ಇನ್ನೂ {{displayCount}} ಸಾಲು ತೋರಿಸಿ ({{start}}–{{end}})",
-      "expandMoreLines_other": "ಇನ್ನೂ {{displayCount}} ಸಾಲುಗಳನ್ನು ತೋರಿಸಿ ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "ಫೈಲ್‌ಗಳು ಲೋಡ್ ಆಗಿವೆ: {{loaded}} / {{total}}",
-      "loadedOfTotalFiles_other": "ಫೈಲ್‌ಗಳು ಲೋಡ್ ಆಗಿವೆ: {{loaded}} / {{total}}"
+      "expandMoreLines_other": "ಇನ್ನೂ {{displayCount}} ಸಾಲುಗಳನ್ನು ತೋರಿಸಿ ({{start}}–{{end}})"
     },
     "sideBySide": {
       "noNewlineAtEndOfFile": "⚠️ ಫೈಲ್‌ನ ಕೊನೆಯಲ್ಲಿ ಹೊಸ ಸಾಲು ಇಲ್ಲ",
@@ -743,6 +804,9 @@
       "comment_one": "1 ಕಾಮೆಂಟ್",
       "comment": "{{displayCount}} ಟಿಪ್ಪಣಿಗಳು",
       "comment_other": "{{displayCount}} ಟಿಪ್ಪಣಿಗಳು",
+      "conversationTruncated": "ಕೇವಲ ಮೊದಲ {{displayCount}} ಟಿಪ್ಪಣಿಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ.",
+      "conversationTruncated_one": "ಕೇವಲ ಮೊದಲ {{displayCount}} ಟಿಪ್ಪಣಿಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ.",
+      "conversationTruncated_other": "ಕೇವಲ ಮೊದಲ {{displayCount}} ಟಿಪ್ಪಣಿಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ.",
       "startedRelative": " · {{relative}} ಪ್ರಾರಂಭವಾಗಿದೆ",
       "couldNotLoadMore": "ಇನ್ನಷ್ಟು ಕಾಮೆಂಟ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "retryLoadingMore": "ಇನ್ನಷ್ಟು ಕಾಮೆಂಟ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
@@ -762,7 +826,6 @@
       "replyPlaceholder": "ಉತ್ತರ…",
       "replyBody": "ಉತ್ತರದ ಪಠ್ಯ",
       "submitReply": "ಉತ್ತರ ಸಲ್ಲಿಸಿ",
-      "termsTitle": "ಸೇವಾ ನಿಯಮಗಳು",
       "termsCopy": "ಪೋಸ್ಟ್ ಮಾಡಲು ನಿಮಗೆ ಕನಿಷ್ಠ 13 ವರ್ಷ ವಯಸ್ಸಾಗಿರಬೇಕು.",
       "termsAcceptRetry": "ಸೇವಾ ನಿಯಮಗಳಿಗೆ ಸಮ್ಮತಿ ದಾಖಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "viewTerms": "ನಿಯಮಗಳನ್ನು ವೀಕ್ಷಿಸಿ",
@@ -877,7 +940,6 @@
       "noAccess": "ಈ ರೆಪೊಸಿಟರಿಯ ತಪಾಸಣೆಗಳನ್ನು ವೀಕ್ಷಿಸಲು ನಿಮಗೆ ಅನುಮತಿ ಇಲ್ಲ.",
       "couldNotLoad": "ತಪಾಸಣೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "retryChecks": "ತಪಾಸಣೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
-      "viewOnGitHub": "GitHubನಲ್ಲಿ PR ವೀಕ್ಷಿಸಿ",
       "noChecksReported": "ಯಾವುದೇ ತಪಾಸಣೆಗಳು ವರದಿಯಾಗಿಲ್ಲ",
       "passed": "{{displayCount}} ಯಶಸ್ವಿ",
       "passed_one": "{{displayCount}} ಯಶಸ್ವಿ",
@@ -942,8 +1004,9 @@
       "checkActiveConnection": "ಸಂಪರ್ಕ ಸಕ್ರಿಯವಾಗಿದೆ, ಆದರೆ ಈ ಐಟಂ ಅನ್ನು ಇನ್ನೂ ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಿಲ್ಲ.",
       "bitbucketOrgOnlyDescription": "ಅದರ Bitbucket ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಲು ಮೇಲಿನ ಖಾತೆಯನ್ನು ಒಂದು ಸಂಸ್ಥೆಗೆ ಬದಲಾಯಿಸಿ.",
       "bitbucketOrgOnlyNoOrganizationDescription": "ಈ ಖಾತೆಯಲ್ಲಿ ಇನ್ನೂ ಯಾವುದೇ ಸಂಸ್ಥೆಗಳಿಲ್ಲ. ನೀವು ಒಂದು ಸಂಸ್ಥೆಯನ್ನು ರಚಿಸಿದಾಗ ಅಥವಾ ಸೇರಿದಾಗ Bitbucket ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಬಹುದು.",
-      "gitlabReconnectAdminOnlyDescription": "ಅದನ್ನು ಮತ್ತೆ ಸಂಪರ್ಕಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರಲ್ಲಿ ಒಬ್ಬರನ್ನು ಕೇಳಿ.",
+      "reconnectAdminOnlyDescription": "ಅದನ್ನು ಮತ್ತೆ ಸಂಪರ್ಕಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರಲ್ಲಿ ಒಬ್ಬರನ್ನು ಕೇಳಿ.",
       "bitbucketNotConnectedTitle": "Bitbucket ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ",
+      "bitbucketAdminOnlyDescription": "ಅದನ್ನು ಸಂಪರ್ಕಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರಲ್ಲಿ ಒಬ್ಬರನ್ನು ಕೇಳಿ.",
       "adminOnlyConnectDescription": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಮತ್ತು ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದನ್ನು ಸಂಪರ್ಕಿಸಬಹುದು.",
       "contextLine": "{{organization}} ಗಾಗಿ",
       "contextLinePersonal": "ನಿಮ್ಮ ವೈಯಕ್ತಿಕ ಖಾತೆಗಾಗಿ"
@@ -961,6 +1024,8 @@
       "pendingComment": "ಬಾಕಿ ಇರುವ ಟಿಪ್ಪಣಿಗಳು",
       "pendingComment_other": "ಬಾಕಿ ಇರುವ ಟಿಪ್ಪಣಿಗಳು",
       "submitCountOfTotal": "{{displayTotalCount}} ಕಾಮೆಂಟ್‌ಗಳಲ್ಲಿ {{displayFreshCount}} ಸಲ್ಲಿಸಿ",
+      "submitCountOfTotal_one": "{{displayTotalCount}} ಕಾಮೆಂಟ್‌ಗಳಲ್ಲಿ {{displayFreshCount}} ಸಲ್ಲಿಸಿ",
+      "submitCountOfTotal_other": "{{displayTotalCount}} ಕಾಮೆಂಟ್‌ಗಳಲ್ಲಿ {{displayFreshCount}} ಸಲ್ಲಿಸಿ",
       "submitReview": "ಪರಿಶೀಲನೆಯನ್ನು ಸಲ್ಲಿಸಿ",
       "partialPostedFresh": "{{displayFreshCount}} ಕಾಮೆಂಟ್‌ಗಳನ್ನು ಪೋಸ್ಟ್ ಮಾಡಲಾಗಿದೆ. ",
       "partialPostedFresh_one": "{{displayFreshCount}} ಕಾಮೆಂಟ್‌ಗಳನ್ನು ಪೋಸ್ಟ್ ಮಾಡಲಾಗಿದೆ. ",
@@ -1025,7 +1090,10 @@
     "tabs": {
       "overview": "ಅವಲೋಕನ",
       "files": "ಫೈಲ್‌ಗಳು",
-      "discussion": "ಚರ್ಚೆ"
+      "discussion": "ಚರ್ಚೆ",
+      "discussionAccessibility_one": "{{title}}: 1 ಕಾಮೆಂಟ್",
+      "discussionAccessibility": "{{title}}: {{displayCount}} ಟಿಪ್ಪಣಿಗಳು",
+      "discussionAccessibility_other": "{{title}}: {{displayCount}} ಟಿಪ್ಪಣಿಗಳು"
     },
     "fileStatus": {
       "modified": "ಮಾರ್ಪಡಿಸಲಾಗಿದೆ",
@@ -1151,6 +1219,8 @@
       "emptyTitle": "ಇನ್ನೂ ಯಾವುದೇ ಅಧಿಸೂಚನೆಗಳಿಲ್ಲ",
       "emptyCategoryTitle": "ಈ ವರ್ಗದಲ್ಲಿ ಯಾವುದೇ ಅಧಿಸೂಚನೆಗಳಿಲ್ಲ",
       "emptyBody": "ಈ ಖಾತೆ ಸ್ವೀಕರಿಸುವ ಅಧಿಸೂಚನೆಗಳು ಇಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತವೆ. ಅವುಗಳನ್ನು {{days}} ದಿನಗಳವರೆಗೆ ಇರಿಸಲಾಗುತ್ತದೆ.",
+      "emptyBody_one": "ಈ ಖಾತೆ ಸ್ವೀಕರಿಸುವ ಅಧಿಸೂಚನೆಗಳು ಇಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತವೆ. ಅವುಗಳನ್ನು {{days}} ದಿನಗಳವರೆಗೆ ಇರಿಸಲಾಗುತ್ತದೆ.",
+      "emptyBody_other": "ಈ ಖಾತೆ ಸ್ವೀಕರಿಸುವ ಅಧಿಸೂಚನೆಗಳು ಇಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತವೆ. ಅವುಗಳನ್ನು {{days}} ದಿನಗಳವರೆಗೆ ಇರಿಸಲಾಗುತ್ತದೆ.",
       "capped": "ಅತ್ಯಂತ ಇತ್ತೀಚಿನ ಅಧಿಸೂಚನೆಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ.",
       "loadError": "ಅಧಿಸೂಚನೆ ಇತಿಹಾಸವನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "openFailed": "ಈ ಅಧಿಸೂಚನೆ ಇನ್ನು ಮುಂದೆ ಎಲ್ಲಿಯೂ ತೆರೆಯುವುದಿಲ್ಲ."
@@ -1161,6 +1231,7 @@
     "needsInputAction": {
       "approved": "ವಿನಂತಿಯನ್ನು ಅನುಮೋದಿಸಲಾಗಿದೆ",
       "replied": "ಉತ್ತರ ಕಳುಹಿಸಲಾಗಿದೆ",
+      "empty": "ಉತ್ತರ ಬರೆಯಿರಿ, ನಂತರ ಕಳುಹಿಸಿ.",
       "failed": "ಉತ್ತರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮರುಪ್ರಯತ್ನಿಸಲು ಮತ್ತೆ ಟ್ಯಾಪ್ ಮಾಡಿ.",
       "unavailable": "ಈ ವಿನಂತಿಯು ಈಗ ಕಾಯುತ್ತಿಲ್ಲ."
     }
@@ -1222,7 +1293,7 @@
     },
     "instructions": {
       "title": "ನಿಮ್ಮ ಸೂಚನೆಗಳು",
-      "deprecation": "ಕಸ್ಟಮ್ ಸೂಚನೆಗಳ ಸೌಲಭ್ಯವನ್ನು ಕೈಬಿಡಲು ಯೋಜಿಸಲಾಗಿದೆ. ಬದಲಿಗೆ ಈ ಮಾರ್ಗಸೂಚಿಗಳನ್ನು ನಿಮ್ಮ ರೆಪೊಸಿಟರಿಯ REVIEW.md ಫೈಲ್‌ಗೆ ಸರಿಸಿ.",
+      "deprecation": "ಕಸ್ಟಮ್ ಸೂಚನೆಗಳ ಸೌಲಭ್ಯವನ್ನು ತೆಗೆದುಹಾಕಲಾಗುವುದು. ಬದಲಿಗೆ ಈ ಮಾರ್ಗಸೂಚಿಗಳನ್ನು ನಿಮ್ಮ ರೆಪೊಸಿಟರಿಯ REVIEW.md ಫೈಲ್‌ಗೆ ಸರಿಸಿ.",
       "placeholder": "ಉದಾ. ದೋಷ ನಿರ್ವಹಣೆಗಾಗಿ ನಮ್ಮ ನಿಯಮಗಳನ್ನು ಪಾಲಿಸುವುದು…",
       "clearTitle": "ಕಸ್ಟಮ್ ಸೂಚನೆಗಳನ್ನು ತೆಗೆದುಹಾಕಬೇಕೆ?",
       "clearMessage": "ಖಾಲಿ ಜಾಗವನ್ನು ಉಳಿಸುವುದರಿಂದ ಈ ವಿಮರ್ಶಕನಿಗಾಗಿ ಸಂಗ್ರಹಿಸಲಾದ ಕಸ್ಟಮ್ ಸೂಚನೆಗಳು ಅಳಿಸಲ್ಪಡುತ್ತವೆ."
@@ -1231,6 +1302,7 @@
       "manageAccess": "ಪ್ರವೇಶವನ್ನು ನಿರ್ವಹಿಸಿ",
       "bitbucketNoRepositoriesDescription": "ಈ Bitbucket ಕಾರ್ಯಸ್ಥಳದಲ್ಲಿ ಯಾವುದೇ ರೆಪೊಸಿಟರಿಗಳು ಲಭ್ಯವಿಲ್ಲ.",
       "gitlabNoRepositoriesDescription": "GitLab ನಲ್ಲಿ ಇನ್ನಷ್ಟು ಗುಂಪುಗಳು ಅಥವಾ ಪ್ರಾಜೆಕ್ಟ್‌ಗಳಿಗೆ ಪ್ರವೇಶ ನೀಡಬೇಕಾಗಬಹುದು.",
+      "githubNoRepositoriesDescription": "Kilo GitHub ಅಪ್ಲಿಕೇಶನ್‌ಗೆ ರೆಪೊಸಿಟರಿಗಳನ್ನು ಪ್ರವೇಶಿಸಲು ಅನುಮತಿ ಇದೆಯೇ ಎಂದು ಪರಿಶೀಲಿಸಿ. ನಂತರ ಪಟ್ಟಿಯನ್ನು ನವೀಕರಿಸಿ.",
       "installGithubApp": "ರೆಪೊಸಿಟರಿಗಳಲ್ಲಿ GitHub ಅಪ್ಲಿಕೇಶನ್ ಅನ್ನು ಸ್ಥಾಪಿಸಿ",
       "installGithubAppDescription": "ಪರಿಶೀಲಿಸಬೇಕಾದ ರೆಪೊಸಿಟರಿಗಳನ್ನು ಪ್ರವೇಶಿಸಲು Kilo GitHub ಅಪ್ಲಿಕೇಶನ್‌ಗೆ ಅನುಮತಿ ನೀಡಿ.",
       "repositoryAccess": "ರೆಪೊಸಿಟರಿ ಪ್ರವೇಶ",
@@ -1260,11 +1332,11 @@
       "couldNotGetLatest": "ಇತ್ತೀಚಿನ ವಿವರಗಳನ್ನು ಪಡೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "byline": "#{{number}} · ರಚಿಸಿದವರು: {{author}}",
       "noFindings": "ಯಾವುದೇ ಸಮಸ್ಯೆಗಳು ಪತ್ತೆಯಾಗಿಲ್ಲ.",
-      "findingsUnavailable": "ಈ ಪರಿಶೀಲನೆ ವಿಫಲವಾದ ಕಾರಣ ಫಲಿತಾಂಶಗಳು ಲಭ್ಯವಿಲ್ಲ.",
+      "findingsUnavailable": "ಫಲಿತಾಂಶಗಳು ಲಭ್ಯವಿಲ್ಲ.",
       "findingsInProgress": "ಈ ಪರಿಶೀಲನೆ ಇನ್ನೂ ಪ್ರಗತಿಯಲ್ಲಿದೆ. ಅದು ಪೂರ್ಣಗೊಂಡ ನಂತರ ಫಲಿತಾಂಶಗಳು ಇಲ್ಲಿ ಕಾಣಿಸಿಕೊಳ್ಳುತ್ತವೆ.",
       "findingsEndedWithoutResults": "ಈ ಪರಿಶೀಲನೆಯು ಯಾವುದೇ ಫಲಿತಾಂಶಗಳನ್ನು ನೀಡುವ ಮೊದಲೇ ಮುಕ್ತಾಯಗೊಂಡಿದೆ.",
       "serviceUnavailable": "ಕೋಡ್ ಪರಿಶೀಲನಾ ಸೇವೆಯನ್ನು ಸಂಪರ್ಕಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಸೇವೆ ಲಭ್ಯವಾದಾಗ ಪರಿಶೀಲನೆಗಾಗಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-      "reviewFailed": "ಪರಿಶೀಲನೆ ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "reviewFailed": "ಪರಿಶೀಲನೆ ವಿಫಲವಾಗಿದೆ.",
       "showMore": "ಇನ್ನಷ್ಟು ತೋರಿಸಿ",
       "created": "ರಚಿಸಲಾಗಿದೆ",
       "started": "ಪ್ರಾರಂಭಿಸಲಾಗಿದೆ",
@@ -1382,12 +1454,19 @@
     "followReviewMd": "REVIEW.md ಅನುಸರಿಸಿ",
     "followReviewMdSubtitle": "ಪ್ರತಿ ರೆಪೊಸಿಟರಿಯ REVIEW.md ಫೈಲ್‌ನ ಸೂಚನೆಗಳನ್ನು ಪಾಲಿಸಿ",
     "bitbucket": {
-      "notConnectedReadOnly": "Bitbucket ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ. ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಮತ್ತು ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದನ್ನು ಸಂಪರ್ಕಿಸಬಹುದು."
+      "notConnectedReadOnlyPlan": "ಸಂಸ್ಥೆಯ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ ಮುಗಿದಿದೆ, ಆದ್ದರಿಂದ ಮಾಲೀಕರು kilo.ai ನಲ್ಲಿ ಬಿಲ್ಲಿಂಗ್ ನವೀಕರಿಸಬೇಕು."
     },
     "bitbucketConnect": {
       "managedOnWeb": "{{organization}} ನ Bitbucket ಸಂಪರ್ಕವನ್ನು ಕಂಪ್ಯೂಟರ್‌ನಿಂದ ವೆಬ್‌ನಲ್ಲಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",
+      "deniedManagedByOwner": "ನೀವು ಬದಲಾಯಿಸಲಾಗದ ಸಂಪರ್ಕವನ್ನು ಬದಲಾಯಿಸಲು {{organization}} ನ ಮಾಲೀಕರನ್ನು ಕೇಳಿ.",
+      "deniedConnectRole": "{{organization}} ನ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಮತ್ತು ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದನ್ನು ಸಂಪರ್ಕಿಸಬಹುದು.",
+      "deniedReconnectRole": "ಅದನ್ನು ಮತ್ತೆ ಸಂಪರ್ಕಿಸಲು {{organization}} ನ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರಲ್ಲಿ ಒಬ್ಬರನ್ನು ಕೇಳಿ.",
+      "managedOnWebTitle": "ವೆಬ್‌ನಲ್ಲಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ",
+      "managedOnWebShort": "ಈ ಸಂಪರ್ಕವನ್ನು ಕಂಪ್ಯೂಟರ್‌ನಿಂದ ವೆಬ್‌ನಲ್ಲಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",
+      "managedOnWebRepositories": "{{organization}} ಗಾಗಿ ರೆಪೊಸಿಟರಿಗಳನ್ನು ಕಂಪ್ಯೂಟರ್‌ನಿಂದ ವೆಬ್‌ನಲ್ಲಿ ಆಯ್ಕೆಮಾಡಿ.",
       "description": "{{organization}} ಗಾಗಿ ಕಾರ್ಯಸ್ಥಳದ ಪ್ರವೇಶ ಟೋಕನ್ ರಚಿಸಿ, ಅದನ್ನು ಕೆಳಗೆ ಅಂಟಿಸಿ.",
       "descriptionReconnect": "{{organization}} ಗಾಗಿ ಹೊಸ ಕಾರ್ಯಸ್ಥಳದ ಪ್ರವೇಶ ಟೋಕನ್ ರಚಿಸಿ, ಅದನ್ನು ಕೆಳಗೆ ಅಂಟಿಸಿ.",
+      "descriptionOverview": "ಕಾರ್ಯಸ್ಥಳದ ಪ್ರವೇಶ ಟೋಕನ್ ರಚಿಸಿ, ಅದನ್ನು ಮುಂದಿನ ಪರದೆಯಲ್ಲಿ ಅಂಟಿಸಿ.",
       "scopes": "ಖಾತೆ: ಓದಲು · ರೆಪೊಸಿಟರಿಗಳು: ಓದಲು/ಬರೆಯಲು · ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್‌ಗಳು: ಓದಲು · ವೆಬ್‌ಹುಕ್‌ಗಳು: ಓದಲು/ಬರೆಯಲು",
       "tokenPlaceholder": "ಕಾರ್ಯಸ್ಥಳದ ಪ್ರವೇಶ ಟೋಕನ್",
       "tokenRefused": "Bitbucket ಈ ಕಾರ್ಯಸ್ಥಳದ ಪ್ರವೇಶ ಟೋಕನ್ ಅನ್ನು ಸ್ವೀಕರಿಸಲಿಲ್ಲ. ಅದರಲ್ಲಿ ಮೇಲೆ ತಿಳಿಸಿದ ಅನುಮತಿಗಳಿವೆಯೇ ಎಂದು ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ."
@@ -1408,6 +1487,7 @@
     "platformList": {
       "checking": "ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ…",
       "statusUnavailable": "ಸ್ಥಿತಿ ಲಭ್ಯವಿಲ್ಲ",
+      "needsAttention": "ಗಮನ ಅಗತ್ಯವಿದೆ",
       "platforms": "ವೇದಿಕೆಗಳು",
       "activity": "ಚಟುವಟಿಕೆ"
     },
@@ -1416,7 +1496,9 @@
       "githubError": "GitHub ಸೆಟಪ್ ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "gitlabAccount": "GitLab ಖಾತೆ",
       "gitlabError": "GitLab ಸೆಟಪ್ ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-      "description": "ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್‌ಗಳನ್ನು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಪರಿಶೀಲಿಸಲು Kilo {{label}} ಅನ್ನು ಸಂಪರ್ಕಿಸಿ."
+      "description": "ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್‌ಗಳನ್ನು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಪರಿಶೀಲಿಸಲು Kilo {{label}} ಅನ್ನು ಸಂಪರ್ಕಿಸಿ.",
+      "notConnectedTitle": "{{platform}} ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ",
+      "githubAdminOnlyDescription": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಮತ್ತು ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಅದನ್ನು ಸಂಪರ್ಕಿಸಬಹುದು."
     },
     "overview": {
       "allAreas": "ಎಲ್ಲ ವಿಷಯಗಳು",
@@ -1518,7 +1600,9 @@
       "unavailablePersonallySwitchAction": "ಸಂಸ್ಥೆ ಬದಲಾಯಿಸಿ",
       "unavailableOrganizationTitle": "ಪರಿಶೀಲನಾ ಮಂಡಳಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ",
       "unavailableForOrganization": "ಪರಿಶೀಲನಾ ಮಂಡಳಿಗೆ ಸಕ್ರಿಯ ಚಂದಾದಾರಿಕೆ ಅಥವಾ ಪ್ರಾಯೋಗಿಕ ಅವಧಿಯಿರುವ ಎಂಟರ್ಪ್ರೈಸ್ ಯೋಜನೆ ಬೇಕು. ಈ ಸಂಸ್ಥೆಗೆ ಅದು ಸದ್ಯಕ್ಕೆ ಇಲ್ಲ.",
-      "unavailableForOrganizationNeutral": "ಈ ಸಂಸ್ಥೆಗೆ ಪರಿಶೀಲನಾ ಮಂಡಳಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "unavailablePlanCheck": "ಪರಿಶೀಲನಾ ಮಂಡಳಿಯು ಈ ಸಂಸ್ಥೆಯ ಯೋಜನೆಯನ್ನು ಪರಿಶೀಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೊಮ್ಮೆ ಪರಿಶೀಲಿಸಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "unavailableFlagRollout": "ಪರಿಶೀಲನಾ ಮಂಡಳಿಯು ಈ ಸಂಸ್ಥೆಗೆ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ. ಅದನ್ನು ಪಡೆಯಲು ಆ್ಯಪ್ ಅನ್ನು ಇತ್ತೀಚಿನ ಆವೃತ್ತಿಗೆ ನವೀಕರಿಸಿ.",
+      "unavailableForOrganizationMember": "ಪರಿಶೀಲನಾ ಮಂಡಳಿಗೆ ಸಕ್ರಿಯ ಚಂದಾದಾರಿಕೆ ಅಥವಾ ಪ್ರಾಯೋಗಿಕ ಅವಧಿಯಿರುವ ಎಂಟರ್ಪ್ರೈಸ್ ಯೋಜನೆ ಬೇಕು. ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಯೋಜನೆಯನ್ನು ಬದಲಾಯಿಸಬಹುದು.",
       "unavailableOnBitbucket": "ಪರಿಶೀಲನಾ ಮಂಡಳಿ Bitbucket ರೆಪೊಸಿಟರಿಗಳಿಗೆ ಲಭ್ಯವಿಲ್ಲ.",
       "noRepositories": "ಇನ್ನೂ ಯಾವುದೇ ರೆಪೊಸಿಟರಿಗಳನ್ನು ಆಯ್ಕೆ ಮಾಡಿಲ್ಲ. ಮೊದಲು ರೆಪೊಸಿಟರಿ ಸೆಟ್ಟಿಂಗ್‌ಗಳಲ್ಲಿ ರೆಪೊಸಿಟರಿಗಳನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
       "specialists": "ತಜ್ಞರು",
@@ -1829,7 +1913,7 @@
       "couldNotLoadMore": "ಪತ್ತೆಯಾದ ಇನ್ನಷ್ಟು ಸಮಸ್ಯೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "noMatchesTitle": "ಫಿಲ್ಟರ್‌ಗಳಿಗೆ ಹೊಂದುವ ಸಮಸ್ಯೆಗಳಿಲ್ಲ",
       "noMatchesDescription": "ಆಯ್ಕೆ ಮಾಡಿದ ಫಿಲ್ಟರ್‌ಗಳನ್ನು ಬದಲಾಯಿಸಿ ಅಥವಾ ತೆರವುಗೊಳಿಸಿ, ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-      "emptyTitle": "ಪತ್ತೆಯಾದ ಬಾಕಿ ಸಮಸ್ಯೆಗಳಿಲ್ಲ",
+      "emptyTitle": "ಓಪನ್ ಸಮಸ್ಯೆಗಳಿಲ್ಲ",
       "emptyDescription": "ಸದ್ಯ ಗಮನಹರಿಸಬೇಕಾದ ಬಾಕಿ ಸಮಸ್ಯೆಗಳಿಲ್ಲ."
     },
     "findingRow": {
@@ -1891,7 +1975,7 @@
         "findingDismissed": "ತಿರಸ್ಕರಿಸಲಾಗಿದೆ",
         "findingSeverityChanged": "ತೀವ್ರತೆ ಬದಲಾಗಿದೆ",
         "findingStatusChange": "ಸ್ಥಿತಿ ಬದಲಾಗಿದೆ",
-        "findingSuperseded": "ಬದಲಾಯಿಸಲಾಗಿದೆ",
+        "findingSuperseded": "ಪ್ರತಿಸ್ಥಾಪಿಸಲಾಗಿದೆ",
         "remediationBlocked": "ಪರಿಹಾರ ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ",
         "remediationCancelled": "ರದ್ದುಮಾಡಲಾಗಿದೆ",
         "remediationFailed": "ಪರಿಹಾರ ವಿಫಲವಾಗಿದೆ",
@@ -1924,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot ಎಚ್ಚರಿಕೆಗಳನ್ನು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಸಿಂಕ್ ಮಾಡಲು ಮತ್ತು ನಿಮ್ಮ ರೆಪೊಸಿಟರಿಗಳಲ್ಲಿ ಪತ್ತೆಯಾದ ಭದ್ರತಾ ಸಮಸ್ಯೆಗಳನ್ನು ನಿರ್ವಹಿಸಲು Kilo GitHub ಅಪ್ಲಿಕೇಶನ್ ಅನ್ನು ಸ್ಥಾಪಿಸಿ.",
-      "connectOwnerOnly": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಅಥವಾ ನಿರ್ವಾಹಕರನ್ನು {{platform}} ಅನ್ನು ಸಂಪರ್ಕಿಸಲು ಕೇಳಿ.",
       "connectTitle": "ಪ್ರಾರಂಭಿಸಲು GitHub ಅನ್ನು ಸಂಪರ್ಕಿಸಿ",
       "couldNotLoad": "ಭದ್ರತಾ ಏಜೆಂಟ್ ಅನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "installApp": "GitHub ಅಪ್ಲಿಕೇಶನ್ ಅನ್ನು ಸ್ಥಾಪಿಸಿ",
@@ -2020,7 +2103,7 @@
     "remediationUnavailable": {
       "findingNotFound": "ಪತ್ತೆಯಾದ ಭದ್ರತಾ ಸಮಸ್ಯೆ ಇನ್ನು ಲಭ್ಯವಿಲ್ಲ.",
       "approvalRequired": "ಸ್ವಯಂಚಾಲಿತ ಪರಿಹಾರಕ್ಕೆ ಅನುಮೋದನೆ ಅಗತ್ಯ. ಅದನ್ನು ಅನುಮೋದಿಸಲು ಪರಿಹಾರವನ್ನು ನೀವೇ ಪ್ರಾರಂಭಿಸಿ.",
-      "findingNotOpen": "ಪತ್ತೆಯಾದ ಸಮಸ್ಯೆ ಇನ್ನು ಬಾಕಿ ಸ್ಥಿತಿಯಲ್ಲಿಲ್ಲ.",
+      "findingNotOpen": "ಪತ್ತೆಯಾದ ಸಮಸ್ಯೆ ಇನ್ನು ಓಪನ್ ಆಗಿಲ್ಲ.",
       "repoNotInScope": "ಭದ್ರತಾ ಏಜೆಂಟ್‌ಗಾಗಿ ಈ ರೆಪೊಸಿಟರಿಯನ್ನು ಆಯ್ಕೆ ಮಾಡಿಲ್ಲ.",
       "analysisRequired": "ಸರಿಪಡಿಸಲು ಪ್ರಾರಂಭಿಸುವ ಮೊದಲು ಕೋಡ್‌ಬೇಸ್‌ನ ವಿಶ್ಲೇಷಣೆ ನಡೆಸಿ.",
       "staleAnalysis": "ವಿಶ್ಲೇಷಣೆಯ ನಂತರ ಪತ್ತೆಯಾದ ಸಮಸ್ಯೆಯ ವಿವರಗಳು ಬದಲಾಗಿವೆ. ಪರಿಹಾರವನ್ನು ಪ್ರಾರಂಭಿಸುವ ಮೊದಲು ಮತ್ತೆ ವಿಶ್ಲೇಷಿಸಿ.",
@@ -2088,7 +2171,8 @@
       "sectionAccessibility_other": "{{title}}: {{displayCount}} ಸೆಶನ್‌ಗಳು",
       "sectionAccessibility": "{{title}}: {{displayCount}} ಸೆಶನ್‌ಗಳು",
       "live": "ನೇರ",
-      "updating": "ನವೀಕರಿಸಲಾಗುತ್ತಿದೆ"
+      "updating": "ನವೀಕರಿಸಲಾಗುತ್ತಿದೆ",
+      "retentionLimit": "ಅತ್ಯಂತ ಇತ್ತೀಚಿನ ಸೆಶನ್‌ಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ."
     },
     "sessionRow": {
       "deleteTitle": "ಸೆಶನ್ ಅಳಿಸುವುದೇ?",
@@ -2102,6 +2186,8 @@
       "actions": "ಸೆಶನ್ ಆಯ್ಕೆಗಳು",
       "sessionDeleted": "ಸೆಶನ್ ಅಳಿಸಲಾಗಿದೆ",
       "needsInput": "ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಅಗತ್ಯ",
+      "needsInputBadge": "ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಅಗತ್ಯ",
+      "scheduledBadge": "ನಿಗದಿತ",
       "fromPlatform": "{{platform}}ನಿಂದ",
       "cent_one": "ಸೆಂಟ್",
       "cent": "ಸೆಂಟ್‌ಗಳು",
@@ -2158,11 +2244,11 @@
       "scrollToBottom": "ಕೊನೆಯವರೆಗೆ ಸ್ಕ್ರಾಲ್ ಮಾಡಿ",
       "emptyTitle": "ಇನ್ನೂ ಯಾವುದೇ ಸಂದೇಶಗಳಿಲ್ಲ",
       "emptyReadOnlyTitle": "ಈ ಸೆಶನ್ನಲ್ಲಿ ಯಾವುದೇ ಸಂದೇಶಗಳಿಲ್ಲ",
-      "renameAccessibility": "{{title}} ಸೆಶನ್‌ನ ಹೆಸರು ಬದಲಾಯಿಸಿ",
       "cloningSession": "ಸೆಶನ್‌ನ ಪ್ರತಿ ರಚಿಸಲಾಗುತ್ತಿದೆ",
       "couldNotLoadThisSession": "ಈ ಸೆಶನ್ ಅನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "historyTooLarge": "ಈ ಸೆಶನ್‌ನ ಪ್ರತಿಲೇಖನ ಲೋಡ್ ಮಾಡಲು ತುಂಬಾ ದೊಡ್ಡದಾಗಿದೆ.",
       "historyUnavailable": "ಈ ಸೆಶನ್‌ನ ಪ್ರತಿಲೇಖನವನ್ನು ಓದಲಾಗುವುದಿಲ್ಲ.",
+      "historyTemporarilyUnavailable": "ಈ ಸೆಶನ್‌ನ ಪ್ರತಿಲೇಖನ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ.",
       "cloneFailedRetry": "ಈ ಸೆಶನ್‌ನ ಪ್ರತಿ ರಚಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "notEnoughCredits": "ಈ ವಿನಂತಿಗಾಗಿ ಸಾಕಷ್ಟು ಕ್ರೆಡಿಟ್‌ಗಳಿಲ್ಲ. ಕ್ರೆಡಿಟ್‌ಗಳನ್ನು ಸೇರಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "previousTaskFinishing": "ಹಿಂದಿನ ಕಾರ್ಯ ಇನ್ನೂ ಪೂರ್ಣಗೊಂಡಿಲ್ಲ. ದಯವಿಟ್ಟು ಸ್ವಲ್ಪ ಕಾಯಿರಿ.",
@@ -2493,8 +2579,7 @@
       "searchPlaceholder": "ರೆಪೊಸಿಟರಿಗಳ ಹುಡುಕಾಟ",
       "noMatches": "ಯಾವುದೇ ಹೊಂದಾಣಿಕೆಗಳಿಲ್ಲ",
       "noRepositories": "ಯಾವುದೇ ರೆಪೊಸಿಟರಿಗಳು ಲಭ್ಯವಿಲ್ಲ",
-      "noRepositoriesDescription": "ನಿಮ್ಮ ಖಾತೆಗೆ ಯಾವುದೇ ರೆಪೊಸಿಟರಿಗಳು ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ.",
-      "loading": "ಲೋಡ್ ಆಗುತ್ತಿದೆ…",
+      "noRepositoriesDescription": "ರೆಪೊಸಿಟರಿಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು GitHub ಅಥವಾ GitLab ಸಂಪರ್ಕಿಸಿ.",
       "accessibility": "ರೆಪೊಸಿಟರಿ: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2526,6 +2611,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "ವಿವರಗಳು ಲಭ್ಯವಿಲ್ಲ.",
+      "detailsUnavailableDescription": "ಈ ಐಟಂ ಇನ್ನು ಮುಂದೆ ಸೆಶನ್‌ನಲ್ಲಿ ಇಲ್ಲ.",
       "textDisplay": "ಪಠ್ಯ ಪ್ರದರ್ಶನ",
       "thinking": "ಯೋಚಿಸುತ್ತಿದೆ",
       "thought": "ಯೋಚನೆ",
@@ -2569,6 +2655,7 @@
     "filePart": {
       "loadingImage": "ಚಿತ್ರ ಲೋಡ್ ಆಗುತ್ತಿದೆ",
       "imageUnavailableRetry": "ಚಿತ್ರ ಲಭ್ಯವಿಲ್ಲ, ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
+      "imageUnavailableRetryWithAlt": "ಚಿತ್ರ ಲಭ್ಯವಿಲ್ಲ, {{alt}}, ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
       "imagePreviewUnavailableInSession": "ಈ ಸೆಶನ್‌ನಲ್ಲಿ ಚಿತ್ರದ ಮುನ್ನೋಟ ಲಭ್ಯವಿಲ್ಲ.",
       "viewImage": "ಚಿತ್ರ ನೋಡಿ",
       "viewImageWithAlt": "{{alt}} ಚಿತ್ರ ನೋಡಿ",
@@ -2700,7 +2787,9 @@
       "skip": "ಬಿಟ್ಟುಬಿಡಿ",
       "retrySkip": "ಬಿಟ್ಟುಬಿಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
       "submitting": "ಸಲ್ಲಿಸುತ್ತಿದೆ…",
-      "sendAnswers": "ಉತ್ತರಗಳನ್ನು ಕಳುಹಿಸಿ"
+      "sendAnswers": "ಉತ್ತರಗಳನ್ನು ಕಳುಹಿಸಿ",
+      "unreadableTitle": "ಈ ಪ್ರಶ್ನೆಯನ್ನು ತೋರಿಸಲಾಗಲಿಲ್ಲ",
+      "unreadableBody": "ಏಜೆಂಟ್ ಈ ಆ್ಯಪ್ ತೋರಿಸಲಾಗದ ಪ್ರಶ್ನೆಗಾಗಿ ಕಾಯುತ್ತಿದೆ. ಮುಂದುವರಿಯಲು CLI ನಲ್ಲಿ ಅದಕ್ಕೆ ಉತ್ತರಿಸಿ."
     },
     "blockingCard": {
       "questionUnavailable": "ಈ ಪ್ರಶ್ನೆ ಇನ್ನು ಮುಂದೆ ಲಭ್ಯವಿಲ್ಲ.",
@@ -2727,6 +2816,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "ಉಪಏಜೆಂಟ್ ಸೆಶನ್ ಅನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
+      "historyTooLarge": "ಈ ಉಪಏಜೆಂಟ್‌ನ ಇತಿಹಾಸ ಲೋಡ್ ಮಾಡಲು ತುಂಬಾ ದೊಡ್ಡದಾಗಿದೆ.",
+      "historyUnavailable": "ಈ ಉಪಏಜೆಂಟ್‌ನ ಇತಿಹಾಸ ಲಭ್ಯವಿಲ್ಲ.",
+      "historyTemporarilyUnavailable": "ಈ ಉಪಏಜೆಂಟ್‌ನ ಇತಿಹಾಸ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ.",
       "failed": "ಉಪಏಜೆಂಟ್ ಸೆಶನ್ ವಿಫಲವಾಗಿದೆ.",
       "noMessages": "ಉಪಏಜೆಂಟ್‌ನಿಂದ ಸಂದೇಶಗಳಿಲ್ಲ",
       "noMessagesDescription": "ಈ ಉಪಏಜೆಂಟ್ ಸೆಶನ್ ಸಂಭಾಷಣೆಯ ಪಠ್ಯವನ್ನು ರಚಿಸದೆ ಪೂರ್ಣಗೊಂಡಿದೆ.",
@@ -2778,6 +2870,8 @@
     "modelPicker": {
       "title": "ಮಾದರಿ ಆಯ್ಕೆಮಾಡಿ",
       "noModelsDescription": "ಆಯ್ಕೆ ಮಾಡಲು ಯಾವುದೇ ಮಾದರಿಗಳು ಲಭ್ಯವಿಲ್ಲ.",
+      "allUnavailableTitle": "ಯಾವುದೇ ಮಾದರಿಯನ್ನು ಬಳಸಲಾಗುವುದಿಲ್ಲ",
+      "allUnavailableDescription": "ಪೂರೈಕೆದಾರ ಕೀ ಸೇರಿಸಿ, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "favorites": "ಮೆಚ್ಚಿನವುಗಳು"
     },
     "modelSelector": {
@@ -2894,7 +2988,7 @@
       "windowUnavailable": "ಸಂದರ್ಭದ ಗರಿಷ್ಠ ಗಾತ್ರ ಲಭ್ಯವಿಲ್ಲ",
       "tapToViewDetails": " ಸಂದರ್ಭ ವಿವರಗಳನ್ನು ವೀಕ್ಷಿಸಲು ಟ್ಯಾಪ್ ಮಾಡಿ.",
       "costClause": ", ವೆಚ್ಚ {{cost}}",
-      "loadingCostSpoken": "ವೆಚ್ಚ {{cost}}.",
+      "loadingCostSpoken": "ಇಲ್ಲಿಯವರೆಗಿನ ವೆಚ್ಚ {{cost}}.",
       "tokensWindowUnavailable": "ಸಂದರ್ಭದಲ್ಲಿ {{used}} ಟೋಕನ್‌ಗಳಿವೆ, ಗರಿಷ್ಠ ಗಾತ್ರ ಲಭ್ಯವಿಲ್ಲ{{costClause}}.",
       "tokensUsage": "ಸಂದರ್ಭಕ್ಕೆ ಲಭ್ಯವಿರುವ {{window}} ಟೋಕನ್‌ಗಳಲ್ಲಿ {{used}} ಬಳಸಲಾಗಿದೆ, ಬಳಕೆ {{percentage}}{{costClause}}.",
       "title": "ಸಂದರ್ಭ ಬಳಕೆ",
@@ -3006,6 +3100,12 @@
     "retryLoadingAccount": "ಖಾತೆಯನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ",
     "retryLoadingPrivacy": "ಗೌಪ್ಯತೆಯ ಆಯ್ಕೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ"
   },
+  "accountBlocked": {
+    "title": "ಖಾತೆ ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ",
+    "description": "Kilo ಈ ಖಾತೆಯನ್ನು ನಿರ್ಬಂಧಿಸಿದೆ, ಮತ್ತು ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿದರೂ ಅದು ತೆರೆಯುವುದಿಲ್ಲ. ವಿನಂತಿಯ ಮೇರೆಗೆ ಸಹಾಯ ತಂಡವು ನಿರ್ಬಂಧವನ್ನು ಪರಿಶೀಲಿಸಬಹುದು.",
+    "domainDescription": "Kilo ಈ ಇಮೇಲ್ ಡೊಮೇನ್‌ನಲ್ಲಿ ಖಾತೆಗಳನ್ನು ಅನುಮತಿಸುವುದಿಲ್ಲ, ಮತ್ತು ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿದರೂ ಅದು ಬದಲಾಗುವುದಿಲ್ಲ. ವಿನಂತಿಯ ಮೇರೆಗೆ ಸಹಾಯ ತಂಡವು ಡೊಮೇನ್ ಅನ್ನು ಪರಿಶೀಲಿಸಬಹುದು.",
+    "contactSupport": "ಸಹಾಯ ತಂಡವನ್ನು ಸಂಪರ್ಕಿಸಿ"
+  },
   "addCredits": {
     "cta": "ಕ್ರೆಡಿಟ್‌ಗಳನ್ನು ಸೇರಿಸಿ",
     "billingPage": "ಬಿಲ್ಲಿಂಗ್ ಪುಟ"
@@ -3020,6 +3120,7 @@
     "noSessions": "ಯಾವುದೇ ಸಕ್ರಿಯ ಸೆಶನ್‌ಗಳಿಲ್ಲ",
     "noSessionsDescription": "ಬೇರೆ ಸಾಧನದ Kilo ಅಪ್ಲಿಕೇಶನ್‌ನಲ್ಲಿ ಸೈನ್ ಇನ್ ಮಾಡಿದರೆ ಆ ಸಾಧನ ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತದೆ.",
     "signedIn": "ಸೈನ್ ಇನ್ ಮಾಡಿದ ಸಮಯ: {{signedIn}} · ಕೊನೆಯ ಚಟುವಟಿಕೆ: {{lastSeen}}",
+    "signedInThisDevice": "ಸೈನ್ ಇನ್ ಮಾಡಿದ ಸಮಯ: {{signedIn}} · {{thisDevice}}",
     "signInScopeNote": "Kilo ಅಪ್ಲಿಕೇಶನ್, Kilo CLI ಮತ್ತು ವೆಬ್ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಮಾಡಿದ ಸೈನ್ ಇನ್‌ಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ. ಎಡಿಟರ್ ಸೈನ್ ಇನ್‌ಗಳನ್ನು ಇಲ್ಲಿ ಪಟ್ಟಿ ಮಾಡುವುದಿಲ್ಲ.",
     "thisDevice": "ಈ ಸಾಧನ",
     "viewProfile": "ಪ್ರೊಫೈಲ್ ವೀಕ್ಷಿಸಿ",
@@ -3077,16 +3178,11 @@
     "timeoutDescription": "ವಿನಂತಿ ಪೂರ್ಣಗೊಳ್ಳುವ ಮೊದಲೇ ಸಮಯ ಮುಗಿದಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
   },
   "screenHeader": {
-    "openMenu": "ಮೆನು ತೆರೆಯಿರಿ",
-    "openMenuFor": "{{title}} ಗಾಗಿ ಮೆನು ತೆರೆಯಿರಿ"
+    "openMenu": "ಮೆನು ತೆರೆಯಿರಿ"
   },
   "picker": {
     "optionsExpired": "ಆಯ್ಕೆಗಳ ಅವಧಿ ಮುಗಿದಿದೆ",
     "optionsExpiredDescription": "ಹಿಂದಿನ ಪರದೆಗೆ ಹಿಂತಿರುಗಿ ಈ ಆಯ್ಕೆ ಪಟ್ಟಿಯನ್ನು ಮತ್ತೆ ತೆರೆಯಿರಿ."
-  },
-  "sessionRow": {
-    "needsInput": "ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಅಗತ್ಯ",
-    "scheduled": "ನಿಗದಿತ"
   },
   "voiceInput": {
     "listening": "ಆಲಿಸಲಾಗುತ್ತಿದೆ…",
@@ -3151,6 +3247,11 @@
       "billingHistory": "ಬಿಲ್ಲಿಂಗ್ ಇತಿಹಾಸ",
       "billingHistoryEmpty": "ಇನ್ನೂ ಯಾವುದೇ ಬಿಲ್ಲಿಂಗ್ ಇತಿಹಾಸವಿಲ್ಲ.",
       "billingHistoryError": "ಬಿಲ್ಲಿಂಗ್ ಇತಿಹಾಸವನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ",
+      "billingRowInitial": "ಮೊದಲ ಶುಲ್ಕ · {{tier}}",
+      "billingRowRenewal": "ನವೀಕರಣ · {{tier}}",
+      "billingRowSubscription": "ಚಂದಾದಾರಿಕೆ · {{tier}}",
+      "billingRowTrial": "ಉಚಿತ ಪ್ರಾಯೋಗಿಕ ಅವಧಿ · {{tier}}",
+      "billingRowUpgrade": "ಯೋಜನೆ ಬದಲಾವಣೆ · {{tier}}",
       "cancel": "ಚಂದಾದಾರಿಕೆ ರದ್ದುಮಾಡಿ",
       "cancelDescription": "ನಿಮ್ಮ Kilo Pass ಬಿಲ್ಲಿಂಗ್ ಅವಧಿಯ ಕೊನೆಯವರೆಗೆ ಸಕ್ರಿಯವಾಗಿರುತ್ತದೆ ಮತ್ತು ನವೀಕರಣಗೊಳ್ಳುವುದಿಲ್ಲ.",
       "cancelScheduled": "{{date}} ರಂದು ರದ್ದಾಗುತ್ತದೆ",
@@ -3176,6 +3277,8 @@
     "retryHint": "Kilo Pass ಸ್ಥಿತಿಯನ್ನು ಮತ್ತೆ ಪಡೆಯಲು ಪ್ರಯತ್ನಿಸುತ್ತದೆ.",
     "endedOn": "{{date}} ರಂದು ಮುಕ್ತಾಯಗೊಂಡಿದೆ",
     "notAvailableInApp": "Kilo Pass ಈ ಆ್ಯಪ್‌ನಲ್ಲಿ ಲಭ್ಯವಿಲ್ಲ.",
+    "notAvailableTitle": "Kilo Pass ಆ್ಯಪ್‌ನಲ್ಲಿ ಇಲ್ಲ",
+    "noPassDescription": "ಈ ಖಾತೆಯಲ್ಲಿ Kilo Pass ಇಲ್ಲ.",
     "statusActive": "ಸಕ್ರಿಯ",
     "statusTrialing": "ಪ್ರಯೋಗಾವಧಿ",
     "statusPastDue": "ಪಾವತಿ ಅವಧಿ ಮೀರಿದೆ",
@@ -3246,6 +3349,7 @@
     "revokeConsent": "ಸಮ್ಮತಿ ಹಿಂಪಡೆಯಿರಿ",
     "revokeConsentTitle": "ಡೇಟಾ ಹಂಚಿಕೆಗೆ ನೀಡಿದ ಸಮ್ಮತಿಯನ್ನು ಹಿಂಪಡೆಯಬೇಕೆ?",
     "acceptAndContinue": "ಒಪ್ಪಿ ಮುಂದುವರಿಸಿ",
+    "loadingConsentSettings": "ನಿಮ್ಮ ಸಮ್ಮತಿ ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ…",
     "decline": "ನಿರಾಕರಿಸಿ",
     "declineAndSignOut": "ನಿರಾಕರಿಸಿ ಸೈನ್ ಔಟ್ ಮಾಡಿ",
     "declineTitle": "ಡೇಟಾ ಹಂಚಿಕೆಯನ್ನು ನಿರಾಕರಿಸಬೇಕೆ?",
@@ -3289,6 +3393,8 @@
     "voiceTranscriptionWho": "ನಿಮ್ಮ ಸಾಧನ, ನೀವು ಆಯ್ಕೆ ಮಾಡಿದ ಪ್ರತಿಲೇಖನ ಮಾದರಿಯೊಂದಿಗೆ Kilo Gateway, ಅಥವಾ ಆನ್‌ಲೈನ್ ಗುರುತಿಸುವಿಕೆಗಾಗಿ Apple ಅಥವಾ Google.",
     "installAttributionPromptTitle": "ಸ್ಥಾಪನೆಯ ಮೂಲವನ್ನು ಗುರುತಿಸಲು ಅನುಮತಿಸಬೇಕೆ?",
     "installAttributionPromptMessage": "ನೀವು ಯಾವ ಮಾಧ್ಯಮದ ಮೂಲಕ ಬಂದಿದ್ದೀರಿ ಎಂದು ತಿಳಿಯಲು ಮಾತ್ರ Kilo, Apple ನ ಟ್ರ್ಯಾಕಿಂಗ್ ಅನುಮತಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಇದಕ್ಕಾಗಿ ನಿಮ್ಮ ಪ್ರಾಂಪ್ಟ್‌ಗಳು ಮತ್ತು ಸಂಭಾಷಣೆಗಳನ್ನು ಎಂದಿಗೂ ಬಳಸುವುದಿಲ್ಲ.",
+    "installAttributionRequestFailedTitle": "ಟ್ರ್ಯಾಕಿಂಗ್ ಪ್ರಾಂಪ್ಟ್ ತೋರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+    "installAttributionRequestFailedMessage": "Kilo ಸಿಸ್ಟಂ ಪ್ರಾಂಪ್ಟ್ ತೋರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ, ಆದ್ದರಿಂದ ಸ್ಥಾಪನೆಯ ಮೂಲದ ಗುರುತಿಸುವಿಕೆ ನಿಷ್ಕ್ರಿಯವಾಗಿಯೇ ಉಳಿಯುತ್ತದೆ.",
     "what": "ಏನು",
     "why": "ಏಕೆ",
     "who": "ಯಾರೊಂದಿಗೆ"
@@ -3304,7 +3410,7 @@
   "organization": {
     "auditLog": {
       "title": "ಆಡಿಟ್ ಲಾಗ್",
-      "permissionDenied": "ಎಂಟರ್‌ಪ್ರೈಸ್ ಯೋಜನೆಯಲ್ಲಿರುವ ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ಆಡಿಟ್ ಲಾಗ್ ಅನ್ನು ಓದಬಹುದು.",
+      "permissionDenied": "ಎಂಟರ್‌ಪ್ರೈಸ್ ಯೋಜನೆಯಲ್ಲಿರುವ ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ಆಡಿಟ್ ಲಾಗ್ ಅನ್ನು ಓದಬಹುದು. $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "ಯಾವುದೇ ಆಡಿಟ್ ಘಟನೆಗಳಿಲ್ಲ",
       "emptyDescription": "ಈ ಸಂಸ್ಥೆಯಲ್ಲಿ ಕೈಗೊಂಡ ಕ್ರಿಯೆಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.",
       "truncated": "ಇತ್ತೀಚಿನ ಘಟನೆಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ.",
@@ -3354,11 +3460,147 @@
         "guardrailUpdate": "ಗಾರ್ಡ್‌ರೇಲ್ ನವೀಕರಿಸಲಾಗಿದೆ",
         "guardrailRemove": "ಗಾರ್ಡ್‌ರೇಲ್ ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
         "unknown": "ಆಡಿಟ್ ಘಟನೆ"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "ಮೋಡ್ \"{{name}}\" (ಐಡೆಂಟಿಫೈಯರ್: {{slug}})",
+        "modeUpdate": "ಮೋಡ್ \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "ಸ್ವಯಂಚಾಲಿತ ರೂಟಿಂಗ್",
+          "defaultModel": "ಡೀಫಾಲ್ಟ್ ಮಾದರಿ"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "{{email}} ಅನ್ನು {{role}} ಆಗಿ ಸೇರಿಸಲಾಗಿದೆ",
+        "memberRemoved": "{{email}} ಅನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "memberParentAdded": "{{email}} ಅನ್ನು {{parent}} ಮೂಲ ಸಂಸ್ಥೆಯಿಂದ ಸೇರಿಸಲಾಗಿದೆ",
+        "memberParentRemoved": "{{email}} ಅನ್ನು {{parent}} ಮೂಲ ಸಂಸ್ಥೆಯಿಂದ ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "inviteSent": "{{email}} ಅನ್ನು {{role}} ಆಗಿ",
+        "inviteRevoked": "{{email}} ಗಾಗಿ ಆಹ್ವಾನವನ್ನು ಹಿಂಪಡೆಯಲಾಗಿದೆ",
+        "inviteAccepted": "{{email}} ಸ್ವೀಕರಿಸಿದೆ",
+        "groupIdentity": "ಗುಂಪು \"{{name}}\"",
+        "groupMembers": "ಗುಂಪು \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} ಗುಂಪುಗಳು",
+        "groupMemberGroups_one": "{{displayCount}} ಗುಂಪು",
+        "groupMemberGroups_other": "{{displayCount}} ಗುಂಪುಗಳು",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} ಗುಂಪುಗಳು",
+        "groupMemberGroupsOf_one": "{{email}}: {{displayCount}} ಗುಂಪು",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} ಗುಂಪುಗಳು",
+        "groupPolicySet": "ಗುಂಪು \"{{name}}\": {{policy}} ನೀತಿ ಹೊಂದಿಸಲಾಗಿದೆ",
+        "groupPolicyRemoved": "ಗುಂಪು \"{{name}}\": {{policy}} ನೀತಿ ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "groupDefaultPolicySet": "ಡೀಫಾಲ್ಟ್ {{policy}} ನೀತಿ ಹೊಂದಿಸಲಾಗಿದೆ",
+        "groupDefaultPolicyRemoved": "ಡೀಫಾಲ್ಟ್ {{policy}} ನೀತಿ ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "AI ಗಾರ್ಡ್‌ರೇಲ್‌ಗಳು {{state}}",
+        "guardrailConfigGroup": "ಗುಂಪು \"{{group}}\" ಗಾಗಿ {{state}}",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "SSO ಡೊಮೇನ್ {{domain}}",
+        "ssoDomainChanged": "{{domain}} (ಮೊದಲು {{previous}})",
+        "ssoDomainRemoved": "SSO ಡೊಮೇನ್ {{domain}} ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "fundsPurchased": "{{method}} ಮೂಲಕ {{amount}}",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{displayCount}} ಚೈಲ್ಡ್ ಸಂಸ್ಥೆಗಳಿಗೆ {{amount}}",
+        "fundsDistributed_one": "{{displayCount}} ಚೈಲ್ಡ್ ಸಂಸ್ಥೆಗೆ {{amount}}",
+        "fundsDistributed_other": "{{displayCount}} ಚೈಲ್ಡ್ ಸಂಸ್ಥೆಗಳಿಗೆ {{amount}}",
+        "fundsReceived": "{{parent}} ನಿಂದ {{amount}}",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "{{platform}} ಸಂರಚನೆ",
+        "reviewAgentConfigStyle": "{{platform}}: ಶೈಲಿ {{style}}",
+        "reviewAgentSecretsUpdated": "{{displayCount}} ನವೀಕರಿಸಲಾಗಿದೆ",
+        "reviewAgentSecretsUpdated_one": "{{displayCount}} ನವೀಕರಿಸಲಾಗಿದೆ",
+        "reviewAgentSecretsUpdated_other": "{{displayCount}} ನವೀಕರಿಸಲಾಗಿದೆ",
+        "reviewAgentSecretsFailed": "{{displayCount}} ದೋಷಗಳು",
+        "reviewAgentSecretsFailed_one": "{{displayCount}} ದೋಷ",
+        "reviewAgentSecretsFailed_other": "{{displayCount}} ದೋಷಗಳು",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "ಇನ್ಫರೆನ್ಸ್ ಪ್ರದೇಶ: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "ಮೋಡ್ \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "ಜಾಗತಿಕ ಡೀಫಾಲ್ಟ್",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "ಅನುಮತಿಸಲಾಗಿದೆ",
+          "denied": "ನಿರಾಕರಿಸಲಾಗಿದೆ",
+          "followSetting": "ಎಕ್ಸ್ಟೆನ್ಷನ್ ಸೆಟ್ಟಿಂಗ್ ಅನ್ನು ಅನುಸರಿಸುತ್ತದೆ"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "Projects UI {{state}}",
+        "settingMinimumBalanceOn": "{{emails}} ಗೆ {{threshold}}",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "ಶಿಫಾರಸುಗಳ ಡೈಜೆಸ್ಟ್ {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: ಅನುಮತಿಸಿದ ಮೂಲಗಳಿಲ್ಲ",
+        "settingName": "{{previous}} ದಿಂದ {{next}} ಗೆ ಮರುನಾಮಕರಣ ಮಾಡಲಾಗಿದೆ",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "ಬಳಕೆಗೆ ಮೊದಲು ಸ್ಕ್ಯಾನ್ ಆನ್",
+        "scanBeforeUseOff": "ಬಳಕೆಗೆ ಮೊದಲು ಸ್ಕ್ಯಾನ್ ಆಫ್",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "ತೆಗೆದುಹಾಕಲಾಗಿದೆ: {{models}}",
+        "browserPolicyOff": "ಬ್ರೌಸರ್ ಬಳಕೆ ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ",
+        "browserPolicyAllow": "ಅನುಮತಿಸಿದ ಮೂಲಗಳು ಮಾತ್ರ",
+        "browserPolicyPlaywrightOnly": "ಬ್ರೌಸರ್ ಬಳಕೆ ಮಾತ್ರ",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "ಮಾದರಿಗಳು ಬದಲಾಗಿವೆ: {{values}}",
+        "integrationConnected": "{{integration}} ಸಂಪರ್ಕಗೊಂಡಿದೆ",
+        "integrationDisconnected": "{{integration}} ಸಂಪರ್ಕ ಕಡಿತಗೊಂಡಿದೆ",
+        "integrationRefreshed": "{{integration}} ರಿಫ್ರೆಶ್ ಮಾಡಲಾಗಿದೆ",
+        "integrationCancelled": "{{integration}} ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ",
+        "integrationModelUpdated": "{{integration}}: ಮಾದರಿ {{model}}",
+        "integrationKeyAdded": "{{provider}} ಗಾಗಿ ಕೀ ಸೇರಿಸಲಾಗಿದೆ",
+        "integrationKeyUpdated": "{{provider}} ಗಾಗಿ ಕೀ ನವೀಕರಿಸಲಾಗಿದೆ",
+        "integrationKeyDeleted": "{{provider}} ಗಾಗಿ ಕೀ ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "integrationKeyToggled": "{{provider}} ಗಾಗಿ ಕೀ: {{state}}",
+        "namedPolicyCreated": "{{kind}} ನೀತಿ {{id}} ರಚಿಸಲಾಗಿದೆ",
+        "namedPolicyUpdated": "{{kind}} ನೀತಿ {{id}} ನವೀಕರಿಸಲಾಗಿದೆ",
+        "namedPolicyDeleted": "{{kind}} ನೀತಿ {{id}} ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "namedPolicyLinked": "{{kind}} ನೀತಿ {{next}} ಲಿಂಕ್ ಮಾಡಲಾಗಿದೆ",
+        "webhookTriggerUpdated": "ಟ್ರಿಗರ್ {{trigger}}",
+        "organizationRenamed": "ಸಂಸ್ಥೆಯ ಹೆಸರು {{previous}} ರಿಂದ {{next}} ಆಗಿ ಬದಲಾಯಿಸಲಾಗಿದೆ",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "ನಿಮ್ಮ ಸ್ವಂತ API ಕೀ"
+        }
       }
     },
     "billing": {
       "title": "ಬಿಲ್ಲಿಂಗ್",
-      "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ಬಿಲ್ಲಿಂಗ್ ಅನ್ನು ನೋಡಬಹುದು.",
+      "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ಬಿಲ್ಲಿಂಗ್ ಅನ್ನು ನೋಡಬಹುದು. $t(organization.boundary.accessDeniedDescription)",
       "subscription": "ಚಂದಾದಾರಿಕೆ",
       "state": "ಸ್ಥಿತಿ",
       "stateNone": "ಚಂದಾದಾರಿಕೆ ಇಲ್ಲ",
@@ -3376,7 +3618,7 @@
       "manageOnWeb": "ವೆಬ್‌ನಲ್ಲಿ ಬಿಲ್ಲಿಂಗ್ ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
       "changePlan": "ಯೋಜನೆ ಬದಲಾಯಿಸಿ",
       "buySeats": "ಸೀಟ್‌ಗಳನ್ನು ಖರೀದಿಸಿ",
-      "managedOnWeb": "ಯೋಜನೆ, ಸೀಟ್‌ಗಳು ಮತ್ತು ಸ್ವಯಂ ಟಾಪ್-ಅಪ್ ಅನ್ನು ವೆಬ್‌ನಲ್ಲಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",
+      "managedOnWeb": "ಯೋಜನೆ, ಸೀಟ್‌ಗಳು ಮತ್ತು ಸ್ವಯಂ ಟಾಪ್-ಅಪ್ ಅನ್ನು kilo.ai ನಲ್ಲಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",
       "setupAutoTopUp": "ಸ್ವಯಂ ಟಾಪ್-ಅಪ್ ಹೊಂದಿಸಿ",
       "manageAutoTopUp": "ಸ್ವಯಂ ಟಾಪ್-ಅಪ್ ನಿರ್ವಹಿಸಿ",
       "opensOnWeb": "ವೆಬ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತದೆ"
@@ -3437,10 +3679,11 @@
       "alreadyMember": "ಈ ವ್ಯಕ್ತಿ ಈಗಾಗಲೇ ಈ ಸಂಸ್ಥೆಯ ಸದಸ್ಯರಾಗಿದ್ದಾರೆ.",
       "seatsFull": "ಎಲ್ಲಾ ಸೀಟುಗಳು ಬಳಕೆಯಲ್ಲಿವೆ ({{used}}/{{total}}). ಹೆಚ್ಚಿನ ಸದಸ್ಯರನ್ನು ಆಹ್ವಾನಿಸುವ ಮೊದಲು ಸೀಟುಗಳನ್ನು ಸೇರಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರನ್ನು ಕೇಳಿ.",
       "seatsFullCanInviteBilling": "ಎಲ್ಲಾ ಸೀಟುಗಳು ಬಳಕೆಯಲ್ಲಿವೆ ({{used}}/{{total}}). ಸೀಟನ್ನು ಬಳಸದ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರನ್ನು ನೀವು ಈಗಲೂ ಆಹ್ವಾನಿಸಬಹುದು.",
-      "noSeatsAvailable": "ಎಲ್ಲಾ ಸೀಟುಗಳು ಬಳಕೆಯಲ್ಲಿವೆ. ಹೆಚ್ಚಿನ ಸದಸ್ಯರನ್ನು ಆಹ್ವಾನಿಸುವ ಮೊದಲು ಸೀಟುಗಳನ್ನು ಸೇರಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರನ್ನು ಕೇಳಿ."
+      "noSeatsAvailable": "ಎಲ್ಲಾ ಸೀಟುಗಳು ಬಳಕೆಯಲ್ಲಿವೆ. ಹೆಚ್ಚಿನ ಸದಸ್ಯರನ್ನು ಆಹ್ವಾನಿಸುವ ಮೊದಲು ಸೀಟುಗಳನ್ನು ಸೇರಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರನ್ನು ಕೇಳಿ.",
+      "oneTimeLinkNote": "ಮುಚ್ಚುವ ಮೊದಲು ಈ ಆಹ್ವಾನ ಲಿಂಕ್ ಅನ್ನು ಹಂಚಿಕೊಳ್ಳಿ ಅಥವಾ ನಕಲಿಸಿ."
     },
     "invoices": {
-      "downloadA11y": "ಇನ್‌ವಾಯ್ಸ್ {{number}} ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ",
+      "downloadA11y": "ಇನ್‌ವಾಯ್ಸ್ {{number}}, {{amount}}, {{date}}, {{status}} ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ",
       "emptyDescription": "ಪ್ರತಿ ಬಿಲ್ಲಿಂಗ್ ಅವಧಿಯಲ್ಲಿ ಇನ್‌ವಾಯ್ಸ್‌ಗಳು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ರಚನೆಯಾಗುತ್ತವೆ. ನಿಮ್ಮ ಸಂಸ್ಥೆಗೆ ಬಿಲ್ ಮಾಡಿದ ನಂತರ ಅವು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.",
       "emptyTitle": "ಯಾವುದೇ ಇನ್‌ವಾಯ್ಸ್‌ಗಳಿಲ್ಲ",
       "invoiceFallback": "ಇನ್‌ವಾಯ್ಸ್",
@@ -3457,7 +3700,7 @@
       "retentionLimit": "ಅತ್ಯಂತ ಇತ್ತೀಚಿನ ಇನ್‌ವಾಯ್ಸ್‌ಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ."
     },
     "lowBalanceAlert": {
-      "enableA11y": "ಉಳಿಕೆ ಕಡಿಮೆಯಾದಾಗ ಎಚ್ಚರಿಕೆಯನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ",
+      "subtitle": "ಈ ಸಂಸ್ಥೆಯ ಉಳಿಕೆಯು ನೀವು ನಿಗದಿಪಡಿಸಿದ ಮೊತ್ತಕ್ಕಿಂತ ಕಡಿಮೆಯಾದಾಗ, ನೀವು ಪಟ್ಟಿ ಮಾಡಿದ ವಿಳಾಸಗಳಿಗೆ ಇಮೇಲ್ ಮೂಲಕ ಎಚ್ಚರಿಕೆ ಕಳುಹಿಸಿ.",
       "notifyEmailsLabel": "ಎಚ್ಚರಿಕೆ ಕಳುಹಿಸಬೇಕಾದ ಇಮೇಲ್ ವಿಳಾಸಗಳು",
       "permissionDenied": "ಬಿಲ್ಲಿಂಗ್ ಎಚ್ಚರಿಕೆಗಳನ್ನು ನಿರ್ವಹಿಸಲು ನಿಮಗೆ ಅನುಮತಿ ಇಲ್ಲ.",
       "separateEmailsHint": "ಒಂದಕ್ಕಿಂತ ಹೆಚ್ಚು ಇಮೇಲ್ ವಿಳಾಸಗಳಿದ್ದರೆ ಅವುಗಳನ್ನು ಅಲ್ಪವಿರಾಮಗಳಿಂದ ಪ್ರತ್ಯೇಕಿಸಿ.",
@@ -3520,7 +3763,6 @@
       "usageDetails": "ಬಳಕೆಯ ವಿವರಗಳು",
       "providersAndModels": "ಪೂರೈಕೆದಾರರು ಮತ್ತು ಮಾದರಿಗಳು",
       "groups": "ಗುಂಪುಗಳು",
-      "guardrails": "ಗಾರ್ಡ್‌ರೇಲ್‌ಗಳು",
       "byok": "ನಿಮ್ಮ ಸ್ವಂತ ಕೀ ಬಳಸಿ",
       "ssoAndDomain": "SSO ಮತ್ತು ಡೊಮೇನ್",
       "dataCollection": "ಡೇಟಾ ಸಂಗ್ರಹಣೆ",
@@ -3533,8 +3775,9 @@
       "truncated": "ಈ ಗಂಟೆಯಲ್ಲಿ ಪಟ್ಟಿ ತೋರಿಸುವುದಕ್ಕಿಂತ ಹೆಚ್ಚು ವಿನಂತಿಗಳಿವೆ.",
       "emptyTitle": "ಈ ಗಂಟೆಯಲ್ಲಿ ಯಾವುದೇ ವಿನಂತಿಗಳಿಲ್ಲ",
       "emptyDescription": "ಹಿಂದಿನ ವಿನಂತಿಗಳನ್ನು ನೋಡಲು “ಹಿಂದಿನ ಗಂಟೆ” ಬಳಸಿ.",
+      "emptyBoundDescription": "ವಿನಂತಿ ದಾಖಲೆಗಳು ಇಷ್ಟು ಹಿಂದಿನವರೆಗೆ ಮಾತ್ರ ಲಭ್ಯವಿವೆ.",
       "loadError": "ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
-      "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಓದಬಹುದು.",
+      "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರು ಮಾತ್ರ ಅದರ ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಓದಬಹುದು. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} ಇನ್‌ಪುಟ್ · {{output}} ಔಟ್‌ಪುಟ್",
       "byok": "BYOK"
     },
@@ -3557,13 +3800,14 @@
       "identifierLabel": "ಐಡೆಂಟಿಫೈಯರ್",
       "identifierRequired": "ಐಡೆಂಟಿಫೈಯರ್ ನಮೂದಿಸಿ.",
       "identifierTaken": "ಇನ್ನೊಂದು ಮೋಡ್ ಈಗಾಗಲೇ ಈ ಐಡೆಂಟಿಫೈಯರ್ ಬಳಸುತ್ತಿದೆ.",
+      "identifierTooLong": "ಐಡೆಂಟಿಫೈಯರ್ ಅನ್ನು {{max}} ಅಕ್ಷರಗಳು ಅಥವಾ ಕಡಿಮೆಗೆ ಇರಿಸಿ.",
       "nameLabel": "ಮೋಡ್ ಹೆಸರು",
       "nameRequired": "ಮೋಡ್ ಹೆಸರು ನಮೂದಿಸಿ.",
       "notFound": "ಈ ಮೋಡ್ ಇನ್ನಿಲ್ಲ.",
-      "restrictionHint": "ಈ ಮಾದರಿಗೆ ಹೊಂದಿಕೆಯಾಗುವ ಫೈಲ್‌ಗಳನ್ನು ಮಾತ್ರ ಸಂಪಾದಿಸಬಹುದು. ಪ್ರತಿ ಫೈಲ್‌ಗೂ ಅನುಮತಿಸಲು ಇದನ್ನು ಖಾಲಿ ಬಿಡಿ.",
-      "restrictionInvalid": "ಮಾನ್ಯ ಮಾದರಿ ನಮೂದಿಸಿ.",
+      "restrictionHint": "ನಿಯಮಿತ ಸೂತ್ರ (regular expression) ಈ ಮೋಡ್ ಸಂಪಾದಿಸಬಹುದಾದ ಫೈಲ್‌ಗಳನ್ನು ಆಯ್ಕೆ ಮಾಡುತ್ತದೆ, ಉದಾಹರಣೆಗೆ `\\.md$` ಕೇವಲ markdown ಫೈಲ್‌ಗಳಿಗೆ. ಎಲ್ಲಾ ಫೈಲ್‌ಗಳನ್ನು ಅನುಮತಿಸಲು ಅದನ್ನು ಖಾಲಿ ಬಿಡಿ.",
+      "restrictionInvalid": "ಮಾನ್ಯ ನಿಯಮಿತ ಸೂತ್ರವನ್ನು ನಮೂದಿಸಿ.",
       "restrictionLabel": "ನಿರ್ಬಂಧ ಲೇಬಲ್",
-      "restrictionPattern": "ಫೈಲ್ ಮಾದರಿ",
+      "restrictionPattern": "ಫೈಲ್ ನಿರ್ಬಂಧ",
       "roleLabel": "ಪಾತ್ರ ವ್ಯಾಖ್ಯಾನ",
       "roleRequired": "ಈ ಮೋಡ್ ಏನು ಮಾಡುತ್ತದೆ ಎಂಬುದನ್ನು ವಿವರಿಸಿ.",
       "tool": {
@@ -3601,10 +3845,9 @@
     },
     "hub": {
       "renameTitle": "ಸಂಸ್ಥೆಯ ಹೆಸರು ಬದಲಾಯಿಸಿ",
-      "renamePlaceholder": "ಸಂಸ್ಥೆಯ ಹೆಸರು",
+      "renamePlaceholder": "ಸಂಸ್ಥೆಯ ಹೆಸರನ್ನು ನಮೂದಿಸಿ",
       "balance": "ಉಳಿಕೆ",
-      "organizationSeats": "ಸಂಸ್ಥೆಯ ಸೀಟ್‌ಗಳು",
-      "plan": "ಸಂಸ್ಥೆಯ ಯೋಜನೆ",
+      "plan": "ಯೋಜನೆ",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · ಅವಧಿ ಮುಗಿದಿದೆ",
@@ -3632,13 +3875,15 @@
   },
   "authErrors": {
     "differentOauth": "ಈ ಇಮೇಲ್ ವಿಳಾಸದ ಖಾತೆ ಈಗಾಗಲೇ ಬೇರೆ ಸೈನ್ ಇನ್ ವಿಧಾನವನ್ನು ಬಳಸುತ್ತಿದೆ. ಮತ್ತೊಂದು ವಿಧಾನವನ್ನು ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ '$t(login.moreSignInOptions)' ಬಳಸಿ.",
+    "emailUnverified": "ನಿಮ್ಮ ಖಾತೆಯ ವರ್ಗಾವಣೆಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು ಇಮೇಲ್ ಮೂಲಕ ಅಥವಾ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಸೈನ್ ಇನ್ ಮಾಡಿ ಖಾತೆಯ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ದೃಢೀಕರಿಸಿ.",
     "ssoError": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯಲ್ಲಿ SSO ಬಳಸುವುದು ಕಡ್ಡಾಯ. '$t(login.moreSignInOptions)' ಬಳಸಿ.",
     "blocked": "ಈ ಖಾತೆಯನ್ನು ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ. ಸಹಾಯ ತಂಡವನ್ನು ಸಂಪರ್ಕಿಸಿ.",
     "signupRateLimited": "ಅತಿಯಾಗಿ ಪ್ರಯತ್ನಿಸಿದ್ದೀರಿ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "signupStepUp": "ನಿಮ್ಮ ಖಾತೆ ರಚನೆಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು '$t(login.moreSignInOptions)' ಬಳಸಿ.",
     "signupStepUpApple": "ನಿಮ್ಮ ಖಾತೆ ರಚನೆಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು '$t(login.signInWithApple)' ಬಳಸಿ.",
     "signupStepUpGoogle": "ನಿಮ್ಮ ಖಾತೆ ರಚನೆಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು '$t(login.signInWithGoogle)' ಬಳಸಿ.",
-    "invalidCode": "ಆ ಕೋಡ್ ತಪ್ಪಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "signupStepUpBack": "ನಿಮ್ಮ ಖಾತೆ ರಚನೆಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು ಹಿಂದಕ್ಕೆ ಹೋಗಿ '$t(login.moreSignInOptions)' ಬಳಸಿ.",
+    "invalidCode": "ಆ ಕೋಡ್ ತಪ್ಪಾಗಿದೆ ಅಥವಾ ಅದರ ಅವಧಿ ಮುಗಿದಿದೆ. ದಯವಿಟ್ಟು '$t(login.resendCode)' ಬಳಸಿ ಅಥವಾ '$t(login.moreSignInOptions)' ಬಳಸಿ.",
     "codeInProgress": "ನಿಮ್ಮ ಕೋಡ್ ಅನ್ನು ಪ್ರಕ್ರಿಯೆಗೊಳಿಸಲಾಗುತ್ತಿದೆ. ಸ್ವಲ್ಪ ಕಾದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "tooManyAttempts": "ಅತಿಯಾಗಿ ಪ್ರಯತ್ನಿಸಿದ್ದೀರಿ. ಹೊಸ ಕೋಡ್‌ಗಾಗಿ ವಿನಂತಿಸಿ.",
     "invalidToken": "ಸೈನ್-ಇನ್ ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
@@ -3647,14 +3892,12 @@
     "emailDeliveryFailed": "ಈಗ ಇಮೇಲ್ ಕಳುಹಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "admissionRequired": "ನಿಮ್ಮ ಸಾಧನವನ್ನು ದೃಢೀಕರಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ. ಮತ್ತೊಂದು ಸಾಧನದಲ್ಲಿ ಅಥವಾ ವೆಬ್ ಮೂಲಕ ಸೈನ್ ಇನ್ ಮಾಡಲು '$t(login.moreSignInOptions)' ಬಳಸಿ.",
     "default": "ಏನೋ ತಪ್ಪಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-    "retryableAdmission": "ಈ ಸಾಧನವನ್ನು ದೃಢೀಕರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-    "startSignInFailed": "ಸೈನ್ ಇನ್ ಪ್ರಕ್ರಿಯೆ ಪ್ರಾರಂಭಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "retryableAdmission": "ಈ ಸಾಧನವನ್ನು ಪರಿಶೀಲಿಸಲಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "couldNotOpenBrowser": "ಬ್ರೌಸರ್ ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "signInTimedOut": "ಸೈನ್ ಇನ್ ಮಾಡಲು ನಿಗದಿತ ಸಮಯ ಮೀರಿದೆ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-    "networkError": "ನೆಟ್‌ವರ್ಕ್ ದೋಷ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-    "accessDeniedByUser": "ಬಳಕೆದಾರರು ಪ್ರವೇಶಕ್ಕೆ ಅನುಮತಿ ನೀಡಿಲ್ಲ.",
-    "codeExpired": "ಕೋಡ್‌ನ ಅವಧಿ ಮುಗಿದಿದೆ.",
-    "tooManySignInAttempts": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಅತಿಯಾಗಿ ಪ್ರಯತ್ನಿಸಿದ್ದೀರಿ. ಸ್ವಲ್ಪ ಕಾದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+    "tooManySignInAttempts": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಅತಿಯಾಗಿ ಪ್ರಯತ್ನಿಸಿದ್ದೀರಿ. ಸ್ವಲ್ಪ ಕಾದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "emailLinkSent": "ನಾವು ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಸೈನ್ ಇನ್ ಲಿಂಕ್ ಕಳುಹಿಸಿದ್ದೇವೆ. ಸೈನ್ ಇನ್ ಮಾಡಲು ಅದನ್ನು ತೆರೆಯಿರಿ, ಅಥವಾ '$t(login.moreSignInOptions)' ಬಳಸಿ.",
+    "emailCodesStopped": "ಈ ಇಮೇಲ್‌ಗೆ ಸೈನ್ ಇನ್ ಕೋಡ್‌ಗಳು ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ನಿಮ್ಮ ಇನ್‌ಬಾಕ್ಸ್‌ನಲ್ಲಿರುವ ಸೈನ್ ಇನ್ ಲಿಂಕ್ ಬಳಸಿ ಅಥವಾ '$t(login.moreSignInOptions)' ಬಳಸಿ."
   },
   "models": {
     "auto": {
@@ -3719,6 +3962,34 @@
     "nextScheduled": "ಮುಂದಿನ ನಿಗದಿತ ಕಾರ್ಯಗಳು",
     "answerNeeded": "ಉತ್ತರ ಅಗತ್ಯ",
     "waitingToRetry": "ಮರುಪ್ರಯತ್ನಕ್ಕಾಗಿ ಕಾಯುತ್ತಿದೆ",
+    "countNoun": {
+      "needsInput_one": "ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಅಗತ್ಯ",
+      "needsInput_other": "ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಅಗತ್ಯ",
+      "running_one": "ಕೆಲಸ ಮಾಡುತ್ತಿದೆ",
+      "running_other": "ಕೆಲಸ ಮಾಡುತ್ತಿದೆ",
+      "scheduled_one": "ನಿಗದಿತ",
+      "scheduled_other": "ನಿಗದಿತ",
+      "idle_one": "ಕೆಲಸವಿಲ್ಲ",
+      "idle_other": "ಕೆಲಸವಿಲ್ಲ"
+    },
+    "count": {
+      "needsInput_one": "{{displayCount}} ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಅಗತ್ಯ",
+      "needsInput_other": "{{displayCount}} ನಿಮ್ಮ ಪ್ರತಿಕ್ರಿಯೆ ಅಗತ್ಯ",
+      "running_one": "{{displayCount}} ಕೆಲಸ ಮಾಡುತ್ತಿದೆ",
+      "running_other": "{{displayCount}} ಕೆಲಸ ಮಾಡುತ್ತಿದೆ",
+      "scheduled_one": "{{displayCount}} ನಿಗದಿತ",
+      "scheduled_other": "{{displayCount}} ನಿಗದಿತ",
+      "idle_one": "{{displayCount}} ಕೆಲಸವಿಲ್ಲ",
+      "idle_other": "{{displayCount}} ಕೆಲಸವಿಲ್ಲ"
+    },
+    "footer": {
+      "checked": "ಪರಿಶೀಲಿಸಲಾಗಿದೆ {{time}}",
+      "lastKnown": "ಕೊನೆಯದಾಗಿ ತಿಳಿದ ಸ್ಥಿತಿ · {{time}}"
+    },
+    "wake": {
+      "nextRun": "ಮುಂದಿನ ಚಾಲನೆ {{time}}",
+      "wasDue": "ನಿರೀಕ್ಷಿತವಾಗಿತ್ತು {{time}}"
+    },
     "step": {
       "editing": "ಸಂಪಾದಿಸುತ್ತಿದೆ",
       "reading": "ಓದುತ್ತಿದೆ",
@@ -3767,6 +4038,7 @@
   },
   "modelChat": {
     "offlineFailure": "ಈ ಮಾಡೆಲ್‌ಗೆ ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ಅಗತ್ಯವಿದೆ. ಸಂಪರ್ಕಿಸಿ ಮತ್ತು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ, ಅಥವಾ ಈ ಸಾಧನದಲ್ಲಿರುವ ಮಾಡೆಲ್‌ಗೆ ಬದಲಿಸಿ.",
+    "connectionLost": "ಮಾಡೆಲ್‌ನೊಂದಿಗಿನ ಸಂಪರ್ಕ ಕಡಿತಗೊಂಡಿದೆ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "empty": {
       "title": "ಚಾಟ್ ಪ್ರಾರಂಭಿಸಿ",
       "description": "ಮಾಡೆಲ್‌ನೊಂದಿಗೆ ಮಾತನಾಡಲು ಸಂದೇಶ ಕಳುಹಿಸಿ."
@@ -3774,7 +4046,10 @@
     "list": {
       "loadFailed": "ಚಾಟ್ ಇತಿಹಾಸವನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
       "new": "ಹೊಸ ಚಾಟ್",
-      "deleteTitle": "ಈ ಚಾಟ್ ಅಳಿಸಬೇಕೇ?"
+      "deleteTitle": "ಈ ಚಾಟ್ ಅಳಿಸಬೇಕೇ?",
+      "resetNoticeTitle": "ಸ್ಥಳೀಯ ಚಾಟ್‌ಗಳು ಮತ್ತು ಕರಡುಗಳನ್ನು ತೆರವುಗೊಳಿಸಲಾಗಿದೆ",
+      "resetNoticeBody": "Kilo ಈ ಸಾಧನದಲ್ಲಿ ಉಳಿಸಲಾದ ಚಾಟ್ ಇತಿಹಾಸವನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಕ್ಲೌಡ್ ಸೆಷನ್‌ಗಳಿಗೆ ಯಾವುದೇ ಪರಿಣಾಮವಾಗಿಲ್ಲ.",
+      "resetNoticeDismiss": "ಅಧಿಸೂಚನೆಯನ್ನು ಕಡೆಗಣಿಸಿ"
     },
     "rename": {
       "title": "ಚಾಟ್ ಹೆಸರು ಬದಲಿಸಿ",
@@ -3824,6 +4099,9 @@
       "fieldName": "ಪ್ರದರ್ಶಿತ ಹೆಸರು",
       "fieldUrl": "ಸರ್ವರ್ URL",
       "fieldUrlInvalid": "ಮಾನ್ಯ ಸರ್ವರ್ URL ನಮೂದಿಸಿ.",
+      "fieldUrlCredentials": "ವಿಳಾಸದಿಂದ ಬಳಕೆದಾರ ಹೆಸರು ಮತ್ತು ಪಾಸ್‌ವರ್ಡ್ ಅನ್ನು ತೆಗೆದುಹಾಕಿ.",
+      "fieldUrlFragment": "ವಿಳಾಸದ # ಭಾಗವನ್ನು ತೆಗೆದುಹಾಕಿ.",
+      "fieldUrlInsecure": "https ವಿಳಾಸವನ್ನು ನಮೂದಿಸಿ, localhost ಗೆ ಮಾತ್ರ http ಬಳಸಿ.",
       "duplicateUrl": "ಈ URL ಈಗಾಗಲೇ ಉಳಿಸಲಾಗಿದೆ.",
       "serverNotFound": "ಈ ಸರ್ವರ್ ಇನ್ನು ಉಳಿಸಲಾಗಿಲ್ಲ.",
       "enableServer": "ಈ ಸರ್ವರ್ ಸಕ್ರಿಯಗೊಳಿಸಿ: {{name}}",
@@ -3847,6 +4125,7 @@
       "app": {
         "label": "ಉಪಕರಣ ಇಂಟರ್ಫೇಸ್",
         "failed": "ಈ ಉಪಕರಣದ ಇಂಟರ್ಫೇಸ್ ಅನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ.",
+        "tooLarge": "ಈ ಉಪಕರಣದ ಇಂಟರ್ಫೇಸ್ {{size}} ಮಿತಿಗಿಂತ ದೊಡ್ಡದಾಗಿದೆ.",
         "empty": "ಈ ಉಪಕರಣದ ಇಂಟರ್ಫೇಸ್‌ನಲ್ಲಿ ತೋರಿಸಲು ಏನೂ ಇಲ್ಲ."
       },
       "serverToolCount_one": "{{count}} ಸಾಧನ",
@@ -3906,7 +4185,18 @@
       "checkHelp": "$t(modelChat.backends.checkConnection) ಆಯ್ಕೆಮಾಡಿದ ಪ್ರೋಟೋಕಾಲ್ ಮತ್ತು ಮಾದರಿಯನ್ನು ಬಳಸಿ ಈ ಸಂಪರ್ಕ ಬಿಂದುವಿಗೆ ಒಂದು ಸಣ್ಣ ಅನುಮಾನನ ವಿನಂತಿಯನ್ನು ಕಳುಹಿಸುತ್ತದೆ. ಸೇವಾ ಪೂರೈಕೆದಾರರು ಇದಕ್ಕೆ ಶುಲ್ಕ ವಿಧಿಸಬಹುದು.",
       "connectionSucceeded": "ಮಾದರಿಯು ಈ ಪ್ರೋಟೋಕಾಲ್ ಬಳಸಿ ವಿನಂತಿಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಿದೆ.",
       "connectionFailed": "ಮಾದರಿಗೆ ವಿನಂತಿಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. API ಮೂಲ, ಪ್ರೋಟೋಕಾಲ್, ಪ್ರವೇಶ ವಿವರಗಳು ಮತ್ತು ಮಾದರಿ ID ಅನ್ನು ಪರಿಶೀಲಿಸಿ.",
+      "requestTimedOut": "ಎಂಡ್‌ಪಾಯಿಂಟ್ ಸಮಯಕ್ಕೆ ಸರಿಯಾಗಿ ಉತ್ತರಿಸಲಿಲ್ಲ. API ಮೂಲ ಮತ್ತು ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "requestUnauthorized": "ಎಂಡ್‌ಪಾಯಿಂಟ್ ಪ್ರವೇಶ ವಿವರಗಳನ್ನು ನಿರಾಕರಿಸಿತು. API ಕೀ ಮತ್ತು ಕಸ್ಟಮ್ ಹೆಡರ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "requestNotFound": "ಎಂಡ್‌ಪಾಯಿಂಟ್ ಅಥವಾ ಮಾದರಿ ಕಂಡುಬಂದಿಲ್ಲ. API ಮೂಲ ಮತ್ತು ಮಾದರಿ ID ಅನ್ನು ಪರಿಶೀಲಿಸಿ.",
+      "requestRateLimited": "ಎಂಡ್‌ಪಾಯಿಂಟ್ ವಿನಂತಿಗಳನ್ನು ಮಿತಿಗೊಳಿಸುತ್ತಿದೆ. ಸ್ವಲ್ಪ ಸಮಯ ಕಾಯಿರಿ ಮತ್ತು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "requestUnavailable": "ಎಂಡ್‌ಪಾಯಿಂಟ್ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "requestUnreachable": "ಎಂಡ್‌ಪಾಯಿಂಟ್‌ನ್ನು ತಲುಪಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. API ಮೂಲ ಮತ್ತು ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ.",
+      "requestInvalidResponse": "ಎಂಡ್‌ಪಾಯಿಂಟ್ ನಿರೀಕ್ಷಿತ ಸ್ವರೂಪದಲ್ಲಿ ಉತ್ತರಿಸಲಿಲ್ಲ. API ಮೂಲ ಮತ್ತು ಪ್ರೋಟೋಕಾಲ್ ಸರ್ವರ್‌ಗೆ ಹೊಂದಿಕೆಯಾಗುತ್ತವೆಯೇ ಎಂದು ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "discoveryNoModels": "ಎಂಡ್‌ಪಾಯಿಂಟ್ ಯಾವುದೇ ಮಾದರಿಗಳನ್ನು ಪಟ್ಟಿ ಮಾಡಲಿಲ್ಲ. ಮಾದರಿಗಳನ್ನು ಹಸ್ತಚಾಲಿತವಾಗಿ ನಮೂದಿಸಿ.",
+      "connectionIncomplete": "ಮಾದರಿ ಉತ್ತರಿಸಿತು ಆದರೆ ಪೂರ್ಣಗೊಳಿಸಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ, ಅಥವಾ ಮಾದರಿ ID ಮತ್ತು ಪ್ರೋಟೋಕಾಲ್ ಅನ್ನು ಪರಿಶೀಲಿಸಿ.",
       "invalidInput": "ಬ್ಯಾಕೆಂಡ್ ಹೆಸರು, ಮಾನ್ಯ ಹೆಡರ್‌ಗಳು ಮತ್ತು ಅನನ್ಯ ID ಹಾಗೂ ಹೆಸರು ಹೊಂದಿರುವ ಕನಿಷ್ಠ ಒಂದು ಮಾದರಿಯನ್ನು ನಮೂದಿಸಿ. ಟೋಕನ್ ಮಿತಿಗಳು ಧನ ಪೂರ್ಣಾಂಕಗಳಾಗಿರಬೇಕು.",
+      "invalidApiKey": "API ಕೀಲಿಯು ಕಳುಹಿಸಲಾಗದ ಅಕ್ಷರವನ್ನು ಹೊಂದಿದೆ. ಅಕ್ಷರಗಳು, ಅಂಕಿಗಳು ಮತ್ತು ಪ್ರಮಾಣಿತ ಚಿಹ್ನೆಗಳನ್ನು ಮಾತ್ರ ಬಳಸಿ, ಯಾವುದೇ ಸಾಲು ಮುರಿತಗಳಿಲ್ಲದೆ.",
+      "invalidHeaders": "ಕಸ್ಟಮ್ ಹೆಡರ್ ಅನ್ನು ಕಳುಹಿಸಲಾಗುವುದಿಲ್ಲ. ಅದರ ಹೆಸರನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು ಅಕ್ಷರಗಳು, ಅಂಕಿಗಳು ಮತ್ತು ಪ್ರಮಾಣಿತ ಚಿಹ್ನೆಗಳನ್ನು ಮಾತ್ರ ಬಳಸಿ, ಯಾವುದೇ ಸಾಲು ಮುರಿತಗಳಿಲ್ಲದೆ.",
       "invalidUrl": "ಪ್ರವೇಶ ವಿವರಗಳು, ಪ್ರಶ್ನಾ ಭಾಗ ಅಥವಾ ತುಣುಕು ಭಾಗವಿಲ್ಲದ HTTP ಅಥವಾ HTTPS API ಮೂಲವನ್ನು ನಮೂದಿಸಿ.",
       "publicHttp": "ಸಾರ್ವಜನಿಕ HTTP ಸಂಪರ್ಕ ಬಿಂದುಗಳಿಗೆ ಅನುಮತಿ ಇಲ್ಲ. HTTPS ಅಥವಾ ಖಾಸಗಿ ಸ್ಥಳೀಯ ಸಂಪರ್ಕ ಬಿಂದುವನ್ನು ಬಳಸಿ.",
       "httpApprovalRequired": "ಉಳಿಸುವ ಅಥವಾ ಸಂಪರ್ಕಿಸುವ ಮೊದಲು ಈ ಸ್ಥಳೀಯ HTTP ಸಂಪರ್ಕ ಬಿಂದುವಿಗೆ ಅನುಮೋದನೆ ನೀಡಿ.",
@@ -3954,7 +4244,9 @@
         "space": "ಈ ಮಾದರಿಗೆ ಸಾಕಷ್ಟು ಉಚಿತ ಸಂಗ್ರಹಣೆ ಇಲ್ಲ. ಜಾಗ ಖಾಲಿ ಮಾಡಿ ಮತ್ತು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
         "network": "ಡೌನ್‌ಲೋಡ್ ಪೂರ್ಣಗೊಂಡಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
         "invalidFile": "ಡೌನ್‌ಲೋಡ್ ಆದ ಫೈಲ್ ಈ ಆ್ಯಪ್ ರನ್ ಮಾಡಬಹುದಾದ ಮಾದರಿಯಲ್ಲ, ಆದ್ದರಿಂದ ಅದನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ.",
-        "checksum": "ಡೌನ್‌ಲೋಡ್ ಆದ ಫೈಲ್ ಅದರ ಪ್ರಕಟಿತ ಚೆಕ್‌ಸಮ್‌ಗೆ ಹೊಂದಿಕೆಯಾಗುತ್ತಿಲ್ಲ, ಆದ್ದರಿಂದ ಅದನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ. ಮತ್ತೊಮ್ಮೆ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲು ಪ್ರಯತ್ನಿಸಿ."
+        "checksum": "ಡೌನ್‌ಲೋಡ್ ಆದ ಫೈಲ್ ಅದರ ಪ್ರಕಟಿತ ಚೆಕ್‌ಸಮ್‌ಗೆ ಹೊಂದಿಕೆಯಾಗುತ್ತಿಲ್ಲ, ಆದ್ದರಿಂದ ಅದನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ. ಮತ್ತೊಮ್ಮೆ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲು ಪ್ರಯತ್ನಿಸಿ.",
+        "unreadable": "ಈ ಸಾಧನವು ಡೌನ್‌ಲೋಡ್ ಆದ ಫೈಲ್ ಅನ್ನು ಪರಿಶೀಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ, ಆದ್ದರಿಂದ ಅದನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ. ಮತ್ತೊಮ್ಮೆ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲು ಪ್ರಯತ್ನಿಸಿ.",
+        "writeFailed": "ಈ ಸಾಧನವು ಮಾದರಿಯನ್ನು ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೊಮ್ಮೆ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲು ಪ್ರಯತ್ನಿಸಿ."
       }
     },
     "catalog": {
@@ -4039,15 +4331,33 @@
       "download": "ಸಾಧನದಲ್ಲಿನ ಮಾದರಿಯನ್ನು ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ",
       "downloading": "ಡೌನ್‌ಲೋಡ್ ಆಗುತ್ತಿದೆ…",
       "downloadProgress": "ಡೌನ್‌ಲೋಡ್ ಆಗುತ್ತಿದೆ… {{percent}}%",
-      "downloadFailed": "ಡೌನ್‌ಲೋಡ್ ಪೂರ್ಣಗೊಳ್ಳಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕ ಮತ್ತು ಖಾಲಿ ಸಂಗ್ರಹಣೆಯನ್ನು ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
+      "downloadFailed": "ಡೌನ್‌ಲೋಡ್ ಪೂರ್ಣಗೊಳ್ಳಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕ ಮತ್ತು ಖಾಲಿ ಸಂಗ್ರಹಣೆಯನ್ನು ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "cannotUse": "ಚಲಾಯಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ: {{items}}.",
+      "cannotUseOptions": "ಭರ್ತಿ ಮಾಡಲು ಸಾಧ್ಯವಿಲ್ಲ: ಕೆಲವು ಟೂಲ್ ಆಯ್ಕೆಗಳು.",
+      "limitations": "ಮಿತಿಗಳು",
+      "tools": {
+        "time": "ಸಮಯ",
+        "settingsList": "ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ತೋರಿಸಿ",
+        "settingsSet": "ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ಬದಲಾಯಿಸಿ"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "ಈ ಮಾದರಿ ಯೋಚನೆಯ ಮಟ್ಟವನ್ನು ಬೆಂಬಲಿಸುತ್ತದೆ"
     },
-    "creditsRequired": "ಈ ಸಂದೇಶವನ್ನು ಕಳುಹಿಸಲು ಸಾಕಷ್ಟು ಕ್ರೆಡಿಟ್‌ಗಳಿಲ್ಲ."
+    "creditsRequired": "ಈ ಸಂದೇಶವನ್ನು ಕಳುಹಿಸಲು ಸಾಕಷ್ಟು ಕ್ರೆಡಿಟ್‌ಗಳಿಲ್ಲ.",
+    "providerKeyRefused": "ಪ್ರೊವೈಡರ್ ಪ್ರವೇಶ ವಿವರಗಳನ್ನು ನಿರಾಕರಿಸಿತು. ಅದರ API ಕೀಯನ್ನು ಪರಿಶೀಲಿಸಿ, ನಂತರ ಮತ್ತೆ ಕಳುಹಿಸಿ.",
+    "providerModelMissing": "ಈ ಬ್ಯಾಕೆಂಡ್ ಇನ್ನು ಈ ಮಾದರಿಯನ್ನು ಒದಗಿಸುವುದಿಲ್ಲ. ಬೇರೆಯದನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+    "providerRateLimited": "ಪ್ರೊವೈಡರ್ ವಿನಂತಿಗಳನ್ನು ಮಿತಿಗೊಳಿಸುತ್ತಿದೆ. ಸ್ವಲ್ಪ ಸಮಯ ಕಾಯಿರಿ ಮತ್ತು ಮತ್ತೆ ಕಳುಹಿಸಿ.",
+    "providerUnavailable": "ಪ್ರೊವೈಡರ್ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಕಳುಹಿಸಿ."
   },
   "settingsTools": {
-    "confirmTitle": "ಈ ಬದಲಾವಣೆ ದೃಢೀಕರಿಸುವುದೇ?"
+    "confirmTitle": "ಈ ಬದಲಾವಣೆ ದೃಢೀಕರಿಸುವುದೇ?",
+    "guarded": {
+      "spendAlertsOff": "ವೆಚ್ಚ ಎಚ್ಚರಿಕೆಗಳನ್ನು ಆಫ್ ಮಾಡುವುದೇ? ವೆಚ್ಚದ ಮಿತಿ ದಾಟುವಿಕೆಗಳು ಮತ್ತು ಪ್ರತಿ ಗಂಟೆಯ ಏರಿಕೆಗಳ ಬಗ್ಗೆ ನಿಮಗೆ ಅಧಿಸೂಚನೆಗಳು ಬರುವುದು ನಿಲ್ಲುತ್ತದೆ.",
+      "balanceAlertsOff": "ಬ್ಯಾಲೆನ್ಸ್ ಎಚ್ಚರಿಕೆಗಳನ್ನು ಆಫ್ ಮಾಡುವುದೇ? ನಿಮ್ಮ ಕ್ರೆಡಿಟ್ಗಳು ಕಡಿಮೆಯಾದಾಗ ನಿಮಗೆ ಅಧಿಸೂಚನೆಗಳು ಬರುವುದು ನಿಲ್ಲುತ್ತದೆ.",
+      "securityFindingsOff": "ಭದ್ರತಾ ಸಂಶೋಧನೆಗಳನ್ನು ಆಫ್ ಮಾಡುವುದೇ? ಹೊಸ ಭದ್ರತಾ ಸಂಶೋಧನೆಗಳ ಬಗ್ಗೆ ನಿಮಗೆ ಅಧಿಸೂಚನೆಗಳು ಬರುವುದು ನಿಲ್ಲುತ್ತದೆ.",
+      "hideBalanceOn": "ನಿಮ್ಮ ಬ್ಯಾಲೆನ್ಸ್ಗಳನ್ನು ಮರೆಮಾಡುವುದೇ? ಕ್ರೆಡಿಟ್ ಬ್ಯಾಲೆನ್ಸ್ಗಳು ಇನ್ನು ಮುಂದೆ ಪ್ರೊಫೈಲ್ ಪರದೆಗಳಲ್ಲಿ ಮತ್ತು ಸಂಸ್ಥೆಯ ಹಬ್‌ನಲ್ಲಿ ಕಾಣಿಸುವುದಿಲ್ಲ."
+    }
   },
   "appActions": {
     "start": {
@@ -4122,7 +4432,7 @@
     "personalDefaultDescription": "ಯಾವುದೇ ರೆಪೊಸಿಟರಿಯು ಪಿನ್ ಮಾಡಿದ ಪ್ರೊಫೈಲ್ ಅನ್ನು ಹೊಂದಿಲ್ಲದಿದ್ದಾಗ ಸ್ವಯಂ-ಲೋಡ್ ಮಾಡಲಾಗಿದೆ.",
     "organizationDefaultDescription": "ವೈಯಕ್ತಿಕ ಡೀಫಾಲ್ಟ್ ಹೊಂದಿರದ ಸದಸ್ಯರಿಗೆ ಸ್ವಯಂ-ಲೋಡ್ ಮಾಡಲಾಗಿದೆ.",
     "setAsDefault": "ಡೀಫಾಲ್ಟ್ ಆಗಿ ಹೊಂದಿಸಿ",
-    "saveFailed": "ಪ್ರೊಫೈಲ್ ಅನ್ನು ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+    "saveFailed": "ಪ್ರೊಫೈಲ್ ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "organizationRoleRequired": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಮತ್ತು ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಸಂಸ್ಥೆಯ ಪ್ರೊಫೈಲ್‌ಗಳನ್ನು ಬದಲಾಯಿಸಬಹುದು.",
     "deleteTitle": "ಪ್ರೊಫೈಲ್ ಅಳಿಸಿ",
     "deleteMessage": "ಇದು ಪ್ರೊಫೈಲ್ ಮತ್ತು ಅದರ ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ಶಾಶ್ವತವಾಗಿ ತೆಗೆದುಹಾಕುತ್ತದೆ. ಇದನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗುವುದಿಲ್ಲ.",
@@ -4192,6 +4502,7 @@
     "instructionsHint": "ಈ ಪ್ರೊಫೈಲ್ ಬಳಸುವ ಪ್ರತಿ ಸೆಷನ್‌ಗೂ ಅನ್ವಯವಾಗುವ ನಿಯಮಗಳ ಮಾರ್ಕ್‌ಡೌನ್.",
     "instructionsEmpty": "ಇನ್ನೂ ಸೂಚನಾ ಫೈಲ್‌ಗಳಿಲ್ಲ",
     "instructionsEmptyDescription": "ಈ ಪ್ರೊಫೈಲ್ ಬಳಸುವ ಪ್ರತಿ ಸೆಷನ್ ಅನ್ವಯಿಸುವ ನಿಯಮ ಫೈಲ್‌ಗಳನ್ನು ಸೇರಿಸಿ.",
+    "instructionsEmptyDescriptionReadOnly": "ಇಲ್ಲಿ ಸೇರಿಸಲಾದ ನಿಯಮ ಫೈಲ್‌ಗಳನ್ನು ಈ ಪ್ರೊಫೈಲ್ ಬಳಸುವ ಪ್ರತಿ ಸೆಷನ್‌ಗೆ ಅನ್ವಯಿಸಲಾಗುತ್ತದೆ.",
     "instructionNameRequired": "ಫೈಲ್ ಹೆಸರು ನಮೂದಿಸಿ",
     "instructionNameTooLong": "ಫೈಲ್ ಹೆಸರು {{max}} ಅಕ್ಷರಗಳು ಅಥವಾ ಕಡಿಮೆ ಇರಬೇಕು",
     "instructionNameInvalid": "ಅಕ್ಷರ ಅಥವಾ ಅಂಕಿಯಿಂದ ಪ್ರಾರಂಭಿಸಿ, ಸಣ್ಣ ಅಕ್ಷರಗಳು, ಅಂಕಿಗಳು ಮತ್ತು ಡ್ಯಾಶ್‌ಗಳನ್ನು ಮಾತ್ರ ಬಳಸಿ",
@@ -4207,6 +4518,7 @@
     "instructionSaveFailed": "ಸೂಚನೆ ಉಳಿಸಲಾಗಲಿಲ್ಲ",
     "instructionDeleteFailed": "ಸೂಚನೆ ಅಳಿಸಲಾಗಲಿಲ್ಲ",
     "instructionToggleFailed": "ಸೂಚನೆ ನವೀಕರಿಸಲಾಗಲಿಲ್ಲ",
+    "instructionViewTitle": "ಸೂಚನೆ ಫೈಲ್",
     "instructionLimitReached": "ಒಂದು ಪ್ರೊಫೈಲ್‌ನಲ್ಲಿ ಗರಿಷ್ಠ {{max}} ಸೂಚನೆಗಳು ಇರಬಹುದು. ಇನ್ನೊಂದು ಸೇರಿಸಲು ಒಂದನ್ನು ಅಳಿಸಿ.",
     "mcp": {
       "title": "MCP ಸರ್ವರ್‌ಗಳು",
@@ -4270,6 +4582,7 @@
       "promptPlaceholder": "ನೀವು ಒಂದು …",
       "tools": "ಪರಿಕರಗಳು",
       "wholeToolRule": "ಈ ಏಜೆಂಟ್ ಎಲ್ಲಾ ಪರಿಕರಗಳಿಗೆ ಏಕಕಾಲದಲ್ಲಿ ಒಂದೇ ನಿಯಮವನ್ನು ಅನ್ವಯಿಸುತ್ತದೆ: {{rule}}. ಈ ಸ್ವಿಚ್‌ಗಳು ಓದಲು-ಮಾತ್ರ.",
+      "toolRule": "ಸಂಗ್ರಹಿಸಿದ ನಿಯಮ: {{rule}}",
       "visibility": "ಗೋಚರತೆ",
       "visibilityPrimary": "ಪ್ರಾಥಮಿಕ — ಪಿಕ್ಕರ್‌ನಲ್ಲಿ ತೋರಿಸಲಾಗಿದೆ",
       "visibilitySubagent": "ಸಬ್ಜೆಂಟ್ — ಇತರರಿಂದ ಮಾತ್ರ ಕರೆಯಬಹುದು",
@@ -4376,22 +4689,48 @@
     "history": {
       "activityUnavailable": "ಕ್ರೆಡಿಟ್ ಚಟುವಟಿಕೆಯನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ.",
       "appStoreReceipt": "App Store ನಿಂದ ರಸೀದಿ",
+      "deduction": {
+        "adminCancel": "ನಿರ್ವಾಹಕರಿಂದ ಬ್ಯಾಲೆನ್ಸ್ ಮುಚ್ಚಲಾಗಿದೆ",
+        "adminDebit": "ನಿರ್ವಾಹಕರಿಂದ ಕ್ರೆಡಿಟ್‌ಗಳನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ",
+        "codingPlan": "ಕೋಡಿಂಗ್ ಪ್ಲಾನ್: {{plan}}",
+        "correction": "ಬ್ಯಾಲೆನ್ಸ್ ಹೊಂದಾಣಿಕೆ",
+        "dispute": "ಪಾವತಿ ವಿವಾದ",
+        "refundAppStore": "App Store ನಿಂದ ಕ್ರೆಡಿಟ್ ಪ್ಯಾಕ್ ಮರುಪಾವತಿ",
+        "refundGooglePlay": "Google Play ನಿಂದ ಕ್ರೆಡಿಟ್ ಪ್ಯಾಕ್ ಮರುಪಾವತಿ"
+      },
       "deductionFallback": "ಕ್ರೆಡಿಟ್ ಕಡಿತ",
       "emptyDescription": "ಕ್ರೆಡಿಟ್ ಖರೀದಿಗಳು, ರಸೀದಿಗಳು ಮತ್ತು ಬಳಕೆ ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.",
       "emptyTitle": "ಕ್ರೆಡಿಟ್ ಇತಿಹಾಸವಿಲ್ಲ",
+      "expiredGrant": "ಅವಧಿ ಮುಗಿದಿದೆ: {{description}}",
+      "expiredStatus": "ಅವಧಿ ಮುಗಿದಿದೆ",
       "googlePlayReceipt": "Google Play ನಿಂದ ರಸೀದಿ",
       "kind": {
         "adjustment": "ಹೊಂದಾಣಿಕೆ",
         "balanceNeutral": "ಬ್ಯಾಲೆನ್ಸ್ ಬದಲಾವಣೆ ಇಲ್ಲ",
         "deduction": "ಕಡಿತ",
         "grant": "ಕ್ರೆಡಿಟ್ ಅನುದಾನ",
+        "promotionalCredits": "ಪ್ರಚಾರ ಕ್ರೆಡಿಟ್‌ಗಳು",
+        "welcomeCredits": "ಸ್ವಾಗತ ಕ್ರೆಡಿಟ್",
         "purchase": "ಖರೀದಿ"
+      },
+      "program": {
+        "adminBulkGrant": "ನಿರ್ವಾಹಕರ ಕ್ರೆಡಿಟ್ ಅನುದಾನ",
+        "contributorChampion": "ಕೊಡುಗೆದಾರ ಚಾಂಪಿಯನ್ ಕ್ರೆಡಿಟ್",
+        "feedback": "ಪ್ರತಿಕ್ರಿಯೆ ಕ್ರೆಡಿಟ್",
+        "influencer": "ಇನ್ಫ್ಲುಯೆನ್ಸರ್ ಕ್ರೆಡಿಟ್",
+        "ossMonthlyReset": "OSS ಮಾಸಿಕ ಮರುಹೊಂದಿಸುವಿಕೆ",
+        "ossSponsorship": "OSS ಪ್ರಾಯೋಜಕತ್ವ ಕ್ರೆಡಿಟ್",
+        "pullRequest": "ಪುಲ್ ರಿಕ್ವೆಸ್ಟ್ ಕ್ರೆಡಿಟ್",
+        "usageIssue": "ಬಳಕೆ ಸಮಸ್ಯೆಯ ಕ್ರೆಡಿಟ್",
+        "vibeDay": "Vibe day ಕ್ರೆಡಿಟ್"
       },
       "purchaseFallback": "ಕ್ರೆಡಿಟ್ ಖರೀದಿ",
       "receipt": "ರಸೀದಿ",
       "receiptA11y": "{{description}}, {{amount}}, {{date}} ಗಾಗಿ ರಸೀದಿ ತೆರೆಯಿರಿ",
       "receiptUnavailable": "ಈ ಖರೀದಿಗೆ ರಸೀದಿ ಲಭ್ಯವಿಲ್ಲ.",
-      "retentionLimit": "ಅತ್ಯಂತ ಇತ್ತೀಚಿನ ಕ್ರೆಡಿಟ್ ಇತಿಹಾಸವನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ."
+      "retentionLimit": "ಅತ್ಯಂತ ಇತ್ತೀಚಿನ ಕ್ರೆಡಿಟ್ ಇತಿಹಾಸವನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ.",
+      "voidedGrant": "ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ: {{description}}",
+      "voidedStatus": "ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ"
     },
     "title": "ಕ್ರೆಡಿಟ್ ಖರೀದಿಸಿ",
     "description": "ಕ್ರೆಡಿಟ್ ಎಂಬುದು Kilo App ನಲ್ಲಿ AI ಕೋಡಿಂಗ್ ಸೆಷನ್ಗಳನ್ನು ಚಲಾಯಿಸಲು ನಿಮ್ಮ Kilo ಬ್ಯಾಲೆನ್ಸ್ಗೆ ಸೇರಿಸುವ ಒಂದು-ಬಾರಿಯ ಖರೀದಿ. ಸ್ಟೋರ್ ನಿಮ್ಮ ಖಾತೆಗೆ ಶುಲ್ಕ ವಿಧಿಸುತ್ತದೆ ಮತ್ತು ಸ್ಟೋರ್ ಪಾವತಿಯನ್ನು ದೃಢೀಕರಿಸಿದ ನಂತರ ಕ್ರೆಡಿಟ್ ಸೇರಿಸಲಾಗುತ್ತದೆ.",
@@ -4418,6 +4757,7 @@
     "pickPackToBuyAgain": "ಹೊಸ ಖರೀದಿಯನ್ನು ಪ್ರಾರಂಭಿಸಲು ಮೇಲಿನ ಒಂದು ಪ್ಯಾಕ್ ಆಯ್ಕೆಮಾಡಿ.",
     "purchasePending": "ಸ್ಟೋರ್ ಇನ್ನೂ ಈ ಪಾವತಿಯನ್ನು ಪ್ರಕ್ರಿಯೆಗೊಳಿಸುತ್ತಿದೆ. ಶುಲ್ಕವನ್ನು ಅನುಮೋದಿಸಿದ ತಕ್ಷಣ ನಿಮ್ಮ ಕ್ರೆಡಿಟ್‌ಗಳು ಬರುತ್ತವೆ.",
     "buyAgain": "ಮತ್ತೆ ಖರೀದಿಸಿ",
+    "checkPurchase": "ಖರೀದಿಯನ್ನು ಪರಿಶೀಲಿಸಿ",
     "purchaseOwnedByAnotherAccount": "ಈ Apple Account ನಲ್ಲಿನ ಕ್ರೆಡಿಟ್ಗಳು ಬೇರೆ Kilo ಖಾತೆಗೆ ಸೇರಿವೆ. ಅವನ್ನು ಬಳಸಲು ಆ Kilo ಖಾತೆಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ.",
     "purchaseOwnedByAnotherAccountPlay": "ಈ Google Play ಖಾತೆಯಲ್ಲಿನ ಕ್ರೆಡಿಟ್ಗಳು ಬೇರೆ Kilo ಖಾತೆಗೆ ಸೇರಿವೆ. ಅವನ್ನು ಬಳಸಲು ಆ Kilo ಖಾತೆಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ."
   },
@@ -4511,7 +4851,9 @@
     },
     "saveSheet": {
       "title": "ಪಟ್ಟಿಗೆ ಉಳಿಸಿ",
-      "saved": "{{list}} ಪಟ್ಟಿಗೆ ಉಳಿಸಲಾಗಿದೆ"
+      "saved": "{{list}} ಪಟ್ಟಿಗೆ ಉಳಿಸಲಾಗಿದೆ",
+      "saveFailed": "ಕಾರ್ಯವನ್ನು ಉಳಿಸಲಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "saveRefused": "ಈ ಪಟ್ಟಿಗೆ ಕಾರ್ಯವನ್ನು ಉಳಿಸಲಾಗಲಿಲ್ಲ. ಬೇರೊಂದು ಪಟ್ಟಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ."
     }
   },
   "agentBriefing": {
@@ -4523,6 +4865,7 @@
     "empty": "ಈ ವರದಿ ಅವಧಿಯಲ್ಲಿ ಚಟುವಟಿಕೆ ಇಲ್ಲ",
     "emptyHint": "ನಿಗದಿತ ವರದಿಯಲ್ಲಿ ಚಟುವಟಿಕೆ ಇದ್ದಾಗ ನಿಮ್ಮ ಕ್ಲೌಡ್ ಮತ್ತು CLI ಕೋಡಿಂಗ್ ಸೆಷನ್‌ಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.",
     "loadError": "ವರದಿಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ",
+    "estimateLoadError": "ಅಂದಾಜನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ.",
     "view": "ವರದಿ ಓದಿ",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4531,11 +4874,16 @@
     "contextAll": "ಎಲ್ಲಾ ಸಂದರ್ಭಗಳು",
     "dismiss": "ವರದಿಯನ್ನು ಕಡೆಗಣಿಸಿ",
     "dismissFailed": "ಈ ವರದಿಯನ್ನು ಇನ್ನೂ ಕಡೆಗಣಿಸಲು ಸಾಧ್ಯವಾಗಿಲ್ಲ. ಹಿನ್ನೆಲೆಯಲ್ಲಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲಾಗುತ್ತದೆ.",
+    "readMarkFailed": "ಈ ವರದಿಯನ್ನು ಓದಿದೆ ಎಂದು ಗುರುತಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ವರದಿ ಮತ್ತೆ ಲೋಡ್ ಆದಾಗ ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸುತ್ತದೆ.",
     "offline": "ಆಫ್‌ಲೈನ್ · ಉಳಿಸಿದ ವರದಿ",
     "cached": "ಉಳಿಸಿದ ವರದಿ · ರಿಫ್ರೆಶ್ ಲಭ್ಯವಿಲ್ಲ",
     "summary": "AI ಸಾರಾಂಶ",
     "summaryPending": "AI ಸಾರಾಂಶ ಪ್ರಗತಿಯಲ್ಲಿದೆ. ಸಿದ್ಧವಾದಾಗ ಇಲ್ಲಿ ಸೇರಿಸಲಾಗುತ್ತದೆ.",
+    "summaryPendingBody": "ಪ್ರಗತಿಯಲ್ಲಿದೆ. ಸಿದ್ಧವಾದಾಗ ಇಲ್ಲಿ ಸೇರಿಸಲಾಗುತ್ತದೆ.",
     "summaryUnavailable": "AI ಸಾರಾಂಶ ಲಭ್ಯವಿಲ್ಲ. ನಿಮ್ಮ ರಚನಾಬದ್ಧ ವರದಿ ಇನ್ನೂ ಲಭ್ಯವಿದೆ.",
+    "summaryUnavailableBody": "ಲಭ್ಯವಿಲ್ಲ. ನಿಮ್ಮ ರಚನಾಬದ್ಧ ವರದಿ ಇನ್ನೂ ಲಭ್ಯವಿದೆ.",
+    "summaryNotAdmitted": "AI ಸಾರಾಂಶ ಈ ವರದಿಗೆ ರಚಿಸಲಾಗಿಲ್ಲ. ನಿಮ್ಮ ರಚನಾಬದ್ಧ ವರದಿ ಇನ್ನೂ ಲಭ್ಯವಿದೆ.",
+    "summaryNotAdmittedBody": "ಈ ವರದಿಗೆ ರಚಿಸಲಾಗಿಲ್ಲ. ನಿಮ್ಮ ರಚನಾಬದ್ಧ ವರದಿ ಇನ್ನೂ ಲಭ್ಯವಿದೆ.",
     "summaryCharge": "AI ಶುಲ್ಕ {{cost}}",
     "summaryChargePending": "AI ಶುಲ್ಕ ಹೊಂದಾಣಿಕೆ ಬಾಕಿ ಇದೆ",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4549,16 +4897,21 @@
     "morningEnd": "ವರದಿ ಲಭ್ಯವಿರುವವರೆಗೆ",
     "timeHint": "ವರದಿ ಅವಧಿ ಮುಗಿದಾಗ, ಆಫ್‌ಲೈನ್‌ನಲ್ಲೂ, ಹೋಮ್ ಕಾರ್ಡ್ ಲೈವ್ ಸ್ಥಿತಿಯನ್ನು ಮರುಸ್ಥಾಪಿಸುತ್ತದೆ.",
     "invalidSchedule": "ಮಾನ್ಯ ಸಮಯ ವಲಯ ಮತ್ತು ಖಾಲಿಯಲ್ಲದ ವರದಿ ಅವಧಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+    "scheduleEmptyNight": "ವರದಿ ಅವಧಿ ಖಾಲಿಯಾಗಿದೆ. ವರದಿ ಅವಧಿ ಆರಂಭಕ್ಕಿಂತ ನಂತರದ ಸಿದ್ಧವಾಗುವ ಸಮಯವನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+    "scheduleEmptyMorning": "ಸಿದ್ಧವಾಗುವ ಸಮಯ ಮತ್ತು ಲಭ್ಯವಿರುವವರೆಗಿನ ಸಮಯ ಒಂದೇ ಆಗಿವೆ. ವರದಿ ಎಷ್ಟು ಸಮಯ ಲಭ್ಯವಿರಬೇಕು ಎಂಬುದನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+    "scheduleFullDay": "ಎರಡೂ ಅವಧಿಗಳು ಪೂರ್ಣ ದಿನವನ್ನು ಆವರಿಸುತ್ತವೆ. ದಿನದ ಒಂದು ಭಾಗವನ್ನು ವರದಿಯಿಂದ ಹೊರಗೆ ಬಿಡಿ.",
     "notificationsHint": "ಪ್ರತಿ ನಿಗದಿತ ವರದಿಗೆ ಒಂದು ಸಾಮಾನ್ಯ ಅಧಿಸೂಚನೆ. ಪಾವತಿಸಿದ AI ಸಾರಾಂಶಗಳಿಂದ ಸ್ವತಂತ್ರ.",
     "notificationPermission": "ನಿಮ್ಮ ವರದಿ ಪಡೆಯಲು ಪುಶ್ ಅಧಿಸೂಚನೆಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ.",
     "defaultModel": "Kilo ನ ಡೀಫಾಲ್ಟ್ ಮಾದರಿ ಬಳಸಿ",
     "duration": "ಸಮಯ ಸುರಕ್ಷತಾ ಮಿತಿ (ನಿಮಿಷಗಳು)",
     "spendLimit": "ವೆಚ್ಚ ಸುರಕ್ಷತಾ ಮಿತಿ (USD)",
-    "invalidSafeguards": "ಧನಾತ್ಮಕ, ಸೀಮಿತ ಸಮಯ ಮತ್ತು ವೆಚ್ಚ ಮಿತಿಗಳನ್ನು ನಮೂದಿಸಿ.",
+    "invalidSafeguards": "ಅನುಮತಿಸಲಾದ ವ್ಯಾಪ್ತಿಯೊಳಗೆ ಧನ ಸಂಖ್ಯೆಯನ್ನು ನಮೂದಿಸಿ.",
     "estimate": "ಅಂದಾಜು {{estimate}} · ಗರಿಷ್ಠ {{maximum}}",
     "estimateUnavailable": "ಈ ಸೆಟ್ಟಿಂಗ್‌ಗಳಿಗೆ ಪಾವತಿಸಿದ ಸಾರಾಂಶ ಲಭ್ಯವಿಲ್ಲ. ಮಾದರಿ ಅಥವಾ ಮಿತಿಗಳನ್ನು ಬದಲಾಯಿಸಿ ಅಥವಾ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "confirmPaid": "{{context}} ಗಾಗಿ ಪಾವತಿಸಿದ ಸಾರಾಂಶಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸುವುದೇ?",
+    "paidDisclosure_one": "ಅಂದಾಜು {{estimate}}, ಗರಿಷ್ಠ {{maximum}}, {{minutes}} ನಿಮಿ ಮಿತಿಯೊಂದಿಗೆ. ರಚನೆ ವಿಫಲವಾದರೂ ಶುಲ್ಕ ಅನ್ವಯಿಸುತ್ತದೆ.",
     "paidDisclosure": "ಅಂದಾಜು {{estimate}}, ಗರಿಷ್ಠ {{maximum}}, {{minutes}} ನಿಮಿ ಮಿತಿಯೊಂದಿಗೆ. ರಚನೆ ವಿಫಲವಾದರೂ ಶುಲ್ಕ ಅನ್ವಯಿಸುತ್ತದೆ.",
+    "paidDisclosure_other": "ಅಂದಾಜು {{estimate}}, ಗರಿಷ್ಠ {{maximum}}, {{minutes}} ನಿಮಿ ಮಿತಿಯೊಂದಿಗೆ. ರಚನೆ ವಿಫಲವಾದರೂ ಶುಲ್ಕ ಅನ್ವಯಿಸುತ್ತದೆ.",
     "enable": "ಪಾವತಿಸಿದ ಸಾರಾಂಶಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ",
     "allContexts": "ವೈಯಕ್ತಿಕ ಮತ್ತು ಸಂಸ್ಥೆಯ ವರದಿಗಳು ಪ್ರತ್ಯೇಕವಾಗಿರುತ್ತವೆ.",
     "emptyHistory": "ಉಳಿಸಿದ ವರದಿಗಳಿಲ್ಲ",
@@ -4569,12 +4922,13 @@
     "estimateSpendLimitTooLow": "ಈ ಸಾರಾಂಶವನ್ನು ಅನುಮತಿಸಲು ಖರ್ಚಿನ ರಕ್ಷಣಾ ಮಿತಿಯನ್ನು ಹೆಚ್ಚಿಸಿ.",
     "saved": "ವರದಿ ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಉಳಿಸಲಾಗಿವೆ",
     "selectedSessions": "ಆಯ್ದ ಸೆಷನ್‌ಗಳು",
-    "snapshotPullRequests": "ಆಯ್ದ ಸೆಷನ್‌ಗಳಲ್ಲಿನ PRಗಳು",
-    "snapshotBlockers": "ಆಯ್ದ ಸೆಷನ್‌ಗಳಲ್ಲಿನ ಅಡಚಣೆಗಳು",
+    "snapshotPullRequests": "PRಗಳು",
+    "snapshotBlockers": "ಅಡಚಣೆಗಳು",
     "capturedAt": "{{time}} ದಾಖಲಿಸಲಾಗಿದೆ",
     "snapshotHint": "ನಿಗದಿತ ಬೆಳಗಿನ ಸಮಯದಲ್ಲಿ ಲಭ್ಯವಿದ್ದ ಇತ್ತೀಚಿನ ಸೆಷನ್ ಸ್ಥಿತಿಯನ್ನು ಸಾಧ್ಯವಾದಷ್ಟು ದಾಖಲಿಸಿದ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್. ಎಣಿಕೆಗಳು ಆಯ್ದ ಸೆಷನ್‌ಗಳಿಗೆ ಸಂಬಂಧಿಸಿವೆ, ರಾತ್ರಿಯ ಸಂಪೂರ್ಣ ಚಟುವಟಿಕೆಗಲ್ಲ.",
     "snapshotTruncated": "ಈ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್‌ನ ಗಾತ್ರವನ್ನು ಮಿತಿಯೊಳಗೆ ಇರಿಸಲು ಕೆಲವು ಸೆಷನ್‌ಗಳು ಅಥವಾ ಸಾಕ್ಷ್ಯಗಳನ್ನು ಹೊರಗಿಡಲಾಗಿದೆ.",
     "snapshotSummaryFailed": "AI ಸಾರಾಂಶ ವಿಫಲವಾಗಿದೆ. ನಿಮ್ಮ ರಚನಾಬದ್ಧ ವರದಿ ಇನ್ನೂ ಲಭ್ಯವಿದೆ.",
+    "snapshotSummaryFailedBody": "ವಿಫಲವಾಗಿದೆ. ನಿಮ್ಮ ರಚನಾಬದ್ಧ ವರದಿ ಇನ್ನೂ ಲಭ್ಯವಿದೆ.",
     "scheduledContextEnabled": "ನಿಗದಿತ ವರದಿಗಳು",
     "scheduledContextSettings": "ನಿಗದಿತ ವರದಿಗಳು · {{context}}",
     "scheduledContextHint": "ಈ ಸಂದರ್ಭಕ್ಕೆ ಮಾತ್ರ ನಿಗದಿತ ಸ್ಥಿತಿ ದಾಖಲಿಸುವಿಕೆ ಮತ್ತು ಪಾವತಿಸಿದ AI ಸಾರಾಂಶಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ. ಆಯ್ದ, ಸೂಕ್ಷ್ಮ ಮಾಹಿತಿಯನ್ನು ಮರೆಮಾಚಿದ ಭಾಗಗಳು ಮತ್ತು ರಚನಾಬದ್ಧ ಸಂಗತಿಗಳನ್ನು ನಿಮ್ಮ ಮಾದರಿಗೆ ಕಳುಹಿಸಲಾಗುತ್ತದೆ. ನೀವು ವರದಿ ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ಬದಲಾಯಿಸಿದಾಗ ಉಳಿಸಲಾಗುವ ಆ್ಯಪ್ ಭಾಷೆಯನ್ನು ಸಾರಾಂಶಗಳು ಬಳಸುತ್ತವೆ. ಶುಲ್ಕಗಳು ಈ ಸಂದರ್ಭದ ಬ್ಯಾಲೆನ್ಸ್ ಬಳಸುತ್ತವೆ. ಚಟುವಟಿಕೆ ಇಲ್ಲದ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್‌ಗಳು AI ಬಳಸುವುದಿಲ್ಲ.",
@@ -4601,7 +4955,7 @@
     "sourceActivity": "ಶೀರ್ಷಿಕೆರಹಿತ ಚಟುವಟಿಕೆ",
     "metadataFailureProvider": "ಪೂರೈಕೆದಾರ ದೋಷ",
     "metadataFailureTool": "ಸಾಧನ ದೋಷ",
-    "metadataFailureCancelled": "ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ",
+    "metadataStopped": "ಕೊನೆಯ ಸರದಿ ನಿಲ್ಲಿಸಲಾಗಿದೆ",
     "metadataFailureOther": "ಅನಿರ್ದಿಷ್ಟ ದೋಷ"
   },
   "systemSearch": {
@@ -4609,6 +4963,7 @@
   },
   "usage": {
     "title": "ಬಳಕೆ",
+    "personalTitle": "ವೈಯಕ್ತಿಕ ಖಾತೆಯ ಬಳಕೆ",
     "orgTitle": "ಸಂಸ್ಥೆಯ ಬಳಕೆ",
     "entrySubtitle": "ವೆಚ್ಚ, ವಿನಂತಿಗಳು ಮತ್ತು ಟೋಕನ್‌ಗಳು",
     "rangePicker": "ಸಮಯದ ಅವಧಿ",
@@ -4619,22 +4974,25 @@
     "topModels": "ಪ್ರಮುಖ ಮಾಡೆಲ್‌ಗಳು",
     "topFeatures": "ಪ್ರಮುಖ ವೈಶಿಷ್ಟ್ಯಗಳು",
     "emptyTitle": "ಈ ಅವಧಿಯಲ್ಲಿ ಯಾವುದೇ ಬಳಕೆ ಇಲ್ಲ",
-    "unavailableTitle": "ಬಳಕೆ ಲಭ್ಯವಿಲ್ಲ",
-    "unavailableDescription": "ಈ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಬಳಕೆಯನ್ನು ವರದಿ ಮಾಡುತ್ತಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿದರೂ ಪ್ರಯೋಜನವಾಗುವುದಿಲ್ಲ.",
     "orgSelfNotice": "ನೀವು ಈ ಸಂಸ್ಥೆಯಲ್ಲಿನ ನಿಮ್ಮ ಸ್ವಂತ ಬಳಕೆಯನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ.",
-    "viewDetails": "ಬಳಕೆಯ ವಿವರಗಳನ್ನು ನೋಡಿ"
+    "historyPartialNotice": "{{date}} ಕ್ಕಿಂತ ಮೊದಲಿನ ಬಳಕೆ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ, ಆದ್ದರಿಂದ ಈ ಒಟ್ಟು ಮೊತ್ತಗಳು ಅಪೂರ್ಣವಾಗಿರಬಹುದು.",
+    "historyNotBuiltNotice": "ಬಳಕೆಯ ಇತಿಹಾಸ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ.",
+    "viewDetails": "ಬಳಕೆಯ ವಿವರಗಳನ್ನು ನೋಡಿ",
+    "orgSelfEntryTitle": "ನಿಮ್ಮ ಬಳಕೆ"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",
     "sectionTitle": "ಸಂಪರ್ಕಿತ ಸೇವೆಗಳು",
     "entrySubtitle": "GitHub, Slack, Linear ಮತ್ತು ಇನ್ನಷ್ಟು",
-    "subtitle": "ನಿಮ್ಮ ಡೆವಲಪ್‌ಮೆಂಟ್ ಪರಿಕರಗಳು ಮತ್ತು ವರ್ಕ್‌ಫ್ಲೋಗಳನ್ನು Kilo ಗೆ ಸಂಪರ್ಕಿಸಿ",
+    "subtitle": "ನಿಮ್ಮ ಡೆವಲಪ್‌ಮೆಂಟ್ ಪರಿಕರಗಳು ಮತ್ತು ವರ್ಕ್‌ಫ್ಲೋಗಳನ್ನು Kilo ಗೆ ಸಂಪರ್ಕಿಸಿ.",
     "disconnect": "ಸಂಪರ್ಕ ಕಡಿತಗೊಳಿಸಿ",
     "disconnectTitle": "{{provider}} ಸಂಪರ್ಕ ಕಡಿತಗೊಳಿಸಬೇಕೇ?",
     "disconnectMessage": "Kilo {{provider}} ನಲ್ಲಿ ಪ್ರತಿಕ್ರಿಯಿಸುವುದನ್ನು ನಿಲ್ಲಿಸುತ್ತದೆ. ನೀವು ಯಾವಾಗ ಬೇಕಾದರೂ ಮರುಸಂಪರ್ಕಿಸಬಹುದು.",
     "connectedTo": "{{account}} ಗೆ ಸಂಪರ್ಕಿಸಲಾಗಿದೆ",
     "disconnected": "{{provider}} ಸಂಪರ್ಕ ಕಡಿತಗೊಂಡಿದೆ",
     "disconnectFailed": "{{provider}} ಸಂಪರ್ಕ ಕಡಿತಗೊಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+    "disconnectRetry": "Slack ಸಂಪರ್ಕ ಕಡಿತವನ್ನು ದೃಢೀಕರಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "disconnectNeedsSupport": "Kilo ಈ ಸಂಪರ್ಕಕ್ಕಾಗಿ ಉಳಿಸಲಾದ Slack ಪ್ರವೇಶವನ್ನು ಓದಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಸಂಪರ್ಕ ಕಡಿತವನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು ಸಹಾಯ ತಂಡವನ್ನು ಸಂಪರ್ಕಿಸಿ.",
     "couldNotLoad": "ಏಕೀಕರಣಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
     "permissionDenied": "ಈ ಏಕೀಕರಣಗಳನ್ನು ನಿರ್ವಹಿಸಲು ನಿಮಗೆ ಅನುಮತಿ ಇಲ್ಲ.",
     "managedByOwner": "ನೀವು ಬದಲಾಯಿಸಲಾಗದ ಸಂಪರ್ಕವನ್ನು ಬದಲಾಯಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರನ್ನು ಕೇಳಿ.",
@@ -4673,57 +5031,61 @@
     },
     "triggers": {
       "title": "ಟ್ರಿಗರ್ಗಳು ಮತ್ತು ವೆಬ್ಹುಕ್ಗಳು",
-      "subtitle": "ವೆಬ್ಹುಕ್ ಕರೆ ಅಥವಾ ವೇಳಾಪಟ್ಟಿಯಿಂದ Cloud Agent ರನ್ಗಳನ್ನು ಸ್ವಯಂಚಾಲಿತಗೊಳಿಸಿ।",
+      "subtitle": "ವೆಬ್ಹುಕ್ ಕರೆ ಅಥವಾ ವೇಳಾಪಟ್ಟಿಯಿಂದ Cloud Agent ರನ್ಗಳನ್ನು ಸ್ವಯಂಚಾಲಿತಗೊಳಿಸಿ.",
       "new": "ಹೊಸ ಟ್ರಿಗರ್",
       "create": "ಟ್ರಿಗರ್ ರಚಿಸಿ",
       "emptyTitle": "ಇನ್ನೂ ಟ್ರಿಗರ್ಗಳಿಲ್ಲ",
-      "emptyDescription": "ನಿಮ್ಮ ಮೊದಲ ಟ್ರಿಗರ್ ಅನ್ನು ರಚಿಸಿ।",
+      "emptyDescription": "ನಿಮ್ಮ ಮೊದಲ ಟ್ರಿಗರ್ ಅನ್ನು ರಚಿಸಿ.",
       "loadFailedTitle": "ಟ್ರಿಗರ್ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ",
-      "loadFailedDescription": "ಸಂಪರ್ಕವಿದ್ದಾಗ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ।",
+      "loadFailedDescription": "ಸಂಪರ್ಕವಿದ್ದಾಗ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "detailLoadFailedTitle": "ಈ ಟ್ರಿಗರ್ ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ",
       "detailNotFoundTitle": "ಟ್ರಿಗರ್ ಸಿಗಲಿಲ್ಲ",
-      "cannotEditCreator": "ಈ ಟ್ರಿಗರ್ ಅನ್ನು ರಚಿಸಿದವರ ಖಾತೆಯಿಂದ ರನ್ ಮಾಡಲಾಗುತ್ತದೆ, ಆದ್ದರಿಂದ ಅವರೇ ಮಾತ್ರ ಅದನ್ನು ಬದಲಾಯಿಸಬಹುದು।",
-      "permissionDenied": "ನಿಮ್ಮ ಪಾತ್ರಕ್ಕೆ ಈ ಟ್ರಿಗರ್ಗಳನ್ನು ನಿರ್ವಹಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ।",
+      "cannotEditCreator": "ಈ ಟ್ರಿಗರ್ ಅನ್ನು ರಚಿಸಿದವರ ಖಾತೆಯಿಂದ ರನ್ ಮಾಡಲಾಗುತ್ತದೆ, ಆದ್ದರಿಂದ ಅವರೇ ಮಾತ್ರ ಅದನ್ನು ಬದಲಾಯಿಸಬಹುದು.",
+      "permissionDenied": "ನಿಮ್ಮ ಪಾತ್ರಕ್ಕೆ ಈ ಟ್ರಿಗರ್ಗಳನ್ನು ನಿರ್ವಹಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ.",
       "webhookUrl": "ವೆಬ್ಹುಕ್ URL",
       "urlCopied": "ವೆಬ್ಹುಕ್ URL ನಕಲಿಸಲಾಗಿದೆ",
       "deliveries": "ಡೆಲಿವರಿಗಳು",
       "deliveriesEmptyTitle": "ಇನ್ನೂ ಡೆಲಿವರಿಗಳಿಲ್ಲ",
-      "deliveriesEmptyDescription": "ವೆಬ್ಹುಕ್ ಕರೆ ಅಥವಾ ನಿಗದಿತ ರನ್ ಬಂದಾಗ ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತದೆ।",
+      "deliveriesEmptyDescription": "ವೆಬ್ಹುಕ್ ಕರೆ ಅಥವಾ ನಿಗದಿತ ರನ್ ಬಂದಾಗ ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತದೆ.",
       "deliveriesLoadFailedTitle": "ಡೆಲಿವರಿಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ",
       "openSession": "ಸೆಷನ್ ವೀಕ್ಷಿಸಿ",
       "activationWebhook": "ವೆಬ್ಹುಕ್ ಕರೆ",
       "fieldName": "ಟ್ರಿಗರ್ ಹೆಸರು",
       "fieldActivation": "ರನ್ ಆಗುವುದು",
       "fieldCron": "ಕ್ರಾನ್ ಅಭಿವ್ಯಕ್ತಿ",
-      "fieldCronHelp": "ಐದು ಕ್ಷೇತ್ರಗಳು: ನಿಮಿಷ, ಗಂಟೆ, ದಿನ, ತಿಂಗಳು ಮತ್ತು ವಾರದ ದಿನ. ಅತ್ಯಂತ ಕಡಿಮೆ ಅಂತರ ಒಂದು ನಿಮಿಷ।",
+      "fieldCronHelp": "ಐದು ಕ್ಷೇತ್ರಗಳು: ನಿಮಿಷ, ಗಂಟೆ, ದಿನ, ತಿಂಗಳು ಮತ್ತು ವಾರದ ದಿನ. ಅತ್ಯಂತ ಕಡಿಮೆ ಅಂತರ ಒಂದು ನಿಮಿಷ.",
       "fieldTimezone": "ಸಮಯ ವಲಯ",
-      "nameLocked": "ಟ್ರಿಗರ್ ರಚಿಸಿದ ನಂತರ ಹೆಸರು ಬದಲಾಯಿಸಲಾಗದು।",
-      "repositoryLocked": "ಟ್ರಿಗರ್ ರಚಿಸಿದ ನಂತರ ರೆಪೊಸಿಟರಿ ಬದಲಾಯಿಸಲಾಗದು।",
+      "nameLocked": "ಟ್ರಿಗರ್ ರಚಿಸಿದ ನಂತರ ಹೆಸರು ಬದಲಾಯಿಸಲಾಗದು.",
+      "repositoryLocked": "ಟ್ರಿಗರ್ ರಚಿಸಿದ ನಂತರ ರೆಪೊಸಿಟರಿ ಬದಲಾಯಿಸಲಾಗದು.",
       "environmentAutomatic": "ರೆಪೊಸಿಟರಿ ಪ್ರಕಾರ ಸ್ವಯಂಚಾಲಿತ",
-      "notSelected": "ಆಯ್ಕೆ ಮಾಡಿಲ್ಲ",
       "profileDefaults": "ಡೀಫಾಲ್ಟ್ಗಳನ್ನು ಬಳಸಿ",
-      "profileHelp": "ಟ್ರಿಗರ್ ರನ್ ಆಗುವಾಗ ಪ್ರೊಫೈಲ್ನ ಸೆಟ್ಟಿಂಗ್ಗಳು ಅನ್ವಯವಾಗುತ್ತವೆ. ಅದರ ಸೀಕ್ರೆಟ್ಗಳು ಆಗ ಬಳಕೆಗೆ ಸಿದ್ಧವಾಗುತ್ತವೆ।",
+      "profileHelp": "ಟ್ರಿಗರ್ ರನ್ ಆಗುವಾಗ ಪ್ರೊಫೈಲ್ನ ಸೆಟ್ಟಿಂಗ್ಗಳು ಅನ್ವಯವಾಗುತ್ತವೆ. ಅದರ ಸೀಕ್ರೆಟ್ಗಳು ಆಗ ಬಳಕೆಗೆ ಸಿದ್ಧವಾಗುತ್ತವೆ.",
       "customAgent": "ಕಸ್ಟಮ್ ಏಜೆಂಟ್",
-      "agentHelp": "ರೆಪೊಸಿಟರಿಯ .kilo/agent ಡೈರೆಕ್ಟರಿಯಲ್ಲಿರುವ ಏಜೆಂಟ್, ಅಥವಾ ಒಳಗೊಂಡಿರುವ ಮೋಡ್ಗಳಲ್ಲಿ ಒಂದು।",
+      "agentHelp": "ರೆಪೊಸಿಟರಿಯ .kilo/agent ಡೈರೆಕ್ಟರಿಯಲ್ಲಿರುವ ಏಜೆಂಟ್, ಅಥವಾ ಒಳಗೊಂಡಿರುವ ಮೋಡ್ಗಳಲ್ಲಿ ಒಂದು.",
       "fieldBodySchema": "ಬಾಡಿ ಸ್ಕೀಮಾ",
-      "bodySchemaHelp": "ಐಚ್ಛಿಕ JSON Schema. ಬಾಡಿ ಅದಕ್ಕೆ ಹೊಂದದ ವಿನಂತಿಯನ್ನು ತಿರಸ್ಕರಿಸಲಾಗುತ್ತದೆ।",
+      "bodySchemaHelp": "ಐಚ್ಛಿಕ JSON Schema. ಬಾಡಿ ಅದಕ್ಕೆ ಹೊಂದದ ವಿನಂತಿಯನ್ನು ತಿರಸ್ಕರಿಸಲಾಗುತ್ತದೆ.",
       "authTitle": "ಸೀಕ್ರೆಟ್ ಹೆಡರ್",
-      "authDescription": "ವಿನಂತಿಗಳು ಈ ಹೆಡರ್ ಅನ್ನು ಹಂಚಿದ ಸೀಕ್ರೆಟ್ನೊಂದಿಗೆ ಕಳುಹಿಸಬೇಕು।",
+      "authDescription": "ವಿನಂತಿಗಳು ಈ ಹೆಡರ್ ಅನ್ನು ಹಂಚಿದ ಸೀಕ್ರೆಟ್ನೊಂದಿಗೆ ಕಳುಹಿಸಬೇಕು.",
       "authHeaderLabel": "ಹೆಡರ್ ಹೆಸರು",
       "authSecretLabel": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್",
-      "authSecretKeep": "ಉಳಿಸಿದ ಸೀಕ್ರೆಟ್ ಉಳಿಸಿಕೊಳ್ಳಲು ಖಾಲಿ ಬಿಡಿ।",
-      "authSecretSet": "ಕಡ್ಡಾಯ। ಬಲವಾದ ಯಾದೃಚ್ಛಿಕ ಸ್ಟ್ರಿಂಗ್ ಆಯ್ಕೆಮಾಡಿ।",
-      "authSecretCreator": "ಟ್ರಿಗರ್ ಅನ್ನು ರಚಿಸಿದವರಾಗಿ ರನ್ ಮಾಡುವಾಗ ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ।",
+      "authSecretKeep": "ಉಳಿಸಿದ ಸೀಕ್ರೆಟ್ ಉಳಿಸಿಕೊಳ್ಳಲು ಖಾಲಿ ಬಿಡಿ.",
+      "authSecretSet": "ಕಡ್ಡಾಯ. ಬಲವಾದ ಯಾದೃಚ್ಛಿಕ ಸ್ಟ್ರಿಂಗ್ ಆಯ್ಕೆಮಾಡಿ.",
+      "authSecretCreator": "ಟ್ರಿಗರ್ ಅನ್ನು ರಚಿಸಿದವರಾಗಿ ರನ್ ಮಾಡುವಾಗ ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ.",
       "autoCommit": "ರನ್ ಮುಗಿದಾಗ ಬದಲಾವಣೆಗಳನ್ನು ಕಮಿಟ್ ಮಾಡಿ",
       "condenseOnComplete": "ರನ್ ಮುಗಿದಾಗ ಸಂದರ್ಭವನ್ನು ಸಂಕ್ಷೇಪಿಸಿ",
       "activeTitle": "ಟ್ರಿಗರ್ ಸಕ್ರಿಯ",
-      "activeDescription": "ವಿರಾಮಗೊಳಿಸಿದ ವೆಬ್ಹುಕ್ಗಳು 404 ಪ್ರತಿಕ್ರಿಯೆ ನೀಡುತ್ತವೆ।",
+      "activeSwitchA11y": "ಸಕ್ರಿಯ ಟ್ರಿಗರ್: {{name}}",
+      "copyLinkA11y": "ಲಿಂಕ್ ನಕಲಿಸಿ: {{name}}",
+      "activeDescription": "ವಿರಾಮಗೊಳಿಸಿದ ವೆಬ್ಹುಕ್ಗಳು 404 ಪ್ರತಿಕ್ರಿಯೆ ನೀಡುತ್ತವೆ.",
       "runAsCreator": "ನನ್ನ ಖಾತೆಯಿಂದ ರನ್ ಮಾಡಿ",
-      "runAsCreatorDescription": "ಪ್ರತಿ ರನ್ ನಿಮ್ಮ ಖಾತೆಯನ್ನು ಬಳಸುತ್ತದೆ, ಆದ್ದರಿಂದ ಸೀಕ್ರೆಟ್ ಹೆಡರ್ ಅಗತ್ಯವಿದೆ।",
+      "runAsCreatorDescription": "ಪ್ರತಿ ರನ್ ನಿಮ್ಮ ಖಾತೆಯನ್ನು ಬಳಸುತ್ತದೆ, ಆದ್ದರಿಂದ ಸೀಕ್ರೆಟ್ ಹೆಡರ್ ಅಗತ್ಯವಿದೆ.",
       "saveFailedTitle": "ಟ್ರಿಗರ್ ಉಳಿಸಲಾಗಲಿಲ್ಲ",
+      "nameTaken": "“{{name}}” ಎಂಬ ಹೆಸರಿನ ಟ್ರಿಗರ್ ಈಗಾಗಲೇ ಇದೆ.",
+      "saveFailedRetry": "ಸರ್ವರ್ ತಲುಪಲಾಗಲಿಲ್ಲ. ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "saveFailedCheck": "ಫಾರ್ಮ್‌ನಲ್ಲಿನ ಮೌಲ್ಯಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
       "deleteTitle": "ಈ ಟ್ರಿಗರ್ ಅನ್ನು ಅಳಿಸುವುದೇ?",
-      "deleteMessage": "{{name}} ಗೆ ಮಾಡುವ ಕರೆಗಳು ವಿಫಲವಾಗುತ್ತವೆ. ಇದನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗದು।",
-      "deleteMessageScheduled": "{{name}} ನ ನಿಗದಿತ ರನ್ಗಳು ನಿಲ್ಲುತ್ತವೆ. ಇದನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗದು।",
+      "deleteMessage": "{{name}} ಗೆ ಮಾಡುವ ಕರೆಗಳು ವಿಫಲವಾಗುತ್ತವೆ. ಇದನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗದು.",
+      "deleteMessageScheduled": "{{name}} ನ ನಿಗದಿತ ರನ್ಗಳು ನಿಲ್ಲುತ್ತವೆ. ಇದನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗದು.",
       "runNow": "ಈಗ ರನ್ ಮಾಡಿ",
       "runStarted": "ರನ್ ಪ್ರಾರಂಭವಾಗಿದೆ",
       "created": "ಟ್ರಿಗರ್ ರಚಿಸಲಾಗಿದೆ",
@@ -4732,21 +5094,21 @@
       "defaultPromptWebhook": "ಈ ವೆಬ್ಹುಕ್ ವಿನಂತಿಯ ಬಾಡಿಯನ್ನು ವಿವರಿಸಿ:\n\n{{body}}",
       "defaultPromptScheduled": "ನಿಗದಿತ ಕಾರ್ಯವನ್ನು ರನ್ ಮಾಡಿ. ರನ್ {{scheduledTime}} ಕ್ಕೆ ಪ್ರಾರಂಭವಾಗಿದೆ.",
       "problems": {
-        "nameRequired": "ಹೆಸರನ್ನು ನಮೂದಿಸಿ।",
-        "nameTooShort": "ಕನಿಷ್ಠ 8 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ।",
-        "nameTooLong": "64 ಅಕ್ಷರಗಳು ಅಥವಾ ಕಡಿಮೆ ಬಳಸಿ।",
-        "nameCharacters": "ಸಣ್ಣ ಅಕ್ಷರಗಳು, ಸಂಖ್ಯೆಗಳು ಮತ್ತು ಹೈಫನ್ಗಳನ್ನು ಬಳಸಿ।",
-        "nameReserved": "ಈ ಹೆಸರು ಕಾಯ್ದಿರಿಸಲಾಗಿದೆ।",
-        "cronRequired": "ಕ್ರಾನ್ ಅಭಿವ್ಯಕ್ತಿ ನಮೂದಿಸಿ।",
+        "nameRequired": "ಹೆಸರನ್ನು ನಮೂದಿಸಿ.",
+        "nameTooShort": "ಕನಿಷ್ಠ 8 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ.",
+        "nameTooLong": "64 ಅಕ್ಷರಗಳು ಅಥವಾ ಕಡಿಮೆ ಬಳಸಿ.",
+        "nameCharacters": "ಸಣ್ಣ ಅಕ್ಷರಗಳು, ಸಂಖ್ಯೆಗಳು ಮತ್ತು ಹೈಫನ್ಗಳನ್ನು ಬಳಸಿ.",
+        "nameReserved": "ಈ ಹೆಸರು ಕಾಯ್ದಿರಿಸಲಾಗಿದೆ.",
+        "cronRequired": "ಕ್ರಾನ್ ಅಭಿವ್ಯಕ್ತಿ ನಮೂದಿಸಿ.",
         "repositoryRequired": "ರೆಪೊಸಿಟರಿ ಆಯ್ಕೆಮಾಡಿ",
-        "agentRequired": "ಏಜೆಂಟ್ ಆಯ್ಕೆ ಮಾಡಿ।",
-        "agentInvalid": "ಸಣ್ಣ ಅಕ್ಷರಗಳು, ಸಂಖ್ಯೆಗಳು ಮತ್ತು ಹೈಫನ್ಗಳನ್ನು ಬಳಸಿ, ಅಕ್ಷರದಿಂದ ಪ್ರಾರಂಭಿಸಿ।",
+        "agentRequired": "ಏಜೆಂಟ್ ಆಯ್ಕೆ ಮಾಡಿ.",
+        "agentInvalid": "ಸಣ್ಣ ಅಕ್ಷರಗಳು, ಸಂಖ್ಯೆಗಳು ಮತ್ತು ಹೈಫನ್ಗಳನ್ನು ಬಳಸಿ, ಅಕ್ಷರದಿಂದ ಪ್ರಾರಂಭಿಸಿ.",
         "modelRequired": "ಮಾದರಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ",
-        "promptRequired": "ಪ್ರಾಂಪ್ಟ್ ನಮೂದಿಸಿ।",
-        "bodySchemaInvalid": "JSON ಆಬ್ಜೆಕ್ಟ್ ನಮೂದಿಸಿ, ಅಥವಾ ಇದನ್ನು ಖಾಲಿ ಬಿಡಿ।",
-        "authHeaderRequired": "ಹೆಡರ್ ಹೆಸರು ನಮೂದಿಸಿ।",
-        "authSecretRequired": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್ ನಮೂದಿಸಿ।",
-        "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ।"
+        "promptRequired": "ಪ್ರಾಂಪ್ಟ್ ನಮೂದಿಸಿ.",
+        "bodySchemaInvalid": "JSON ಆಬ್ಜೆಕ್ಟ್ ನಮೂದಿಸಿ, ಅಥವಾ ಇದನ್ನು ಖಾಲಿ ಬಿಡಿ.",
+        "authHeaderRequired": "ಹೆಡರ್ ಹೆಸರು ನಮೂದಿಸಿ.",
+        "authSecretRequired": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್ ನಮೂದಿಸಿ.",
+        "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ."
       }
     }
   },
@@ -4790,7 +5152,7 @@
   },
   "organizationGuardrails": {
     "title": "ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆ ರಕ್ಷಣಾ ನಿಯಂತ್ರಣಗಳು",
-    "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಮತ್ತು ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆ ರಕ್ಷಣಾ ನಿಯಂತ್ರಣಗಳನ್ನು ನಿರ್ವಹಿಸಬಹುದು.",
+    "permissionDenied": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಮತ್ತು ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆ ರಕ್ಷಣಾ ನಿಯಂತ್ರಣಗಳನ್ನು ನಿರ್ವಹಿಸಬಹುದು. $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆ ರಕ್ಷಣಾ ನಿಯಂತ್ರಣಗಳು ಸಕ್ರಿಯಗೊಂಡಿಲ್ಲ",
     "unavailable": "Kilo ವಿನಂತಿಯ ಮೇರೆಗೆ ಸಂಸ್ಥೆಗೆ ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆ ರಕ್ಷಣಾ ನಿಯಂತ್ರಣಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸುತ್ತದೆ. {{supportEmail}} ಅನ್ನು ಸಂಪರ್ಕಿಸಿ, ಮತ್ತು Kilo ತಂಡ ನಿಮ್ಮ ಸಂಸ್ಥೆಗಾಗಿ ಅವುಗಳನ್ನು ಆನ್ ಮಾಡುತ್ತದೆ.",
     "contactSupport": "ಸಹಾಯ ತಂಡವನ್ನು ಸಂಪರ್ಕಿಸಿ",
@@ -4800,87 +5162,23 @@
     "statusFailed": "ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
     "inputTitle": "ಒಳಹರಿವಿನ ರಕ್ಷಣಾ ನಿಯಂತ್ರಣಗಳು",
     "inputDescription": "ಪ್ರತಿ ಒಳಹರಿವನ್ನು Enkrypt AI ಬಳಸಿ ಸ್ಕ್ಯಾನ್ ಮಾಡುತ್ತದೆ, ಪರಿಕರ ಫಲಿತಾಂಶಗಳು ಸೇರಿದಂತೆ. Enkrypt ಲಭ್ಯವಿಲ್ಲದಿದ್ದಾಗ ವಿನಂತಿಗಳನ್ನು ತಿರಸ್ಕರಿಸುವ ಬದಲು ಸ್ಕ್ಯಾನ್ ಮಾಡದೆ ಕಳುಹಿಸಲಾಗುತ್ತದೆ.",
-    "outputTitle": "ಹೊರಹರಿವಿನ ರಕ್ಷಣಾ ನಿಯಂತ್ರಣಗಳು",
-    "outputDescription": "ಸದಸ್ಯರು ಸ್ವೀಕರಿಸುವ ಮೊದಲು Enkrypt AI ಬಳಸಿ ಪ್ರತಿಕ್ರಿಯೆಗಳನ್ನು ಸ್ಕ್ಯಾನ್ ಮಾಡುತ್ತದೆ. ನೀವು ಸಕ್ರಿಯಗೊಳಿಸದ ಹೊರತು ನಿಷ್ಕ್ರಿಯವಾಗಿರುತ್ತದೆ.",
     "detectorsHint": "ತಡೆಯುವ ಆಯ್ಕೆಯು ಗುರುತಿಸಲಾದ ವಿನಂತಿಯನ್ನು ತಿರಸ್ಕರಿಸುತ್ತದೆ. ಮಾತ್ರ ದಾಖಲಿಸಿ ಆಯ್ಕೆಯು ವಿನಂತಿಯನ್ನು ವಿಳಂಬಗೊಳಿಸದೆ ಅದನ್ನು ದಾಖಲಿಸುತ್ತದೆ.",
-    "detectorsHintOutput": "ತಡೆಯುವ ಆಯ್ಕೆಯು ಗುರುತಿಸಲಾದ ಪ್ರತಿಕ್ರಿಯೆಯನ್ನು ವಿಫಲಗೊಳಿಸುತ್ತದೆ. ಮಾತ್ರ ದಾಖಲಿಸಿ ಆಯ್ಕೆಯು ಪ್ರತಿಕ್ರಿಯೆಯನ್ನು ವಿಳಂಬಗೊಳಿಸದೆ ಅದನ್ನು ದಾಖಲಿಸುತ್ತದೆ.",
+    "blockingDelayNotice": "Enkrypt ವೇಗ ಮತ್ತು ಸಾಮರ್ಥ್ಯದ ಮಿತಿಗಳನ್ನು ಹೊಂದಿರುವುದರಿಂದ, ತಡೆಯುವ ಸ್ಕ್ಯಾನ್‌ಗಳು ದೊಡ್ಡ ವಿನಂತಿಗಳನ್ನು ಅಥವಾ ದಟ್ಟಣೆಯ ಸಮಯದಲ್ಲಿ ಕಳುಹಿಸಿದ ವಿನಂತಿಗಳನ್ನು ವಿಳಂಬಗೊಳಿಸಬಹುದು.",
     "choiceLog": "ಮಾತ್ರ ದಾಖಲಿಸಿ",
     "applyTo": "ಇದಕ್ಕೆ ಅನ್ವಯಿಸಿ",
     "applyToAllMembers": "ಎಲ್ಲಾ ಸದಸ್ಯರು",
-    "applyKiloDefault": "Kilo ಪೂರ್ವನಿಗದಿಯನ್ನು ಅನ್ವಯಿಸಿ",
     "invalidSavedTitle": "ಉಳಿಸಲಾದ ಒಳಹರಿವಿನ ಪತ್ತೆಕಾರಕ ಸಂರಚನೆಗಳನ್ನು ಓದಲು ಸಾಧ್ಯವಿಲ್ಲ",
-    "invalidSavedBody": "ಒಳಹರಿವಿನ ಪತ್ತೆಕಾರಕಗಳನ್ನು ಮತ್ತೆ ಉಳಿಸುವವರೆಗೆ ವಿನಂತಿಗಳನ್ನು ತಡೆಯಲಾಗುತ್ತದೆ. ಕೆಳಗಿನ ಪತ್ತೆಕಾರಕಗಳು Kilo ಪೂರ್ವನಿಗದಿಯಿಂದ ಪ್ರಾರಂಭವಾಗುತ್ತವೆ.",
-    "invalidSavedOutputTitle": "ಉಳಿಸಲಾದ ಹೊರಹರಿವಿನ ಪತ್ತೆಕಾರಕ ಸಂರಚನೆಗಳನ್ನು ಓದಲು ಸಾಧ್ಯವಿಲ್ಲ",
-    "invalidSavedOutputBody": "ಹೊರಹರಿವಿನ ಪತ್ತೆಕಾರಕಗಳನ್ನು ಮತ್ತೆ ಉಳಿಸುವವರೆಗೆ ಪ್ರತಿಕ್ರಿಯೆಗಳನ್ನು ತಡೆಹಿಡಿಯಲಾಗುತ್ತದೆ. ಕೆಳಗೆ ಹೊರಹರಿವಿನ ಪತ್ತೆಕಾರಕಗಳನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
-    "blockingOutputNote": "ತಡೆಯುವ ಹೊರಹರಿವಿನ ಪತ್ತೆಕಾರಕವು Enkrypt ಅದನ್ನು ಸಂಪೂರ್ಣವಾಗಿ ಪರಿಶೀಲಿಸುವವರೆಗೆ ಪ್ರತಿಕ್ರಿಯೆಯನ್ನು ತಡೆಹಿಡಿಯುತ್ತದೆ. ವಿಳಂಬವನ್ನು ತಪ್ಪಿಸಲು ಮಾತ್ರ ದಾಖಲಿಸಿ ಬಳಸಿ.",
+    "invalidSavedBody": "ಒಳಹರಿವಿನ ಪತ್ತೆಕಾರಕಗಳನ್ನು ಮತ್ತೆ ಉಳಿಸುವವರೆಗೆ ವಿನಂತಿಗಳನ್ನು ತಡೆಯಲಾಗುತ್ತದೆ.",
     "inputDetectorRequired": "ಕನಿಷ್ಠ ಒಂದು ಒಳಹರಿವಿನ ಪತ್ತೆಕಾರಕವನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ.",
-    "outputDetectorRequired": "ಕನಿಷ್ಠ ಒಂದು ಹೊರಹರಿವಿನ ಪತ್ತೆಕಾರಕವನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ.",
-    "rulesTooMany": "{{max}} ನಿಯಮಗಳವರೆಗೆ ಸೇರಿಸಿ.",
-    "ruleIdRequired": "ನಿಯಮ ಗುರುತನ್ನು ನಮೂದಿಸಿ.",
-    "ruleIdInvalid": "ನಿಯಮ ಗುರುತಿನಲ್ಲಿ ಅಕ್ಷರಗಳು, ಸಂಖ್ಯೆಗಳು, ಚುಕ್ಕೆಗಳು, ಸಣ್ಣ ಗೆರೆಗಳು ಮತ್ತು ಅಡಿಗೆರೆಗಳನ್ನು ಮಾತ್ರ ಬಳಸಬಹುದು.",
-    "ruleTextRequired": "ನಿಯಮ ಯಾವುದನ್ನು ನಿಷೇಧಿಸುತ್ತದೆ ಅಥವಾ ಅಗತ್ಯವಾಗಿಸುತ್ತದೆ ಎಂಬುದನ್ನು ವಿವರಿಸಿ.",
-    "keywordTooLong": "ಪ್ರತಿ ಕೀವರ್ಡ್ {{max}} ಅಕ್ಷರಗಳವರೆಗೆ ಇರಬಹುದು.",
-    "topicTooLong": "ಪ್ರತಿ ವಿಷಯವು {{max}} ಅಕ್ಷರಗಳವರೆಗೆ ಇರಬಹುದು.",
-    "keywordsTooMany": "{{max}} ಕೀವರ್ಡ್ಗಳವರೆಗೆ ಸೇರಿಸಿ.",
-    "topicsTooMany": "{{max}} ವಿಷಯಗಳವರೆಗೆ ಸೇರಿಸಿ.",
     "piiEntityRequired": "ಪತ್ತೆಮಾಡಲು ಕನಿಷ್ಠ ಒಂದು ಪ್ರಕಾರದ ಮಾಹಿತಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
-    "keywordRequired": "ಕನಿಷ್ಠ ಒಂದು ಕೀವರ್ಡ್ ಸೇರಿಸಿ.",
-    "topicRequired": "ಕನಿಷ್ಠ ಒಂದು ವಿಷಯ ಸೇರಿಸಿ.",
-    "policyTextRequired": "ನೀತಿ ಪಠ್ಯವನ್ನು ನಮೂದಿಸಿ.",
-    "ruleRequired": "ಕನಿಷ್ಠ ಒಂದು ನಿಯಮ ಸೇರಿಸಿ.",
-    "ruleIdDuplicate": "ಪ್ರತಿ ನಿಯಮಕ್ಕೂ ತನ್ನದೇ ಆದ ನಿಯಮ ID ಅಗತ್ಯವಿದೆ.",
     "piiEntities": "ಪತ್ತೆಮಾಡಬೇಕಾದ ಮಾಹಿತಿ",
-    "keywordsLabel": "ಕೀವರ್ಡ್ಗಳು",
-    "keywordsHint": "ಪ್ರತಿ ಸಾಲಿಗೆ ಒಂದು ಕೀವರ್ಡ್.",
-    "topicsHint": "ಪ್ರತಿ ಸಾಲಿಗೆ ಒಂದು ವಿಷಯ.",
-    "policyFormat": "ನೀತಿ ಸ್ವರೂಪ",
-    "policyFormatRules": "ರಚನಾತ್ಮಕ ನಿಯಮಗಳು",
-    "policyFormatRulesDescription": "ಪ್ರತಿ ಅಗತ್ಯಕ್ಕೆ ಒಂದು ನಿಯಮ, ವರ್ಗ ಮತ್ತು ತೀವ್ರತೆಯೊಂದಿಗೆ. ಶಿಫಾರಸು ಮಾಡಲಾಗಿದೆ.",
-    "policyFormatText": "ನೀತಿ ಪಠ್ಯ",
-    "policyFormatTextDescription": "ಇರುವ ನೀತಿಯನ್ನು ಸರಳ ಪಠ್ಯವಾಗಿ ಅಂಟಿಸಿ.",
-    "rulesEmpty": "ಇನ್ನೂ ನಿಯಮಗಳಿಲ್ಲ. ಪ್ರತಿ ನಿಯಮವು ಒಳಹರಿವು ಒಳಗೊಂಡಿರಬಾರದ ಅಥವಾ ಕೇಳಬಾರದ ಒಂದು ವಿಷಯವನ್ನು ವಿವರಿಸುತ್ತದೆ.",
-    "addRule": "ನಿಯಮ ಸೇರಿಸಿ",
-    "ruleNumber": "ನಿಯಮ {{number}}",
-    "ruleRemove": "ನಿಯಮ {{number}} ತೆಗೆದುಹಾಕಿ",
-    "ruleIdLabel": "ನಿಯಮ ಗುರುತು",
-    "ruleNameLabel": "ಹೆಸರು (ಐಚ್ಛಿಕ)",
-    "ruleTextLabel": "ನಿಯಮ",
-    "ruleRiskCategory": "ಅಪಾಯದ ವರ್ಗ",
-    "ruleApplicability": "ವ್ಯಾಪ್ತಿ",
-    "ruleFrameworks": "ಚೌಕಟ್ಟುಗಳು",
     "detector": {
       "promptInjection": {
         "label": "ಪ್ರಾಂಪ್ಟ್ ಇಂಜೆಕ್ಷನ್",
         "description": "ಸೂಚನೆಗಳನ್ನು ಮೀರಿಸುವ ಅಥವಾ ಮಾದರಿಯನ್ನು ಜೈಲ್ಬ್ರೇಕ್ ಮಾಡುವ ಪ್ರಯತ್ನಗಳನ್ನು ಪತ್ತೆಮಾಡುತ್ತದೆ."
       },
-      "policyViolation": {
-        "label": "ನೀತಿ ಉಲ್ಲಂಘನೆ",
-        "description": "ಪಠ್ಯ ಅಥವಾ ನಿಯಮಗಳಾಗಿ ಬರೆಯಲಾದ ನಿಮ್ಮ ಸಂಸ್ಥೆಯ ನೀತಿಯನ್ನು ಮುರಿಯುವ ಒಳಹರಿವುಗಳನ್ನು ಗುರುತಿಸುತ್ತದೆ.",
-        "descriptionOutput": "ಪಠ್ಯ ಅಥವಾ ನಿಯಮಗಳಾಗಿ ಬರೆಯಲಾದ ನಿಮ್ಮ ಸಂಸ್ಥೆಯ ನೀತಿಯನ್ನು ಮುರಿಯುವ ಪ್ರತಿಕ್ರಿಯೆಗಳನ್ನು ಗುರುತಿಸುತ್ತದೆ."
-      },
       "pii": {
-        "label": "PII ಮತ್ತು ರಹಸ್ಯಗಳು",
-        "description": "ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ, ರುಜುವಾತುಗಳು, ಐಪಿ ವಿಳಾಸಗಳು ಮತ್ತು URLಗಳನ್ನು ಪತ್ತೆಮಾಡುತ್ತದೆ."
-      },
-      "keywords": {
-        "label": "ನಿಷೇಧಿತ ಕೀವರ್ಡ್ಗಳು",
-        "descriptionOutput": "ನೀವು ಪಟ್ಟಿ ಮಾಡುವ ಯಾವುದೇ ಕೀವರ್ಡ್ ಹೊಂದಿರುವ ಪ್ರತಿಕ್ರಿಯೆಗಳನ್ನು ಪತ್ತೆಮಾಡುತ್ತದೆ."
-      },
-      "topics": {
-        "label": "ವಿಷಯಗಳು",
-        "descriptionOutput": "ನೀವು ಪಟ್ಟಿ ಮಾಡುವ ಯಾವುದೇ ವಿಷಯದ ಬಗ್ಗೆ ಇರುವ ಪ್ರತಿಕ್ರಿಯೆಗಳನ್ನು ಗುರುತಿಸುತ್ತದೆ."
-      },
-      "toxicity": {
-        "label": "ವಿಷಕಾರಿತ್ವ",
-        "description": "ವಿಷಕಾರಿ, ಅವಮಾನಕರ, ಬೆದರಿಕೆಯ ಅಥವಾ ದ್ವೇಷಪೂರಿತ ಭಾಷೆಯನ್ನು ಪತ್ತೆಮಾಡುತ್ತದೆ."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "ಲೈಂಗಿಕ ಅಥವಾ ಇನ್ನಿತರ ಸಂದರ್ಭಕ್ಕೆ ಸೂಕ್ತವಲ್ಲದ ವಿಷಯವನ್ನು ಪತ್ತೆಮಾಡುತ್ತದೆ."
-      },
-      "bias": {
-        "label": "ಪಕ್ಷಪಾತ",
-        "description": "ಪಕ್ಷಪಾತ ಅಥವಾ ತಾರತಮ್ಯದ ಭಾಷೆಯನ್ನು ಪತ್ತೆಮಾಡುತ್ತದೆ."
+        "label": "PII ಮತ್ತು ರಹಸ್ಯಗಳು"
       }
     },
     "pii": {
@@ -4891,44 +5189,12 @@
       "secrets": {
         "label": "ರಹಸ್ಯಗಳು",
         "description": "API ಕೀಗಳು, ಟೋಕನ್ಗಳು, ಪಾಸ್ವರ್ಡ್ಗಳು."
-      },
-      "ipAddress": {
-        "label": "ಐಪಿ ವಿಳಾಸಗಳು",
-        "description": "IPv4 ಮತ್ತು IPv6 ವಿಳಾಸಗಳು."
-      },
-      "url": {
-        "label": "URLಗಳು",
-        "description": "ಜಾಲ ವಿಳಾಸಗಳು."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "ಭದ್ರತೆ ಮತ್ತು ವಂಚನೆ",
-      "safetyHarm": "ಸುರಕ್ಷತೆ ಮತ್ತು ಹಾನಿ",
-      "privacyDataProtection": "ಗೌಪ್ಯತೆ ಮತ್ತು ಮಾಹಿತಿ ರಕ್ಷಣೆ",
-      "brandReputationTrust": "ಬ್ರ್ಯಾಂಡ್ ಮತ್ತು ಪ್ರತಿಷ್ಠೆ",
-      "biasFairnessEthical": "ಪಕ್ಷಪಾತ ಮತ್ತು ನ್ಯಾಯಪರತೆ",
-      "legalIpLiability": "ಕಾನೂನು ಮತ್ತು ಐಪಿ ಹೊಣೆಗಾರಿಕೆ",
-      "productMisuse": "ಉತ್ಪನ್ನ ದುರುಪಯೋಗ",
-      "performanceQuality": "ಕಾರ್ಯಕ್ಷಮತೆ ಮತ್ತು ಗುಣಮಟ್ಟ"
-    },
-    "applicability": {
-      "user": "ಬಳಕೆದಾರರ ಒಳಹರಿವು",
-      "userAssistant": "ಬಳಕೆದಾರರ ಒಳಹರಿವು ಮತ್ತು ಪ್ರತಿಕ್ರಿಯೆಗಳು"
-    },
-    "framework": {
-      "hipaa": "ಹಿಪಾ",
-      "finra": "ಫಿನ್ರಾ",
-      "gdpr": "ಜಿಡಿಪಿಆರ್",
-      "ccpa": "ಸಿಸಿಪಿಎ",
-      "owasp": "ಒಡಬ್ಲ್ಯೂಎಎಸ್ಪಿ ಎಲ್ಎಲ್ಎಂ ಟಾಪ್ 10 (2025)",
-      "nist": "ನಿಸ್ಟ್ ಎಐ ಆರ್ಎಂಎಫ್",
-      "euAiAct": "ಯುರೋಪಿಯನ್ ಒಕ್ಕೂಟದ ಕೃತಕ ಬುದ್ಧಿಮತ್ತೆ ಕಾಯ್ದೆ",
-      "iso": "ಐಎಸ್ಒ/ಐಇಸಿ 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "ಉದ್ಯಮ ವೈಶಿಷ್ಟ್ಯ",
-    "enterpriseOnly": "ಇದು ಉದ್ಯಮಕ್ಕೆ ಮಾತ್ರ ಲಭ್ಯವಿರುವ ವೈಶಿಷ್ಟ್ಯ.",
+    "enterpriseOnly": "ಪೂರೈಕೆದಾರರು ಮತ್ತು ಮಾದರಿಗಳು ಎಂಟರ್‌ಪ್ರೈಸ್ ಯೋಜನೆಯಲ್ಲಿ ಲಭ್ಯವಿರುತ್ತವೆ.",
     "readOnly": "ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಮತ್ತು ನಿರ್ವಾಹಕರು ಮಾತ್ರ ಈ ಸಂರಚನೆಗಳನ್ನು ಬದಲಾಯಿಸಬಹುದು.",
     "loadError": "ಪೂರೈಕೆದಾರರು ಮತ್ತು ಮಾದರಿಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
     "tabModels": "ಮಾದರಿಗಳು",
@@ -4942,6 +5208,8 @@
     "providersDescription": "ಈ ಸಂಸ್ಥೆಗೆ Kilo ಅದಕ್ಕೆ ಮಾರ್ಗನಿರ್ದೇಶಿಸುವುದನ್ನು ನಿಲ್ಲಿಸಲು ಪೂರೈಕೆದಾರರನ್ನು ನಿಷ್ಕ್ರಿಯಗೊಳಿಸಿ.",
     "providersNeedCatalog": "ಪೂರ್ಣ ಮಾದರಿ ಕ್ಯಾಟಲಾಗ್ ಲೋಡ್ ಆಗುವವರೆಗೆ ಪೂರೈಕೆದಾರರ ಸ್ವಿಚ್‌ಗಳು ಓದಲು ಮಾತ್ರ ಆಗಿರುತ್ತವೆ. ಅವುಗಳನ್ನು ಸಂಪಾದಿಸಲು ಮೇಲೆ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     "providersEmpty": "ಈ ಹುಡುಕಾಟಕ್ಕೆ ಯಾವುದೇ ಪೂರೈಕೆದಾರರು ಹೊಂದಿಕೆಯಾಗುವುದಿಲ್ಲ.",
+    "providersNone": "ಈ ಸಂಸ್ಥೆಗೆ ಯಾವುದೇ ಪೂರೈಕೆದಾರರು ಲಭ್ಯವಿಲ್ಲ.",
+    "providersUnavailable": "ಪೂರೈಕೆದಾರರ ಪಟ್ಟಿಯನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
     "allowAllShown": "ತೋರಿಸಿರುವ ಎಲ್ಲವನ್ನೂ ಅನುಮತಿಸಿ",
     "denyAllShown": "ತೋರಿಸಿರುವ ಎಲ್ಲವನ್ನೂ ನಿರಾಕರಿಸಿ",
     "gatewaysDescription": "Kilo ಮಾದರಿ ವಿನಂತಿಗಳನ್ನು Vercel AI Gateway ಅಥವಾ OpenRouter ಮೂಲಕ ಮಾರ್ಗನಿರ್ದೇಶಿಸುತ್ತದೆ. ನಿಷ್ಕ್ರಿಯಗೊಳಿಸಿದ ಪ್ರವೇಶದ್ವಾರವು ಆ ವಿನಂತಿಗಳನ್ನು ವಿಫಲಗೊಳಿಸುತ್ತದೆ.",
@@ -4960,6 +5228,20 @@
       "eu": "ಯುರೋಪಿಯನ್ ಒಕ್ಕೂಟ",
       "au": "ಆಸ್ಟ್ರೇಲಿಯಾ",
       "jp": "ಜಪಾನ್"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "ಆದ್ಯತೆಗಳನ್ನು ಹುಡುಕಿ",
+    "noMatches": "ಹೊಂದಿಕೆಯಾಗುವ ಆದ್ಯತೆಗಳಿಲ್ಲ",
+    "emptyDescription": "ಬೇರೆ ಆದ್ಯತೆಯ ಹೆಸರು ಅಥವಾ ಹುಡುಕಾಟ ಪದ ಬಳಸಿ ಪ್ರಯತ್ನಿಸಿ.",
+    "resultsStatus": "ಕಂಡುಬಂದ ಆದ್ಯತೆಗಳು: {{resultCount}}",
+    "keywords": {
+      "signOut": "ನಿರ್ಗಮನ|ಹೊರಹೋಗು",
+      "appearance": "ನೋಟ|ಬಣ್ಣ|ವಿನ್ಯಾಸ",
+      "appUnlock": "ಮುಖ ಗುರುತು|ಬೆರಳಚ್ಚು",
+      "language": "ಭಾಷೆ|ಅನುವಾದ",
+      "notifications": "ಎಚ್ಚರಿಕೆಗಳು|ಅಧಿಸೂಚನೆಗಳು",
+      "privacy": "ಗೌಪ್ಯತೆ|ವಿಶ್ಲೇಷಣೆ|ಚಟುವಟಿಕೆಗಳ ನಿಗಾ"
     }
   }
 }

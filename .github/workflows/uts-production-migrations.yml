@@ -1,0 +1,136 @@
+name: UTS production migrations
+
+# Applies the pending production identity-store migrations through the UTS launcher
+# (services/uts/README.md, "Production migrations from CI"). ci.yml calls it on every push to
+# main with the pushed commit checked out, so a commit's migrations are applied before CI reports
+# success; the production deploy starts only from a successful main CI run and deploys the same
+# commit, so the UTS Worker it deploys cannot go live before that commit's migrations. A dispatch
+# on main reads the ledger, or applies everything pending for recovery. The migrate job runs in
+# the GitHub environment uts-production-migrations (deployments from main only) and issues a
+# short-lived migration login from STS (workload ci-uts-migrate).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'status reads the ledger; apply applies every pending migration'
+        required: true
+        type: choice
+        options: [status, apply]
+        default: status
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: uts-production-migrations
+  cancel-in-progress: false
+
+jobs:
+  # Installs the launcher's packages without lifecycle scripts and without id-token, and hands
+  # the installed trees to the migrate job, which installs nothing.
+  build:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install the launcher's packages
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'cloudflare-uts...'
+
+      # Only the node_modules trees: the migrate job checks out the same SHA. Symlinks into
+      # node_modules/.pnpm survive only inside an archive.
+      - name: Pack the installed trees
+        run: find . -path ./.git -prune -o -type d -name node_modules -prune -print | tar -czf "$RUNNER_TEMP/uts-migrate-workspace.tgz" -T -
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: uts-migrate-workspace
+          path: ${{ runner.temp }}/uts-migrate-workspace.tgz
+          retention-days: 1
+          # Already gzipped.
+          compression-level: 0
+
+  migrate:
+    needs: [build]
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    environment:
+      name: uts-production-migrations
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      # The launcher runs only this root-owned copy of the pinned Node release.
+      - name: Install the migration runner
+        run: |
+          sudo install -d -m 0755 /usr/local/libexec/kilo
+          sudo install -m 0755 "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node
+
+      # Fails before the lease is issued when this runner cannot reach the direct database host.
+      - name: Check the identity-store database host
+        run: |
+          ref=$(jq -er .projectRef services/uts/production-migration-target.json)
+          host="db.$ref.supabase.co"
+          timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/5432"' _ "$host" ||
+            { echo "::error::$host:5432 is not reachable from this runner"; exit 1; }
+
+      - name: Issue UTS migration lease from STS
+        id: db-lease
+        uses: ./.github/actions/sts-db-lease
+        with:
+          target: uts
+          sts-url: https://sts.kiloapps.io
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: uts-migrate-workspace
+          path: ${{ runner.temp }}
+
+      - name: Unpack the workspace
+        run: tar -xzf "$RUNNER_TEMP/uts-migrate-workspace.tgz" -C "$GITHUB_WORKSPACE"
+
+      - name: Run the migration launcher
+        env:
+          MODE: ${{ inputs.mode || 'apply' }}
+          UTS_MIGRATION_TARGET: services/uts/production-migration-target.json
+          # The launcher refuses an apply unless main still carries this checkout's migrations.
+          UTS_MIGRATION_MAIN_URL: https://github.com/Kilo-Org/cloud.git
+          # The Supabase Root 2021 CA alone; the target pins its SHA-256.
+          UTS_MIGRATION_CA: services/uts/scripts/ca-bundle.pem
+          UTS_MIGRATION_LEASE_URL: ${{ steps.db-lease.outputs.DATABASE_URL }}
+        run: services/uts/scripts/ci-migrate.sh "$MODE"
+
+      - name: Revoke UTS migration lease
+        if: always() && steps.db-lease.outputs.LEASE_ID != ''
+        uses: ./.github/actions/sts-db-lease
+        with:
+          mode: revoke
+          lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
+          sts-url: https://sts.kiloapps.io

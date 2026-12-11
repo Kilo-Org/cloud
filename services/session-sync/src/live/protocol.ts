@@ -47,6 +47,15 @@ export function socketProtocol(request: Request): string | undefined {
   return selected && /^[A-Za-z0-9_.-]+$/.test(selected) ? selected : undefined;
 }
 
+/** Reject ordinary HTTP before opening or consuming any socket credential. */
+export function requireWebSocketUpgrade(request: Request): Response | undefined {
+  if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') return undefined;
+  return Response.json(
+    { error: { code: 'upgrade_required', message: 'Expected a WebSocket upgrade' } },
+    { status: 426, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
 export function socketTicket(request: Request): string | undefined {
   if (new URL(request.url).searchParams.has('ticket')) return undefined;
   const authorization = request.headers.get('authorization');
@@ -63,7 +72,9 @@ export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
     a.tenant.id === b.tenant.id &&
     a.sessionID === b.sessionID &&
     a.userID === b.userID &&
-    a.role === b.role
+    a.role === b.role &&
+    a.sid === b.sid &&
+    a.runnerInstanceID === b.runnerInstanceID
   );
 }
 

@@ -5,7 +5,7 @@ import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight'
 import type { GatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { admitEnkryptGuardrail } from './admission';
 
@@ -17,6 +17,7 @@ const organizationCaller: GatewayCaller = {
   kind: 'signed-in',
   user: { id: 'user-1' } as User,
   organizationId: 'org-1',
+  cloudAgentRuntimeProxied: false,
 };
 
 const inputGuardrail: OrganizationSettings = {
@@ -93,7 +94,7 @@ describe('admitEnkryptGuardrail', () => {
   );
 
   it('rejects when every input detector is log-only', async () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     const settings: OrganizationSettings = {
       kilo_encrypt: true,
       enkrypt: { input_guardrail: { enabled: true, detectors } },
@@ -108,7 +109,7 @@ describe('admitEnkryptGuardrail', () => {
     expect(admission.kind).toBe('rejected');
   });
 
-  it('rejects an output-only guardrail without starting an input scan', async () => {
+  it('admits an organization with only a saved output guardrail, which is ignored, without credits', async () => {
     const settings: OrganizationSettings = {
       kilo_encrypt: true,
       enkrypt: {
@@ -122,15 +123,10 @@ describe('admitEnkryptGuardrail', () => {
       },
     };
 
-    expect(
-      (await admitEnkryptGuardrail(organizationCaller, account(settings, 0), noGroups)).kind
-    ).toBe('rejected');
-    expect(await admitEnkryptGuardrail(organizationCaller, account(settings, 1), noGroups)).toEqual(
-      {
-        kind: 'admitted',
-        inputGuardrail: null,
-      }
+    expect(await admitEnkryptGuardrail(organizationCaller, account(settings, 0), noGroups)).toEqual(
+      { kind: 'admitted', inputGuardrail: null }
     );
+    expect(mockedIsAutoTopUpInFlight).not.toHaveBeenCalled();
   });
 
   it('rejects a caller without a payer row', async () => {
@@ -221,7 +217,7 @@ describe('admitEnkryptGuardrail', () => {
       expect(mockedIsAutoTopUpInFlight).not.toHaveBeenCalled();
     });
 
-    it('still requires credits from a member outside the group while an output guardrail is on', async () => {
+    it('admits a member outside the group without credits despite a saved output guardrail', async () => {
       const settings: OrganizationSettings = {
         kilo_encrypt: true,
         enkrypt: {
@@ -237,10 +233,7 @@ describe('admitEnkryptGuardrail', () => {
       };
 
       expect(
-        (await admitEnkryptGuardrail(organizationCaller, account(settings, 0), noGroups)).kind
-      ).toBe('rejected');
-      expect(
-        await admitEnkryptGuardrail(organizationCaller, account(settings, 1), noGroups)
+        await admitEnkryptGuardrail(organizationCaller, account(settings, 0), noGroups)
       ).toEqual({ kind: 'admitted', inputGuardrail: null });
     });
 

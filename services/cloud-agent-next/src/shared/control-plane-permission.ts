@@ -16,12 +16,12 @@ export const CONTROL_PLANE_SANDBOX_PERMISSION = {
   todoread: 'allow',
   doom_loop: 'allow',
   suggest: 'deny',
-  schedule_wakeup: 'deny',
-  cancel_wakeup: 'deny',
   cron_create: 'deny',
   cron_list: 'deny',
   cron_delete: 'deny',
 } as const;
+
+export const NATIVE_WAKEUP_DENIALS = { schedule_wakeup: 'deny', cancel_wakeup: 'deny' } as const;
 
 /**
  * Only interactive Cloud Agent clients have a person who can answer a question
@@ -31,6 +31,9 @@ export const CONTROL_PLANE_SANDBOX_PERMISSION = {
  * supervises a local user session and can answer questions.
  */
 export function isInteractiveSessionOrigin(createdOnPlatform: string | undefined): boolean {
+  // A sandbox-v1 workspace has no interactive session behind it. Its lifetime is
+  // governed by the workspace idle timeout, and cloud wakeups do not apply.
+  if (createdOnPlatform === 'sandbox-v1') return false;
   return (
     createdOnPlatform === 'cloud-agent-web' ||
     createdOnPlatform === 'desktop' ||

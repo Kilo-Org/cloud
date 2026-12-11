@@ -20,11 +20,19 @@ import {
 import { getOrganizationMembers } from '@kilocode/web-shared/lib/organizations/organizations';
 import { TRPCError } from '@trpc/server';
 import {
-  getAgentInteractionsPerDay,
   getCloudAgentSessionsPerDay,
   getCodeReviewsPerDay,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { getAutocompleteAcceptedSuggestionsPerDay } from '@/lib/organizations/posthog-autocomplete-queries';
+import {
+  AdoptionInteractionsUnavailableError,
+  getAgentInteractionsPerDay,
+} from '@/lib/organizations/ai-adoption-interactions';
+import {
+  isBoundedReadError,
+  withBoundedReplicaRead,
+} from '@kilocode/web-shared/lib/organizations/bounded-replica-read';
+import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
+import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
 import {
   buildActivityDataMaps,
   generateDailyTimeseries,
@@ -32,10 +40,19 @@ import {
   calculateWeeklyTrends,
 } from '@/lib/organizations/ai-adoption-calculations';
 
+// The dashboard's longest period is a year; the margin covers calendar differences.
+const MAX_ADOPTION_RANGE_MS = 400 * 24 * 60 * 60 * 1000;
+
 const UsageTimeseriesInputSchema = OrganizationIdInputSchema.extend({
   startDate: z.iso.datetime(),
   endDate: z.iso.datetime(),
-});
+}).refine(
+  input => {
+    const span = new Date(input.endDate).getTime() - new Date(input.startDate).getTime();
+    return span >= 0 && span <= MAX_ADOPTION_RANGE_MS;
+  },
+  { message: 'The date range must be ascending and at most 400 days', path: ['endDate'] }
+);
 
 const FeatureAdoptionOutputSchema = z.object({
   checks: z.array(
@@ -90,9 +107,10 @@ const AIAdoptionTimeseriesOutputSchema = z.object({
   timeseries: z.array(
     z.object({
       datetime: z.string().datetime(),
-      frequency: z.number(),
-      depth: z.number(),
-      coverage: z.number(),
+      // Null on a day with no member activity, so it shows as a gap rather than a zero score.
+      frequency: z.number().nullable(),
+      depth: z.number().nullable(),
+      coverage: z.number().nullable(),
     })
   ),
   weeklyTrends: z
@@ -124,7 +142,116 @@ const AIAdoptionTimeseriesOutputSchema = z.object({
     })
   ),
   isNewOrganization: z.boolean(), // True if first activity was < 3 days ago
+  // True when a source could not be read completely; the series above are empty.
+  unavailable: z.boolean(),
 });
+
+const UNAVAILABLE_AI_ADOPTION = {
+  timeseries: [],
+  weeklyTrends: null,
+  userScores: [],
+  isNewOrganization: false,
+  unavailable: true,
+} satisfies z.infer<typeof AIAdoptionTimeseriesOutputSchema>;
+
+async function computeAIAdoptionTimeseries(
+  organizationId: string,
+  startDate: string,
+  endDate: string
+): Promise<{
+  members: number;
+  response: z.infer<typeof AIAdoptionTimeseriesOutputSchema>;
+}> {
+  // Fetch organization members (active only, not invited)
+  const allMembers = await withBoundedReplicaRead(tx => getOrganizationMembers(organizationId, tx));
+  const members = allMembers
+    .filter((m): m is Extract<typeof m, { status: 'active' }> => m.status === 'active')
+    .map(m => ({
+      userId: m.id,
+      email: m.email,
+    }));
+
+  if (members.length === 0) {
+    return {
+      members: 0,
+      response: {
+        timeseries: [],
+        weeklyTrends: null,
+        userScores: [],
+        isNewOrganization: false,
+        unavailable: false,
+      },
+    };
+  }
+
+  // Extend start date by 14 days for 7-day lookback window + week-over-week comparison
+  const extendedStartDate = new Date(startDate);
+  extendedStartDate.setUTCDate(extendedStartDate.getUTCDate() - 14);
+  const extendedStartDateStr = extendedStartDate.toISOString();
+
+  // Fetch all component data in parallel
+  const [agentInteractionsData, cloudAgentSessionsData, codeReviewsData] = await Promise.all([
+    withBoundedReplicaRead(tx =>
+      getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+    withBoundedReplicaRead(tx =>
+      getCloudAgentSessionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+    withBoundedReplicaRead(tx =>
+      getCodeReviewsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+  ]);
+
+  // Build activity data maps
+  const activityData = buildActivityDataMaps(
+    agentInteractionsData,
+    cloudAgentSessionsData,
+    codeReviewsData
+  );
+
+  // Generate daily timeseries
+  // The query range ends at the next hour boundary, which can be tomorrow's midnight.
+  const seriesEnd = new Date(Math.min(new Date(endDate).getTime(), Date.now())).toISOString();
+  const { timeseries: data, userMetricsByDate } = generateDailyTimeseries(
+    startDate,
+    seriesEnd,
+    members,
+    activityData
+  );
+
+  // Calculate trends
+  const weeklyTrends = calculateWeeklyTrends(data);
+
+  // Calculate per-user scores (anonymized - no identifying information)
+  const userScores = members
+    .map(member => calculateUserScore(member.userId, userMetricsByDate))
+    .filter(score => score.total > 0);
+
+  // Check if this is a new organization (first activity < 3 days ago)
+  // Look at the earliest activity across all data sources
+  const allDates = [
+    ...agentInteractionsData.map(d => d.date),
+    ...cloudAgentSessionsData.map(d => d.date),
+    ...codeReviewsData.map(d => d.date).filter(Boolean),
+  ].sort();
+
+  const firstActivityDate = allDates.length > 0 ? new Date(allDates[0]) : null;
+  const threeDaysAgo = new Date();
+  threeDaysAgo.setDate(threeDaysAgo.getDate() - 3);
+
+  const isNewOrganization = firstActivityDate ? firstActivityDate > threeDaysAgo : true;
+
+  return {
+    members: members.length,
+    response: {
+      timeseries: data,
+      weeklyTrends,
+      userScores,
+      isNewOrganization,
+      unavailable: false,
+    },
+  };
+}
 
 export const organizationsUsageDetailsRouter = createTRPCRouter({
   getFeatureAdoption: organizationMemberProcedure
@@ -193,84 +320,32 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
     .input(UsageTimeseriesInputSchema)
     .output(AIAdoptionTimeseriesOutputSchema)
     .query(async ({ input }) => {
-      const { organizationId, startDate, endDate } = input;
+      const { organizationId } = input;
+      const { startDate, endDate } = roundAIAdoptionDateRange(input);
+      const cacheKey = { organizationId, startDate, endDate };
 
-      // Fetch organization members (active only, not invited)
-      const allMembers = await getOrganizationMembers(organizationId);
-      const members = allMembers
-        .filter((m): m is Extract<typeof m, { status: 'active' }> => m.status === 'active')
-        .map(m => ({
-          userId: m.id,
-          email: m.email,
-        }));
+      const cached = await readCachedAIAdoption(cacheKey, AIAdoptionTimeseriesOutputSchema);
+      if (cached) return cached;
 
-      if (members.length === 0) {
-        return { timeseries: [], weeklyTrends: null, userScores: [], isNewOrganization: false };
-      }
-
-      const userIds = members.map(m => m.userId);
-
-      // Extend start date by 14 days for 7-day lookback window + week-over-week comparison
-      const extendedStartDate = new Date(startDate);
-      extendedStartDate.setDate(extendedStartDate.getDate() - 14);
-      const extendedStartDateStr = extendedStartDate.toISOString();
-
-      // Get user emails for PostHog query
-      const userEmails = members.map(m => m.email);
-
-      // Fetch all component data in parallel
-      const [agentInteractionsData, autocompleteData, cloudAgentSessionsData, codeReviewsData] =
-        await Promise.all([
-          getAgentInteractionsPerDay(organizationId, userIds, extendedStartDateStr, endDate),
-          getAutocompleteAcceptedSuggestionsPerDay({
+      try {
+        const result = await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
+        // The degraded result is never cached, so the next request retries the sources.
+        if (result.members > 0) await writeCachedAIAdoption(cacheKey, result.response);
+        return result.response;
+      } catch (error) {
+        if (error instanceof AdoptionInteractionsUnavailableError) {
+          console.warn('AI adoption interactions unavailable', {
             organizationId,
-            userEmails,
-            startDate: extendedStartDateStr,
-            endDate,
-          }),
-          getCloudAgentSessionsPerDay(userIds, extendedStartDateStr, endDate),
-          getCodeReviewsPerDay(organizationId, userIds, extendedStartDateStr, endDate),
-        ]);
-
-      // Build activity data maps
-      const activityData = buildActivityDataMaps(
-        agentInteractionsData,
-        autocompleteData,
-        cloudAgentSessionsData,
-        codeReviewsData
-      );
-
-      // Generate daily timeseries
-      const { timeseries: data, userMetricsByDate } = generateDailyTimeseries(
-        startDate,
-        endDate,
-        members,
-        activityData
-      );
-
-      // Calculate trends
-      const weeklyTrends = calculateWeeklyTrends(data);
-
-      // Calculate per-user scores (anonymized - no identifying information)
-      const userScores = members
-        .map(member => calculateUserScore(member.userId, userMetricsByDate))
-        .filter(score => score.total > 0);
-
-      // Check if this is a new organization (first activity < 3 days ago)
-      // Look at the earliest activity across all data sources
-      const allDates = [
-        ...agentInteractionsData.map(d => d.date),
-        ...autocompleteData.map(d => d.date),
-        ...cloudAgentSessionsData.map(d => d.date),
-        ...codeReviewsData.map(d => d.date).filter(Boolean),
-      ].sort();
-
-      const firstActivityDate = allDates.length > 0 ? new Date(allDates[0]) : null;
-      const threeDaysAgo = new Date();
-      threeDaysAgo.setDate(threeDaysAgo.getDate() - 3);
-
-      const isNewOrganization = firstActivityDate ? firstActivityDate > threeDaysAgo : true;
-
-      return { timeseries: data, weeklyTrends, userScores, isNewOrganization };
+            missingHour: error.missingHour,
+          });
+          return UNAVAILABLE_AI_ADOPTION;
+        }
+        if (!isBoundedReadError(error)) throw error;
+        console.warn('AI adoption reads exceeded the replica bounds', {
+          organizationId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return UNAVAILABLE_AI_ADOPTION;
+      }
     }),
 });

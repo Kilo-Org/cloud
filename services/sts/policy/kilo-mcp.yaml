@@ -1,0 +1,12 @@
+# The kilo-mcp Worker (services/kilo-mcp/wrangler.jsonc) binds `STS` as caller `kilo-mcp` for the
+# RFC 8693 broker exchange at UTS: audience `uts`, scope `uts:token-exchange` only. Production is
+# the only environment the Worker deploys to, and `KILO_MCP_AUTHORIZATION_SERVER=uts` selects the
+# exchange that uses this binding. It reads no secret over this binding.
+workload: kilo-mcp
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+scopes:
+  - uts:token-exchange

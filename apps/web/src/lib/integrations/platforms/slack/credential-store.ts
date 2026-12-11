@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { randomUUID } from 'node:crypto';
+import type { EnvelopePrivateKeySlots } from '@kilocode/encryption';
 import { and, eq, sql } from 'drizzle-orm';
 import { slack_oauth_credentials, type SlackOAuthCredential } from '@kilocode/db/schema';
 import {
@@ -13,6 +14,7 @@ import {
   encryptSlackCredentialSecret,
   type SlackCredentialIdentity,
 } from './credential-encryption';
+import { requireSlackCredentialKeyset } from './credential-keyset';
 
 /**
  * System of record for Slack bot credentials.
@@ -100,6 +102,8 @@ async function upsertSlackCredential(
 
     if (existing && onlyIfAbsent) return { status: 'skipped_existing' };
 
+    const { active } = await requireSlackCredentialKeyset();
+
     const credentialId = existing?.id ?? randomUUID();
     const credentialVersion = (existing?.credential_version ?? 0) + 1;
     const identity: SlackCredentialIdentity = {
@@ -115,10 +119,15 @@ async function upsertSlackCredential(
       slack_enterprise_id: input.slackEnterpriseId ?? null,
       is_enterprise_install: input.isEnterpriseInstall ?? false,
       bot_user_id: input.botUserId ?? null,
-      access_token_encrypted: encryptSlackCredentialSecret(input.botToken, identity, 'access'),
+      access_token_encrypted: encryptSlackCredentialSecret(
+        input.botToken,
+        identity,
+        'access',
+        active
+      ),
       access_token_expires_at: input.accessTokenExpiresAt ?? null,
       refresh_token_encrypted: input.refreshToken
-        ? encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh')
+        ? encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh', active)
         : null,
       granted_scopes: input.grantedScopes ?? null,
       credential_version: credentialVersion,
@@ -176,10 +185,11 @@ export async function getSlackCredentialByIntegrationId(
  * have already given up on. Throws `SlackCredentialDecryptionError` when the row
  * exists but cannot be read, which must not be conflated with "no credential".
  */
-export function decryptSlackBotToken(
+export async function decryptSlackBotToken(
   credential: SlackOAuthCredential,
-  owner: SlackCredentialOwner
-): string | null {
+  owner: SlackCredentialOwner,
+  privateKeys?: EnvelopePrivateKeySlots
+): Promise<string | null> {
   if (credential.revoked_at) return null;
 
   return decryptSlackCredentialSecret(
@@ -191,6 +201,7 @@ export function decryptSlackBotToken(
       owner,
       credentialVersion: credential.credential_version,
     },
-    'access'
+    'access',
+    privateKeys
   );
 }

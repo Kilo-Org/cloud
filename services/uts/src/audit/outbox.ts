@@ -1,0 +1,274 @@
+import { eq, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { z } from 'zod';
+import { maintainAttestationRows } from '../attest/statements';
+import { maintainSignInRows } from '../bff/session-maintenance';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
+import { AuditEventRowSchema } from '../db/rows';
+import { auditEvents, auditRelayWatermarks } from '../db/schema';
+import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
+import { maintainProviderSignInRows } from '../signin/providers/maintenance';
+import { maintainSubjectOperationRows } from '../subjects/maintenance-store';
+import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
+
+/**
+ * The relay's read for one shard: rows past the shard's watermark whose transaction is below the
+ * oldest open transaction, in (`txid`, `id`) order, each with the watermark it was read against.
+ * The watermark drives the inner query, so the row comparison is the index condition on every
+ * partition's (`shard`, `txid`, `id`) index and the read never touches a relayed row
+ * (`test/db/audit-maintenance.test.ts` checks the plan).
+ *
+ * A row whose transaction is below the horizon is final, and every row that commits later has a
+ * transaction id at or above that horizon, so no later row can sort before a row this read
+ * returned. A repeated read past the same watermark therefore starts with the same rows.
+ */
+function relayRead(shard: number | SQL, limit: number | SQL) {
+  return sql`SELECT watermark.last_seq AS watermark_seq, event.*
+  FROM ${auditRelayWatermarks} AS watermark
+  CROSS JOIN LATERAL (
+    SELECT candidate.*
+    FROM ${auditEvents} AS candidate
+    WHERE candidate.shard = watermark.shard
+      AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
+      AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
+    ORDER BY candidate.txid, candidate.id
+    LIMIT ${limit}
+  ) AS event
+  WHERE watermark.shard = ${shard}
+  ORDER BY event.txid, event.id`;
+}
+
+export const RELAY_READ = new PgDialect().sqlToQuery(relayRead(sql.raw('$1'), sql.raw('$2'))).sql;
+
+/**
+ * Whether any committed row of the shard stands past its watermark, rows held back behind the
+ * oldest open transaction included. The relay's read returns none of those; an empty read asks
+ * this so the shard can keep its fast interval while a row waits instead of backing off. It is one
+ * index probe per partition that stops at the first row, the shape `UNRELAYED_AGE` uses, and it
+ * answers one row even when the watermark row is missing.
+ */
+function unrelayedExists(shard: number | SQL) {
+  return sql`SELECT EXISTS (
+    SELECT 1
+    FROM ${auditRelayWatermarks} AS watermark
+    CROSS JOIN LATERAL (
+      SELECT 1
+      FROM ${auditEvents} AS candidate
+      WHERE candidate.shard = watermark.shard
+        AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
+      LIMIT 1
+    ) AS waiting
+    WHERE watermark.shard = ${shard}
+  ) AS waiting`;
+}
+
+const WaitingSchema = z.strictObject({ waiting: z.boolean() });
+
+export const RelayReadRowSchema = AuditEventRowSchema.extend({ watermark_seq: z.bigint() });
+
+const DecimalBigint = z
+  .string()
+  .regex(/^\d+$/)
+  .transform(value => BigInt(value));
+const DrizzleRelayReadRowSchema = RelayReadRowSchema.extend({
+  id: DecimalBigint,
+  txid: DecimalBigint,
+  watermark_seq: DecimalBigint,
+  created_at: z.string(),
+});
+
+function invalidWatermark() {
+  return new IdentityStoreError('permanent', {
+    sqlState: '22023',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+/**
+ * Each shard's first unrelayed row by (`txid`, `id`), committed or held back behind the horizon,
+ * and its age. The first row in that order is the one the relay waits for, so its age is how long
+ * the shard has been held up. For each of the 8 shards it is a merge of one index probe per
+ * partition (today, the 7 days ahead and up to 7 old days, about 15), each starting after the
+ * watermark, so a run reads about 120 index pages and no relayed row
+ * (`test/db/audit-maintenance.test.ts` checks the plan).
+ */
+export const UNRELAYED_AGE = `SELECT watermark.shard,
+    extract(epoch FROM now() - first_unrelayed.created_at)::float8 AS age_seconds
+  FROM uts.audit_relay_watermarks AS watermark
+  CROSS JOIN LATERAL (
+    SELECT candidate.created_at
+    FROM uts.audit_events AS candidate
+    WHERE candidate.shard = watermark.shard
+      AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
+    ORDER BY candidate.txid, candidate.id
+    LIMIT 1
+  ) AS first_unrelayed
+  ORDER BY watermark.shard`;
+
+const MAINTAIN_AUDIT_PARTITIONS =
+  'SELECT action, partition_name FROM uts.maintain_audit_partitions()';
+
+/** How many of the partitions for today and the next 7 UTC days exist. */
+const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
+  FROM generate_series(0, 7) AS ahead
+  WHERE to_regclass(format(
+    'uts.%I',
+    'audit_events_' || to_char((now() AT TIME ZONE 'UTC')::date + ahead, 'YYYYMMDD')
+  )) IS NOT NULL`;
+
+/**
+ * The row-maintenance functions the minute cron calls, each of which deletes at most a batch of
+ * each kind per call and returns one `(kind, deleted)` row per kind.
+ */
+const ROW_MAINTENANCE = {
+  sign_in_rows: maintainSignInRows,
+  provider_sign_in_rows: maintainProviderSignInRows,
+  subject_operation_rows: maintainSubjectOperationRows,
+  attestation_rows: maintainAttestationRows,
+  oauth_rows: maintainOAuthRows,
+  third_party_client_rows: maintainThirdPartyClients,
+} as const;
+
+export type RowMaintenance =
+  | keyof typeof ROW_MAINTENANCE
+  | 'runtime_delegations'
+  | 'bot_runtime_delegations';
+
+/** Ends every UTS session whose transaction passed 30 seconds; one row per ended session. */
+const END_LONG_TRANSACTIONS = `SELECT pid, login,
+    extract(epoch FROM now() - transaction_started_at)::double precision AS age_seconds
+  FROM uts.end_long_transactions()`;
+
+const ShardAgeSchema = z.strictObject({
+  shard: z.number().int().min(0).max(7),
+  age_seconds: z.number(),
+});
+const PartitionStepSchema = z.strictObject({
+  action: z.enum(['created', 'truncated', 'dropped', 'kept_unrelayed']),
+  partition_name: z.string(),
+});
+const RunwaySchema = z.strictObject({ days: z.number().int() });
+const OAuthStepSchema = z.strictObject({ kind: z.string(), deleted: z.number().int() });
+
+export type PartitionStep = z.output<typeof PartitionStepSchema>;
+export type OAuthStep = z.output<typeof OAuthStepSchema>;
+export type ShardAge = { shard: number; ageSeconds: number };
+
+/** The relay's outbox port over the identity store. */
+export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
+  return {
+    async read(shard: number, limit: number): Promise<OutboxRead> {
+      const { rows } = await store.drizzle(db => db.execute(relayRead(shard, limit)));
+      const events = rows.map(row => DrizzleRelayReadRowSchema.parse(row));
+      if (events.length === 0) {
+        const waiting = await store.drizzle(db => db.execute(unrelayedExists(shard)));
+        return {
+          status: 'empty',
+          waitingBehindHorizon: WaitingSchema.parse(waiting.rows[0]).waiting,
+        };
+      }
+      return {
+        status: 'rows',
+        watermarkSeq: events[0].watermark_seq,
+        rows: events.map(row => ({
+          txid: row.txid,
+          id: row.id,
+          event: row.event,
+        })),
+      };
+    },
+    async advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean> {
+      const watermark = auditRelayWatermarks;
+      return store.transaction(async tx => {
+        const [current] = await tx
+          .select({
+            sequence: watermark.lastSeq,
+            horizon: sql`pg_snapshot_xmin(pg_current_snapshot())::text`,
+          })
+          .from(watermark)
+          .where(eq(watermark.shard, shard))
+          .for('update');
+        if (!current) throw invalidWatermark();
+        if (BigInt(current.sequence) !== fromSeq) return false;
+        if (to.txid >= BigInt(z.string().parse(current.horizon))) throw invalidWatermark();
+
+        // The guard trigger also checks the horizon, exact row count and forward tuple
+        // against the row we hold locked, even for direct SQL and older callers.
+        await tx
+          .update(watermark)
+          .set({
+            lastTxid: to.txid.toString(),
+            lastId: to.id.toString(),
+            lastSeq: to.seq.toString(),
+          })
+          .where(eq(watermark.shard, shard));
+        return true;
+      });
+    },
+  };
+}
+
+export async function unrelayedAges(store: IdentityStore): Promise<ShardAge[]> {
+  const { rows } = await store.drizzle(db => db.execute(sql.raw(UNRELAYED_AGE)));
+  return rows.map(values => {
+    const row = ShardAgeSchema.parse(values);
+    return { shard: row.shard, ageSeconds: row.age_seconds };
+  });
+}
+
+export async function maintainAuditPartitions(store: IdentityStore): Promise<PartitionStep[]> {
+  return await store.rows({ text: MAINTAIN_AUDIT_PARTITIONS, values: [] }, PartitionStepSchema);
+}
+
+export async function partitionRunwayDays(store: IdentityStore): Promise<number> {
+  const { rows } = await store.drizzle(db => db.execute(sql.raw(PARTITION_RUNWAY)));
+  return rows[0] ? RunwaySchema.parse(rows[0]).days : 0;
+}
+
+const expireRuntimeRows = {
+  runtime_delegations: sql`delete from uts.runtime_delegations where id in (
+    select id from uts.runtime_delegations where deadline <= now()
+    order by deadline limit 5000 for update skip locked
+  )`,
+  bot_runtime_delegations: sql`delete from uts.bot_runtime_delegations where id in (
+    select id from uts.bot_runtime_delegations where deadline <= now()
+    order by deadline limit 5000 for update skip locked
+  )`,
+  bot_runtime_stops: sql`delete from uts.bot_runtime_stops where (environment, id) in (
+    select environment, id from uts.bot_runtime_stops where expires_at <= now()
+    order by expires_at limit 5000 for update skip locked
+  )`,
+};
+
+/** One call of a row-maintenance function. */
+export async function maintainRows(
+  store: IdentityStore,
+  which: RowMaintenance
+): Promise<OAuthStep[]> {
+  if (which === 'runtime_delegations' || which === 'bot_runtime_delegations') {
+    return store.transaction(async tx => {
+      const { rowCount } = await tx.execute(expireRuntimeRows[which]);
+      const steps: OAuthStep[] = [{ kind: which, deleted: rowCount ?? 0 }];
+      if (which === 'bot_runtime_delegations') {
+        const stops = await tx.execute(expireRuntimeRows.bot_runtime_stops);
+        steps.push({ kind: 'bot_runtime_stops', deleted: stops.rowCount ?? 0 });
+      }
+      return steps;
+    });
+  }
+  return store.transaction(ROW_MAINTENANCE[which]);
+}
+
+const EndedSessionSchema = z.strictObject({
+  pid: z.number().int(),
+  login: z.string(),
+  age_seconds: z.number(),
+});
+export type EndedSession = z.output<typeof EndedSessionSchema>;
+
+/** Ends UTS sessions whose transaction passed 30 seconds (`uts.end_long_transactions`). */
+export async function endLongTransactions(store: IdentityStore): Promise<EndedSession[]> {
+  return await store.rows({ text: END_LONG_TRANSACTIONS, values: [] }, EndedSessionSchema);
+}

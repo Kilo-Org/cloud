@@ -22,6 +22,13 @@ export type ActivityTool = {
   childSessionId?: string;
   output?: string;
   error?: string;
+  /**
+   * The shell command of a completed tool, used only to classify a direct
+   * provider publication call. Transient: never logged or persisted.
+   */
+  command?: string;
+  /** The numeric exit status of the same completed shell tool. */
+  exit?: number;
 };
 
 export type ActivityPart = {

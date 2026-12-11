@@ -1,3 +1,4 @@
+/* eslint-disable sort-keys -- the options object mirrors the runner's exported shape */
 /* eslint-disable max-lines */
 /* eslint-disable consistent-type-imports, no-unsafe-type-assertion, no-unsafe-call, no-unsafe-member-access, no-unsafe-assignment, no-unsafe-argument, id-length, prefer-destructuring, jest/no-untyped-mock-factory, no-useless-undefined, vitest/prefer-called-once, vitest/prefer-called-times, import/first -- test mock factories and fixture constraints */
 import { describe, expect, it, vi } from 'vitest';
@@ -93,7 +94,8 @@ describe('safe turn runner workflow wiring', () => {
       fetch: vi.fn() as never,
       model: 'test-model',
       selectedTabId: 7,
-      token: 'test-token',
+      getGatewayToken: () => Promise.resolve('test-token'),
+      getWebSearchToken: () => Promise.resolve('search-token'),
       updateAssistantMessage: vi.fn() as never,
       updateThinkingBlock: vi.fn() as never,
       ...overrides,
@@ -345,6 +347,10 @@ describe('safe turn runner workflow wiring', () => {
     expect(vi.mocked(executeKiloBrowserToolCall).mock.calls[0]![0].name).toBe(
       'kilo_browser_take_screenshot'
     );
+    // Safe mode's read-only set cannot answer a dialog, so the message says so.
+    expect(vi.mocked(executeKiloBrowserToolCall).mock.calls[0]![1]).toMatchObject({
+      safeMode: true,
+    });
   });
 
   it('converts a read-only kilo_browser_* gateway call to a browser tool-call event', async () => {

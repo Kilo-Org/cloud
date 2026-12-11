@@ -3,8 +3,8 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { i18n } from '@/i18n';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
 import {
   type ModelOption,
   OpenRouterModelsResponseSchema,
@@ -15,7 +15,7 @@ import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/tele
 
 const TRANSCRIPTION_MODELS_TIMEOUT_MS = 15_000;
 
-const TRANSCRIPTION_MODELS_PATH = '/api/gateway/transcription-models';
+const TRANSCRIPTION_MODELS_PATH = '/api/v1/transcription-models';
 
 /** Every way this fetch can fail, one fingerprint part each. */
 type TranscriptionModelsOutcome = 'timeout' | 'transport' | 'invalid-response' | `http.${number}`;
@@ -71,18 +71,27 @@ class TranscriptionModelsFetchError extends Error {
  * plain `Error` and grouping as an unattributed app-error event.
  */
 export async function fetchTranscriptionModels(organizationId?: string): Promise<ModelOption[]> {
-  const token = await getAuthTokenForRequest();
+  // The endpoint answers unfiltered when auth is missing, so a signed-out grant still reads the
+  // catalogue; only a keystore failure escapes, because it names a device that cannot be trusted.
+  let token: string | null = null;
+  try {
+    token = await gatewayAccessToken();
+  } catch (error) {
+    if (!(error instanceof MobileUtsError)) {
+      throw error;
+    }
+  }
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
   }, TRANSCRIPTION_MODELS_TIMEOUT_MS);
 
   try {
-    const response = await fetch(`${API_BASE_URL}${TRANSCRIPTION_MODELS_PATH}`, {
+    const response = await fetch(`${gatewayOrigin()}${TRANSCRIPTION_MODELS_PATH}`, {
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
         ...(organizationId ? { 'X-KiloCode-OrganizationId': organizationId } : {}),
       },
     });
@@ -159,10 +168,6 @@ export async function fetchTranscriptionModels(organizationId?: string): Promise
  * narrow to the caller, and the picker renders that as its empty state.
  */
 export function useTranscriptionModels(organizationId?: string) {
-  // `fetchTranscriptionModels` orders the rows with the active language's
-  // collator, so the memo follows the language as well as the payload: the
-  // LTR language switch applies in place (no remount) and leaves the cached
-  // `data` identity unchanged.
   const { i18n: translation } = useTranslation();
   const language = translation.language;
   const { data, isLoading, isError, isFetching, error, refetch } = useQuery({
@@ -174,7 +179,7 @@ export function useTranscriptionModels(organizationId?: string) {
 
   // The cached `data` was collated for the language that fetched it, and a
   // change does not refetch; the sort re-runs here so an in-place LTR switch
-  // re-sorts the mounted picker with the new locale.
+  // (no remount) re-sorts the mounted picker with the new locale.
   const models = useMemo(() => sortModelOptions(data ?? [], language), [data, language]);
 
   return { models, isLoading, isError, isFetching, error, refetch };

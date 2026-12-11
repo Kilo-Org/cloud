@@ -67,6 +67,11 @@ export function persistSessionEvent(input: {
   queries: SessionEventQueries;
   partText: PartTextBuffer;
   seed?: boolean;
+  /**
+   * Called when the event only extends the in-memory text buffer: the returned row id names
+   * the stored part, but its text is not durable yet, so a feed waiter must coalesce it.
+   */
+  onBuffered?: () => void;
 }): StoredEvent | null {
   if (input.event.type.startsWith('conversation.')) return persistConversationEvent(input);
   // Every other event sees, and is ordered after, the text streamed before it.
@@ -167,6 +172,7 @@ export function persistSessionEvent(input: {
         text: buffered.text + parsed.data.delta,
         timestamp,
       });
+      input.onBuffered?.();
       return stored(buffered.rowId);
     }
     // No stored part to extend: store this text now so the delta has a row.

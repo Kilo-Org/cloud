@@ -1,3 +1,4 @@
+import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import {
   type OrganizationModelAudience,
   organizationModelsPath,
@@ -8,8 +9,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as z from 'zod';
 
-import { API_BASE_URL } from '@/lib/config';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { WEB_BASE_URL } from '@/lib/config';
 import { i18n } from '@/i18n';
 import { collator } from '@/lib/intl-cache';
 import { formatShortModelDisplayName } from '@/lib/model-display-name';
@@ -59,6 +59,8 @@ export type ModelOption = {
   pricing?: ModelPricing;
   /** The catalog lists image input for this model. */
   supportsImages?: boolean;
+  /** The `yyyy-MM-dd` the model retires, when the catalog entry dates it. */
+  retires_on?: string;
 };
 
 type ModelResponse = {
@@ -74,7 +76,10 @@ type ModelResponse = {
     architecture?: { input_modalities?: string[] };
     opencode?: {
       variants?: Record<string, unknown>;
+      reasoning_options?: unknown[];
+      ai_sdk_provider?: string | null;
     };
+    retires_on?: string;
   }[];
 };
 
@@ -102,26 +107,38 @@ export function sortModelOptions<
   });
 }
 
+/**
+ * The `yyyy-MM-dd` a catalog value names, or `undefined` when it is not one. A value off the
+ * contract (`2026-11-22T00:00:00Z`, say) loses only its note: the row and the catalog stay.
+ */
+function retirementDay(value: string | undefined): string | undefined {
+  return value !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
+}
+
 export function toModelOptions(data: ModelResponse | undefined, language: string): ModelOption[] {
   if (!data?.data) {
     return [];
   }
 
   const projected = data.data.map(
-    (model): ModelOption & { isPreferred: boolean; preferredIndex?: number } => ({
-      id: model.id,
-      name: formatShortModelDisplayName(model.name),
-      variants: Object.keys(model.opencode?.variants ?? {}),
-      variantEfforts: catalogVariantEfforts(model.opencode?.variants ?? {}),
-      isPreferred: model.preferredIndex !== undefined,
-      isFree: model.isFree,
-      mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-      hasUserByokAvailable: model.hasUserByokAvailable,
-      pricing: model.pricing,
-      context_length: model.context_length ?? null,
-      supportsImages: model.architecture?.input_modalities?.includes('image') === true,
-      ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
-    })
+    (model): ModelOption & { isPreferred: boolean; preferredIndex?: number } => {
+      const variants = getModelVariants(model.opencode) ?? {};
+      return {
+        id: model.id,
+        name: formatShortModelDisplayName(model.name),
+        variants: Object.keys(variants),
+        variantEfforts: catalogVariantEfforts(variants),
+        isPreferred: model.preferredIndex !== undefined,
+        isFree: model.isFree,
+        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
+        hasUserByokAvailable: model.hasUserByokAvailable,
+        pricing: model.pricing,
+        context_length: model.context_length ?? null,
+        supportsImages: model.architecture?.input_modalities?.includes('image') === true,
+        retires_on: retirementDay(model.retires_on),
+        ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
+      };
+    }
   );
 
   // `sortModelOptions` orders preferred rows first and the rest by `name`;
@@ -162,8 +179,28 @@ export const OpenRouterModelsResponseSchema = z.object({
           input_cache_write: z.string().optional(),
         })
         .optional(),
-      opencode: z.object({ variants: z.record(z.string(), z.unknown()).optional() }).optional(),
+      opencode: z
+        .object({
+          variants: z.record(z.string(), z.unknown()).optional(),
+          // Either field off the contract reads as absent instead of rejecting the catalog.
+          reasoning_options: z
+            .array(z.unknown())
+            .optional()
+            .or(z.unknown().transform(() => undefined)),
+          ai_sdk_provider: z
+            .string()
+            .nullable()
+            .optional()
+            .or(z.unknown().transform(() => undefined)),
+        })
+        .optional(),
       architecture: z.object({ input_modalities: z.array(z.string()).optional() }).optional(),
+      // A value off the contract drops only the note, never the catalog body: any non-string reads
+      // as absent here, and `toModelOptions` keeps only the date-only shape.
+      retires_on: z
+        .string()
+        .optional()
+        .or(z.unknown().transform(() => undefined)),
     })
   ),
 });
@@ -235,16 +272,9 @@ export async function fetchModels(
   organizationId: string | undefined,
   audience: OrganizationModelAudience
 ): Promise<ModelResponse> {
-  const token = await getAuthTokenForRequest();
-  const url = organizationId
-    ? `${API_BASE_URL}${organizationModelsPath(organizationId, audience)}`
-    : `${API_BASE_URL}/api/openrouter/models`;
-  const response = await fetch(url, {
-    headers: {
-      Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-  });
+  const response = organizationId
+    ? await fetchOrganizationModels(organizationId, audience)
+    : await fetchPersonalModels();
   if (!response.ok) {
     throw new ModelCatalogFetchError({
       endpoint: 'models',
@@ -258,13 +288,38 @@ export async function fetchModels(
   return OpenRouterModelsResponseSchema.parse(await response.json());
 }
 
+/** The personal catalog on the AI gateway origin, under the gateway inference scope. */
+async function fetchPersonalModels(): Promise<Response> {
+  // Loading the gateway adapter also loads the native UTS credential store.
+  const { fetchPersonalGatewayModels } = await import('@/lib/auth/uts-gateway');
+  return fetchPersonalGatewayModels();
+}
+
+/** The organization catalog on the Kilo API origin, under the caller's organization read scope. */
+async function fetchOrganizationModels(
+  organizationId: string,
+  audience: OrganizationModelAudience
+): Promise<Response> {
+  const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
+  const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
+  // The personal token serves the organization route: the receiver decides by
+  // membership, as it does for the organization tRPC procedures.
+  const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
+  return fetch(`${WEB_BASE_URL}${organizationModelsPath(organizationId, audience)}`, {
+    credentials: 'omit',
+    redirect: 'error',
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+  });
+}
+
 export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
-  const token = await getAuthTokenForRequest();
-  const response = await fetch(`${API_BASE_URL}/api/organizations/${organizationId}/defaults`, {
-    headers: {
-      Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+  const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
+  const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
+  const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);
+  const response = await fetch(`${WEB_BASE_URL}/api/organizations/${organizationId}/defaults`, {
+    credentials: 'omit',
+    redirect: 'error',
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
   });
   if (!response.ok) {
     throw new ModelCatalogFetchError({
@@ -280,7 +335,8 @@ export async function fetchOrgDefaults(organizationId: string): Promise<{ defaul
 // ── Hooks ────────────────────────────────────────────────────────────
 
 export function useOrgDefaultModel(organizationId: string | undefined) {
-  const { data, isLoading } = useQuery({
+  const enabled = Boolean(organizationId);
+  const { data, isPending, isError, isFetching, isFetched, refetch } = useQuery({
     queryKey: ['org-default-model', organizationId] as const,
     queryFn: async () => {
       if (!organizationId) {
@@ -289,12 +345,25 @@ export function useOrgDefaultModel(organizationId: string | undefined) {
       const defaults = await fetchOrgDefaults(organizationId);
       return defaults;
     },
-    enabled: Boolean(organizationId),
+    enabled,
     staleTime: 60_000,
     // The model picker's auto-selection waits on this value.
     ...SETTLE_WHILE_OFFLINE,
   });
-  return { defaultModel: data?.defaultModel, isLoading };
+  // v5 runs a no-data refetch as `pending` and clears `error`, so the failure
+  // has to survive the retry the model row offers — the same rule as
+  // `resolveGatewayModelsReadFailed`. `isFetched` is also true after a read
+  // that answered, so only a missing payload may claim the failure.
+  const failed = isError || (isPending && isFetched);
+  return {
+    defaultModel: data?.defaultModel,
+    // A disabled query stays `pending` for good in v5, so the wait is gated on
+    // `enabled`: a personal account has no organization default to read.
+    isPending: enabled && isPending,
+    isError: enabled && data === undefined && failed,
+    isFetching,
+    refetch,
+  };
 }
 
 /**
@@ -337,5 +406,19 @@ export function useAvailableModels(
   // least once, letting a caller keep the error state through a retry: v5
   // downgrades a no-data refetch back to pending and clears `error`, so
   // `isError` alone would drop the error block. See `use-current-user-id`.
-  return { models, isLoading, isError, isFetching, fetchStatus, isFetched, error, refetch };
+  //
+  // `hasDeliveredData` is the different question a body classifier asks: has
+  // the catalogue ever answered with a list? `isFetched` is true after a failed
+  // read too, so only `data !== undefined` may claim the list is empty.
+  return {
+    models,
+    isLoading,
+    isError,
+    isFetching,
+    fetchStatus,
+    isFetched,
+    hasDeliveredData: data !== undefined,
+    error,
+    refetch,
+  };
 }

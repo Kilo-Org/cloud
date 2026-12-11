@@ -7,7 +7,9 @@
       "spendAlert": "ค่าใช้จ่ายของคุณต้องได้รับการดูแล",
       "securityFinding": "พบปัญหาความปลอดภัยที่ต้องได้รับการดูแล",
       "securityUpdate": "การตรวจสอบความปลอดภัยมีการอัปเดต",
-      "activeAgentsGlanceable": "เอเจนต์ที่กำลังทำงานมีการอัปเดต"
+      "agentBriefing": "รายงานกิจกรรมเอเจนต์ของคุณพร้อมแล้ว",
+      "activeAgentsGlanceable": "เอเจนต์ที่กำลังทำงานมีการอัปเดต",
+      "accountSecurity": "มีกิจกรรมด้านความปลอดภัยในบัญชีของคุณ"
     }
   },
   "agentSession": {
@@ -30,11 +32,57 @@
     "securityFindingNew": {
       "title": "พบปัญหาความปลอดภัยใหม่ ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "วิกฤต",
+      "high": "สูง",
+      "medium": "ปานกลาง",
+      "low": "ต่ำ"
+    },
     "securityFindingSlaWarning": {
       "title": "คำเตือน SLA"
     },
     "securityFindingSlaBreach": {
       "title": "ละเมิด SLA"
+    },
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "เพิ่มพาสคีย์ในบัญชีของคุณแล้ว"
+      },
+      "passkeyRemoved": {
+        "title": "นำพาสคีย์ออกจากบัญชีของคุณแล้ว"
+      },
+      "signInMethodLinked": {
+        "title": "เพิ่มวิธีลงชื่อเข้าใช้ในบัญชีของคุณแล้ว"
+      },
+      "signInMethodUnlinked": {
+        "title": "นำวิธีลงชื่อเข้าใช้ออกจากบัญชีของคุณแล้ว"
+      },
+      "deviceSignInApproved": {
+        "title": "อนุมัติการลงชื่อเข้าใช้จากอุปกรณ์แล้ว"
+      },
+      "apiKeyReset": {
+        "title": "รีเซ็ตโทเค็น API แล้ว"
+      },
+      "browserSessionsRevoked": {
+        "title": "ออกจากระบบในทุกเบราว์เซอร์แล้ว"
+      },
+      "deviceSessionRevoked": {
+        "title": "อุปกรณ์ถูกออกจากระบบในบัญชีของคุณแล้ว"
+      },
+      "signInResetBySupport": {
+        "title": "ฝ่ายสนับสนุนของ Kilo รีเซ็ตการลงชื่อเข้าใช้แล้ว"
+      },
+      "newSignIn": {
+        "title": "การลงชื่อเข้าใช้ใหม่ในบัญชีของคุณ"
+      },
+      "body": {
+        "deviceAndLocation": "จาก {{device}} ใกล้ {{location}} ไม่ใช่คุณใช่ไหม ตรวจสอบความปลอดภัยของบัญชีของคุณตอนนี้",
+        "device": "จาก {{device}} ไม่ใช่คุณใช่ไหม ตรวจสอบความปลอดภัยของบัญชีของคุณตอนนี้",
+        "location": "ใกล้ {{location}} ไม่ใช่คุณใช่ไหม ตรวจสอบความปลอดภัยของบัญชีของคุณตอนนี้",
+        "unknown": "ไม่ใช่คุณใช่ไหม ตรวจสอบความปลอดภัยของบัญชีของคุณตอนนี้",
+        "selfNamedDevice": "จากอุปกรณ์ที่ตั้งชื่อตัวเองว่า \"{{name}}\" ไม่ใช่คุณใช่ไหม ตรวจสอบความปลอดภัยของบัญชีของคุณตอนนี้",
+        "support": "ดำเนินการโดยฝ่ายสนับสนุนของ Kilo หากคุณไม่ได้ขอ โปรดติดต่อฝ่ายสนับสนุน"
+      }
     }
   },
   "sessionReady": {

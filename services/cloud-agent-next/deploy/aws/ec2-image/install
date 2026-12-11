@@ -1,0 +1,49 @@
+#!/bin/sh
+# Install the Kilo release layer on a base image build host. Both roles share one image:
+# kilo-role writes /etc/kilo/proxy.env from the proxy's user data, and every other VM is a sandbox.
+# The image turns cloud-init off. It cost ~12 s of every boot, and no role needs it.
+set -eu
+
+test "$(id -u)" = 0
+test "$#" = 1
+bundle=$1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+tar -xzf "$bundle" -C "$work"
+cd "$work"
+sha256sum -c manifest.sha256
+test "$(uname -m)" = x86_64
+for program in node bun git dnsmasq openssl curl; do
+  command -v "$program" >/dev/null || {
+    printf 'Missing EC2 image dependency: %s\n' "$program" >&2
+    exit 1
+  }
+done
+
+install -d -m 0755 /opt/kilo/proxy /opt/kilo/aws /etc/kilo /etc/systemd/timesyncd.conf.d \
+  /etc/sysctl.d /var/lib/kilo-proxy /var/lib/kilo-proxy/releases
+install -m 0644 stack-proxy.mjs proxy-claim.mjs proxy-updater.mjs release-keys.json /opt/kilo/proxy/
+install -m 0755 pin-resolver run-proxy /opt/kilo/proxy/
+install -m 0644 launch-document.mjs sandbox-launch.mjs /opt/kilo/aws/
+install -m 0755 kilo-role /opt/kilo/aws/
+install -m 0644 timesyncd.conf /etc/systemd/timesyncd.conf.d/kilo.conf
+install -m 0644 sysctl-kilo-proxy.conf /etc/sysctl.d/90-kilo-proxy.conf
+# The runtime installer reuses an archive here when its hash and size match the release.
+install -d -m 0755 /opt/kilo-cloud /opt/kilo-cloud/archives
+install -m 0600 runtime/*.tar.zst /opt/kilo-cloud/archives/
+install -m 0644 kilo-role.service kilo-proxy.service kilo-proxy-dns.service \
+  kilo-proxy-resolver.service kilo-proxy-claim.service kilo-proxy-signal.service \
+  kilo-proxy-reclaim.service kilo-proxy-reclaim.timer kilo-proxy-updater.service \
+  kilo-proxy-updater.timer kilo-sandbox.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable kilo-role.service kilo-proxy.service kilo-proxy-dns.service \
+  kilo-proxy-resolver.service kilo-proxy-claim.service kilo-proxy-signal.service \
+  kilo-proxy-reclaim.timer kilo-proxy-updater.timer kilo-sandbox.service
+
+# Cloud-init wrote a network file for the build host's MAC address. Replace it with one that
+# matches any VM's interface; the netplan generator renders it on each boot.
+rm -f /etc/netplan/50-cloud-init.yaml
+install -m 0600 netplan.yaml /etc/netplan/90-kilo.yaml
+netplan generate
+touch /etc/cloud/cloud-init.disabled

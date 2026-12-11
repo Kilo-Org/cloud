@@ -1,4 +1,5 @@
 import 'server-only';
+import { personalAwsComputeRouter } from '@/routers/aws-compute-router';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { organizationsRouter } from '@/routers/organizations/organization-router';
 import { testRouter } from '@/routers/test-router';
@@ -13,7 +14,6 @@ import { workspaceFoldersRouter } from '@/routers/workspace-folders-router';
 import { todosRouter } from '@/routers/todos-router';
 import { cloudAgentNextRouter } from '@/routers/cloud-agent-next-router';
 import { cloudAgentNextFailuresRouter } from '@/routers/cloud-agent-next-failures-router';
-import { appShellRouter } from '@/routers/app-shell-router';
 import { githubAppsRouter } from '@/routers/github-apps-router';
 import { gitlabRouter } from '@/routers/gitlab-router';
 import { platformIntegrationsRouter } from '@/routers/platform-integrations-router';
@@ -40,23 +40,30 @@ import { userFeedbackRouter } from '@/routers/user-feedback-router';
 import { feedbackRouter } from '@/routers/feedback-router';
 import { cloudAgentNextFeedbackRouter } from '@/routers/cloud-agent-next-feedback-router';
 import { kiloChatRouter } from '@/routers/kilo-chat-router';
+import { appShellRouter } from '@/routers/app-shell-router';
+import { maintenanceRouter } from '@/routers/maintenance-router';
 import { kiloclawRouter } from '@/routers/kiloclaw-router';
 import { modelsRouter } from '@/routers/models-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
 import { unifiedSessionsRouter } from '@/routers/unified-sessions-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
 import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
+import { requestLogsRouter } from '@/routers/request-logs-router';
 import { modelPreferencesRouter } from '@/routers/model-preferences-router';
 import { githubPrReviewRouter } from '@/routers/github-pr-review-router';
 import { providerReviewRouter } from '@/routers/provider-review-router';
 import { moderationRouter } from '@/routers/moderation-router';
 import { userExportsRouter } from '@/routers/user-exports-router';
+import { factoryRouter } from '@/routers/factory-router';
 import { spendAlertRouter } from '@/routers/spend-alert-router';
+import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks-router';
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import { personalVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
+import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
 export const rootRouter = createTRPCRouter({
   vercelCompute: personalVercelComputeRouter,
+  awsCompute: personalAwsComputeRouter,
   test: testRouter,
   organizations: organizationsRouter,
   debug: debugRouter,
@@ -68,7 +75,6 @@ export const rootRouter = createTRPCRouter({
   cliSessionsV2: cliSessionsV2Router,
   workspaceFolders: workspaceFoldersRouter,
   todos: todosRouter,
-  appShell: appShellRouter,
   githubApps: githubAppsRouter,
   gitlab: gitlabRouter,
   platformIntegrations: platformIntegrationsRouter,
@@ -97,20 +103,28 @@ export const rootRouter = createTRPCRouter({
   feedback: feedbackRouter,
   cloudAgentNextFeedback: cloudAgentNextFeedbackRouter,
   kiloChat: kiloChatRouter,
+  // Installed native builds reach the hand-off bridge through /api/trpc; the shell tRPC entry
+  // exposes the same procedure to its own bundled pages.
+  appShell: appShellRouter,
+  maintenance: maintenanceRouter,
   kiloclaw: kiloclawRouter,
   models: modelsRouter,
   codingPlans: codingPlansRouter,
   unifiedSessions: unifiedSessionsRouter,
   activeSessions: activeSessionsRouter,
   usageAnalytics: usageAnalyticsRouter,
+  requestLogs: requestLogsRouter,
   modelPreferences: modelPreferencesRouter,
   githubPrReview: githubPrReviewRouter,
   providerReview: providerReviewRouter,
   moderation: moderationRouter,
   userExports: userExportsRouter,
+  factory: factoryRouter,
   spendAlerts: spendAlertRouter,
+  customRouterBenchmarks: customRouterBenchmarksRouter,
   agentBriefing: agentBriefingRouter,
   computeBilling: computeBillingRouter,
+  customLlmDataConsent: customLlmDataConsentRouter,
 });
 // export type definition of API
 export type RootRouter = typeof rootRouter;

@@ -26,6 +26,31 @@ afterAll(async () => {
   await schemaTestDb.pool.end();
 });
 
+describe('kilocode_users pepper default', () => {
+  it('gives a new account a pepper so a rotation revokes every token it can mint', async () => {
+    const pepperUserId = `oauth/schema-pepper-${crypto.randomUUID()}`;
+    try {
+      const [user] = await schemaTestDb.db
+        .insert(schema.kilocode_users)
+        .values({
+          id: pepperUserId,
+          google_user_email: `${pepperUserId}@example.com`,
+          google_user_name: 'Schema pepper test',
+          google_user_image_url: '',
+          stripe_customer_id: `cus_${crypto.randomUUID()}`,
+        })
+        .returning();
+      expect(user.api_token_pepper).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+      );
+    } finally {
+      await schemaTestDb.db
+        .delete(schema.kilocode_users)
+        .where(eq(schema.kilocode_users.id, pepperUserId));
+    }
+  });
+});
+
 describe('cloud agent stacked workspace schema', () => {
   let userId: string;
   let otherUserId: string;
@@ -62,6 +87,27 @@ describe('cloud agent stacked workspace schema', () => {
     await schemaTestDb.db
       .delete(schema.organizations)
       .where(inArray(schema.organizations.id, [organizationId, otherOrganizationId]));
+  });
+
+  it('defaults worktrees to version 1 and preserves version 2 on tombstones', async () => {
+    const [legacy, workspace] = await schemaTestDb.db
+      .insert(schema.cloud_agent_worktrees)
+      .values([
+        { worktree_id: `worktree_${crypto.randomUUID()}`, kilo_user_id: userId },
+        { worktree_id: `worktree_${crypto.randomUUID()}`, kilo_user_id: userId, version: 2 },
+      ])
+      .returning();
+    expect(legacy?.version).toBe(1);
+    if (!workspace) throw new Error('Missing workspace after insert');
+    const [tombstone] = await schemaTestDb.db
+      .update(schema.cloud_agent_worktrees)
+      .set({
+        deletion_started_at: sql`now()`,
+        deletion_completed_at: sql`now()`,
+      })
+      .where(eq(schema.cloud_agent_worktrees.worktree_id, workspace.worktree_id))
+      .returning();
+    expect(tombstone?.version).toBe(2);
   });
 
   it('nulls a deleted worktree parent without losing the child base or sidebar position', async () => {
@@ -218,6 +264,283 @@ it('migration 0345 preserves retry safety around its concurrent indexes', () => 
   expect(statements[0]).toContain('CREATE TABLE "cloud_agent_user_settings"');
   expect(statements[0]).toContain('ADD COLUMN "base_sha" text;');
   expect(statements[0]).toMatch(/END IF;\s*END \$\$;$/);
+});
+
+it('migration 0370 keeps one busy-table lock per transaction', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0370_anthropic_user_profiles.sql'),
+    'utf8'
+  );
+  const chunks = migration
+    .split('--> statement-breakpoint')
+    .map(chunk => chunk.replace(/^\s*--.*$/gm, '').trim())
+    .filter(Boolean);
+
+  // Replay the transaction boundaries the migrator executes. It opens the first
+  // transaction itself, so chunks before the first COMMIT share one transaction,
+  // and every chunk outside a transaction is its own implicit transaction.
+  const transactions: string[][] = [[]];
+  let open = true;
+  for (const chunk of chunks) {
+    if (chunk === 'COMMIT;') {
+      open = false;
+      continue;
+    }
+    if (chunk === 'BEGIN;') {
+      transactions.push([]);
+      open = true;
+      continue;
+    }
+    if (open) transactions.at(-1)!.push(chunk);
+    else transactions.push([chunk]);
+  }
+
+  // The migrator inserts the recording row inside the transaction this last BEGIN opens.
+  expect(chunks.at(-1)).toBe('BEGIN;');
+
+  for (const statements of transactions) {
+    const alteredTables = ['kilocode_users', 'organizations'].filter(table =>
+      statements.some(statement => statement.includes(`ALTER TABLE "${table}"`))
+    );
+    // Waiting for a second busy table while holding a lock on the first deadlocks
+    // with live traffic that locks the same tables in the opposite order.
+    expect(alteredTables.length).toBeLessThanOrEqual(1);
+    if (alteredTables.length === 1) {
+      const lockTimeout = statements.findIndex(statement =>
+        statement.startsWith('SET LOCAL lock_timeout')
+      );
+      const alter = statements.findIndex(statement => statement.includes('ALTER TABLE'));
+      expect(lockTimeout).toBeGreaterThan(-1);
+      expect(lockTimeout).toBeLessThan(alter);
+    }
+  }
+
+  const alterStatements = chunks.filter(chunk =>
+    chunk.includes('ADD COLUMN "anthropic_user_profile_id" text;')
+  );
+  expect(alterStatements).toHaveLength(2);
+  for (const statement of alterStatements) {
+    // A guard on the column itself skips a retry without taking a lock on the table.
+    expect(statement).toContain('pg_attribute');
+    expect(statement).toContain('IF EXISTS');
+    expect(statement).toMatch(/END \$\$;$/);
+  }
+
+  const createTables = chunks.find(chunk =>
+    chunk.includes('CREATE TABLE "anthropic_user_profile_cleanup_state"')
+  );
+  expect(createTables).not.toContain('ALTER TABLE');
+});
+
+describe('migration 0455 makes the webhook event bodies nullable', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0455_webhook_events_v2_nullable_bodies.sql'),
+    'utf8'
+  );
+  const chunks = migration
+    .split('--> statement-breakpoint')
+    .map(chunk => chunk.replace(/^\s*--.*$/gm, '').trim())
+    .filter(Boolean);
+  const doBlock = chunks.find(chunk => chunk.includes('DO $$'));
+
+  it('retries the lock in its own short transaction', () => {
+    // Replay the transaction boundaries the migrator executes, as in the 0370 test.
+    const transactions: string[][] = [[]];
+    let open = true;
+    for (const chunk of chunks) {
+      if (chunk === 'COMMIT;') {
+        open = false;
+        continue;
+      }
+      if (chunk === 'BEGIN;') {
+        transactions.push([]);
+        open = true;
+        continue;
+      }
+      if (open) transactions.at(-1)!.push(chunk);
+      else transactions.push([chunk]);
+    }
+
+    // The migrator inserts the recording row inside the transaction this last BEGIN opens.
+    expect(chunks.at(-1)).toBe('BEGIN;');
+    expect(chunks.slice(0, 2)).toEqual(['COMMIT;', 'BEGIN;']);
+
+    const altering = transactions.filter(statements =>
+      statements.some(statement => statement.includes('ALTER TABLE "webhook_events_v2"'))
+    );
+    expect(altering).toHaveLength(1);
+    const statements = altering[0]!;
+    const lockTimeout = statements.findIndex(statement =>
+      statement.startsWith('SET LOCAL lock_timeout')
+    );
+    const alter = statements.findIndex(statement => statement.includes('ALTER TABLE'));
+    expect(lockTimeout).toBeGreaterThan(-1);
+    expect(lockTimeout).toBeLessThan(alter);
+
+    expect(doBlock).toBeDefined();
+    expect(statements.filter(statement => statement.includes('ALTER TABLE'))).toEqual([doBlock]);
+    expect(doBlock).toContain(
+      'ALTER TABLE "webhook_events_v2" ALTER COLUMN "payload" DROP NOT NULL;'
+    );
+    expect(doBlock).toContain(
+      'ALTER TABLE "webhook_events_v2" ALTER COLUMN "headers" DROP NOT NULL;'
+    );
+    // A guard on the catalog skips a retry without taking a lock on the table.
+    expect(doBlock).toContain('pg_attribute');
+    expect(doBlock).toContain('attnotnull');
+    expect(doBlock).toContain('lock_not_available');
+    expect(doBlock).toMatch(/END \$\$;$/);
+  });
+
+  it('leaves payload and headers nullable on the table and every partition', async () => {
+    const columns = await schemaTestDb.db.execute<{
+      relation: string;
+      name: string;
+      not_null: boolean;
+    }>(sql`
+      SELECT attrelid::regclass::text AS relation, attname AS name, attnotnull AS not_null
+      FROM pg_attribute
+      WHERE attrelid IN (
+          SELECT 'public.webhook_events_v2'::regclass
+          UNION ALL
+          SELECT inhrelid FROM pg_inherits WHERE inhparent = 'public.webhook_events_v2'::regclass
+        )
+        AND attname IN ('payload', 'headers')
+        AND NOT attisdropped
+    `);
+    const parent = columns.rows.filter(column => column.relation === 'webhook_events_v2');
+    expect(parent.map(column => column.name).sort()).toEqual(['headers', 'payload']);
+    expect(columns.rows.filter(column => column.not_null)).toEqual([]);
+  });
+
+  it('takes no lock on a retry and stores NULL bodies', async () => {
+    const rollback = new Error('rollback webhook_events_v2 migration retry');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        await tx.execute(sql.raw(doBlock!));
+
+        const locks = await tx.execute<{ mode: string }>(sql`
+          SELECT mode FROM pg_locks
+          WHERE pid = pg_backend_pid()
+            AND locktype = 'relation'
+            AND relation = 'public.webhook_events_v2'::regclass
+            AND mode = 'AccessExclusiveLock'
+        `);
+        expect(locks.rows).toEqual([]);
+
+        // A partition far from the live ones, so the insert does not depend on provisioning.
+        await tx.execute(sql`
+          CREATE TABLE webhook_events_v2_migration_test PARTITION OF webhook_events_v2
+          FOR VALUES FROM ('2099-01-01 00:00:00+00') TO ('2099-01-02 00:00:00+00')
+        `);
+        const inserted = await tx.execute<{ payload: unknown; headers: unknown }>(sql`
+          INSERT INTO webhook_events_v2
+            (platform, event_type, event_signature, owned_by_organization_id, created_at)
+          VALUES
+            ('github', 'push', ${`sig-${crypto.randomUUID()}`}, ${crypto.randomUUID()}::uuid,
+             '2099-01-01 12:00:00+00')
+          RETURNING payload, headers
+        `);
+        expect(inserted.rows).toEqual([{ payload: null, headers: null }]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+});
+
+it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usage', async () => {
+  const result = await schemaTestDb.db.execute<{ reloptions: string[] | null }>(sql`
+    SELECT reloptions FROM pg_class WHERE oid = to_regclass('public.microdollar_usage')
+  `);
+  expect(result.rows[0]?.reloptions).toEqual(
+    expect.arrayContaining([
+      'autovacuum_vacuum_insert_scale_factor=0',
+      'autovacuum_vacuum_insert_threshold=500000',
+    ])
+  );
+});
+
+it('migration 0436 freezes usage rows early and throttles their vacuum', async () => {
+  const result = await schemaTestDb.db.execute<{
+    relname: string;
+    reloptions: string[] | null;
+  }>(sql`
+    SELECT relname, reloptions FROM pg_class
+    WHERE oid IN (
+      to_regclass('public.microdollar_usage'),
+      to_regclass('public.microdollar_usage_metadata')
+    )
+  `);
+  const byName = new Map(result.rows.map(row => [row.relname, row.reloptions]));
+  const expected = expect.arrayContaining([
+    'autovacuum_vacuum_insert_scale_factor=0',
+    'autovacuum_vacuum_insert_threshold=500000',
+    'autovacuum_freeze_min_age=0',
+    'autovacuum_vacuum_cost_delay=20',
+  ]);
+
+  expect(byName.get('microdollar_usage')).toEqual(expected);
+  expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
+});
+
+it('migration 0463 drops the unused abuse classification index', async () => {
+  const result = await schemaTestDb.db.execute<{ index: string | null }>(sql`
+    SELECT to_regclass('public.idx_abuse_classification')::text AS index
+  `);
+  expect(result.rows).toEqual([{ index: null }]);
+});
+
+it('migration 0464 drops the abuse classification column and the index that carried it', async () => {
+  const result = await schemaTestDb.db.execute<{
+    agg_index: string | null;
+    usage_column: boolean;
+    view_column: boolean;
+    has_usage_default: string | null;
+    has_usage_not_null: boolean | null;
+  }>(sql`
+    SELECT
+      to_regclass('public.idx_kilo_user_id_abuse_agg1')::text AS agg_index,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage'
+          AND column_name = 'abuse_classification'
+      ) AS usage_column,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage_view'
+          AND column_name = 'abuse_classification'
+      ) AS view_column,
+      (SELECT column_default FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_default,
+      (SELECT is_nullable = 'NO' FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_not_null
+  `);
+  expect(result.rows).toEqual([
+    {
+      agg_index: null,
+      usage_column: false,
+      view_column: false,
+      has_usage_default: 'false',
+      has_usage_not_null: true,
+    },
+  ]);
+});
+
+it('migration 0462 builds the production microdollar_usage organization index', async () => {
+  const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
+    SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid
+    FROM pg_index x
+    WHERE x.indexrelid = to_regclass('public.idx_microdollar_usage_org_created_at')
+  `);
+  expect(result.rows).toEqual([
+    {
+      indexdef:
+        'CREATE INDEX idx_microdollar_usage_org_created_at ON public.microdollar_usage USING btree (organization_id, created_at) WHERE (organization_id IS NOT NULL)',
+      indisvalid: true,
+    },
+  ]);
 });
 
 it('migration 0345 backfills old owners and folders to activity and copies built-in agent overrides', async () => {
@@ -917,8 +1240,8 @@ describe('database schema', () => {
     await schemaTestDb.db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
       const plan = await tx.execute(sql`
-        EXPLAIN SELECT * FROM ${schema.enkrypt_usage}
-        WHERE ${schema.enkrypt_usage.microdollar_usage_id} = ${crypto.randomUUID()}::uuid
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.microdollar_usage_id} = ${crypto.randomUUID()}::uuid
       `);
       expect(JSON.stringify(plan.rows)).toContain('Index Cond: (microdollar_usage_id =');
     });
@@ -928,10 +1251,21 @@ describe('database schema', () => {
     await schemaTestDb.db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
       const plan = await tx.execute(sql`
-        EXPLAIN SELECT * FROM ${schema.enkrypt_usage}
-        WHERE ${schema.enkrypt_usage.kilo_user_id} = 'oauth/enkrypt-index-test'
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.user_numeric_id} = 987654321
       `);
-      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (kilo_user_id =');
+      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (user_numeric_id =');
+    });
+  });
+
+  it('indexes Enkrypt usage lookups by organization across monthly partitions', async () => {
+    await schemaTestDb.db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      const plan = await tx.execute(sql`
+        EXPLAIN SELECT * FROM ${schema.enkrypt_usage_v2}
+        WHERE ${schema.enkrypt_usage_v2.organization_numeric_id} = 987654321
+      `);
+      expect(JSON.stringify(plan.rows)).toContain('Index Cond: (organization_numeric_id =');
     });
   });
 
@@ -939,73 +1273,136 @@ describe('database schema', () => {
     const partitioning = await schemaTestDb.db.execute(sql`
       SELECT pg_get_partkeydef(partrelid) AS key
       FROM pg_partitioned_table
-      WHERE partrelid = 'public.enkrypt_usage'::regclass
+      WHERE partrelid = 'public.enkrypt_usage_v2'::regclass
     `);
     expect(partitioning.rows).toEqual([{ key: 'RANGE (created_at)' }]);
 
     const rollback = new Error('rollback Enkrypt partition fixtures');
     await expect(
       schemaTestDb.db.transaction(async tx => {
-        const [apiKind] = await tx
-          .insert(schema.api_kind)
-          .values({ api_kind: 'chat_completions' })
-          .onConflictDoUpdate({
-            target: schema.api_kind.api_kind,
-            set: { api_kind: 'chat_completions' },
-          })
-          .returning();
-        const [decision] = await tx
-          .insert(schema.enkrypt_usage_decision)
-          .values({ decision: 'allowed' })
-          .onConflictDoUpdate({
-            target: schema.enkrypt_usage_decision.decision,
-            set: { decision: 'allowed' },
-          })
-          .returning();
-        if (!apiKind || !decision) throw new Error('Missing Enkrypt lookup fixtures');
-
         const now = new Date();
         const timestamps = [0, 1].map(offset =>
           new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1)).toISOString()
         );
         const usage = {
           id: crypto.randomUUID(),
-          organization_id: crypto.randomUUID(),
-          kilo_user_id: 'oauth/enkrypt-partition-test',
           microdollar_usage_id: crypto.randomUUID(),
-          api_kind_id: apiKind.api_kind_id,
-          decision_id: decision.decision_id,
+          organization_numeric_id: 987654321,
+          user_numeric_id: 987654321,
+          session_numeric_id: null,
+          requested_model_id: null,
+          project_id: null,
+          decision_id: 1,
+          guardrail_id: 1,
           charged_microdollars: 100,
+          enkrypt_credits_cost: 1,
+          latency_ms: 10,
+          scanned_characters: 100,
+          fired_detector_ids: null,
         };
         await tx
-          .insert(schema.enkrypt_usage)
+          .insert(schema.enkrypt_usage_v2)
           .values(timestamps.map(created_at => ({ ...usage, created_at })));
         const partitions = await tx.execute(sql`
           SELECT tableoid::regclass::text AS name
-          FROM ${schema.enkrypt_usage}
-          WHERE ${schema.enkrypt_usage.id} = ${usage.id}
-          ORDER BY ${schema.enkrypt_usage.created_at}
+          FROM ${schema.enkrypt_usage_v2}
+          WHERE ${schema.enkrypt_usage_v2.id} = ${usage.id}
+          ORDER BY ${schema.enkrypt_usage_v2.created_at}
         `);
         expect(partitions.rows).toEqual(
           timestamps.map(timestamp => ({
-            name: `enkrypt_usage_${timestamp.slice(0, 7).replace('-', '_')}`,
+            name: `enkrypt_usage_v2_${timestamp.slice(0, 7).replace('-', '_')}`,
           }))
         );
         await expect(
           tx.transaction(nested =>
-            nested.insert(schema.enkrypt_usage).values({ ...usage, created_at: timestamps[0] })
+            nested.insert(schema.enkrypt_usage_v2).values({ ...usage, created_at: timestamps[0] })
           )
-        ).rejects.toThrow();
-        await expect(
-          tx.transaction(nested =>
-            nested.insert(schema.enkrypt_usage).values({
-              ...usage,
-              id: crypto.randomUUID(),
-              decision_id: -1,
-              created_at: timestamps[0],
-            })
-          )
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          cause: {
+            code: '23505',
+            constraint: `enkrypt_usage_v2_${timestamps[0].slice(0, 7).replace('-', '_')}_pkey`,
+          },
+        });
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('enforces NOT NULL on exactly the required Enkrypt usage columns and accepts NULL on the rest', async () => {
+    const columns = await schemaTestDb.db.execute(sql`
+      SELECT attname AS name, attnotnull AS not_null
+      FROM pg_attribute
+      WHERE attrelid = 'public.enkrypt_usage_v2'::regclass AND attnum > 0 AND NOT attisdropped
+      ORDER BY attnum
+    `);
+    const notNullColumns = [
+      'id',
+      'created_at',
+      'charged_microdollars',
+      'organization_numeric_id',
+      'user_numeric_id',
+      'decision_id',
+      'guardrail_id',
+    ] as const;
+    const nullableColumns = [
+      'session_numeric_id',
+      'microdollar_usage_id',
+      'requested_model_id',
+      'project_id',
+      'enkrypt_credits_cost',
+      'latency_ms',
+      'scanned_characters',
+      'fired_detector_ids',
+    ] as const;
+    expect(
+      columns.rows
+        .filter(column => column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...notNullColumns].sort());
+    expect(
+      columns.rows
+        .filter(column => !column.not_null)
+        .map(column => column.name)
+        .sort()
+    ).toEqual([...nullableColumns].sort());
+
+    const rollback = new Error('rollback Enkrypt NOT NULL fixtures');
+    await expect(
+      schemaTestDb.db.transaction(async tx => {
+        const usage = {
+          id: crypto.randomUUID(),
+          microdollar_usage_id: crypto.randomUUID(),
+          organization_numeric_id: 987654321,
+          user_numeric_id: 987654321,
+          session_numeric_id: 1,
+          requested_model_id: 1,
+          project_id: 1,
+          decision_id: 1,
+          guardrail_id: 1,
+          charged_microdollars: 100,
+          enkrypt_credits_cost: 1,
+          latency_ms: 10,
+          scanned_characters: 100,
+          fired_detector_ids: [1],
+        };
+        // A NULL `created_at` is rejected earlier, as a row no partition accepts (23514).
+        for (const column of notNullColumns.filter(column => column !== 'created_at')) {
+          await expect(
+            tx.transaction(nested =>
+              nested.insert(schema.enkrypt_usage_v2).values({ ...usage, [column]: null as never })
+            )
+          ).rejects.toMatchObject({ cause: { code: '23502', column } });
+        }
+
+        const nulls = Object.fromEntries(nullableColumns.map(column => [column, null]));
+        await tx.insert(schema.enkrypt_usage_v2).values({ ...usage, ...nulls });
+        const [stored] = await tx
+          .select()
+          .from(schema.enkrypt_usage_v2)
+          .where(eq(schema.enkrypt_usage_v2.id, usage.id));
+        expect(stored).toMatchObject(nulls);
         throw rollback;
       })
     ).rejects.toBe(rollback);
@@ -1607,6 +2004,189 @@ describe('database schema', () => {
           .where(eq(schema.kilocode_users.id, userId));
       }
     });
+
+    it('rejects a draft target on an environment that is not a draft', async () => {
+      const userId = `schema-env-draft-target-${crypto.randomUUID()}`;
+      await schemaTestDb.db.insert(schema.kilocode_users).values({
+        id: userId,
+        google_user_email: `${userId}@example.com`,
+        google_user_name: 'Schema env draft test',
+        google_user_image_url: '',
+        stripe_customer_id: `cus_${crypto.randomUUID()}`,
+      });
+
+      try {
+        const [target] = await schemaTestDb.db
+          .insert(schema.cloud_agent_environments)
+          .values({
+            owned_by_user_id: userId,
+            name: 'target',
+            platform: 'github',
+            repo_full_name: 'acme/widgets',
+          })
+          .returning({ id: schema.cloud_agent_environments.id });
+
+        await expect(
+          schemaTestDb.db.insert(schema.cloud_agent_environments).values({
+            owned_by_user_id: userId,
+            name: 'not-a-draft',
+            platform: 'github',
+            repo_full_name: 'acme/other',
+            draft_for_environment_id: target.id,
+          })
+        ).rejects.toMatchObject({
+          cause: { constraint: 'cloud_agent_environments_draft_target_check' },
+        });
+
+        await schemaTestDb.db.insert(schema.cloud_agent_environments).values({
+          owned_by_user_id: userId,
+          name: 'draft',
+          repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+          is_draft: true,
+          draft_for_environment_id: target.id,
+        });
+      } finally {
+        await schemaTestDb.db
+          .delete(schema.cloud_agent_environments)
+          .where(eq(schema.cloud_agent_environments.owned_by_user_id, userId));
+        await schemaTestDb.db
+          .delete(schema.kilocode_users)
+          .where(eq(schema.kilocode_users.id, userId));
+      }
+    });
+  });
+
+  describe('cloud agent environment setup runs', () => {
+    it('enforces exactly one owner and a known status', async () => {
+      const userId = `schema-setup-owner-${crypto.randomUUID()}`;
+      await schemaTestDb.db.insert(schema.kilocode_users).values({
+        id: userId,
+        google_user_email: `${userId}@example.com`,
+        google_user_name: 'Schema setup run test',
+        google_user_image_url: '',
+        stripe_customer_id: `cus_${crypto.randomUUID()}`,
+      });
+      const [organization] = await schemaTestDb.db
+        .insert(schema.organizations)
+        .values({ name: `Schema setup org ${crypto.randomUUID()}` })
+        .returning({ id: schema.organizations.id });
+
+      const runValues = {
+        created_by_user_id: userId,
+        data: schema.environmentSetupRunDataSchema.parse({
+          requirements: 'Set up the local dev stack.',
+          model: 'anthropic/claude-sonnet-4',
+          launch_repo_full_name: 'acme/widgets',
+        }),
+      } satisfies Partial<typeof schema.cloud_agent_environment_setup_runs.$inferInsert>;
+
+      try {
+        await expect(
+          schemaTestDb.db.insert(schema.cloud_agent_environment_setup_runs).values({
+            ...runValues,
+            owned_by_user_id: userId,
+            owned_by_organization_id: organization.id,
+          })
+        ).rejects.toMatchObject({
+          cause: { constraint: 'env_setup_runs_owner_check' },
+        });
+
+        await expect(
+          schemaTestDb.db.insert(schema.cloud_agent_environment_setup_runs).values(runValues)
+        ).rejects.toMatchObject({
+          cause: { constraint: 'env_setup_runs_owner_check' },
+        });
+
+        await expect(
+          schemaTestDb.db.execute(sql`
+            INSERT INTO cloud_agent_environment_setup_runs
+              (owned_by_user_id, created_by_user_id, data, status)
+            VALUES
+              (${userId}, ${userId}, ${JSON.stringify(runValues.data)}::jsonb, 'unknown')
+          `)
+        ).rejects.toMatchObject({
+          cause: { constraint: 'env_setup_runs_status_check' },
+        });
+      } finally {
+        await schemaTestDb.db
+          .delete(schema.cloud_agent_environment_setup_runs)
+          .where(
+            eq(schema.cloud_agent_environment_setup_runs.owned_by_organization_id, organization.id)
+          );
+        await schemaTestDb.db
+          .delete(schema.cloud_agent_environment_setup_runs)
+          .where(eq(schema.cloud_agent_environment_setup_runs.owned_by_user_id, userId));
+        await schemaTestDb.db
+          .delete(schema.organizations)
+          .where(eq(schema.organizations.id, organization.id));
+        await schemaTestDb.db
+          .delete(schema.kilocode_users)
+          .where(eq(schema.kilocode_users.id, userId));
+      }
+    });
+
+    it('allows one open run per target and any number of finished runs', async () => {
+      const userId = `schema-setup-open-${crypto.randomUUID()}`;
+      await schemaTestDb.db.insert(schema.kilocode_users).values({
+        id: userId,
+        google_user_email: `${userId}@example.com`,
+        google_user_name: 'Schema setup open test',
+        google_user_image_url: '',
+        stripe_customer_id: `cus_${crypto.randomUUID()}`,
+      });
+
+      try {
+        const [target] = await schemaTestDb.db
+          .insert(schema.cloud_agent_environments)
+          .values({
+            owned_by_user_id: userId,
+            name: 'target',
+            platform: 'github',
+            repo_full_name: 'acme/widgets',
+          })
+          .returning({ id: schema.cloud_agent_environments.id });
+
+        const runValues = {
+          owned_by_user_id: userId,
+          created_by_user_id: userId,
+          target_environment_id: target.id,
+          data: schema.environmentSetupRunDataSchema.parse({
+            requirements: 'Set up the local dev stack.',
+            model: 'anthropic/claude-sonnet-4',
+            launch_repo_full_name: 'acme/widgets',
+          }),
+        } satisfies Partial<typeof schema.cloud_agent_environment_setup_runs.$inferInsert>;
+
+        await schemaTestDb.db
+          .insert(schema.cloud_agent_environment_setup_runs)
+          .values({ ...runValues, status: 'running' });
+
+        await expect(
+          schemaTestDb.db
+            .insert(schema.cloud_agent_environment_setup_runs)
+            .values({ ...runValues, status: 'verifying' })
+        ).rejects.toMatchObject({
+          cause: { constraint: 'UQ_env_setup_runs_open_target' },
+        });
+
+        await schemaTestDb.db
+          .insert(schema.cloud_agent_environment_setup_runs)
+          .values({ ...runValues, status: 'published' });
+        await schemaTestDb.db
+          .insert(schema.cloud_agent_environment_setup_runs)
+          .values({ ...runValues, status: 'cancelled' });
+      } finally {
+        await schemaTestDb.db
+          .delete(schema.cloud_agent_environment_setup_runs)
+          .where(eq(schema.cloud_agent_environment_setup_runs.owned_by_user_id, userId));
+        await schemaTestDb.db
+          .delete(schema.cloud_agent_environments)
+          .where(eq(schema.cloud_agent_environments.owned_by_user_id, userId));
+        await schemaTestDb.db
+          .delete(schema.kilocode_users)
+          .where(eq(schema.kilocode_users.id, userId));
+      }
+    });
   });
 
   /**
@@ -1856,6 +2436,7 @@ describe('database schema', () => {
         'usage_prompt_prefixes',
         'posthog',
         'substack',
+        'iterable',
         'anonymize',
         'pylon_reply',
         'pylon_finalize',
@@ -1987,6 +2568,7 @@ describe('database schema', () => {
       ],
       CustomRouterBaseRouter: ['efficient', 'frontier'],
       CustomRouterMode: ['cost_per_accuracy', 'best_accuracy', 'cheapest'],
+      BitbucketGrantRetirementPlatform: ['bitbucketWorkspace', 'bitbucketCodeReview'],
     };
 
     const actualEnumValues: Record<string, string[]> = {};
@@ -3008,5 +3590,21 @@ describe('user deletion queue invariants', () => {
         cause: { constraint: 'user_deletion_steps_manual_evidence_check' },
       });
     });
+  });
+});
+
+describe('sandbox operation ledger schema', () => {
+  it('has a valid expiry index limited to sandbox v1 receipts', async () => {
+    const { rows } = await schemaTestDb.db.execute(sql`
+      SELECT idx.indisvalid AS valid,
+        pg_get_indexdef(idx.indexrelid, 1, true) AS column_name,
+        pg_get_expr(idx.indpred, idx.indrelid) AS predicate
+      FROM pg_index idx
+      WHERE idx.indrelid = 'public.operation_ledgers'::regclass
+        AND idx.indexrelid = 'public."IDX_operation_ledgers_sandbox_v1_expires_at"'::regclass
+    `);
+    expect(rows).toEqual([
+      { valid: true, column_name: 'expires_at', predicate: "(domain = 'sandbox_v1'::text)" },
+    ]);
   });
 });

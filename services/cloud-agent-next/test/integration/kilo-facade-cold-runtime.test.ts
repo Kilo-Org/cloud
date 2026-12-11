@@ -33,6 +33,12 @@ import {
   TEST_SESSION_INGEST_ROOTS_KEY,
   type TestSessionIngestRoot,
 } from './helpers/session-ingest-double.js';
+import {
+  clearTestSessionSyncState,
+  readTestSessionSyncRequests,
+  writeTestSessionSyncSummaries,
+  type TestSessionSyncListRequest,
+} from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
@@ -43,6 +49,8 @@ const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDB
 
 const USER_ID = 'user_cold_runtime';
 const ORG_ID = 'org_cold_runtime';
+/** A tenant fence names an organization by its UUID. */
+const ORG_TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const KILO_TOKEN = FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN;
 
 const userId = USER_ID;
@@ -235,6 +243,55 @@ function clearRoots(): Promise<void> {
   });
 }
 
+function clearSessionSync(): Promise<void> {
+  const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
+  return runInDurableObject(facade, async (_instance, state) => {
+    await clearTestSessionSyncState(state.storage);
+  });
+}
+
+/** Seeds the Session Sync summary index the facade's real root reader lists per tenant. */
+function seedSessionSyncSummary(summary: {
+  kiloSessionId: string;
+  cloudAgentSessionId: string;
+  tenant: TestSessionSyncListRequest['tenant'];
+  title?: string;
+}): Promise<void> {
+  const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
+  return runInDurableObject(facade, async (_instance, state) => {
+    await writeTestSessionSyncSummaries(state.storage, [
+      {
+        sessionID: summary.kiloSessionId,
+        tenant: summary.tenant,
+        title: summary.title ?? null,
+        status: 'idle',
+        statusUpdatedAt: null,
+        createdAt: 1,
+        updatedAt: 2,
+        lastActivityAt: 2,
+        cloudAgentSessionId: summary.cloudAgentSessionId,
+        createdOnPlatform: 'cloud-agent-web',
+      },
+    ]);
+  });
+}
+
+function readSessionSyncRequests(): Promise<TestSessionSyncListRequest[]> {
+  const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
+  return runInDurableObject(facade, async (_instance, state) =>
+    readTestSessionSyncRequests(state.storage)
+  );
+}
+
+function unbindSessionSync(): Promise<void> {
+  const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
+  return runInDurableObject(facade, async instance => {
+    const bindings = instance.env as { SESSION_SYNC?: unknown; STS?: unknown };
+    delete bindings.SESSION_SYNC;
+    delete bindings.STS;
+  });
+}
+
 async function readRootCount(): Promise<number> {
   const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
   return runInDurableObject(facade, async (_instance, state) => {
@@ -252,12 +309,63 @@ function facadeRequestWithQuery(path: string, query: string): Promise<Response> 
   return SELF.fetch(`http://worker.test/kilo-test${path}?userId=${userId}&${query}`);
 }
 
+function facadeRequestInTenant(path: string, tenantOrganizationId: string): Promise<Response> {
+  const separator = path.includes('?') ? '&' : '?';
+  return SELF.fetch(`http://worker.test/kilo-test${path}${separator}userId=${userId}`, {
+    headers: { 'x-kilo-facade-tenant': tenantOrganizationId },
+  });
+}
+
 afterEach(async () => {
   await clearRoots().catch(() => undefined);
+  await clearSessionSync().catch(() => undefined);
   await reset();
 });
 
 describe('hosted session cold reads', { timeout: 30_000 }, () => {
+  it('reads v2 DO history without starting a sandbox or a billing interval', async () => {
+    const cold = await registerColdSession();
+    await seedRoot({ kiloSessionId, cloudAgentSessionId });
+    const source = {
+      version: 'v2',
+      session: {
+        id: kiloSessionId,
+        location: { directory: '/workspace/private' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    await cold.stub.onEvents({
+      events: [
+        { type: 'conversation.source', properties: { sessionID: kiloSessionId, source } },
+        {
+          type: 'conversation.message.updated',
+          properties: {
+            sessionID: kiloSessionId,
+            source,
+            message: {
+              id: 'msg_cold_history',
+              type: 'user',
+              text: 'durable transcript',
+              time: { created: 1 },
+            },
+          },
+        },
+      ],
+    });
+    const response = await facadeRequest(`/kilo/session/${kiloSessionId}/message?limit=1`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([
+      {
+        info: { id: 'msg_cold_history', role: 'user' },
+        parts: [{ id: 'msg_cold_history_000000', type: 'text', text: 'durable transcript' }],
+      },
+    ]);
+    expect(cold.provider.createCalls).toBe(0);
+    expect(cold.provider.launchEnvs).toHaveLength(0);
+    expect(cold.meter.recordStartInputs).toHaveLength(0);
+    await expect(readBillingContext(cold.sandboxStub)).resolves.toBeUndefined();
+  });
+
   it('serves discovery, detail, transcript and attach without allocating compute or billing', async () => {
     const cold = await registerColdSession();
     try {
@@ -267,12 +375,25 @@ describe('hosted session cold reads', { timeout: 30_000 }, () => {
         title: 'cold session',
         createdOnPlatform: 'desktop',
       });
+      await seedSessionSyncSummary({
+        kiloSessionId,
+        cloudAgentSessionId,
+        tenant: { type: 'user', id: userId },
+        title: 'cold session',
+      });
       expect(await readRootCount()).toBe(1);
 
+      // The root list reads Session Sync with the caller's personal tenant and then joins the
+      // workspace registry. This fixture binds no database, so the real join fails closed
+      // instead of answering from the retired ingest list above.
       const listed = await facadeRequest('/kilo/session?limit=10');
-      expect(listed.status).toBe(200);
-      const listedBodies = (await listed.json()) as { id: string }[];
-      expect(listedBodies.map(session => session.id)).toContain(kiloSessionId);
+      expect(listed.status).toBe(503);
+      await expect(listed.json()).resolves.toEqual({
+        error: 'Session Sync summaries are unavailable',
+      });
+      expect(await readSessionSyncRequests()).toEqual([
+        { tenant: { type: 'user', id: userId }, cloudAgentOnly: true },
+      ]);
 
       const directory = encodeURIComponent(publicDirectory);
       const attached = await facadeRequestWithQuery('/kilo/event', `directory=${directory}`);
@@ -300,6 +421,25 @@ describe('hosted session cold reads', { timeout: 30_000 }, () => {
       expect(cold.provider.launchEnvs).toHaveLength(0);
       expect(cold.meter.recordStartInputs).toHaveLength(0);
       await expect(readBillingContext(cold.sandboxStub)).resolves.toBeUndefined();
+    } finally {
+      await clearRoots();
+    }
+  });
+
+  it('reads the root list in the bound organization tenant and never in the personal index', async () => {
+    await seedRoot({ kiloSessionId, cloudAgentSessionId, title: 'cold session' });
+    await seedSessionSyncSummary({
+      kiloSessionId,
+      cloudAgentSessionId,
+      tenant: { type: 'organization', id: ORG_TENANT_ID },
+      title: 'organization chat',
+    });
+    try {
+      const listed = await facadeRequestInTenant('/kilo/session', ORG_TENANT_ID);
+      expect(listed.status).toBe(503);
+      expect(await readSessionSyncRequests()).toEqual([
+        { tenant: { type: 'organization', id: ORG_TENANT_ID }, cloudAgentOnly: true },
+      ]);
     } finally {
       await clearRoots();
     }
@@ -441,5 +581,23 @@ describe('hosted session cold reads', { timeout: 30_000 }, () => {
     expect(
       afterReplay.messages.filter(entry => entry.messageId === firstMessage.messageId)
     ).toHaveLength(1);
+  });
+
+  // Last in the file: it removes the facade's Session Sync bindings, which this instance keeps.
+  it('fails closed for a personal caller and never lists the retired ingest roots', async () => {
+    await seedRoot({ kiloSessionId, cloudAgentSessionId, title: 'retired root' });
+    await unbindSessionSync();
+    try {
+      const listed = await facadeRequest('/kilo/session?limit=10');
+
+      expect(listed.status).toBe(503);
+      await expect(listed.json()).resolves.toEqual({
+        error: 'Session Sync summaries are unavailable',
+      });
+      // A retired-list answer would have carried the seeded root with a 200.
+      expect(await readSessionSyncRequests()).toEqual([]);
+    } finally {
+      await clearRoots();
+    }
   });
 });

@@ -13,7 +13,6 @@ vi.mock('cloudflare:workers', () => ({
 
 vi.mock('./lifecycle.js', () => ({
   runSweep: vi.fn(),
-  processTrialInactivityStopCandidate: vi.fn(),
   processCommitRetirementGuardPage: vi.fn(),
   processCreditRenewalDiscovery: vi.fn(),
   processCreditRenewalItem: vi.fn(),
@@ -34,7 +33,6 @@ import {
   processCreditRenewalItem,
   processOrganizationTrialExpiryPage,
   processTrialExpiryPage,
-  processTrialInactivityStopCandidate,
   recordCreditRenewalTerminalFailure,
   runSweep,
 } from './lifecycle.js';
@@ -59,20 +57,14 @@ type QueueMessage = {
 function createEnv(): {
   env: BillingWorkerEnv;
   lifecycleSend: ReturnType<typeof vi.fn>;
-  trialInactivitySend: ReturnType<typeof vi.fn>;
 } {
   const lifecycleSend = vi.fn(async () => undefined);
-  const trialInactivitySend = vi.fn(async () => undefined);
   return {
     env: {
       HYPERDRIVE: { connectionString: 'postgres://test' },
       LIFECYCLE_QUEUE: {
         send: lifecycleSend,
       } as unknown as BillingWorkerEnv['LIFECYCLE_QUEUE'],
-      TRIAL_INACTIVITY_QUEUE: {
-        send: trialInactivitySend,
-        sendBatch: vi.fn(),
-      } as unknown as BillingWorkerEnv['TRIAL_INACTIVITY_QUEUE'],
       KILOCLAW: {
         fetch: vi.fn(),
       },
@@ -82,12 +74,8 @@ function createEnv(): {
       STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: 'price_legacy_commit',
       STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: 'price_current_standard',
       STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: 'price_current_commit',
-      INTERNAL_API_SECRET: 'internal-api-secret',
-      TRIAL_INACTIVITY_STOP_ENABLED: 'false',
-      TRIAL_INACTIVITY_STOP_DRY_RUN: 'true',
     },
     lifecycleSend,
-    trialInactivitySend,
   };
 }
 
@@ -116,12 +104,6 @@ describe('kiloclaw billing worker handler', () => {
       commit_retirement_guard_candidates: 0,
       commit_retirement_guard_requests: 0,
       interrupted_auto_resume_requests: 0,
-      trial_inactivity_candidates: 0,
-      trial_inactivity_batches: 0,
-      trial_inactivity_batch_fallbacks: 0,
-      trial_inactivity_stop_messages_enqueued: 0,
-      trial_inactivity_stops: 0,
-      trial_inactivity_dry_run_candidates: 0,
       trial_warnings: 0,
       earlybird_warnings: 0,
       sweep1_trial_expiry: 0,
@@ -140,7 +122,6 @@ describe('kiloclaw billing worker handler', () => {
       errors: 0,
     };
     vi.mocked(runSweep).mockResolvedValue(emptySummary);
-    vi.mocked(processTrialInactivityStopCandidate).mockResolvedValue(emptySummary);
     vi.mocked(processCreditRenewalDiscovery).mockResolvedValue(emptySummary);
     vi.mocked(processCreditRenewalItem).mockResolvedValue(emptySummary);
     vi.mocked(processCommitRetirementGuardPage).mockResolvedValue({
@@ -159,7 +140,7 @@ describe('kiloclaw billing worker handler', () => {
   });
 
   it('enqueues the first lifecycle sweep on the hourly cron', async () => {
-    const { env, lifecycleSend, trialInactivitySend } = createEnv();
+    const { env, lifecycleSend } = createEnv();
 
     await handler.scheduled?.(
       { cron: '0 * * * *' } as ScheduledController,
@@ -171,11 +152,10 @@ describe('kiloclaw billing worker handler', () => {
     expect(lifecycleSend).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'lifecycle', sweep: 'credit_renewal' })
     );
-    expect(trialInactivitySend).not.toHaveBeenCalled();
   });
 
   it('enqueues standalone instance destruction on the quarter-hourly cron', async () => {
-    const { env, lifecycleSend, trialInactivitySend } = createEnv();
+    const { env, lifecycleSend } = createEnv();
 
     await handler.scheduled?.(
       { cron: '5,20,35,50 * * * *' } as ScheduledController,
@@ -190,7 +170,6 @@ describe('kiloclaw billing worker handler', () => {
         sweep: 'instance_destruction',
       })
     );
-    expect(trialInactivitySend).not.toHaveBeenCalled();
 
     const record = findLogRecord('Enqueued standalone instance destruction sweep');
     expect(record).toMatchObject({
@@ -207,50 +186,8 @@ describe('kiloclaw billing worker handler', () => {
     );
   });
 
-  it('enqueues the daily trial inactivity run on the daily cron when enabled', async () => {
-    const { env, lifecycleSend, trialInactivitySend } = createEnv();
-    env.TRIAL_INACTIVITY_STOP_ENABLED = 'true';
-
-    await handler.scheduled?.(
-      { cron: '0 8 * * *' } as ScheduledController,
-      env,
-      {} as ExecutionContext
-    );
-
-    expect(trialInactivitySend).toHaveBeenCalledTimes(1);
-    expect(trialInactivitySend).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'trial_inactivity_stop', sweep: 'trial_inactivity_stop' })
-    );
-    expect(lifecycleSend).not.toHaveBeenCalled();
-    expect(findLogRecord('Enqueued daily trial inactivity kickoff')).toMatchObject({
-      event: 'run_started',
-      outcome: 'started',
-      dryRun: true,
-    });
-  });
-
-  it('logs and skips the daily trial inactivity cron when disabled', async () => {
-    const { env, lifecycleSend, trialInactivitySend } = createEnv();
-
-    await handler.scheduled?.(
-      { cron: '0 8 * * *' } as ScheduledController,
-      env,
-      {} as ExecutionContext
-    );
-
-    expect(trialInactivitySend).not.toHaveBeenCalled();
-    expect(lifecycleSend).not.toHaveBeenCalled();
-    expect(
-      findLogRecord('Skipping daily trial inactivity kickoff because feature is disabled')
-    ).toMatchObject({
-      event: 'run_skipped',
-      outcome: 'discarded',
-      cron: '0 8 * * *',
-    });
-  });
-
   it('logs and ignores unknown cron triggers', async () => {
-    const { env, lifecycleSend, trialInactivitySend } = createEnv();
+    const { env, lifecycleSend } = createEnv();
 
     await handler.scheduled?.(
       { cron: '5 * * * *' } as ScheduledController,
@@ -259,7 +196,6 @@ describe('kiloclaw billing worker handler', () => {
     );
 
     expect(lifecycleSend).not.toHaveBeenCalled();
-    expect(trialInactivitySend).not.toHaveBeenCalled();
     expect(findLogRecord('Ignoring unknown billing cron trigger')).toMatchObject({
       event: 'run_skipped',
       outcome: 'discarded',
@@ -351,7 +287,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(processCommitRetirementGuardPage).toHaveBeenCalledWith(env, message.body, 1);
+    expect(processCommitRetirementGuardPage).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).toHaveBeenCalledWith({
       kind: 'lifecycle',
       runId,
@@ -379,7 +315,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(processCommitRetirementGuardPage).toHaveBeenCalledWith(env, message.body, 1);
+    expect(processCommitRetirementGuardPage).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).not.toHaveBeenCalled();
   });
 
@@ -399,7 +335,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(runSweep).toHaveBeenCalledWith(env, message.body, 1);
+    expect(runSweep).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
@@ -463,7 +399,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(processTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1);
+    expect(processTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).toHaveBeenCalledTimes(1);
     expect(lifecycleSend).toHaveBeenCalledWith({
       kind: 'lifecycle',
@@ -486,12 +422,6 @@ describe('kiloclaw billing worker handler', () => {
         commit_retirement_guard_candidates: 0,
         commit_retirement_guard_requests: 0,
         interrupted_auto_resume_requests: 0,
-        trial_inactivity_candidates: 0,
-        trial_inactivity_batches: 0,
-        trial_inactivity_batch_fallbacks: 0,
-        trial_inactivity_stop_messages_enqueued: 0,
-        trial_inactivity_stops: 0,
-        trial_inactivity_dry_run_candidates: 0,
         trial_warnings: 0,
         earlybird_warnings: 0,
         sweep1_trial_expiry: 0,
@@ -525,7 +455,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(processTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1);
+    expect(processTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
@@ -574,7 +504,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(processOrganizationTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1);
+    expect(processOrganizationTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).toHaveBeenCalledTimes(1);
     expect(lifecycleSend).toHaveBeenCalledWith({
       kind: 'lifecycle',
@@ -605,12 +535,6 @@ describe('kiloclaw billing worker handler', () => {
         commit_retirement_guard_candidates: 0,
         commit_retirement_guard_requests: 0,
         interrupted_auto_resume_requests: 0,
-        trial_inactivity_candidates: 0,
-        trial_inactivity_batches: 0,
-        trial_inactivity_batch_fallbacks: 0,
-        trial_inactivity_stop_messages_enqueued: 0,
-        trial_inactivity_stops: 0,
-        trial_inactivity_dry_run_candidates: 0,
         trial_warnings: 0,
         earlybird_warnings: 0,
         sweep1_trial_expiry: 0,
@@ -644,7 +568,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(processOrganizationTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1);
+    expect(processOrganizationTrialExpiryPage).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
@@ -666,7 +590,7 @@ describe('kiloclaw billing worker handler', () => {
 
     await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
 
-    expect(runSweep).toHaveBeenCalledWith(env, message.body, 1);
+    expect(runSweep).toHaveBeenCalledWith(env, message.body, 1, {});
     expect(lifecycleSend).toHaveBeenCalledWith({
       kind: 'lifecycle',
       runId,
@@ -731,83 +655,6 @@ describe('kiloclaw billing worker handler', () => {
     );
   });
 
-  it('does not enqueue a follow-up message after a trial inactivity coordinator run', async () => {
-    const { env, lifecycleSend, trialInactivitySend } = createEnv();
-    const message = {
-      body: {
-        kind: 'trial_inactivity_stop',
-        runId: '22222222-2222-4222-8222-222222222222',
-        sweep: 'trial_inactivity_stop',
-      },
-      attempts: 1,
-      ack: vi.fn(),
-      retry: vi.fn(),
-    };
-
-    await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
-
-    expect(runSweep).toHaveBeenCalledWith(
-      env,
-      {
-        kind: 'trial_inactivity_stop',
-        runId: '22222222-2222-4222-8222-222222222222',
-        sweep: 'trial_inactivity_stop',
-      },
-      1
-    );
-    expect(processTrialInactivityStopCandidate).not.toHaveBeenCalled();
-    expect(lifecycleSend).not.toHaveBeenCalled();
-    expect(trialInactivitySend).not.toHaveBeenCalled();
-    expect(message.ack).toHaveBeenCalledTimes(1);
-    expect(findLogRecord('Completed daily trial inactivity run')).toMatchObject({
-      event: 'run_completed',
-      outcome: 'completed',
-    });
-  });
-
-  it('processes trial inactivity stop candidate messages without chaining follow-up work', async () => {
-    const { env, lifecycleSend, trialInactivitySend } = createEnv();
-    const message = {
-      body: {
-        kind: 'trial_inactivity_stop_candidate',
-        runId: '33333333-3333-4333-8333-333333333333',
-        sweep: 'trial_inactivity_stop_candidate',
-        subscriptionId: '44444444-4444-4444-8444-444444444444',
-        userId: 'user-1',
-        instanceId: '55555555-5555-4555-8555-555555555555',
-      },
-      attempts: 1,
-      ack: vi.fn(),
-      retry: vi.fn(),
-    };
-
-    await handler.queue?.(createBatch(message), env, {} as ExecutionContext);
-
-    expect(processTrialInactivityStopCandidate).toHaveBeenCalledWith(
-      env,
-      {
-        kind: 'trial_inactivity_stop_candidate',
-        runId: '33333333-3333-4333-8333-333333333333',
-        sweep: 'trial_inactivity_stop_candidate',
-        subscriptionId: '44444444-4444-4444-8444-444444444444',
-        userId: 'user-1',
-        instanceId: '55555555-5555-4555-8555-555555555555',
-      },
-      1
-    );
-    expect(runSweep).not.toHaveBeenCalled();
-    expect(lifecycleSend).not.toHaveBeenCalled();
-    expect(trialInactivitySend).not.toHaveBeenCalled();
-    expect(message.ack).toHaveBeenCalledTimes(1);
-    expect(findLogRecord('Completed trial inactivity stop candidate')).toMatchObject({
-      event: 'run_completed',
-      outcome: 'completed',
-      subscriptionId: '44444444-4444-4444-8444-444444444444',
-      userId: 'user-1',
-      instanceId: '55555555-5555-4555-8555-555555555555',
-    });
-  });
-
   it('processes credit-renewal discovery queue messages', async () => {
     const { env, lifecycleSend } = createEnv();
     const message = {
@@ -834,7 +681,8 @@ describe('kiloclaw billing worker handler', () => {
         pageBudget: 25,
         wallClockBudgetMs: 1000,
       },
-      1
+      1,
+      {}
     );
     expect(runSweep).not.toHaveBeenCalled();
     expect(lifecycleSend).not.toHaveBeenCalled();
@@ -868,7 +716,8 @@ describe('kiloclaw billing worker handler', () => {
         subscriptionId: '88888888-8888-4888-8888-888888888888',
         renewalBoundary: '2026-06-01T00:00:00.000Z',
       },
-      1
+      1,
+      {}
     );
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();

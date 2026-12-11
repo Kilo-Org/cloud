@@ -1,8 +1,13 @@
-import { Hono } from 'hono';
-import { AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
+import { Hono, type Context } from 'hono';
+import { routePath } from 'hono/route';
+import {
+  AUTO_ROUTERS,
+  type AutoRouter,
+  type ProductionAutoMetrics,
+} from '@kilocode/auto-routing-contracts';
 import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
 import { registerAdminRoutes } from './admin';
-import { authMiddleware } from './auth';
+import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } from './auth';
 import { registerClientEvalRoutes } from './client-eval';
 import type { HonoEnv } from './hono-env';
 import { fetchProductionAutoMetrics, reevaluateSystemOptimalSettings } from './system-optimal';
@@ -12,100 +17,321 @@ import {
   acceptContainerCaseResult,
   processJob,
   drainQueues,
+  PLATFORM_SYNC_CRON,
   publishPlatformRoutingTable,
   sweepStaleRuns,
   syncPlatformRegistry,
   sweepStaleRunsAndDrain,
   type BenchmarkJobMessage,
 } from './run';
-import { dailyReconcileSubscriptions } from './subscriptions';
+import { continueDailyReconcile, dailyReconcileSubscriptions } from './subscriptions';
+import { registerCaseInferenceRoutes } from './case-inference';
+import {
+  reconcilePaidBenchmarkRequests,
+  reconcilePaidUsageReceipts,
+  registerPaidBenchmarkRoutes,
+} from './paid-benchmark';
 
 // Queue name of the dead-letter queue, matched against batch.queue.
 const DLQ_NAME = 'auto-routing-benchmark-dlq';
 
-const PLATFORM_SYNC_CRON = '0 5 * * *';
-
 // Re-exported so the Durable Object class binding (BENCH_RUNNER) can find it.
 export { BenchRunnerContainer } from './bench-runner-container';
 
+type StepResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+/**
+ * Runs one router's daily branch with every step isolated. A failed registry sync, drain or
+ * publish still lets the others run, and the alias sync reports its own outcome instead of
+ * throwing, so one D1 error cannot discard the day's detection, queueing and publication.
+ * The summary event carries each step's outcome; a step that fails is also collected for the
+ * scheduled handler's aggregate error.
+ */
+async function runDailyPlatformSync(
+  cron: string,
+  env: Env,
+  router: AutoRouter,
+  production: ProductionAutoMetrics | null,
+  errors: unknown[],
+  ctx?: ExecutionContext
+): Promise<void> {
+  const step = async <T>(name: string, run: () => Promise<T>): Promise<StepResult<T>> => {
+    try {
+      return { ok: true, value: await run() };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_daily_step_failed',
+          cron,
+          router,
+          step: name,
+          error: message,
+        })
+      );
+      errors.push(new Error(`${router} ${name}: ${message}`));
+      return { ok: false, error: message };
+    }
+  };
+
+  const sweep = await step('sweep', () => sweepStaleRuns(env, ctx));
+  const aliases = await step('subscriptions', () =>
+    dailyReconcileSubscriptions(env, router, { ctx })
+  );
+  if (aliases.ok && aliases.value.platform.status === 'failed')
+    errors.push(new Error(`${router} alias resolution: ${aliases.value.platform.error}`));
+  const registry = await step('registrySync', () => syncPlatformRegistry(env, fetch, router, ctx));
+  const optimal = await step('systemOptimal', () =>
+    reevaluateSystemOptimalSettings(env, router, production)
+  );
+  if (optimal.ok && optimal.value) {
+    const computedValues: Record<string, unknown> = {};
+    for (const [key, record] of Object.entries(optimal.value)) {
+      computedValues[key] = { value: record.value, source: record.source };
+    }
+    console.log(
+      JSON.stringify({
+        event: 'system_optimal_settings_computed',
+        cron,
+        router,
+        computed: computedValues,
+      })
+    );
+  }
+  const drain = await step('drain', () => drainQueues(env, 'both', undefined, router, { ctx }));
+  const publish = await step('publish', () => publishPlatformRoutingTable(env, fetch, router));
+
+  console.log(
+    JSON.stringify({
+      event: 'benchmark_daily_sync_summary',
+      cron,
+      router,
+      day: aliases.ok ? aliases.value.day : null,
+      steps: {
+        sweep: sweep.ok
+          ? { status: 'ok', staleRunIds: sweep.value.length }
+          : { status: 'failed', error: sweep.error },
+        subscriptions: aliases.ok
+          ? { platform: aliases.value.platform, owners: aliases.value.owners }
+          : { status: 'failed', error: aliases.error },
+        registrySync: registry.ok
+          ? { status: 'ok', desiredEntries: registry.value.desiredEntries }
+          : { status: 'failed', error: registry.error },
+        systemOptimal: optimal.ok ? { status: 'ok' } : { status: 'failed', error: optimal.error },
+        drain: drain.ok
+          ? { status: 'ok', startedRuns: drain.value.length }
+          : { status: 'failed', error: drain.error },
+        publish: publish.ok
+          ? { status: 'ok', publishedVersion: publish.value?.version ?? null }
+          : { status: 'failed', error: publish.error },
+      },
+    })
+  );
+  console.log(
+    JSON.stringify({
+      event: 'benchmark_platform_sync_completed',
+      cron,
+      router,
+      staleRunIds: sweep.ok ? sweep.value : [],
+      platformEntries: registry.ok ? registry.value.desiredEntries : null,
+      startedRuns: drain.ok ? drain.value : [],
+      publishedVersion: publish.ok ? (publish.value?.version ?? null) : null,
+    })
+  );
+}
+
+const D1_OVERLOAD_FRAGMENTS = [
+  'D1 DB is overloaded',
+  'Too many requests queued',
+  'Too many resources consumed within a 10 second window',
+  'Requests queued for too long',
+  // Cloudflare's bracketed code, not a bare `code: 7429`: a bound parameter can hold the
+  // latter, and an overload verdict must come from driver diagnostics alone.
+  '[code: 7429]',
+];
+
+/** Drizzle's query wrapper prefixes every failed statement; its `cause` holds the driver error. */
+const DRIZZLE_WRAPPER_PREFIX = 'Failed query:';
+
+/** A fixed category, never the matched text: raw driver input is not echoed into a log. */
+const D1_OVERLOAD_EVIDENCE = 'd1_overloaded';
+const D1_OVERLOAD_CODE_EVIDENCE = 'd1_code_7429';
+
+/** The error and its wrapped causes, outermost first (bounded against cycles). */
+function errorChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== undefined && current !== null; depth += 1) {
+    chain.push(current);
+    current = typeof current === 'object' && 'cause' in current ? current.cause : null;
+  }
+  return chain;
+}
+
+/**
+ * The overload evidence in a D1 error chain, or null for an ordinary failure.
+ *
+ * Drizzle hides the driver error in `cause`, and its own wrapper message repeats the SQL and
+ * the bound parameters. A value such as `[code: 7429]` in a bound parameter is data, not a
+ * driver diagnostic, so wrapper frames are skipped and only the driver's exact overload
+ * signals count.
+ */
+function d1OverloadEvidence(error: unknown): string | null {
+  for (const item of errorChain(error)) {
+    if (typeof item === 'object' && item !== null && 'code' in item && item.code === 7429)
+      return D1_OVERLOAD_CODE_EVIDENCE;
+    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
+    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
+    if (D1_OVERLOAD_FRAGMENTS.some(value => message.includes(value))) return D1_OVERLOAD_EVIDENCE;
+  }
+  return null;
+}
+
+export function isD1OverloadError(error: unknown): boolean {
+  return d1OverloadEvidence(error) !== null;
+}
+
+/** A strict driver code token from a non-wrapper frame: `D1_ERROR`, `SQLITE_CONSTRAINT`, … */
+const DRIVER_CODE_PATTERN = /\b(D1_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+)\b/;
+
+/**
+ * The allowlisted D1/SQLite code of an error's cause chain, or null. Only driver diagnostics
+ * are read: a statement body, a bound parameter or an arbitrary upstream body is never logged.
+ */
+function d1DriverCode(error: unknown): string | null {
+  for (const item of errorChain(error)) {
+    const message = item instanceof Error ? item.message : typeof item === 'string' ? item : null;
+    if (message === null || message.startsWith(DRIZZLE_WRAPPER_PREFIX)) continue;
+    const match = DRIVER_CODE_PATTERN.exec(message);
+    if (match?.[1] !== undefined) return match[1];
+  }
+  return null;
+}
+
 export const app = new Hono<HonoEnv>();
+
 // Containers cannot hold the backend secret; the paid-execution claim token
 // authenticates their result instead, so this route precedes the auth middleware.
 app.post('/container/case-result', async c => {
   const accepted = await acceptContainerCaseResult(c.env, await c.req.json().catch(() => null));
   return c.body(null, accepted ? 204 : 404);
 });
-app.use('*', authMiddleware);
+// The same is true of inference: the case capability (an HMAC over the exact paid
+// generation) is its credential. The case-admit route installs its own guard there.
+registerCaseInferenceRoutes(app);
+// The RFC 9728 document the STS challenge names, public while an STS receiver is configured.
+// Otherwise the request continues to the guard below, exactly as before this route existed.
+app.use(RESOURCE_METADATA_PATH, async (c, next) => {
+  const metadata = c.req.method === 'GET' ? protectedResourceMetadata(c.env) : null;
+  if (metadata !== null) return metadata;
+  await next();
+});
+// Static liveness, ahead of the guard: it needs no credential and reads none.
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing-benchmark' }));
+app.use('*', authMiddleware);
 
 registerAdminRoutes(app);
 registerClientEvalRoutes(app);
+registerPaidBenchmarkRoutes(app);
+
+/**
+ * `app.onError`: a D1 overload becomes a retryable 503 with a short `Retry-After`, while
+ * every other failure keeps the generic 500. The overload evidence lives in the wrapped
+ * cause, so the raw SQL and driver text never reach the client.
+ */
+export function benchmarkErrorHandler(
+  err: Error,
+  c: Context<HonoEnv>
+): Response | Promise<Response> {
+  // The registered route, never the request path: a dynamic value such as a run id is not
+  // diagnostic data and must not enter a log event.
+  const route = routePath(c) || '/unknown';
+  const overload = d1OverloadEvidence(err);
+  if (overload !== null) {
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_overloaded',
+        route,
+        cause: overload,
+      })
+    );
+    return new Response(
+      JSON.stringify({
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      }),
+      {
+        status: 503,
+        headers: { 'content-type': 'application/json', 'Retry-After': '5' },
+      }
+    );
+  }
+  // A non-overload driver fault still hides its reason in the cause; surface only the
+  // allowlisted D1/SQLite code so the log is actionable without exposing anything else the
+  // chain holds.
+  const code = d1DriverCode(err);
+  if (code !== null)
+    console.warn(
+      JSON.stringify({
+        event: 'benchmark_d1_error',
+        route,
+        code,
+      })
+    );
+  return createErrorHandler()(err, c);
+}
 
 app.notFound(createNotFoundHandler());
-app.onError(createErrorHandler());
+app.onError(benchmarkErrorHandler);
 
 export default {
   fetch: app.fetch,
-  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(
+    controller: ScheduledController,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     const errors: unknown[] = [];
     const production =
-      controller.cron === PLATFORM_SYNC_CRON ? await fetchProductionAutoMetrics(env) : null;
+      controller.cron === PLATFORM_SYNC_CRON ? await fetchProductionAutoMetrics(env, ctx) : null;
+    // Paid benchmarks: stage the next bounded slices, activate fully staged requests, settle
+    // finished ones, and deliver the durable pin notifications. Never starts a request.
+    try {
+      const reconciled = await reconcilePaidBenchmarkRequests(env, { ctx });
+      const receipts = await reconcilePaidUsageReceipts(env, { ctx });
+      if (
+        receipts.recorded > 0 ||
+        reconciled.completed.length > 0 ||
+        reconciled.failed.length > 0 ||
+        reconciled.closed.length > 0
+      )
+        console.log(
+          JSON.stringify({
+            event: 'benchmark_paid_tick_completed',
+            cron: controller.cron,
+            reconciled,
+            receipts,
+          })
+        );
+    } catch (error) {
+      errors.push(error);
+      console.error(
+        JSON.stringify({
+          event: 'benchmark_paid_tick_failed',
+          cron: controller.cron,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    }
     for (const router of AUTO_ROUTERS) {
       try {
         if (controller.cron !== PLATFORM_SYNC_CRON) {
-          const result = await sweepStaleRunsAndDrain(env, router);
-          console.log(
-            JSON.stringify({
-              event: 'benchmark_queue_drain_tick_completed',
-              cron: controller.cron,
-              router,
-              staleRunIds: result.staleRunIds,
-              drained: result.drained,
-            })
-          );
-        } else {
-          const staleRunIds = await sweepStaleRuns(env);
-          await dailyReconcileSubscriptions(env, router).catch(() => {
+          const result = await sweepStaleRunsAndDrain(env, router, ctx);
+          const aliases = await continueDailyReconcile(env, router, { ctx }).catch(error => {
             console.warn(
               JSON.stringify({
-                event: 'benchmark_subscription_daily_failed',
-                category: 'daily_reconciliation',
-                router,
-              })
-            );
-          });
-          const { desiredEntries } = await syncPlatformRegistry(env, fetch, router);
-          const computed = await reevaluateSystemOptimalSettings(env, router, production).catch(
-            error => {
-              console.warn(
-                JSON.stringify({
-                  event: 'system_optimal_settings_skipped',
-                  router,
-                  error: error instanceof Error ? error.message : String(error),
-                })
-              );
-              return null;
-            }
-          );
-          if (computed) {
-            const computedValues: Record<string, unknown> = {};
-            for (const [key, record] of Object.entries(computed)) {
-              computedValues[key] = { value: record.value, source: record.source };
-            }
-            console.log(
-              JSON.stringify({
-                event: 'system_optimal_settings_computed',
+                event: 'benchmark_daily_alias_continued_failed',
                 cron: controller.cron,
-                router,
-                computed: computedValues,
-              })
-            );
-          }
-          const startedRuns = await drainQueues(env, 'both', undefined, router);
-          const published = await publishPlatformRoutingTable(env, fetch, router).catch(error => {
-            console.warn(
-              JSON.stringify({
-                event: 'routing_table_publish_skipped',
                 router,
                 error: error instanceof Error ? error.message : String(error),
               })
@@ -114,15 +340,18 @@ export default {
           });
           console.log(
             JSON.stringify({
-              event: 'benchmark_platform_sync_completed',
+              event: 'benchmark_queue_drain_tick_completed',
               cron: controller.cron,
               router,
-              staleRunIds,
-              platformEntries: desiredEntries,
-              startedRuns,
-              publishedVersion: published?.version ?? null,
+              staleRunIds: result.staleRunIds,
+              drained: result.drained,
+              ...(aliases && {
+                dailyAliasSync: { platform: aliases.platform, owners: aliases.owners },
+              }),
             })
           );
+        } else {
+          await runDailyPlatformSync(controller.cron, env, router, production, errors, ctx);
         }
       } catch (error) {
         errors.push(error);
@@ -138,13 +367,17 @@ export default {
     }
     if (errors.length > 0) throw new AggregateError(errors, 'Benchmark scheduled routers failed');
   },
-  async queue(batch: MessageBatch<BenchmarkJobMessage>, env: Env): Promise<void> {
+  async queue(
+    batch: MessageBatch<BenchmarkJobMessage>,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     for (const message of batch.messages) {
       try {
         if (batch.queue === DLQ_NAME) {
-          await processDeadLetter(env, message.body);
+          await processDeadLetter(env, message.body, ctx);
         } else {
-          await processJob(env, message.body);
+          await processJob(env, message.body, ctx);
         }
         message.ack();
       } catch (error) {

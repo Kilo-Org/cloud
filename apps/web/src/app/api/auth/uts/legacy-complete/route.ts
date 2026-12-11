@@ -1,0 +1,379 @@
+import type { NextRequest } from 'next/server';
+import type { UUID } from 'node:crypto';
+import * as z from 'zod';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  browserSessionResponse,
+  browserSessionSetup,
+  endBrowserSession,
+  existingBrowserSessionSetup,
+  isAppOriginSubmission,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import {
+  ownsBrowserReservation,
+  consumeBrowserContinuation,
+  hasBrowserBinding,
+  isUtsRolloutRefusal,
+  readBrowserAuthority,
+  readBrowserContinuation,
+  releaseBrowserAuthority,
+  reserveBrowserAuthority,
+  type BrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  legacyBrowserFactsSchema,
+  legacyBrowserReturnPath,
+  pendingLegacyBrowserProof,
+} from '@/lib/auth/legacy-browser-attempt';
+import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
+import {
+  discardUtsAuthHandoff,
+  recordAcceptedUtsAccountImport,
+} from '@/lib/auth/uts-account-import';
+import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
+import { authAuditCode, authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import {
+  createPendingLinkForDifferentOAuth,
+  pendingLinkPageUrl,
+  setPendingLinkCookie,
+} from '@/lib/auth/pending-link';
+import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
+import { processSSOUserLogin } from '@/lib/user/sso';
+import {
+  getImpactTrackingContextFromAuthFlow,
+  getInvitationTokenFromCallbackPath,
+} from '@/lib/user/next-auth-options';
+import PostHogClient from '@kilocode/web-shared/lib/posthog';
+
+const ROUTE = '/api/auth/uts/legacy-complete';
+
+export async function POST(request: NextRequest): Promise<Response> {
+  const cookieHeader = request.headers.get('cookie');
+  const issuance = browserSessionSetup();
+  const requireReauth = issuance === null;
+  const setup =
+    issuance ?? (hasBrowserBinding(cookieHeader) ? existingBrowserSessionSetup() : null);
+  if (setup === null) return browserSessionResponse({ status: 404 });
+  if (!isAppOriginSubmission(setup, request) || request.headers.has('authorization')) {
+    return browserSessionResponse({ status: 403 });
+  }
+  const unavailable = (retryAfterSeconds?: number | null) =>
+    browserSessionResponse({
+      status: 503,
+      json: { status: 'unavailable' },
+      retryAfterSeconds,
+    });
+  let handoffId: string | undefined;
+  let denied = false;
+  // Once the proof names its provider, every refusal is a failed sign-in in the audit log,
+  // attributed to the account that provider identity already belongs to, when there is one.
+  let failedSignIn: { method: string; userId: string | null } | undefined;
+  const refused = async (status: number, error: string, location?: string) => {
+    if (status === 403) denied = true;
+    if (failedSignIn !== undefined) {
+      await recordAuthEvent(authAuditRequestFromHeaders(request.headers, ROUTE), {
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: failedSignIn.method,
+        failureReason: authAuditCode(error) ?? 'refused',
+        ...(failedSignIn.userId === null ? {} : { userId: failedSignIn.userId }),
+      }).catch(() => warnExceptInTest('Could not schedule the legacy sign-in failure audit'));
+    }
+    return browserSessionResponse({ status, json: { status: 'refused', error, location } });
+  };
+  const secure = setup.appOrigin.startsWith('https://');
+  let claim: { authority: BrowserAuthority; receipt: string } | undefined;
+  try {
+    const selected = await readBrowserAuthority(cookieHeader, secure);
+    if (selected.kind === 'unavailable') return unavailable();
+    if (requireReauth && selected.kind !== 'ended') return refused(409, 'fresh_sign_in_required');
+    if (
+      selected.kind === 'unbound' ||
+      selected.kind === 'missing_credential' ||
+      selected.kind === 'recoverable'
+    ) {
+      return refused(409, 'fresh_sign_in_required');
+    }
+    const { authority } = selected;
+    const [attempt, duplicate] = request.nextUrl.searchParams.getAll('attempt');
+    const receipt = pendingLegacyBrowserProof(
+      cookieHeader,
+      secure,
+      authority.generation,
+      duplicate === undefined ? (attempt ?? null) : null
+    );
+    if (receipt === null) return refused(409, 'fresh_sign_in_required');
+    const proof = await readBrowserContinuation(receipt, 'legacy_sign_in');
+    if (
+      proof?.binding_hash !== authority.binding_hash ||
+      proof.generation !== authority.generation
+    ) {
+      return refused(409, 'fresh_sign_in_required');
+    }
+    const facts = legacyBrowserFactsSchema.safeParse(proof.facts);
+    if (!facts.success) return refused(409, 'fresh_sign_in_required');
+    const reauth = facts.data.scopedReauth === true;
+    // A scoped reauth runs on the NextAuth path only where the ramp does not serve this browser
+    // UTS; there it finishes from any ended generation. A browser UTS serves finishes a legacy
+    // reauth only after a rollout refusal.
+    if (
+      (requireReauth && !reauth) ||
+      (reauth &&
+        (selected.kind !== 'ended' ||
+          (!requireReauth && !isUtsRolloutRefusal(authority) && servesUtsBrowserSignIn())))
+    ) {
+      return refused(409, 'fresh_sign_in_required');
+    }
+    const { account, verifiedEmail, githubMailboxProof } = facts.data;
+    const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
+    const provider = account.provider;
+    handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
+    failedSignIn = { method: provider, userId: null };
+    if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
+    const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
+    failedSignIn = { method: provider, userId: existingId ?? null };
+    if (proof.user_id !== null && proof.user_id !== existingId)
+      return refused(409, 'fresh_sign_in_required');
+    const existing = existingId ? await findUserById(existingId, db) : null;
+    const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
+    const browserState = reauth
+      ? ({ status: 'signed_out' } as const)
+      : await getBrowserSessionState();
+    if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
+    if (browserState.status === 'refused') return refused(403, 'browser_session_refused');
+    if (browserState.status === 'signed_in' && browserState.family === 'uts') {
+      const current = await getUserFromAuth({ adminOnly: false });
+      if (current.sessionCheckUnavailable)
+        return unavailable(current.sessionCheckUnavailable.retryAfterSeconds);
+      const holder =
+        existing ??
+        (verifiedEmail || githubMailboxProof === true
+          ? await findUserByEmail(account.google_user_email)
+          : null);
+      if (
+        !current.user ||
+        current.browserSessionFamily !== 'uts' ||
+        current.user.id !== holder?.id
+      ) {
+        denied = true;
+        return refused(409, 'different_browser_account');
+      }
+      if (!(await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', null))) {
+        return refused(409, 'fresh_sign_in_required');
+      }
+      denied = true;
+      return browserSessionResponse({
+        status: 200,
+        json: {
+          status: 'current',
+          location,
+          ...(provider === 'openai' ? { offerChatGptConnection: true } : {}),
+        },
+      });
+    }
+    const prior =
+      selected.kind === 'current' && authority.family === 'uts'
+        ? `${setup.cookies.session}=${selected.credential}`
+        : selected.kind === 'initial' && cookieUts
+          ? cookieHeader
+          : null;
+    if (
+      authority.family === 'uts' &&
+      (prior === null || browserState.status !== 'ended' || browserState.retirement !== 'pending')
+    )
+      return refused(409, 'browser_session_ended');
+    if (
+      (existing &&
+        (isBlockedAccount(existing) || isGoneOrDeletingBlockedReason(existing.blocked_reason))) ||
+      (await isEmailBlacklisted(account.google_user_email))
+    ) {
+      return refused(403, 'BLOCKED');
+    }
+    const domain = getLowerDomainFromEmail(
+      existing?.google_user_email ?? account.google_user_email
+    );
+    const claimedDomain = getLowerDomainFromEmail(account.google_user_email);
+    if (!domain || !claimedDomain) return refused(403, 'USER-NOT-FOUND');
+    if (!existing && (await isBlockedTLD(account.google_user_email)))
+      return refused(403, 'BLOCKED');
+    if (domain !== 'gmail.com' && provider !== 'workos' && provider !== 'fake-login') {
+      const sso = await resolveSsoAuthorityForDomain(domain);
+      if (sso.status === 'misconfigured') return unavailable();
+      if (sso.status === 'required')
+        return refused(403, 'SSO-REQUIRED', ssoSignInRedirectUrl(domain));
+    }
+    if (
+      provider !== 'email' &&
+      provider !== 'workos' &&
+      provider !== 'fake-login' &&
+      proof.captcha_guid === null
+    ) {
+      return refused(403, 'INVALID_VERIFICATION');
+    }
+    const retirement = `legacy-retirement:${receipt}`;
+    const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
+    if (
+      prior !== null &&
+      browserState.status === 'ended' &&
+      browserState.retirement === 'pending'
+    ) {
+      if (
+        !ownsRetirement &&
+        !(await reserveBrowserAuthority(
+          authority.binding_hash,
+          authority.generation,
+          retirement,
+          'issue',
+          db,
+          proof.expires_at
+        ))
+      )
+        return refused(409, 'fresh_sign_in_required');
+      const end = await endBrowserSession(setup, prior, authority.family === 'uts');
+      if (end.kind !== 'ended') return unavailable(end.retryAfterSeconds);
+      if (
+        !(await consumeBrowserContinuation(
+          receipt,
+          authority,
+          'legacy_sign_in',
+          'issue',
+          receipt,
+          retirement
+        ))
+      )
+        return refused(409, 'fresh_sign_in_required');
+    } else if (
+      !(ownsRetirement
+        ? await consumeBrowserContinuation(
+            receipt,
+            authority,
+            'legacy_sign_in',
+            'issue',
+            receipt,
+            retirement
+          )
+        : await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', 'issue'))
+    ) {
+      return refused(409, 'fresh_sign_in_required');
+    }
+    claim = { authority, receipt };
+
+    const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
+      request.headers
+    );
+    if (provider === 'workos') {
+      const result = await processSSOUserLogin(
+        account,
+        request.headers,
+        affiliateTrackingId,
+        trackingContext,
+        getInvitationTokenFromCallbackPath(location)
+      );
+      if (typeof result === 'string')
+        return refused(403, 'SSO-REFUSED', legacyBrowserReturnPath(result, setup.appOrigin));
+      const id = await findUserIdByAuthProvider(provider, account.provider_account_id);
+      const user = id ? await findUserById(id, db) : null;
+      if (!user || isBlockedAccount(user)) return refused(409, 'fresh_sign_in_required');
+      const primaryDomain = getLowerDomainFromEmail(user.google_user_email);
+      if (!primaryDomain) return refused(409, 'fresh_sign_in_required');
+      const sso = await resolveSsoAuthorityForDomain(primaryDomain);
+      if (sso.status !== 'required') return refused(409, 'fresh_sign_in_required');
+      const response = await publishLegacyBrowserSignIn(
+        request,
+        authority,
+        receipt,
+        {
+          user,
+          method: provider,
+          isNewUser: false,
+          ssoSourceOrganizationId: sso.sourceOrganizationId,
+          returnPath: location,
+        },
+        secure
+      );
+      if (!response.ok) return refused(409, 'fresh_sign_in_required');
+      claim = undefined;
+      await recordAcceptedUtsAccountImport(user.id, account, handoffId);
+      return response;
+    }
+    const result = await createOrUpdateUser(
+      account,
+      proof.captcha_guid === null
+        ? undefined
+        : z.custom<UUID>(value => z.uuid().safeParse(value).success).parse(proof.captcha_guid),
+      verifiedEmail,
+      request.headers,
+      affiliateTrackingId,
+      trackingContext,
+      true,
+      undefined,
+      githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
+    );
+    if (!result.success) {
+      const pending =
+        result.error === 'DIFFERENT-OAUTH'
+          ? await createPendingLinkForDifferentOAuth(
+              account,
+              result,
+              new URL(location, setup.appOrigin).searchParams.get('callbackPath'),
+              handoffId
+            )
+          : null;
+      if (pending) {
+        await setPendingLinkCookie(pending.secret);
+        handoffId = undefined;
+        return refused(409, result.error, pendingLinkPageUrl);
+      }
+      const failure = authFailureRedirectUrl(
+        result.error,
+        false,
+        result.error === 'SIGNUP-STEP-UP' ? result.methods : undefined
+      );
+      return refused(403, result.error, legacyBrowserReturnPath(failure, setup.appOrigin));
+    }
+    if (isBlockedAccount(result.user)) return refused(403, 'BLOCKED');
+    const response = await publishLegacyBrowserSignIn(
+      request,
+      authority,
+      receipt,
+      {
+        user: result.user,
+        method: provider,
+        isNewUser: result.isNew,
+        returnPath: location,
+      },
+      secure
+    );
+    if (!response.ok) return refused(409, 'fresh_sign_in_required');
+    claim = undefined;
+    await recordAcceptedUtsAccountImport(result.user.id, account, handoffId);
+    if (result.deferredSignInEvent) {
+      try {
+        PostHogClient().capture(result.deferredSignInEvent);
+      } catch {
+        warnExceptInTest('Could not emit the confirmed Web bridge sign-in event');
+      }
+    }
+    return response;
+  } catch {
+    return claim === undefined ? unavailable() : refused(409, 'fresh_sign_in_required');
+  } finally {
+    if (denied || claim !== undefined) await discardUtsAuthHandoff(handoffId);
+    if (claim !== undefined) {
+      await releaseBrowserAuthority(claim.authority, claim.receipt).catch(() =>
+        warnExceptInTest('Could not release the original Web sign-in claim')
+      );
+    }
+  }
+}

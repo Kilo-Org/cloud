@@ -9,7 +9,10 @@ import {
   resolveGatewayTranscriptionModelId,
 } from './native-gateway-voice-input';
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 vi.mock('expo-file-system', () => ({
   UploadType: { BINARY_CONTENT: 0, MULTIPART: 1 },
   File: class {
@@ -153,10 +156,6 @@ describe('gatewayVoiceInputNative recorder construction', () => {
   });
 
   it('pairs allowsRecording with playsInSilentMode so expo-audio iOS accepts the recording mode', async () => {
-    // expo-audio's native iOS validation throws InvalidAudioModeException
-    // when allowsRecording is set while the stored playsInSilentMode is
-    // false — and false is the native default. Without the pair the gateway
-    // recorder never starts on iOS, so every gateway session dies at start.
     gatewayVoiceInputNative.start(START_OPTIONS);
     await vi.waitFor(() => {
       expect(vi.mocked(setAudioModeAsync)).toHaveBeenCalled();
@@ -192,9 +191,6 @@ describe('gatewayVoiceInputNative recorder construction', () => {
       numberOfChannels: 2,
       bitRate: 128_000,
       isMeteringEnabled: false,
-      // iOS-only constructor requirement (no Android equivalent field): the
-      // iOS deserializer rejects the construction without a top-level
-      // `audioQuality`; Android ignores the unknown key.
       audioQuality: 127,
     });
     expect(options).not.toHaveProperty('ios');
@@ -265,8 +261,6 @@ describe('resolveGatewayTranscriptionModelId', () => {
       id: 'first-model',
       name: 'First Model',
     });
-    // Persisted so the auto-picked model survives launches even if the user
-    // never opens the settings page.
     expect(writeTranscriptionModel).toHaveBeenCalledWith({
       id: 'first-model',
       name: 'First Model',

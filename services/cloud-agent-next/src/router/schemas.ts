@@ -1,8 +1,10 @@
 import * as z from 'zod';
+import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
   getSandboxAllocation,
   sandboxAllocationInputSchema,
+  sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   clientKiloSessionIdSchema,
@@ -10,6 +12,7 @@ import {
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   sessionIdSchema,
   githubRepoSchema,
@@ -36,9 +39,14 @@ import {
 import { AgentModeSchema, AgentVariantSchema, BUILTIN_AGENT_MODES, Limits } from '../schema.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { SessionMessageCompletionSourceSchema } from '../session/session-message-state.js';
-import { SafeFailureProjectionSchema } from '../session/safe-failure-projection.js';
+import {
+  SAFE_FAILURE_MESSAGE_MAX_LENGTH,
+  SafeFailureProjectionSchema,
+} from '../session/safe-failure-projection.js';
 import { SandboxStatusSessionIdSchema } from '../shared/sandbox-status.js';
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
+import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
+import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
 
 export { GetEgressAuditResponseSchema as GetEgressAuditOutput } from '../shared/egress-audit.js';
 export type { GetEgressAuditResponse } from '../shared/egress-audit.js';
@@ -279,11 +287,12 @@ function validateModeAgainstInlineRuntimeAgentsGrouped(
 
 /**
  * Input schema for initiateFromKilocodeSessionV2 with prepared sessions.
- * Client provides only cloudAgentSessionId - all other params come from DO metadata.
+ * All execution parameters come from DO metadata.
  */
 export const InitiateFromPreparedSessionInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID from prepareSession'),
+    discordRunStream: z.literal(true).optional(),
   })
   .strict();
 
@@ -463,8 +472,8 @@ const requestedEnvironmentSchema = z
  *
  * Discriminated on `cloneFromKiloSessionId`: the non-clone variant keeps the
  * required `prompt` and the current optional initial fields, while the
- * clone-only variant requires the source session, `autoInitiate: true`, and a
- * stable `operationKey`, and forbids any synthetic initial turn fields.
+ * clone-only variant requires a source and an operation key. It admits either
+ * `autoInitiate: true` or a browser workspace continuation, without a turn.
  */
 const PrepareSessionSharedFields = {
   githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
@@ -475,6 +484,8 @@ const PrepareSessionSharedFields = {
       'Allow resolving GitHub credentials with the session user’s own authorization when available'
     ),
   requestedEnvironment: requestedEnvironmentSchema.optional(),
+  environmentSetupRunId: z.uuid().optional(),
+  verificationOf: z.object({ runId: z.uuid() }).strict().optional(),
   requireEnvironmentChoice: z
     .literal(true)
     .optional()
@@ -496,6 +507,15 @@ const PrepareSessionSharedFields = {
     .uuid()
     .optional()
     .describe('GitHub platform integration ID that must authorize the selected repository'),
+  githubRepositoryId: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe(
+      'Internal: immutable GitHub repository ID set only by the Security Agent; sandbox credentials are then minted for this ID on every issue'
+    ),
   githubToken: z
     .string()
     .optional()
@@ -526,7 +546,7 @@ const PrepareSessionSharedFields = {
     .regex(/^[A-Za-z0-9_.-]+$/)
     .optional(),
   bitbucketIntegrationId: z.string().uuid().optional(),
-  bitbucketPullRequestId: z.number().int().positive().safe().optional(),
+  bitbucketPullRequestId: bitbucketReviewTargetSchema.shape.pullRequestId.optional(),
   githubPullRequestNumber: z
     .number()
     .int()
@@ -534,25 +554,23 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitHub pull request number the code review must publish its summary to'),
-  bitbucketExpectedHeadSha: z
-    .string()
-    .regex(/^[0-9a-f]{40}$/)
-    .optional(),
+  gitlabMergeRequestIid: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe('GitLab merge request IID the code review must publish its summary to'),
+  bitbucketExpectedHeadSha: bitbucketReviewTargetSchema.shape.expectedHeadSha.optional(),
 
   envVars: envVarsSchema.optional().describe('Environment variables to inject into the session'),
   encryptedSecrets: EncryptedSecretsSchema.optional().describe(
     'Encrypted secret env vars (from agent environment profiles). These are stored encrypted in the DO and decrypted only at execution time.'
   ),
-  setupCommands: z
-    .array(z.string().max(Limits.MAX_SETUP_COMMAND_LENGTH))
-    .max(Limits.MAX_SETUP_COMMANDS)
+  setupCommands: setupCommandsSchema
     .optional()
     .describe('Setup commands to run during session initialization'),
-  mcpServers: z
-    .record(z.string().max(100), MCPServerConfigSchema)
-    .refine(obj => Object.keys(obj).length <= Limits.MAX_MCP_SERVERS, {
-      message: `Maximum ${Limits.MAX_MCP_SERVERS} MCP servers allowed`,
-    })
+  mcpServers: mcpServersRecordSchema(MCPServerConfigSchema)
     .optional()
     .describe('MCP server configurations'),
   runtimeSkills: RuntimeSkillsSchema.optional().describe(
@@ -631,7 +649,7 @@ const PrepareSessionSharedFields = {
 };
 
 const PrepareSessionNonCloneVariant = z.object({
-  prompt: z.string().min(1).max(Limits.MAX_PROMPT_LENGTH).describe('The task prompt for Kilo Code'),
+  prompt: cloudAgentPromptSchema.describe('The task prompt for Kilo Code'),
   kiloSessionId: clientKiloSessionIdSchema
     .optional()
     .describe(
@@ -646,6 +664,7 @@ const PrepareSessionNonCloneVariant = z.object({
    */
   cloneFromKiloSessionId: z.undefined().optional(),
   cloneUpToMessageId: z.undefined().optional(),
+  workspaceContinuation: z.undefined().optional(),
   /**
    * When `true`, `prepareSession` also enqueues the initial user message
    * (mirroring the unified `start` endpoint) so callers that navigate
@@ -690,13 +709,12 @@ const PrepareSessionCloneVariant = z.object({
   cloneUpToMessageId: MessageIdSchema.optional().describe(
     'Inclusive cut: copy source messages up to and including this message ID; omit to copy the whole session'
   ),
-  autoInitiate: z.literal(true),
+  autoInitiate: z.literal(true).optional(),
+  workspaceContinuation: z.literal(true).optional(),
   operationKey: z
     .string()
     .uuid()
-    .describe(
-      'Client-generated UUID, stable across retries of one user intent. Admitted into the operation ledger only when autoInitiate is also true; otherwise ignored.'
-    ),
+    .describe('Client-generated UUID, stable across retries of one clone intent.'),
   ...PrepareSessionSharedFields,
 });
 
@@ -708,6 +726,34 @@ export const PrepareSessionInput = z
     path: ['githubRepo'],
   })
   .superRefine((data, ctx) => {
+    if (data.cloneFromKiloSessionId && !data.workspaceContinuation && !data.autoInitiate) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['autoInitiate'],
+        message: 'Clone requires autoInitiate',
+      });
+    }
+    if (
+      data.workspaceContinuation &&
+      (data.autoInitiate !== undefined ||
+        data.clientProvenance !== 'browser' ||
+        data.createdOnPlatform !== 'cloud-agent-web' ||
+        data.parentWorktreeId !== undefined ||
+        data.cloneUpToMessageId !== undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['workspaceContinuation'],
+        message: 'Workspace continuation requires a browser full clone into a new workspace',
+      });
+    }
+    if (data.initialPayload?.type === 'prompt' && data.initialPayload.prompt.trim().length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['initialPayload', 'prompt'],
+        message: 'Prompt is required',
+      });
+    }
     if (data.baseBranch !== undefined && data.upstreamBranch !== undefined) {
       ctx.addIssue({
         code: 'custom',
@@ -736,11 +782,18 @@ export const PrepareSessionInput = z
         message: 'Sandbox allocation cannot be combined with devcontainer',
       });
     }
-    if (data.sandboxAllocation !== undefined && data.createdOnPlatform === 'code-review') {
+    if (
+      data.githubRepositoryId !== undefined &&
+      (data.githubRepo === undefined ||
+        data.githubIntegrationId === undefined ||
+        (data.createdOnPlatform !== 'security-agent' &&
+          data.createdOnPlatform !== 'security-remediation'))
+    ) {
       ctx.addIssue({
         code: 'custom',
-        path: ['sandboxAllocation'],
-        message: 'Sandbox allocation cannot be combined with code review',
+        path: ['githubRepositoryId'],
+        message:
+          'A GitHub repository ID is only accepted from the Security Agent with a GitHub integration',
       });
     }
 
@@ -758,6 +811,22 @@ export const PrepareSessionInput = z
         path: ['allowUserAuthorization'],
         message: 'GitHub user authorization is only valid for GitHub repositories',
       });
+    }
+
+    if (data.gitlabMergeRequestIid !== undefined) {
+      if (data.platform !== 'gitlab') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gitlabMergeRequestIid'],
+          message: 'GitLab merge request identity is only valid for GitLab repositories',
+        });
+      } else if (data.createdOnPlatform !== 'code-review') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gitlabMergeRequestIid'],
+          message: 'GitLab merge request identity is only valid for a GitLab code review',
+        });
+      }
     }
 
     const hasBitbucketIds =
@@ -937,16 +1006,8 @@ export const ProfileInputSchema = z
       .object({
         envVars: envVarsSchema.optional(),
         encryptedSecrets: EncryptedSecretsSchema.optional(),
-        setupCommands: z
-          .array(z.string().max(Limits.MAX_SETUP_COMMAND_LENGTH))
-          .max(Limits.MAX_SETUP_COMMANDS)
-          .optional(),
-        mcpServers: z
-          .record(z.string().max(100), MCPServerConfigSchema)
-          .refine(obj => Object.keys(obj).length <= Limits.MAX_MCP_SERVERS, {
-            message: `Maximum ${Limits.MAX_MCP_SERVERS} MCP servers allowed`,
-          })
-          .optional(),
+        setupCommands: setupCommandsSchema.optional(),
+        mcpServers: mcpServersRecordSchema(MCPServerConfigSchema).optional(),
         runtimeSkills: RuntimeSkillsSchema.optional(),
         runtimeAgents: RuntimeAgentsSchema.optional(),
         appendSystemPrompt: z.string().max(10000).optional(),
@@ -968,11 +1029,18 @@ export type ProfileInput = z.infer<typeof ProfileInputSchema>;
 export const StartSessionInput = z
   .object({
     operationKey: z.string().uuid().optional(),
-    message: z.object({
-      prompt: z.string().min(1).max(Limits.MAX_PROMPT_LENGTH),
-      ...AttachmentFieldsSchema,
-      id: MessageIdSchema.optional(),
-    }),
+    message: z
+      .object({
+        prompt: z.string().max(Limits.MAX_PROMPT_LENGTH),
+        ...AttachmentFieldsSchema,
+        id: MessageIdSchema.optional(),
+      })
+      .superRefine((message, ctx) =>
+        rejectEmptyPromptWithoutAttachments(
+          { prompt: message.prompt, attachments: message.attachments },
+          ctx
+        )
+      ),
     agent: z.object({
       mode: ModeSlugSchema,
       model: modelIdSchema,
@@ -1106,6 +1174,11 @@ export const GetSessionInput = z.object({
 
 export const GetEgressAuditInput = GetEgressAuditInputSchema.extend({
   cloudAgentSessionId: sessionIdSchema,
+  organizationId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Organization pinned by a scoped Cloud Agent parent authority'),
   limit: z.number().int().min(1).max(100).default(50),
 }).strict();
 
@@ -1123,6 +1196,7 @@ export const WorktreeFileInput = worktreeFileQuerySchema.extend({
 export const SyncWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
+    organizationId: z.string().optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1131,6 +1205,7 @@ export const SyncWorktreeBranchInput = z
 export const RestackWorktreeBranchInput = z
   .object({
     cloudAgentSessionId: sessionIdSchema,
+    organizationId: z.string().optional(),
     baseBranch: branchNameSchema.optional(),
     upstreamSha: commitShaSchema.optional(),
   })
@@ -1200,6 +1275,14 @@ export const GetSessionHealthOutput = z.object({
     .string()
     .optional()
     .describe('Compatibility identity for active work: legacy executionId or current messageId'),
+  /** The compute allocation this session's stored metadata pins, when it has one. */
+  sandboxAllocation: sandboxAllocationSchema.optional(),
+  /**
+   * Code review only: whether the stored allocation is still offered to the
+   * owner for review work. A code-review session that chose no allocation
+   * reports `true`.
+   */
+  sandboxAllocationAuthorized: z.boolean().optional(),
 });
 
 export type GetSessionHealthResponse = z.infer<typeof GetSessionHealthOutput>;
@@ -1330,6 +1413,35 @@ export const GetSessionOutput = z.object({
 
   execution: ExecutionStatusSchema,
 
+  // Facts a setup authority reads back from the session it started: the
+  // admitted environment revision, the latest preparation outcome and the
+  // egress policy. They are optional because older sessions recorded none.
+  environment: z
+    .object({
+      environmentId: z.string(),
+      configurationRevision: z.number().int(),
+    })
+    .optional()
+    .describe('The admitted repository environment and the revision it resolved'),
+  latestPreparation: z
+    .object({
+      status: z.enum(['running', 'completed', 'failed']),
+      startedAt: z.number(),
+      completedAt: z.number().optional(),
+      setupDurationMs: z.number().int().nonnegative().optional(),
+      safeError: z.string().optional(),
+    })
+    .optional()
+    .describe('The most recent workspace preparation attempt'),
+  egress: z
+    .object({
+      mode: z.enum(['unrestricted', 'allowlist']),
+      allowlist: z.array(z.string()).optional(),
+      audit: z.boolean(),
+    })
+    .optional()
+    .describe('The admitted egress policy and whether auditing is on'),
+
   // Lifecycle timestamps (critical for idempotency)
   preparedAt: z.number().optional().describe('Timestamp when session was prepared'),
   initiatedAt: z.number().optional().describe('Timestamp when session was initiated'),
@@ -1399,6 +1511,15 @@ export const GetMessageResultOutput = z
     completionSource: SessionMessageCompletionSourceSchema.optional(),
     failure: SafeFailureProjectionSchema.extend({ retryable: z.boolean() }).optional(),
     gateResult: z.enum(['pass', 'fail']).optional(),
+    branch: z.string().optional(),
+    preparation: z
+      .object({
+        status: z.enum(['running', 'completed', 'failed']),
+        failedStepLabel: z.string().optional(),
+        reason: z.string().max(SAFE_FAILURE_MESSAGE_MAX_LENGTH).optional(),
+      })
+      .strict()
+      .optional(),
     assistant: z
       .object({
         messageId: z.string(),
@@ -1409,10 +1530,8 @@ export const GetMessageResultOutput = z
   })
   .strict()
   .superRefine((result, ctx) => {
-    const isTerminal =
-      result.status === 'completed' ||
-      result.status === 'failed' ||
-      result.status === 'interrupted';
+    const isFailedOrInterrupted = result.status === 'failed' || result.status === 'interrupted';
+    const isTerminal = result.status === 'completed' || isFailedOrInterrupted;
     if (result.status === 'queued' && result.acceptedAt !== undefined) {
       ctx.addIssue({
         code: 'custom',
@@ -1434,11 +1553,15 @@ export const GetMessageResultOutput = z
         path: ['completionSource'],
       });
     }
-    if (
-      result.status !== 'failed' &&
-      result.status !== 'interrupted' &&
-      result.failure !== undefined
-    ) {
+    if (isFailedOrInterrupted) {
+      if (result.failure?.stage === undefined || result.failure.code === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Failed or interrupted results require failure stage and code',
+          path: ['failure'],
+        });
+      }
+    } else if (result.failure !== undefined) {
       ctx.addIssue({
         code: 'custom',
         message: 'Only failed or interrupted results can include failure details',
@@ -1489,6 +1612,7 @@ export type ExecutionResponse = z.infer<typeof ExecutionResponse>;
  */
 export const LegacyExecutionResponse = ExecutionResponse.extend({
   executionId: z.string().describe('Deprecated compatibility alias for messageId'),
+  discordRunStreamReference: z.uuid().optional(),
 });
 export type LegacyExecutionResponse = z.infer<typeof LegacyExecutionResponse>;
 

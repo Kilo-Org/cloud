@@ -22,6 +22,35 @@ function message(
 }
 
 describe('projectSettledMessageFailure', () => {
+  it('records a catalog network failure in the run report and callback', () => {
+    const classified = classifyAssistantFailure({
+      type: 'provider.no-route',
+      message:
+        'Failed to load the Kilo model catalog (network). Check your connection and credentials.',
+    });
+    const settled = message({ state: 'failed', acceptedAt: 1, reason: classified.safeMessage });
+    const facts = { assistantReason: classified.reason };
+
+    expect(
+      buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+        facts,
+      })?.run
+    ).toMatchObject({
+      status: 'failed',
+      failureCode: 'assistant_error',
+      failureReason: 'model_catalog_unavailable',
+      failureResponsibility: 'platform',
+      diagnostic: { errorMessageRedacted: 'The Kilo model catalog could not be loaded' },
+    });
+    expect(projectSettledMessageFailure(settled, facts)).toMatchObject({
+      code: 'assistant_error',
+      assistantReason: 'model_catalog_unavailable',
+      message: 'The Kilo model catalog could not be loaded',
+    });
+  });
+
   it.each(['completion_unconfirmed', 'no_outcome'])(
     'keeps %s classified in reports and terminal callbacks',
     reason => {
@@ -123,10 +152,87 @@ describe('projectSettledMessageFailure', () => {
     expect(failure?.subtype).toBeUndefined();
   });
 
+  it('keeps the legacy public subtype but the specific sentence for a commit read timeout', () => {
+    const failure = projectSettledMessageFailure(
+      message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      { workspaceSubtype: 'commit_read_timeout' }
+    );
+
+    // Callback and polling receivers are not version-locked with this Worker:
+    // the legacy subtype keeps an old strict reader from dropping the whole
+    // record, and the message still names the exact cause.
+    expect(failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'workspace_setup_unknown',
+      message: 'Reading the repository commit timed out',
+    });
+  });
+
+  it('projects an IP allow-list clone refusal to the legacy authentication subtype with the specific sentence', () => {
+    const failure = projectSettledMessageFailure(
+      message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      { workspaceSubtype: 'git_ip_allow_list_blocked' }
+    );
+
+    // Code Review maps the legacy authentication subtype to repository_auth_failed and
+    // treats it as non-retryable; the message keeps the actionable copy.
+    expect(failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'git_authentication_failed',
+    });
+    expect(failure?.message).toContain('IP allow list');
+    expect(failure?.message).toContain('AWS compute');
+  });
+
+  it('keeps the internal report on the specific subtype and its diagnostic', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      facts: { workspaceSubtype: 'commit_read_timeout' },
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureCode: 'workspace_setup_failed',
+      workspaceFailureSubtype: 'commit_read_timeout',
+      failureResponsibility: 'platform',
+      failureReason: 'workspace_unknown',
+      diagnostic: { errorMessageRedacted: 'Reading the repository commit timed out' },
+    });
+  });
+
   it('returns undefined for a non-terminal message', () => {
     expect(projectSettledMessageFailure(message({ state: 'queued' }), {})).toBeUndefined();
     expect(projectSettledMessageFailure(message({ state: 'accepted' }), {})).toBeUndefined();
   });
+});
+
+describe('interrupted report classification', () => {
+  it.each([
+    ['interrupted', 'user_interrupt'],
+    ['queued_message_cancelled', 'user_interrupt'],
+    ['sandbox_stopped', 'system_interrupt'],
+    ['execution_limit', 'system_interrupt'],
+  ] as const)(
+    'stores the interruption code for a cancelled message with reason %s',
+    (reason, code) => {
+      const report = buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: message({ state: 'cancelled', acceptedAt: 1, reason }),
+      });
+
+      expect(report?.run).toMatchObject({
+        status: 'interrupted',
+        failureStage: 'interruption',
+        failureCode: code,
+      });
+      // Responsibility stays off an interrupted report by contract; the outcome
+      // aggregate derives it from this code when it reads the run row.
+      expect(report?.run.failureResponsibility).toBeUndefined();
+    }
+  );
 });
 
 describe('buildControlPlaneMessageReport container metadata', () => {

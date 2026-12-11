@@ -1,0 +1,319 @@
+# The web app (Vercel project kilocode-app). Its STS canary route mints usage-ingest:sts.canary
+# with the function's own OIDC token, exchanged for the STS audience (decision D6c). STS serves
+# Vercel production only; preview, custom and development environments are never accepted. Its
+# /api/exa route
+# publishes Exa usage to usage-ingest's /exa-usage (usage-ingest:usage.publish); its security agent
+# writes API metrics to o11y (o11y:api-metrics.write), and its admin alerts router reads and
+# changes o11y's alerting configuration (o11y:alerting.read, o11y:alerting.write).
+workload: web
+environments:
+  - production
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+  projectName: kilocode-app
+  environments:
+    - production
+secrets: []
+scopes:
+  - usage-ingest:sts.canary
+  - usage-ingest:usage.publish
+  - o11y:api-metrics.write
+  - o11y:alerting.read
+  - o11y:alerting.write
+# The Web verifier's revocation feed reader uses the uts-feed audience with only revocation read.
+# Production grants it without enabling bearer acceptance. The production D151 one-account import
+# and read use the separate uts audience.
+# Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
+# so its scopes are a production grant: the shared Bouncer client sends one token per call
+# (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
+# events; bouncer:signup.decide for signup). Bouncer verifies STS tokens only: its STS_AUTH
+# selector is gone.
+# The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
+# retry), its session access invalidation at Session Ingest, device session close at Session
+# Ingest and Event Service, its manual sync and
+# finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
+# /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
+# Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
+# and writes (auto-routing), its Auto Routing Benchmark admin reads, writes and routing-table reads
+# (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
+# (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
+# production grants. Only the Code Review Worker holds the session.update scope.
+# D151: production grants the uts audience the explicitly approved admin account import
+# (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
+# POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
+# everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
+# sign_out).
+# Each request still mints one token for its exact audience and scope.
+# Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
+# sid) liveness read a mobile delivery registration makes before it replaces another account's row.
+# Production also grants uts:workflow-token.mint (POST /internal/workflow-tokens): the shared
+# `git-forge` cutover mints, from the durable grant the user gave in the browser, the live forge
+# reads the integrations need (the GitLab project credential, the GitHub user credential, the
+# Bitbucket workspace token and the three Bitbucket Code Reviewer operations). The mint Worker's
+# own WORKFLOW_TOKEN_POLICIES names exactly those six scopes for the Web workload; other git-forge
+# scopes stay closed until named there.
+# Production also grants uts:workflow-grant.migrate-git-forge
+# (POST /internal/workflow-grants/migrate-git-forge): the flag-gated, checkpointed Web backfill
+# gives every pre-existing forge connection the same `git-forge` grant a fresh connect gets from
+# the browser, with no user action. UTS admits the `web` workload alone in production, mints only
+# the six `git-forge` scopes, and writes the grant's creation audit event in the same transaction.
+# The Web route stays inert until UTS_FORGE_GRANT_BACKFILL is `on`.
+# The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
+# attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
+# those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its
+# `/admin/*` routes to STS there, so the grant covers every admin route and `X-Admin-Secret` is
+# never read there. It is a production grant only, like every phase 2 C1 grant.
+# UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
+# key is read through the Web runtime reader on the exact production target. Preview and
+# development select no cohort key and hold no grant for it.
+# INTERNAL_API_SECRET is granted in production: the internal API secret is read from
+# the STS bundle on the project's exact production target only
+# (packages/web-shared/src/lib/sts-secret-reader.ts, apps/web/src/production-secret-names.ts).
+# The four database URLs are granted in production (decision D67): POSTGRES_URL, the
+# primary (packages/db/src/database-url.ts), and the three read replica URLs of
+# packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
+# connects with; production reads them from the STS bundle. A granted name that comes back
+# `missing` is a configuration error for the reader to report: a missing EU replica keeps today's
+# behaviour and never routes EU reads to the primary.
+# `GITHUB_APP_PRIVATE_KEY` and `GITHUB_LITE_APP_PRIVATE_KEY` stay granted. `apps/web` still signs
+# GitHub App JWTs locally for the whole KiloConnect integration and the bot, so removing either key
+# would break installation-token minting. The exact readers are
+# `apps/web/src/lib/integrations/platforms/github/app-selector.ts` (`getGitHubAppCredentials`,
+# `getGitHubAppWebhookSecret`; every `adapter.ts` call, the connect callbacks, the link route and the
+# admin installation lookup) and `apps/web/src/lib/bot/github-adapter.ts` (`getGitHubAdapter`, the
+# GitHub bot platform). Two callers are not signing anything and must switch to a credential-free
+# config lookup before the keys can go: `app/api/integrations/github/connection/callback/route.ts:69-76`
+# reads `getGitHubAppCredentials(...).appId` and `app/github/link/route.ts:91-95` reads its
+# `clientId`, but the helper reads the private key unconditionally, so both block the removal
+# without needing it. Removing the keys requires the App-JWT and installation-token mint to move to
+# `git-token-service` first (it already holds both keys), with `apps/web` calling that service for
+# each token; until then `git-token-service` is the only *added* holder, not the replacement.
+# BOT_TOKEN_MINT_SECRET is not granted: a Vercel production deployment answers
+# `410 use_uts_bot_token` on POST /api/internal/bot-token before it reads a credential, so no
+# production Web path reads the shared mint secret; previews and local development keep
+# their environment value. A rollback to the shared-secret mint must first restore and deploy this
+# grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
+# `apps/web/src/production-secret-names.ts` so production reads it over STS rather than an
+# environment value.
+
+# Production also holds one read-only GitHub App installation-token grant
+# (`apps/web/src/lib/github/sts-admin-stats-token.ts`): the admin PR counts and contributor
+# champions sync read Kilo-Org pull requests, issue comments and org members, which the Kilo
+# Maintainer installation serves with `pull_requests: read` and `members: read`. It mints at most
+# once per Web instance per hour, and no preview deployment may hold it: only this
+# exact production target grants it.
+#
+# The two GitHub egress audiences and scopes are production grants: installation-token GitHub
+# calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
+environmentGrants:
+  production:
+    scopes:
+      - byok-kms:envelope.create
+      - byok-kms:envelope.decrypt
+      - bouncer:decide
+      - bouncer:usage.write
+      - bouncer:signup.decide
+      - code-review:review.dispatch
+      - code-review:review.status-read
+      - code-review:review.cancel
+      - code-review:review.retry-fresh
+      - user-data-export:internal.dispatch
+      - user-data-export:internal.download
+      - session-ingest:session-access.invalidate
+      - session-ingest:device-sessions.close
+      - event-service:device-sessions.close
+      - session-ingest:account-erasure.delete-leaf
+      - session-ingest:active-sessions.read
+      - session-ingest:session-rename.notify
+      - session-ingest:workspace-updates.notify
+      - security-sync:manual-sync.enqueue
+      - security-sync:dismiss-finding.enqueue
+      - security-auto-analysis:internal.call
+      - model-eval-ingest:internal.call
+      - webhook-agent-ingest:internal.call
+      - session-sync:internal.call
+      - session-sync:summaries.read
+      - notifications:internal.call
+      - auto-routing:admin.read
+      - auto-routing:admin.write
+      - auto-routing-benchmark:admin.read
+      - auto-routing-benchmark:admin.write
+      - auto-routing-benchmark:routing-tables.read
+      - kilo-chat:messages.post-as-user
+      - cloud-agent-next:session.prepare
+      - cloud-agent-next:session.cleanup
+      - cloud-agent-next:balance.bypass
+      - cloud-agent-next:code-review-billing.read
+      - cloud-agent-next:container-billing.read
+      - cloud-agent-next:byoc-enrollment.read
+      - cloud-agent-next:byoc-runtime-identity.read
+      - cloud-agent-next:byoc-snapshot-build.start
+      - cloud-agent-next:byoc-snapshot-build.cleanup
+      - cloud-agent-next:byoc.aws-setup
+      - cloud-agent-next:streams.close
+      - cloud-agent-next:widget-approval-key.read
+      - uts:accounts.import
+      - uts:accounts.read
+      - uts:ci-bot-account.provision
+      # The bot work grants: production Web exchanges a user's installation-bound grant at UTS
+      # (`uts:token-exchange`) for the bot's runtime delegation, and revokes that grant when the
+      # user unlinks the bot (`uts:work-grant.revoke`). UTS admits the `web` actor for the Slack,
+      # GitHub and Discord installation rules alone, so this caller token buys those three bots
+      # and nothing else.
+      - uts:token-exchange
+      - uts:work-grant.revoke
+      - uts:grants.live.read
+      - uts:workflow-token.mint
+      - uts:workflow-grant.migrate-git-forge
+      # The emergency signing-key removal (`POST /internal/keys/revoke-kid`): a staff action, minted
+      # only after the admin console's passkey step-up, and admitted by UTS for this workload in
+      # production alone.
+      - uts:keys.revoke-kid
+      # The credential-recovery clear (`POST /internal/recovery/clear`, 0051): a staff action that
+      # clears one account's quarantine after a refused authority sync; Web binds its own
+      # target-bound step-up before it mints the operator's token.
+      - uts:recovery.clear
+      - uts:browser-sessions.end
+      # The D206 Web authority lifecycle writer and its readiness check: one
+      # authority sync token for the outbox and holds, plus the subject-operation
+      # scopes the healthy-writer emptiness check exercises. Dormant while every
+      # Web lifecycle selector is off.
+      - uts:authority.sync
+      - uts:subjects.revoke
+      - uts:device-sessions.end
+      - uts:api-credentials.revoke
+      - uts:discord-stream.issue
+      - uts:signup-ja4.write
+      - ai-attribution:admin.read
+      - ai-attribution:admin.write
+      - uts-feed:revocation.read
+      - git-token-service:github-user-authorizations.disconnect
+      - git-token-service:github-user-authorizations.token
+      - git-token-service:gitlab-credentials.resolve
+      - git-token-service:bitbucket.repositories.read
+      - git-token-service:bitbucket.workspace-access-token
+      - git-token-service:bitbucket.pull-request.read
+      - git-token-service:bitbucket.webhooks.ensure
+      - git-token-service:bitbucket.webhooks.delete
+      - github-egress-rest:web
+      - github-egress-git:web
+      # Self-serve secret CRUD (Step 14): `/admin/secrets` calls STS's internal secret-crud
+      # routes with this scope alone; STS verifies the token and the staff actor metadata.
+      - sts:secret-crud
+      # Self-serve internal read-proxy (`/admin/read-access`): token lifecycle and demotion hook.
+      - internal-read-proxy:tokens.manage
+      - internal-read-proxy:subjects.revoke
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories:
+          - Kilo-Org/kilocode
+          - Kilo-Org/cloud
+          - Kilo-Org/kilo-marketplace
+          - Kilo-Org/kilocode-legacy
+        permissions:
+          members: read
+          pull_requests: read
+        maxPerHour: 60
+    secrets:
+      - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2
+      - CLOUD_AGENT_DISPATCH_HEALTH_SECRET
+      - CODE_REVIEW_HEALTH_SECRET
+      - UPTIME_PROBE_SECRET
+      - ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL
+      - AI_GATEWAY_PROVIDER_API_KEY
+      - ANACONDA_CLIENT_SECRET
+      - ANTHROPIC_USER_PROFILE_HASH_KEY
+      - APPLE_IAP_PRIVATE_KEY
+      - APPLE_PRIVATE_KEY
+      - ARTIFICIAL_ANALYSIS_API_KEY
+      - BITBUCKET_CLIENT_SECRET
+      - BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
+      - BYOK_ENCRYPTION_KEY
+      - BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY
+      - CALLBACK_TOKEN_SECRET
+      - CF_ANALYTICS_ENGINE_TOKEN
+      - CHURNKEY_API_SECRET
+      - CLAUDE_FEDERATION_PRIVATE_KEY
+      - CLOUDFLARE_ANALYTICS_API_TOKEN
+      - CREDIT_CATEGORIES_ENCRYPTION_KEY
+      - CREDIT_CATEGORIES_ENCRYPTION_KEY_V2
+      - CRON_SECRET
+      - CUSTOMERIO_API_KEY
+      - DATA_EXPORT_POSTGRES_URL
+      - DISCORD_BOT_TOKEN
+      - DISCORD_CLIENT_SECRET
+      - DISCORD_OAUTH_BOT_TOKEN
+      - DISCORD_OAUTH_CLIENT_SECRET
+      - DOLTHUB_APP_CLIENT_SECRET
+      - ENKRYPT_API_KEY
+      - EXA_API_KEY
+      - FACTORY_DATABASE_URL
+      - GITHUB_APP_CLIENT_SECRET
+      - GITHUB_APP_PRIVATE_KEY
+      - GITHUB_APP_WEBHOOK_SECRET
+      - GITHUB_CLIENT_SECRET
+      - GITHUB_LITE_APP_CLIENT_SECRET
+      - GITHUB_LITE_APP_PRIVATE_KEY
+      - GITHUB_LITE_APP_WEBHOOK_SECRET
+      - GITLAB_CLIENT_SECRET
+      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
+      - GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY
+      - GOOGLE_CLIENT_SECRET
+      - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
+      - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
+      - IMPACT_ADVOCATE_AUTH_TOKEN
+      - IMPACT_AUTH_TOKEN
+      - ITERABLE_API_KEY
+      - LINEAR_CLIENT_SECRET
+      - LINEAR_WEBHOOK_SECRET
+      - LINKEDIN_CLIENT_SECRET
+      - MAILGUN_API_KEY
+      - MILVUS_TOKEN
+      - MISTRAL_API_KEY
+      - NEXTAUTH_SECRET
+      - OPENAI_CHATGPT_API_KEY
+      - OPENAI_CLIENT_SECRET
+      - OPENROUTER_API_KEY
+      - POSTHOG_PERSONAL_API_KEY
+      - POSTHOG_QUERY_API_KEY
+      - PYLON_API_KEY
+      - PYLON_IDENTITY_SECRET
+      - QDRANT_API_KEY
+      - R2_ACCESS_KEY_ID
+      - R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID
+      - R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY
+      - R2_API_REQUEST_LOG_ACCESS_KEY_ID
+      - R2_API_REQUEST_LOG_SECRET_ACCESS_KEY
+      - R2_SECRET_ACCESS_KEY
+      - R2_WEBHOOK_EVENTS_ACCESS_KEY_ID
+      - R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY
+      - REDIS_URL
+      - SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL
+      - SLACK_CLIENT_SECRET
+      - SLACK_CREDENTIAL_KEYSET_JSON
+      - SLACK_ENCRYPTION_KEY
+      - SLACK_SIGNING_SECRET
+      - SLACK_USER_FEEDBACK_WEBHOOK_URL
+      - STRIPE_SECRET_KEY
+      - STRIPE_WEBHOOK_SECRET
+      - STYTCH_PROJECT_SECRET
+      - SUPABASE_SERVICE_ROLE_KEY
+      - TURNSTILE_SECRET_KEY
+      - UPSTASH_REDIS_REST_TOKEN
+      - USER_DELETION_AUDIT_HMAC_KEY
+      - USER_DELETION_ENCRYPTION_KEY
+      - UTS_BROWSER_COHORT_KEY
+      - UTS_KILO_WEB_CLIENT_KEY
+      - WORKOS_API_KEY
+    aliases:
+      CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_TOKEN_SECRET
+      IMPACT_ADVOCATE_AUTH_TOKEN: IMPACT_AUTH_TOKEN

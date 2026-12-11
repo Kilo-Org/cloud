@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   feature,
@@ -35,7 +35,6 @@ const FEATURES = [
   'vscode-extension',
   'jetbrains-extension',
   'cli',
-  'autocomplete',
   'cloud-agent',
 ] as const satisfies ReadonlyArray<(typeof FEATURE_VALUES)[number]>;
 const MODES = ['code', 'build', 'architect', 'ask', 'debug', 'plan'] as const;
@@ -52,18 +51,34 @@ const DAY_MS = 86_400_000;
 const DAY_COUNT = 30;
 const INSERT_CHUNK_SIZE = 500;
 
+type PlannedRawRow = {
+  id: string;
+  kilo_user_id: string;
+  organization_id: string;
+  cost: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_write_tokens: number;
+  cache_hit_tokens: number;
+  created_at: string;
+  provider: string;
+  model: string;
+  requested_model: string;
+  has_error: boolean;
+  inference_provider: string;
+  project_id: string | null;
+};
+
 type PlannedMetadataRow = {
   id: string;
-  message_id: string;
   system_prompt_length: number;
   max_tokens: number;
-  has_middle_out_transform: boolean;
   feature: string;
   mode: string;
 };
 
 type PlannedUsage = {
-  rawRows: (typeof microdollar_usage.$inferInsert)[];
+  rawRows: PlannedRawRow[];
   metadataRows: PlannedMetadataRow[];
   seededMicrodollars: number;
   perUserDayTotals: { kiloUserId: string; usageDate: string; total: number }[];
@@ -160,7 +175,7 @@ export function buildSalesDemoUsagePlan(
     const inputCost = Math.floor((inputTokens / 1000) * model.inputPer1k);
     const outputCost = Math.floor((outputTokens / 1000) * model.outputPer1k);
     const cost = inputCost + outputCost;
-    const id = randomUUID();
+    const id = createUsageId();
     const featureValue = pick(rand, FEATURES);
     const modeValue = pick(rand, MODES);
     const projectId = rand() < 0.9 ? pick(rand, PROJECT_IDS) : null;
@@ -188,18 +203,14 @@ export function buildSalesDemoUsagePlan(
       provider: modelProvider(model.id),
       model: model.id,
       requested_model: model.id,
-      cache_discount: null,
-      abuse_classification: 0,
       has_error: false,
       inference_provider: modelProvider(model.id),
       project_id: projectId,
     });
     metadataRows.push({
       id,
-      message_id: randomUUID(),
       system_prompt_length: randInt(rand, 100, 1000),
       max_tokens: randInt(rand, 1000, 4000),
-      has_middle_out_transform: false,
       feature: featureValue,
       mode: modeValue,
     });
@@ -342,23 +353,34 @@ export async function populateSalesDemoUsage(
     throw new Error(`Failed to grant credits: ${creditResult.message}`);
   }
 
-  for (let i = 0; i < plan.rawRows.length; i += INSERT_CHUNK_SIZE) {
-    await txn.insert(microdollar_usage).values(plan.rawRows.slice(i, i + INSERT_CHUNK_SIZE));
+  // A Drizzle insert names every column the schema declares, including retired ones a later
+  // migration drops, so these inserts name their columns explicitly.
+  const rawValues = plan.rawRows.map(
+    row =>
+      sql`(${row.id}::uuid, ${row.kilo_user_id}, ${row.organization_id}::uuid, ${row.cost}::bigint, ${row.input_tokens}::bigint, ${row.output_tokens}::bigint, ${row.cache_write_tokens}::bigint, ${row.cache_hit_tokens}::bigint, ${row.created_at}::timestamptz, ${row.provider}, ${row.model}, ${row.requested_model}, ${row.has_error}::boolean, ${row.inference_provider}, ${row.project_id})`
+  );
+  for (let i = 0; i < rawValues.length; i += INSERT_CHUNK_SIZE) {
+    await txn.execute(sql`
+      INSERT INTO ${microdollar_usage} (
+        id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
+        cache_hit_tokens, created_at, provider, model, requested_model, has_error,
+        inference_provider, project_id
+      )
+      VALUES ${sql.join(rawValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
+    `);
   }
 
-  const metadataInserts = plan.metadataRows.map(row => ({
-    id: row.id,
-    message_id: row.message_id,
-    system_prompt_length: row.system_prompt_length,
-    max_tokens: row.max_tokens,
-    has_middle_out_transform: row.has_middle_out_transform,
-    feature_id: featureIds.get(row.feature) ?? null,
-    mode_id: modeIds.get(row.mode) ?? null,
-  }));
-  for (let i = 0; i < metadataInserts.length; i += INSERT_CHUNK_SIZE) {
-    await txn
-      .insert(microdollar_usage_metadata)
-      .values(metadataInserts.slice(i, i + INSERT_CHUNK_SIZE));
+  const metadataValues = plan.metadataRows.map(
+    row =>
+      sql`(${row.id}::uuid, ${row.system_prompt_length}::integer, ${row.max_tokens}::bigint, ${featureIds.get(row.feature) ?? null}::integer, ${modeIds.get(row.mode) ?? null}::integer)`
+  );
+  for (let i = 0; i < metadataValues.length; i += INSERT_CHUNK_SIZE) {
+    await txn.execute(sql`
+      INSERT INTO ${microdollar_usage_metadata} (
+        id, system_prompt_length, max_tokens, feature_id, mode_id
+      )
+      VALUES ${sql.join(metadataValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
+    `);
   }
 
   for (const { kiloUserId, usageDate, total } of plan.perUserDayTotals) {

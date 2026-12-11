@@ -15,6 +15,8 @@ import {
   modelsServedByOrganizationInferenceProviderUserByok,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok';
 import { isModelAllowedForProviderKey } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import type { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { validateOrganizationAutoTarget } from './organization-auto-model';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {} }));
@@ -52,10 +54,15 @@ jest.mock(
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   formatDirectByokModelId: (provider: { id: string }, model: { id: string }) =>
     `${provider.id}/${model.id}`.toLowerCase(),
-  getDirectByokModel: jest.fn(async () => ({ provider: null, model: null })),
+  getDirectByokModel: jest.fn(async () => null),
   getDirectByokCatalogModelId: jest.fn(),
   getDirectByokModelChatApis: () => ['chat_completions'],
-  supportsCatalogMode: (providerId: string) => providerId === 'synthetic',
+  getDirectByokKeyLabel: (provider: { id: string }) => `${provider.id} key`,
+  getByokPrivateProviders: (keys: { providerId: string; privateProvider?: unknown }[]) =>
+    keys.flatMap(key => (key.privateProvider ? [{ id: key.providerId }] : [])),
+  supportsCatalogMode: (provider: { id: string }) => provider.id === 'synthetic',
+  servesModelInCatalogMode: (key: { serveCatalogModels: boolean }, provider: { id: string }) =>
+    key.serveCatalogModels && provider.id === 'synthetic',
 }));
 
 const mockedPolicyContext = jest.fn();
@@ -70,8 +77,7 @@ function policyContext(defaultPolicies: unknown[] = []) {
   return {
     organization: { id: 'org-1', plan: 'enterprise', settings: {} },
     defaultPolicies,
-    groupIds: [],
-    groupPolicies: [],
+    groups: [],
     policyRevision: 1,
   };
 }
@@ -97,11 +103,59 @@ beforeEach(() => {
           provider: { id: 'synthetic' } as never,
           model: { id: modelId.slice('synthetic/'.length) } as never,
         }
-      : { provider: null, model: null }
+      : null
   );
   jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({
     data: [{ id: 'moonshotai/kimi-k2.6' }],
   } as never);
+});
+
+describe('validateOrganizationAutoTarget catalog load client', () => {
+  const mockedCatalog = getEnhancedOpenRouterModels as unknown as jest.Mock<
+    (options: { countryCode: string | null; fromDb?: object }) => Promise<unknown>
+  >;
+
+  test('reads the catalog through the replica client the seam names', async () => {
+    const replica = { select: jest.fn() } as unknown as ModelStatsLoadClient;
+
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'moonshotai/kimi-k2.6', {
+        read: { fromDb: replica as typeof readDb },
+      })
+    ).resolves.toEqual({ kind: 'ok', modelId: 'moonshotai/kimi-k2.6' });
+    expect(mockedCatalog).toHaveBeenCalledWith({ countryCode: null, fromDb: replica });
+  });
+
+  test('keeps the primary default inside a transaction', async () => {
+    const tx = { select: jest.fn() } as never;
+
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'moonshotai/kimi-k2.6', {
+        read: { tx },
+      })
+    ).resolves.toEqual({ kind: 'ok', modelId: 'moonshotai/kimi-k2.6' });
+    expect(mockedCatalog).toHaveBeenCalledWith({ countryCode: null, fromDb: undefined });
+  });
+
+  test('keeps the catalog primary default when no options are passed', async () => {
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'moonshotai/kimi-k2.6')
+    ).resolves.toEqual({ kind: 'ok', modelId: 'moonshotai/kimi-k2.6' });
+    expect(mockedCatalog).toHaveBeenCalledWith({ countryCode: null, fromDb: undefined });
+  });
+
+  test('propagates the client through a catalog-id recursion', async () => {
+    mockedGetEnabledByokProviders.mockResolvedValue([key(true)]);
+    mockedGetCatalogModelId.mockResolvedValue('moonshotai/kimi-k2.6');
+    const replica = { select: jest.fn() } as unknown as ModelStatsLoadClient;
+
+    await expect(
+      validateOrganizationAutoTarget(organization(), 'synthetic/hf:moonshotai/kimi-k2.6', {
+        read: { fromDb: replica as typeof readDb },
+      })
+    ).resolves.toEqual({ kind: 'ok', modelId: 'moonshotai/kimi-k2.6' });
+    expect(mockedCatalog).toHaveBeenCalledWith({ countryCode: null, fromDb: replica });
+  });
 });
 
 describe('validateOrganizationAutoTarget with direct BYOK targets', () => {
@@ -190,6 +244,39 @@ describe('validateOrganizationAutoTarget with direct BYOK targets', () => {
       kind: 'error',
       message:
         "Organization Auto route target 'synthetic/hf:example/finetune' is unavailable because this organization's synthetic key uses Kilo catalog model IDs and this model has no catalog ID.",
+    });
+  });
+});
+
+describe('validateOrganizationAutoTarget with private provider targets', () => {
+  const PRIVATE_MODEL = 'private-a1b2c3d4e5/acme/coder';
+
+  beforeEach(() => {
+    mockedGetDirectByokModel.mockImplementation(async (modelId, providers) => {
+      const provider = providers?.find(candidate => modelId.startsWith(`${candidate.id}/`));
+      return provider
+        ? { provider, model: { id: modelId.slice(provider.id.length + 1) } as never }
+        : null;
+    });
+  });
+
+  test("keeps a bespoke target of the organization's private provider", async () => {
+    mockedGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'private-a1b2c3d4e5', serveCatalogModels: false, privateProvider: {} as never },
+    ]);
+
+    await expect(validateOrganizationAutoTarget(organization(), PRIVATE_MODEL)).resolves.toEqual({
+      kind: 'ok',
+      modelId: PRIVATE_MODEL,
+    });
+  });
+
+  test('rejects a target no enabled private provider of the organization serves', async () => {
+    mockedGetEnabledByokProviders.mockResolvedValue([]);
+
+    await expect(validateOrganizationAutoTarget(organization(), PRIVATE_MODEL)).resolves.toEqual({
+      kind: 'error',
+      message: `Organization Auto route target '${PRIVATE_MODEL}' is unavailable because no enabled private provider of this organization serves it.`,
     });
   });
 });

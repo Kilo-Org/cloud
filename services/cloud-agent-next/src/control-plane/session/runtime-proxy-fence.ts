@@ -1,5 +1,8 @@
 import { TRPCError } from '@trpc/server';
-import { withDORetry } from '../../utils/do-retry.js';
+import {
+  runtimeProxyAuthorizationDenial,
+  type RuntimeProxyAuthorizationDenial,
+} from '../../runtime-credential-proxy-rpc.js';
 import { logger } from '../../logger.js';
 import type {
   ControlRuntimeCredentialProxyFence,
@@ -7,6 +10,8 @@ import type {
   RuntimeProxyScopeViewUnavailableReason,
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
+import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 
 /** Stable searchable tag for one failed runtime credential proxy fence read. */
 export const RUNTIME_PROXY_FENCE_LOG_TAG = 'runtime_proxy_fence_failed';
@@ -30,6 +35,8 @@ type RuntimeProxyFencePeer = {
     kiloSessionId: string;
     directory: string;
     handle: string;
+    originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
 };
 
@@ -67,16 +74,28 @@ export class RuntimeProxyFenceTransportError extends TRPCError {
 }
 
 /**
- * How the Session DO answers a fence-read failure. `deny` is a 401 (no scope
- * view, no fallback); `retry` rethrows the retryable 503; `fallback` keeps the
- * existing scope resolution for a revoked/expired local authorization.
+ * How the Session DO answers a failed local grant resolution.
+ *
+ * - `deny`: a 401. The handle is not valid for the caller's grant, or the
+ *   caller omitted the token destination that the configured issuer mode
+ *   requires, so neither the scope view nor a shared-scope fallback is served.
+ * - `retry`: rethrow, and the facade answers its retryable 503
+ *   `Credential unavailable`.
+ * - A typed denial: only a revoked or expired local runtime authorization, which a
+ *   surviving member of the canonical scope may still serve with its own
+ *   backing credential.
  */
-export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | 'fallback';
+export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | RuntimeProxyAuthorizationDenial;
 
 export function classifyRuntimeProxyFenceError(error: unknown): RuntimeProxyFenceErrorOutcome {
-  if (isRuntimeProxyScopeViewDenialError(error)) return 'deny';
-  if (error instanceof RuntimeProxyFenceTransportError) return 'retry';
-  return 'fallback';
+  if (
+    isRuntimeProxyScopeViewDenialError(error) ||
+    error instanceof RuntimeTokenDestinationRequiredError ||
+    // A runtime lease's refused parent: terminal, never served through another scope member.
+    error instanceof SessionIngestRuntimeDeniedError
+  )
+    return 'deny';
+  return runtimeProxyAuthorizationDenial(error) ?? 'retry';
 }
 
 export function logRuntimeProxyFenceFailure(
@@ -108,18 +127,20 @@ export async function readRuntimeProxyFence(input: {
     kiloSessionId: string;
     directory: string;
     handle: string;
+    originProof?: string;
+    purpose?: 'presence-runner';
   };
   correlation: RuntimeProxyFenceCorrelation;
-}): Promise<{ fence: ControlRuntimeCredentialProxyFence; scopeView?: ScopeGrantView } | null> {
+}): Promise<{
+  fence: ControlRuntimeCredentialProxyFence;
+  scopeView?: ScopeGrantView;
+  verifiedAllocationId?: string;
+} | null> {
   const peer = input.getPeer();
   if (peer === null) return null;
   let resolution: ControlRuntimeCredentialProxyFenceScope | null;
   try {
-    resolution = await withDORetry(
-      () => input.getPeer() ?? peer,
-      current => current.getRuntimeCredentialProxyFence(input.request),
-      'getRuntimeCredentialProxyFence'
-    );
+    resolution = await (input.getPeer() ?? peer).getRuntimeCredentialProxyFence(input.request);
   } catch (error) {
     logRuntimeProxyFenceFailure({ ...input.correlation, stage: 'sandbox_rpc_failed' });
     throw new RuntimeProxyFenceTransportError(error);
@@ -134,6 +155,10 @@ export async function readRuntimeProxyFence(input: {
     });
     throw new RuntimeProxyScopeViewDenialError(resolution.scopeViewUnavailable);
   }
-  const { scopeView, ...fence } = resolution;
-  return scopeView === undefined ? { fence } : { fence, scopeView };
+  const { scopeView, verifiedAllocationId, ...fence } = resolution;
+  return {
+    fence,
+    ...(scopeView === undefined ? {} : { scopeView }),
+    ...(verifiedAllocationId === fence.allocationId ? { verifiedAllocationId } : {}),
+  };
 }

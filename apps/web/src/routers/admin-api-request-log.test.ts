@@ -1,10 +1,10 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { api_request_log_2, kilocode_users } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { kilocode_users } from '@kilocode/db/schema';
+import { inArray } from 'drizzle-orm';
 
-describe('admin.apiRequestLog.getSummary authorization', () => {
+describe('admin.apiRequestLog.checkAccess authorization', () => {
   const createdUserIds: string[] = [];
 
   async function createUser(overrides: Parameters<typeof insertTestUser>[0]) {
@@ -24,37 +24,27 @@ describe('admin.apiRequestLog.getSummary authorization', () => {
     const sessionViewer = await createUser({ is_admin: true, can_view_sessions: true });
 
     await expect(
-      (await createCallerForUser(nonAdmin.id)).admin.apiRequestLog.getSummary()
+      (await createSessionCallerForUser(nonAdmin.id)).admin.apiRequestLog.checkAccess()
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Admin access required' });
     await expect(
-      (await createCallerForUser(admin.id)).admin.apiRequestLog.getSummary()
+      (await createSessionCallerForUser(admin.id)).admin.apiRequestLog.checkAccess()
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'API request log export access required',
     });
     await expect(
-      (await createCallerForUser(sessionViewer.id)).admin.apiRequestLog.getSummary()
+      (await createSessionCallerForUser(sessionViewer.id)).admin.apiRequestLog.checkAccess()
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'API request log export access required',
     });
   });
 
-  test('returns the summary to an API request log exporter', async () => {
+  test('grants access to an API request log exporter', async () => {
     const exporter = await createUser({ is_admin: true, can_export_api_request_logs: true });
-    const ownerId = `api-request-log-summary-${crypto.randomUUID()}`;
-    await db.insert(api_request_log_2).values({
-      id: crypto.randomUUID(),
-      kilo_user_id: ownerId,
-      requested_model: 'test/model',
-      created_at: '2026-08-01T12:00:00.000Z',
-    });
 
-    const summary = await (await createCallerForUser(exporter.id)).admin.apiRequestLog.getSummary();
-
-    expect(summary.recordCount).toBeGreaterThan(0);
-    expect(summary.sizeBytes).toBeGreaterThan(0);
-    expect(summary.oldestCreatedAt).not.toBeNull();
-    await db.delete(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, ownerId));
+    await expect(
+      (await createSessionCallerForUser(exporter.id)).admin.apiRequestLog.checkAccess()
+    ).resolves.toEqual({ ok: true });
   });
 });

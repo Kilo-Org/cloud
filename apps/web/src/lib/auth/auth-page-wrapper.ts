@@ -1,11 +1,19 @@
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  throwIfSessionCheckUnavailable,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { redirect } from 'next/navigation';
 import { detectSsoAccountMismatch, type SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 
 export type AuthPageProps = {
   params: Record<string, string>;
   error: string | undefined;
-  accountMismatch?: SsoAccountMismatch;
+  /**
+   * The mismatch carries the account this server read resolved, so the notice can bind its
+   * sign-out without waiting for a client viewer that may have changed account since.
+   */
+  accountMismatch?: SsoAccountMismatch & { currentUserId: string };
 };
 
 /**
@@ -25,6 +33,10 @@ function normalizeSearchParams(params: NextAppSearchParams): Record<string, stri
   return normalized;
 }
 
+// The retired code cannot describe the outcome of a current submission. Only a deployment whose
+// browser sessions are UTS retired it; with the UTS flag off the legacy page must still answer it.
+const RETIRED_SIGN_OUT_ERROR = 'SIGN-OUT-REQUIRED';
+
 /**
  * Shared server-side logic for auth pages (sign in and sign up).
  * Checks if user is already logged in and redirects if so.
@@ -40,19 +52,28 @@ export async function getAuthPageProps(
   loggedInRedirectPath?: string
 ): Promise<AuthPageProps> {
   const params = normalizeSearchParams(await searchParams);
-  const currentUser = (
-    await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true })
-  ).user;
+  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
+  // A browser whose UTS session could not be checked is still signed in: never offer it a sign-in.
+  throwIfSessionCheckUnavailable(auth);
+  const currentUser = auth.user;
+  const error =
+    params['error'] === RETIRED_SIGN_OUT_ERROR && utsBrowserSessionEnvironment() !== null
+      ? undefined
+      : params['error'];
 
   if (currentUser) {
     const accountMismatch = detectSsoAccountMismatch(params, currentUser.google_user_email);
     if (accountMismatch) {
-      return { params, error: params['error'], accountMismatch };
+      return {
+        params,
+        error,
+        accountMismatch: { ...accountMismatch, currentUserId: currentUser.id },
+      };
     }
 
     const redirectPath = loggedInRedirectPath ?? '/users/after-sign-in';
     redirect(`${redirectPath}?${new URLSearchParams(params).toString()}`);
   }
 
-  return { params, error: params['error'] };
+  return { params, error };
 }

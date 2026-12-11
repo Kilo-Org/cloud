@@ -2,6 +2,7 @@ import {
   fetchGitLabCredential,
   GitLabCredentialBrokerResultSchema,
 } from './credential-broker-client';
+import { gitLabForgeBearer } from './forge-grant';
 
 const mockConfig = { apiUrl: 'https://git-token-service.example.com' };
 const mockGenerateBoundedInternalServiceToken = jest.fn(
@@ -15,12 +16,34 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
   TOKEN_EXPIRY: { fiveMinutes: 5 * 60 },
   generateBoundedInternalServiceToken: (
     userId: string,
     options: { expiresIn: number; audience: string; organizationId?: string }
   ) => mockGenerateBoundedInternalServiceToken(userId, options),
+}));
+
+jest.mock('./forge-grant', () => ({
+  gitLabForgeBearer: jest.fn(async (actor: unknown) => ({
+    kind: 'token',
+    token: 'uts-fixture-token',
+    actor,
+  })),
+}));
+
+// The sender resolution is covered by the wire suites; here it only has to produce the
+// bounded legacy credential the assertions below already mock.
+jest.mock('../git-token-service-auth', () => ({
+  gitTokenServiceAuth: jest.fn(async (_path: string, userId: string, organizationId?: string) => ({
+    headers: {
+      Authorization: `Bearer ${mockGenerateBoundedInternalServiceToken(userId, {
+        expiresIn: 300,
+        audience: 'git-token-service:gitlab-credentials',
+        organizationId,
+      })}`,
+    },
+  })),
 }));
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
@@ -70,6 +93,7 @@ describe('fetchGitLabCredential', () => {
           Accept: 'application/json',
           Authorization: 'Bearer broker-token:user-1',
           'Content-Type': 'application/json',
+          'x-kilo-include-credential-identity': '1',
         },
         body: JSON.stringify({
           credential: 'integration',
@@ -100,6 +124,45 @@ describe('fetchGitLabCredential', () => {
       integrationId: '22222222-2222-4222-8222-222222222222',
       projectId: '42',
     });
+  });
+
+  it('routes the unenrolled project read through the prefixed fallback path', async () => {
+    jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ status: 'not_connected' }));
+
+    await fetchGitLabCredential(
+      { userId: 'user-1' },
+      {
+        credential: 'project-exact',
+        integrationId: '22222222-2222-4222-8222-222222222222',
+        projectId: '42',
+      }
+    );
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://git-token-service.example.com/internal/unenrolled/gitlab/credentials'
+    );
+    expect(
+      new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('x-kilo-gitlab-unenrolled-fallback')
+    ).toBeNull();
+  });
+
+  it('maps an older worker’s 404 on the fallback route to temporary unavailability', async () => {
+    jest.mocked(gitLabForgeBearer).mockResolvedValueOnce({ kind: 'unenrolled' });
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(null, { status: 404 }));
+
+    await expect(
+      fetchGitLabCredential(
+        { userId: 'user-1' },
+        {
+          credential: 'project-exact',
+          integrationId: '22222222-2222-4222-8222-222222222222',
+          projectId: '42',
+        }
+      )
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
   });
 
   it('fails closed when service configuration is unavailable', async () => {

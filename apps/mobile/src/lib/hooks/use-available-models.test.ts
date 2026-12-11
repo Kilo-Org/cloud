@@ -14,14 +14,25 @@ import {
 // module graph when importing from use-available-models.ts.
 vi.mock('expo-secure-store', () => ({}));
 vi.mock('@tanstack/react-query', () => ({}));
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'mock-token',
   ORGANIZATION_STORAGE_KEY: 'organization',
 }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve(null),
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('token-1'),
+}));
+vi.mock('@/lib/auth/uts-gateway', () => ({
+  fetchPersonalGatewayModels: () =>
+    fetch('https://api.example.com/api/v1/models', {
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Accept: 'application/json', Authorization: 'Bearer token-1' },
+    }),
 }));
 
 describe('toModelOptions', () => {
@@ -72,6 +83,22 @@ describe('toModelOptions', () => {
       'c/schematron',
     ]);
   });
+
+  it('keeps a date-only retires_on on the option and drops an off-contract one', () => {
+    const options = toModelOptions(
+      {
+        data: [
+          { id: 'a', name: 'A', retires_on: '2026-07-01' },
+          { id: 'b', name: 'B', retires_on: '2026-07-01T00:00:00Z' },
+        ],
+      },
+      'en'
+    );
+    const byId = new Map(options.map(option => [option.id, option]));
+    expect(byId.get('a')?.retires_on).toBe('2026-07-01');
+    expect(byId.get('b')).toBeDefined();
+    expect(byId.get('b')?.retires_on).toBeUndefined();
+  });
 });
 
 describe('OpenRouterModelsResponseSchema', () => {
@@ -103,6 +130,24 @@ describe('OpenRouterModelsResponseSchema', () => {
       data: [{ id: 'a', name: 'A', someUnknown: true }],
     });
     expect(parsed.data[0]).toEqual({ id: 'a', name: 'A' });
+  });
+
+  it('parses a date-only retires_on unchanged', () => {
+    const parsed = OpenRouterModelsResponseSchema.parse({
+      data: [{ id: 'a', name: 'A', retires_on: '2026-07-01' }],
+    });
+    expect(parsed.data[0]).toEqual({ id: 'a', name: 'A', retires_on: '2026-07-01' });
+  });
+
+  it('drops a non-string retires_on instead of rejecting the catalog', () => {
+    const parsed = OpenRouterModelsResponseSchema.parse({
+      data: [
+        { id: 'a', name: 'A', retires_on: null },
+        { id: 'b', name: 'B', retires_on: 42 },
+      ],
+    });
+    expect(parsed.data.map(entry => entry.id)).toEqual(['a', 'b']);
+    expect(parsed.data.map(entry => entry.retires_on)).toEqual([undefined, undefined]);
   });
 });
 
@@ -164,9 +209,6 @@ describe('model-catalog read failures', () => {
     );
   });
 
-  // A 401 is the answer a locked keychain or a sign-out teardown produces, so
-  // the shared network policy treats it as an expected answer: warning level,
-  // and `report: 'none'` because the global fetch wrapper already records it.
   it('files an expected 401 models answer as a warning, not an app error', async () => {
     fetchMock.mockResolvedValueOnce(refusal(401, 'Unauthorized'));
 

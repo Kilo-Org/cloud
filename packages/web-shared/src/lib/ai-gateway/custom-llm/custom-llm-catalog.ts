@@ -21,6 +21,20 @@ export function isPublicCustomLlm(
   return definition.public !== undefined;
 }
 
+/** Whether the custom LLM serves only users who accepted its data terms. */
+export function requiresCustomLlmDataConsent(definition: CustomLlmDefinition): boolean {
+  return isPublicCustomLlm(definition) && definition.public.require_data_consent === true;
+}
+
+/** Whether anonymous callers may use the custom LLM, provided its public id is also free. */
+export function allowsAnonymousCustomLlm(definition: CustomLlmDefinition): boolean {
+  return (
+    isPublicCustomLlm(definition) &&
+    definition.public.require_authentication !== true &&
+    !requiresCustomLlmDataConsent(definition)
+  );
+}
+
 export type PartnerCustomLlmDefinition = CustomLlmDefinition & {
   partner: NonNullable<CustomLlmDefinition['partner']>;
   pricing: NonNullable<CustomLlmDefinition['pricing']>;
@@ -53,8 +67,23 @@ function reportUnparseableCustomLlm(publicId: string, error: unknown): void {
   });
 }
 
+/** Disabled rows are skipped before parsing, so a disabled custom LLM behaves as if it were
+ * deleted and a disabled malformed row is not reported. */
+function isDisabledCustomLlmRow(row: CustomLlm2): boolean {
+  // The jsonb `$type` is not checked at runtime, and a JSON null must reach the parse
+  // below to be reported instead of throwing and blanking the whole catalog.
+  const definition: unknown = row.definition;
+  return (
+    typeof definition === 'object' &&
+    definition !== null &&
+    'is_enabled' in definition &&
+    definition.is_enabled === false
+  );
+}
+
 function parseAllCustomLlmRows(rows: readonly CustomLlm2[]): CustomLlm[] {
   return rows.flatMap(row => {
+    if (isDisabledCustomLlmRow(row)) return [];
     const parsed = CustomLlmDefinitionSchema.safeParse(row.definition);
     if (!parsed.success) {
       reportUnparseableCustomLlm(row.public_id, parsed.error);
@@ -70,13 +99,19 @@ function parseAllCustomLlmRows(rows: readonly CustomLlm2[]): CustomLlm[] {
   });
 }
 
-/** The custom LLMs that own their id, without partners. */
+/** Reads and parses every custom_llm2 row, partners included. */
+async function readAllCustomLlmRows(): Promise<CustomLlm[]> {
+  return parseAllCustomLlmRows(await readDb.select().from(custom_llm2));
+}
+
+/** The custom LLMs that own their id, without partners, parsed from raw rows. */
 export function parseCustomLlmRows(rows: readonly CustomLlm2[]): CustomLlm[] {
   return parseAllCustomLlmRows(rows).filter(customLlm => !isPartnerCustomLlm(customLlm));
 }
 
 export async function fetchCustomLlmsFromDatabase(): Promise<CustomLlm[]> {
-  return parseCustomLlmRows(await readDb.select().from(custom_llm2));
+  const customLlms = await readAllCustomLlmRows();
+  return customLlms.filter(customLlm => !isPartnerCustomLlm(customLlm));
 }
 
 /** Admin edits take effect when this expires: every serverless instance keeps
@@ -111,7 +146,7 @@ async function loadCustomLlmsById(): Promise<CustomLlmMaps> {
   try {
     const byId = new Map<string, CustomLlm>();
     const partnersById = new Map<string, PartnerCustomLlm>();
-    for (const customLlm of parseAllCustomLlmRows(await readDb.select().from(custom_llm2))) {
+    for (const customLlm of await readAllCustomLlmRows()) {
       const key = customLlm.public_id.toLowerCase();
       if (isPartnerCustomLlm(customLlm)) partnersById.set(key, customLlm);
       else byId.set(key, customLlm);

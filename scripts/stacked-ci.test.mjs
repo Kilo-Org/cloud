@@ -111,6 +111,12 @@ function validateCheck(workflow, jobName) {
 
 function validateMobileDetect(mobile) {
   const detect = mobile.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
+  assert.deepEqual(detect.env, {
+    PR_OR_GROUP_BASE_SHA:
+      '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
+    PUSH_BEFORE_SHA: '${{ github.event.before }}',
+  });
+  assert.ok(!detect.run.includes('${{'), 'mobile change detection must read event values from env');
   for (const fragment of mobilePathFragments) {
     assert.match(
       detect.run ?? '',
@@ -140,7 +146,8 @@ function validate(root, mobile) {
     'mobile admission must not filter paths: a required suite check must report on every PR'
   );
   assert.equal(mobile.on.pull_request?.['paths-ignore'], undefined);
-  assert.deepEqual(root.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.deepEqual(root.permissions, { contents: 'read' });
+  assert.deepEqual(root.jobs.changes.permissions, { contents: 'read', 'pull-requests': 'read' });
   assert.deepEqual(mobile.permissions, { contents: 'read' });
   assert.ok('workflow_call' in mobile.on, 'mobile release caller must remain enabled');
   assert.equal(
@@ -284,21 +291,24 @@ function runDetect(files, { base = 'resolved' } = {}) {
     const detect = readWorkflows()[1].jobs['mobile-changes'].steps.find(
       step => step.id === 'detect'
     );
-    execFileSync(
-      'bash',
-      ['-e', '-o', 'pipefail', '-c', detect.run.replace(/\$\{\{[^}]*\}\}/g, 'fixture')],
-      {
-        cwd: work,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          GITHUB_OUTPUT: output,
-          DETECT_BASE: base,
-          DETECT_FILES: files.join('\n'),
-        },
-      }
+    const stepEnv = Object.fromEntries(
+      Object.entries(detect.env ?? {}).map(([key, value]) => [
+        key,
+        String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+      ])
     );
+    execFileSync('bash', ['-e', '-o', 'pipefail', '-c', detect.run], {
+      cwd: work,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...stepEnv,
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_OUTPUT: output,
+        DETECT_BASE: base,
+        DETECT_FILES: files.join('\n'),
+      },
+    });
     return readDetectOutput(output);
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -342,15 +352,22 @@ function runDetectInRepo(baseFiles, change) {
     const detect = readWorkflows()[1].jobs['mobile-changes'].steps.find(
       step => step.id === 'detect'
     );
-    execFileSync(
-      'bash',
-      ['-e', '-o', 'pipefail', '-c', detect.run.replace(/\$\{\{[^}]*\}\}/g, 'fixture')],
-      {
-        cwd: repo,
-        encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: output },
-      }
+    const stepEnv = Object.fromEntries(
+      Object.entries(detect.env ?? {}).map(([key, value]) => [
+        key,
+        String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+      ])
     );
+    execFileSync('bash', ['-e', '-o', 'pipefail', '-c', detect.run], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...stepEnv,
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_OUTPUT: output,
+      },
+    });
     return readDetectOutput(output);
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -486,8 +503,8 @@ test('the catalog job owns exactly the paths no mobile family selects', () => {
   const install = steps.find(step => step.name === 'Install dependencies');
   assert.equal(
     install?.run,
-    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts',
-    'the catalog job installs only the root project the audit reads'
+    'pnpm --filter kilocode-monorepo --filter kilo-app install --frozen-lockfile --ignore-scripts',
+    'the catalog job installs the app too, because the audit reads the plural data the app bundle ships'
   );
   assert.deepEqual(
     steps.map(step => step.name).filter(Boolean),

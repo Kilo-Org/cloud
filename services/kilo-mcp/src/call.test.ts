@@ -992,6 +992,45 @@ describe('callCatalogEndpoint', () => {
 });
 
 describe('forwardCatalogCall (the shared upstream path)', () => {
+  it('sends personal request log filters in a POST body', async () => {
+    const row = { ...testCatalog['organizations.list']!, path: 'requestLogs.list' };
+    const input = { projectId: 'Team/PrivateRepo_% ' };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(upstreamResponse({ result: { data: [] } }));
+
+    await expect(
+      forwardCatalogCall({ row, input, auth, webBaseUrl: WEB_BASE_URL, fetchImpl })
+    ).resolves.toEqual({ text: '[]', truncated: false });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/trpc/requestLogs.list',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) })
+    );
+  });
+
+  it('sends request log filters in a POST body and keeps query failures retryable', async () => {
+    const row = {
+      ...testCatalog['organizations.list']!,
+      path: 'organizations.requestLogs.list',
+    };
+    const input = { organizationId: auth.organizationId, projectId: 'Team/PrivateRepo_% ' };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(upstreamResponse({ result: { data: [] } }))
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
+    const options = { row, input, auth, webBaseUrl: WEB_BASE_URL, fetchImpl };
+
+    await expect(forwardCatalogCall(options)).resolves.toEqual({ text: '[]', truncated: false });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/trpc/organizations.requestLogs.list',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) })
+    );
+    await expect(forwardCatalogCall(options)).rejects.toMatchObject({
+      message: expect.stringContaining('Retry the call'),
+      data: { retryable: true, path: row.path },
+    });
+  });
+
   it('is the one GET both tools run: urlencoded input, grant bearer, capped result', async () => {
     const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: { ok: true } } }));
     const outcome = await forwardCatalogCall({

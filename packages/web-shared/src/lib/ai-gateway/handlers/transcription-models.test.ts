@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleTranscriptionModelsRequest } from './transcription-models';
 import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -21,7 +21,7 @@ jest.mock(
   })
 );
 
-function makeModel(id: string): OpenRouterModel {
+function makeModel(id: string): OpenRouterCatalogModel {
   return {
     id,
     name: id,
@@ -54,7 +54,7 @@ describe('GET /api/gateway/transcription-models', () => {
   });
 
   test('returns the public catalog with `private, max-age=0, must-revalidate`', async () => {
-    const response = await handleTranscriptionModelsRequest();
+    const response = await handleTranscriptionModelsRequest(new Request('http://localhost'));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
@@ -72,7 +72,7 @@ describe('GET /api/gateway/transcription-models', () => {
       allowed: modelId === 'openai/whisper-1',
     }));
 
-    const response = await handleTranscriptionModelsRequest();
+    const response = await handleTranscriptionModelsRequest(new Request('http://localhost'));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');

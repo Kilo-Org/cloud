@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import type { NextResponse } from 'next/server';
 import { parseModelValidationRequest } from './model-validation-request';
-import { handleTRPCRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 
 type ValidationResult = { valid: true } | { valid: false; reason: 'unavailable' };
 
@@ -15,7 +15,7 @@ export async function handleOrganizationModelValidationRequest(
   }
 
   const organizationId = (await params).id;
-  return handleTRPCRequest<ValidationResult>(request, async caller => {
+  return handleOrganizationCatalogRequest<ValidationResult>(request, async caller => {
     const result = await caller.organizations.settings.listAvailableModels({ organizationId });
     const available = result.data.some(model => model.id === bodyResult.data.modelId);
     return available ? { valid: true } : { valid: false, reason: 'unavailable' };

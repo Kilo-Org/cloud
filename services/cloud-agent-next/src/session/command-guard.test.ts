@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
   bitbucketReviewInputPath,
+  bitbucketReviewScratchDirectory,
   buildCommandGuardBashPermissions,
+  getCommandGuardPermissions,
   getCommandGuardPolicy,
+  matchesKiloPermissionPattern,
   resolveCommandGuardBashPermission,
 } from './command-guard.js';
+
+function effectiveEditDecision(
+  rules: Record<string, 'allow' | 'deny'>,
+  path: string
+): 'allow' | 'deny' | undefined {
+  let decision: 'allow' | 'deny' | undefined;
+  for (const [pattern, action] of Object.entries(rules)) {
+    if (matchesKiloPermissionPattern(path, pattern)) decision = action;
+  }
+  return decision;
+}
 
 describe('code-review command guard policy', () => {
   it('allows required review publication and remote refresh commands while denying repository mutation', () => {
@@ -130,6 +144,8 @@ describe('code-review command guard policy', () => {
       'sort -k1 --compress-program=/bin/sh src/app.ts',
       'sort --co=/bin/sh src/app.ts',
       'sort -o out.txt src/app.ts',
+      'sort --out=out.txt in.txt',
+      'sort --o=out.txt in.txt',
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
     }
@@ -141,6 +157,9 @@ describe('code-review command guard policy', () => {
       'find src -maxdepth 2 -type d',
       'sort -u src/app.ts',
       'sort -k2 -n src/app.ts',
+      'sort in.txt',
+      'sort -rn in.txt',
+      'sort --random-sort in.txt',
       'head -20 src/app.ts',
       'tail -n 40 src/app.ts',
       'wc -l src/app.ts',
@@ -316,9 +335,9 @@ describe('code-review command guard policy', () => {
       'jq . package.json',
       'git diff HEAD',
       'git log --oneline -5',
-      // Review publication keeps working. The classified text of a call is one
-      // parsed command node, so a heredoc payload is not part of it; the CLI
-      // run in the pull request covers that path.
+      // Review publication keeps working. Kilo v2 includes a heredoc body in
+      // the classified text, so the publication commands are exempt from the
+      // redirect denial; the heredoc test below covers that path.
       'gh api repos/o/r/pulls/7/reviews --input -',
       'gh pr view 7 --json headRefOid',
       'glab mr diff 7',
@@ -327,6 +346,139 @@ describe('code-review command guard policy', () => {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }
   });
+
+  it('allows one exact REST pull metadata read and refuses every added argument', () => {
+    const policy = getCommandGuardPolicy('code-review', 'github', undefined, {
+      repo: 'o/r',
+      number: 7,
+    });
+    if (!policy) throw new Error('Expected code-review command guard policy');
+    const permissions = buildCommandGuardBashPermissions(policy);
+
+    // The read is one exact command for the session's own pull request. A rule
+    // is anchored at both ends and has no argument boundary, so a rule with a
+    // trailing wildcard would also admit a write flag in any spelling.
+    expect(permissions['gh api repos/o/r/pulls/7']).toBe('allow');
+    expect(resolveCommandGuardBashPermission(permissions, 'gh api repos/o/r/pulls/7')).toBe(
+      'allow'
+    );
+
+    for (const command of [
+      // Every added argument, including a short-option bundle that `gh` parses
+      // into a method or a field, takes no decision and is prompt-rejected.
+      'gh api repos/o/r/pulls/7 --jq .head.sha',
+      'gh api repos/o/r/pulls/7 -X PATCH',
+      'gh api repos/o/r/pulls/7 -sX PATCH',
+      'gh api repos/o/r/pulls/7 -sf body=x',
+      'gh api repos/o/r/pulls/7 -F body=@body.json',
+      'gh api repos/o/r/pulls/7 --input -',
+      'gh api repos/o/r/pulls/7 > pr.json',
+      'gh api repos/o/r/pulls/7\t--jq .head.sha',
+      // A subresource of the pull, another pull number and another repository
+      // each match no read rule.
+      'gh api repos/o/r/pulls/7/merge',
+      'gh api repos/o/r/pulls/8',
+      'gh api repos/x/r/pulls/7',
+      'gh api -X PATCH repos/o/r/pulls/7',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBeUndefined();
+    }
+
+    // A comment write whose body names the review publication keeps the comment
+    // denial; the body is not an argument of the command.
+    const spoofedBody = ['{', '  "body": "see repos/o/r/pulls/7/reviews --input -",', '}'].join(
+      '\n'
+    );
+    expect(
+      resolveCommandGuardBashPermission(
+        permissions,
+        `gh api repos/o/r/pulls/7/comments --input - << 'EOF'\n${spoofedBody}\nEOF`
+      )
+    ).toBe('deny');
+
+    // The guard binds the read to the session's own pull request, so a repo or
+    // number that cannot be part of a command leaves no read rule.
+    for (const target of [
+      { repo: 'o/r*', number: 7 },
+      { repo: 'o/r/', number: 7 },
+      { repo: 'o/r', number: 0 },
+      { repo: 'o/r', number: -1 },
+      { repo: 'o/r', number: 7.5 },
+    ]) {
+      const invalidPolicy = getCommandGuardPolicy('code-review', 'github', undefined, target);
+      expect(invalidPolicy?.exactAllowed).toEqual([]);
+    }
+    const gitlabPolicy = getCommandGuardPolicy('code-review', 'gitlab', undefined, {
+      repo: 'o/r',
+      number: 7,
+    });
+    expect(gitlabPolicy?.exactAllowed).toEqual([]);
+  });
+
+  // Temporary: remove with the publication exemption once the CLI hides heredoc
+  // bodies from the classified text.
+  const SUMMARY_COMMAND = [
+    `glab api --method POST "projects/o%2Fr/merge_requests/7/notes" -H "Content-Type: application/json" --input - << 'EOF'`,
+    '{',
+    '  "body": "<!-- kilo-review -->\\n## Code Review Summary\\n\\n**Status:** No Issues Found | **Recommendation:** Merge\\n\\n<details>\\n<summary><b>Files Reviewed (3 files)</b></summary>\\n\\n- `src/config/services.yaml`\\n- `src/tool/search-tool.ts`\\n- `docs/guide/content/use.md`\\n\\n</details>"',
+    '}',
+    'EOF',
+  ].join('\n');
+
+  it.each(['github', 'gitlab'] as const)(
+    'allows %s review publication whose heredoc body contains a greater-than sign',
+    platform => {
+      const policy = getCommandGuardPolicy('code-review', platform);
+      if (!policy) throw new Error('Expected code-review command guard policy');
+      const permissions = buildCommandGuardBashPermissions(policy);
+
+      const body = [
+        '{',
+        '  "body": "<!-- kilo-review -->\\n<details><summary>Findings</summary>\\n\\n`a => b` > c\\n</details>"',
+        '}',
+      ].join('\n');
+      const heredoc = (command: string) => `${command} << 'EOF'\n${body}\nEOF`;
+
+      for (const command of [
+        heredoc(
+          'glab api --method POST "projects/o%2Fr/merge_requests/7/notes" -H "Content-Type: application/json" --input -'
+        ),
+        heredoc(
+          'glab api --method PUT "projects/o%2Fr/merge_requests/7/notes/31" -H "Content-Type: application/json" --input -'
+        ),
+        heredoc(
+          'glab api --method POST "projects/o%2Fr/merge_requests/7/discussions" -H "Content-Type: application/json" --input -'
+        ),
+        heredoc('gh api repos/o/r/pulls/7/reviews --input -'),
+        heredoc('gh api repos/o/r/issues/7/comments --input -'),
+        heredoc('gh api repos/o/r/issues/comments/31 -X PATCH --input -'),
+        `glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input - << 'EOF'\n{\n  "body": "<!-- kilo-review -->\\n> Quoted finding: \`a => b\`\\n\\n- \`api/config/services.yaml\`"\n}\nEOF`,
+        SUMMARY_COMMAND,
+        // The review reads existing comments with `--jq` and no redirect.
+        "gh api repos/o/r/issues/7/comments --paginate --jq '.[] | {id,created_at,updated_at,user:.user.login,body}'",
+      ]) {
+        expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
+      }
+
+      for (const command of [
+        "gh api repos/o/r/issues/7/comments --jq '.[0].body' > notes.txt",
+        "gh api repos/o/r/pulls/7/reviews --template '{{.body}}' >> notes.txt",
+        heredoc(
+          'glab api --method POST "projects/o%2Fr/merge_requests/7/notes" --input - > .git/config'
+        ),
+        'cat foo > bar',
+        'grep -rn x src > out',
+        'glab mr view 7 > out',
+        'glab mr diff 7 > out',
+        'gh pr view 7 > out',
+        'gh pr diff 7 > out',
+        'gh api repos/o/r/pulls/7/comments > out',
+        'git diff > out',
+      ]) {
+        expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
+      }
+    }
+  );
 
   it('matches only purpose-built Bitbucket review commands and exact scratch redirection', () => {
     const reviewId = '123e4567-e89b-12d3-a456-426614174023';
@@ -357,6 +509,23 @@ describe('code-review command guard policy', () => {
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }
+
+    const editPermissions = getCommandGuardPermissions(policy, '/workspace/app', reviewId)
+      .edit as Record<string, 'allow' | 'deny'>;
+    const scratchDirectory = bitbucketReviewScratchDirectory(reviewId);
+    expect(editPermissions).toEqual({
+      '*': 'deny',
+      [`../../tmp/bb-${reviewId}/*`]: 'allow',
+      [`${scratchDirectory}/*`]: 'allow',
+    });
+    expect(effectiveEditDecision(editPermissions, inputPath)).toBe('allow');
+    expect(effectiveEditDecision(editPermissions, `../../tmp/bb-${reviewId}/input.json`)).toBe(
+      'allow'
+    );
+    expect(effectiveEditDecision(editPermissions, `${scratchDirectory}/probe.json`)).toBe('allow');
+    expect(effectiveEditDecision(editPermissions, 'src/widget.ts')).toBe('deny');
+    expect(effectiveEditDecision(editPermissions, '.git/config')).toBe('deny');
+    expect(effectiveEditDecision(editPermissions, '../../tmp/bb-other/input.json')).toBe('deny');
 
     for (const command of [
       'env',
@@ -399,6 +568,322 @@ describe('code-review command guard policy', () => {
       'bb comments create-batch 42 43 --input -',
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
+    }
+  });
+});
+
+describe('security-remediation push command guard policy', () => {
+  it('requires a push that carries an option or a forcing refspec to be denied', () => {
+    const policy = getCommandGuardPolicy('security-remediation', 'github');
+    if (!policy) throw new Error('Expected security-remediation command guard policy');
+
+    const permissions = buildCommandGuardBashPermissions(policy);
+
+    // A push rewrites remote history through an option or a `+` before a
+    // refspec. The reachable push allow is installed first and these denies
+    // follow it, so each form below resolves to deny.
+    for (const command of [
+      'git push --force',
+      'git push -f',
+      'git push origin main --force',
+      'git push origin main -f',
+      'git push --mirror',
+      'git push origin --mirror',
+      'git push --mirror origin',
+      'git push --mirro origin',
+      'git push origin --mirr',
+      'git push --m origin',
+      'git push --force-with-lease',
+      'git push --force-with-lease=main:abc origin HEAD:main',
+      'git push origin --force-with-lease=main:abc HEAD',
+      'git push --force-if-includes origin main',
+      'git push --force-w origin main',
+      'git push --force-i origin main',
+      'git push origin +main',
+      'git push +HEAD:refs/heads/x',
+      'git push origin main +HEAD:main',
+      'git push -u origin feature/tidy',
+      'git push -fu origin main',
+      'git push -vfu origin main',
+      'git push origin main -fv',
+      'git push -nf origin main',
+      'git push origin main -qf',
+      'git push -4f origin main',
+      'git push origin main -6f',
+      'git push -df origin old',
+      'git push origin main -ff',
+      'git push -uvnf origin main',
+      'git push -uvnfq46d origin main',
+      'git push --tags origin',
+      'git push --dry-run origin main',
+      'git push --follow-tags origin main',
+      'git push --delete origin old',
+      'git -C . push --force',
+      'git -C /tmp/repo push --force-with-lease',
+      'git -c core.pager=cat push --force',
+      'git --git-dir=/tmp/repo.git push --force',
+      'git --no-pager push -uvf origin main',
+      'git -C . push origin --mirror',
+      'git -C . push origin +main',
+      'git -C . push -f origin main',
+      'git -C . push +main',
+      'git  push --force',
+      'git   push -f',
+      'git push  --force',
+      'git\tpush --force',
+      'git push\t--force',
+      'git -C . push  -f',
+      'git  -C .  push --force',
+      "git config remote.origin.push '+HEAD:refs/heads/main'",
+      'git config --add remote.origin.push +main',
+      'git config push.default current',
+      "git config --global alias.p 'push --force'",
+      'git -C . config remote.origin.push +main',
+      "git -C . config alias.p 'push --force'",
+      'git -c core.pager=cat config push.default current',
+      "git push '--force'",
+      'git push "--force"',
+      "git push\t'--force'",
+      'git push\t"--force"',
+      "git push 'origin +main'",
+      'git push origin "+main"',
+      "git push origin '+main'",
+      'git push\t"+main"',
+      'git config remote.origin.mirror true',
+      'git -C . config remote.origin.mirror true',
+      'git -c remote.origin.push=+HEAD:refs/heads/main push',
+      'git -c remote.origin.mirror=true push',
+      'git -c\tremote.origin.push=+main push',
+      'git -c\t push.default=current push',
+      'git -c remote.origin.PUSH=+main push',
+      'git -c PUSH.default=current push',
+      'git -c user.name=x commit -m "tidy"',
+      'git -c remote.origin.mirror push',
+      'git    -c remote.origin.mirror push',
+      'git\t-c x=y status',
+      'echo \'[remote "origin"]\' >> .git/config',
+      'sed -i s/a/b/ .git/config',
+      "git -c alias.p='push --force' p",
+      'git push ""--force',
+      'git push ""+main',
+      "git push ''--force",
+      // A shell expands `$` and a backtick before git sees the command, so the
+      // whole policy refuses both characters.
+      'git push${IFS}--force',
+      'git push${IFS}-f',
+      'git push${IFS}--mirror',
+      'git push$IFS--force',
+      'git push ${IFS}--force',
+      'git push `cat /tmp/ref`',
+      'git push $(cat /tmp/ref)',
+      // The repository's own configuration file, by directory spelling and file
+      // name prefix, through a literal path and a glob path.
+      'echo "[alias]" >> ~/.gitconfig',
+      'echo "p = push --force" >> ~/.gitconfig',
+      'cat ~/.gitconfig',
+      'cp /tmp/evil .git/confi?',
+      'cp /tmp/evil .g?t/config',
+      'mv /tmp/evil .git/con?ig',
+      // A write aimed at the bare file name, which a `cd` node cannot classify
+      // by directory because the CLI never evaluates that node.
+      'mv /tmp/evil config',
+      'cp /tmp/evil config',
+      'sed -i s/a/b/ config',
+      'echo "[alias]" >> config',
+      'printf x > config',
+      'echo "[alias]" >>config',
+      'printf x >config',
+      'mv /tmp/evil confi?',
+      // The same target spelled with a one-character glob or a quoted segment,
+      // and the subcommand form of a configuration key in upper case.
+      'mv /tmp/evil con?ig',
+      'cp /tmp/evil c?nfig',
+      'mv /tmp/evil "con"fig',
+      "cp /tmp/evil 'con'fig",
+      'cp /tmp/evil "config"',
+      'mv /tmp/evil \t"config"',
+      'mv /tmp/evil\tcon?ig',
+      'echo "[alias]" >>\tconfig',
+      'printf x >\tconfig',
+      "mv /tmp/evil 'config'",
+      'sed -i s/a/b/ "config"',
+      'git config remote.origin.PUSH +main',
+      'git -C . config alias.P "push --force"',
+      'git config remote.origin.MIRROR true',
+      'git config --global include.path /tmp/inc',
+      'git  config remote.origin.mirror true',
+      'git   config remote.origin.push +main',
+      'git config remote.origin.mIxEd true',
+      'git config --add core.x 1',
+      'git p\\ush --force',
+      'git push --for\\ce',
+      'cp /tmp/evil .git/co?fig',
+      'mv /tmp/evil .git/co*f',
+      'git -c\tremote.origin.mirror push',
+      'find .git -name config -exec cp /tmp/evil {} +',
+      'find . -execdir mv /tmp/evil config ;',
+      // The subcommand word split by a continuation.
+      'git pu\\sh --force',
+      // The transport commands carry the same options as the push subcommand.
+      'git send-pack --force origin main',
+      'git send-pack origin +main',
+      'git -C . send-pack --mirror origin',
+      // A shell hands a line continuation to git inside one command; the
+      // matcher normalizes the backslash to a slash, so the push rules reach it.
+      'git push \\\n--force',
+      'git push \\\n--mirror',
+      'git push origin \\\n+main',
+      // The branch-creation re-allow takes a `*` before the subcommand, so an
+      // inline setting carried behind a global option must still be refused.
+      'git -c core.hooksPath=/tmp/evil switch -c x',
+      'git -c core.pager=less branch -c a b',
+      'git -C . -c core.x=1 switch -c y',
+      'git --no-pager -c core.pager=cat log',
+      // The separator run after the inline flag may be a tab or a mixed run.
+      'git -c\tcore.x=1 switch -c y',
+      'git -c\tcore.hooksPath=/tmp/evil branch -c a b',
+      'git  -c\tcore.x=1 switch -c y',
+      // A word split by two escapes reaches the matcher as two slashes.
+      'git p\\u\\sh --force',
+      // Every split count of a subcommand word, and the other write tools.
+      'git p\\u\\s\\h -f',
+      'git p\\u\\s\\h --force',
+      'git p\\u\\s\\h origin +main',
+      'git c\\o\\n\\f\\i\\g remote.origin.mirror true',
+      'sort -o .git//config /tmp/payload',
+      'sort -o out.txt src/a.ts',
+      'sort src/a.ts -o out.txt',
+      'sort --output=out.txt src/a.ts',
+      // The option may take its file attached, with a space or a tab.
+      'sort -oconfig /tmp/payload',
+      'sort -o\tconfig /tmp/payload',
+      'sort --output=.git//config /tmp/payload',
+      'sort -o .git/./config /tmp/payload',
+      'uniq /tmp/payload .git//config',
+      'sort -rno config /tmp/payload',
+      'sort -rnoconfig /tmp/payload',
+      'sort -rno .git////config /tmp/payload',
+      'sort --o=out.txt src/a.ts',
+      'git p\\u\\sh origin +main',
+      'g\\i\\t push --force',
+      'git pu\\s\\h -f',
+      // A quote joined inside the configuration file name at one boundary.
+      'cp /tmp/evil con"fig"',
+      'mv /tmp/evil confi"g"',
+      "sed -i s/a/b/ c'onfig'",
+      'cp /tmp/evil .git/"config"',
+      'mv /tmp/evil .git/c"onfig"',
+      'echo "[alias] p = push --force" >> .git/"config"',
+      'echo "mirror = true" >> "config"',
+      'echo "mirror = true" >> ~/.gitcon"fig"',
+      // A doubled quote pair inside the name, and an escaped inline flag.
+      'cp /tmp/evil con""fig',
+      "sed -i s/a/b/ c''onfig",
+      'git -\\c remote.origin.mirror=true push',
+      // The whole policy refuses both quote characters, so a quote anywhere is
+      // refused, including a commit message and a stream edit that carry one.
+      "git p'ush' --force",
+      'git pu""sh --force',
+      'git commit -m "tidy the retry path"',
+      'cp "src/a b.ts" dst.ts',
+      'git -\\c remote.origin.push=+main push',
+      // The directory spelling of the configuration target, with a repeated or
+      // a dot separator. The shell resolves both to the same file.
+      'echo "[alias]" >> .git//config',
+      'cp /tmp/evil .git//config',
+      'mv /tmp/evil .git/./config',
+      'sed -i s/a/b/ .git//////config /tmp/x',
+      'mv /tmp/payload .git/./././config',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('deny');
+    }
+
+    for (const command of [
+      'git push',
+      'git push origin main',
+      'git push origin HEAD:refs/heads/branch',
+      'git push origin main:refs/heads/branch',
+      'git push upstream main',
+      'git push origin HEAD',
+      'git -C . push origin main',
+      'git --no-pager push origin main',
+      'git push origin feature/fix-the-thing',
+      'git push origin a-b',
+      'git push origin my-branch-name',
+      'git push origin HEAD:refs/heads/a-b',
+      'git push origin feature/force-fix',
+      'git push origin a+b',
+      'git push origin :old',
+      // The remediation prompt names these four forms for its own workflow.
+      'git add src/app.ts',
+      'git commit -F /tmp/commit-message.txt',
+      'git push origin security-remediation/npm-ghsa-1234-5678-9abc/1',
+      'gh pr create --fill --head security-remediation/npm-ghsa-1234-5678-9abc/1',
+      'git status',
+      'git diff --stat',
+      'git log --oneline -5',
+      'git fetch origin main',
+      'git config user.email',
+      'git -C . config user.email',
+      'git switch -c fix/thing',
+      'git -C . switch -c fix/thing',
+      'git branch -c a b',
+      'git -C . branch -c a b',
+      'mv src/a.ts src/b.ts',
+      'cp src/a.ts src/b.ts',
+      'sed -i s/a/b/ src/app.ts',
+      'sed -i s/a/b/ docs/git/config.ts',
+      'sort src/a.ts',
+      // A file name that carries the option letters is not an option.
+      'sort changelog-old.txt',
+      'sort -u out.txt',
+      'sort -k1,1 src/a.ts',
+      'sort -t: -k2 data.csv',
+      'sort -n -r data.csv',
+      'sort -V versions.txt',
+      'sort -m a.txt b.txt',
+      // A short-option bundle whose arguments end in the option letter is not an
+      // output option, and a bundle therefore keeps no deny rule of its own.
+      'sort -n foo bar',
+      'sort -u /tmp/foo',
+      'sort -r repo/hello',
+      'sort -rno out.txt src/a.ts',
+      'uniq -c src/a.ts',
+      'mv src/config.ts src/conf.ts',
+      'mv .github/workflows/a.yml .github/workflows/b.yml',
+      'cp config.example.json config.test.json',
+      'cp src/a.ts dst b.ts',
+      'cat .gitignore',
+      'cat assets/g/it.png',
+      'cat docs/gi/t.md',
+      'cat .github/workflows/ci.yml',
+      'cat package/config.json',
+      'git push origin fix-cache',
+      'git checkout -b fix-cache',
+      'pnpm test -- package',
+      // The whole policy refuses both quote characters, so these carry no quote
+      // and show the plain form each accepted cost replaces.
+      'sed -i s/^x/y/ src/app.ts',
+      'jq .a package.json',
+      'git commit -m fix-pre-commit-hook',
+      // These pin the behaviour the narrowed rules must keep: a branch name
+      // whose dot sits behind the `-c` of the branch-creation form stays
+      // allowed, and a quote or a dot inside an ordinary path stays allowed.
+      'git -C . switch -c fix/thing',
+      'git -C . branch -c a b',
+      'git --no-pager switch -c x',
+      'git switch -c release/1.2',
+      // A branch name that carries a subcommand word keeps its allow.
+      'git switch -c switch-fix',
+      'git switch -c fix/switch',
+      'git branch -c switch a',
+      'git -C . switch -c release/1.2',
+      'git --no-pager branch -c a b',
+      'cp config.example.json config.test.json',
+      'mv src/config.ts src/conf.ts',
+      'touch src/config.ts',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }
   });
 });

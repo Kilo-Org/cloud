@@ -1,0 +1,1671 @@
+import {
+  CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
+  CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS,
+  CloudflareDeployScriptSchema,
+  DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
+  DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
+  DbMigrationLeaseTargetSchema,
+  GithubAppPermissionMapSchema,
+  GithubRepositoryNameSchema,
+  STS_RESERVED_SCOPES,
+  STS_SCOPE_REGISTRY,
+  ScopeSchema,
+  SecretNameSchema,
+  STS_ENVIRONMENTS,
+  StsEnvironmentSchema,
+  WorkloadNameSchema,
+  isDbOperatorLeaseTarget,
+  type StsEnvironment,
+  isRegisteredStsScope,
+  scopeAudience,
+  type StsScopeRegistry,
+} from '@kilocode/sts-contracts';
+import { z } from 'zod';
+import {
+  CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
+  type CloudflareDeployPins,
+  DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  GITHUB_APP_INSTALLATIONS,
+  MINTING_FOLDER,
+  MINTING_SECRET_NAMES,
+} from '../constants';
+
+const SlugSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+const StableIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const NumericIdSchema = z.string().regex(/^[0-9]{1,20}$/);
+const RefSchema = z.string().regex(/^refs\/[A-Za-z0-9._/-]{1,200}$/);
+/** GitHub's own limits: an owner name of up to 39 characters, a repository name of up to 100. */
+const GithubRepositorySchema = GithubRepositoryNameSchema;
+/** Plain names only, so the token's `sub` carries the name as written, with nothing escaped. */
+const GithubEnvironmentSchema = z.string().regex(/^[A-Za-z0-9._-]{1,255}$/);
+/**
+ * At most 512 characters: the delivery row records a verified token's `job_workflow_ref`, which
+ * equals one of these, as one audit attribute, and an attribute string holds at most 512.
+ */
+export const JobWorkflowRefSchema = z
+  .string()
+  .max(512)
+  .regex(
+    /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}\/\.github\/workflows\/[A-Za-z0-9._-]{1,200}\.ya?ml@refs\/[A-Za-z0-9._/-]{1,200}$/
+  );
+
+/**
+ * The events a GitHub policy may accept, an allowlist (kilocode CI design 3.1). Every event a fork
+ * author can start (`pull_request`, `pull_request_target`, `issues`, `issue_comment`,
+ * `pull_request_review`, `discussion`, `merge_group` and the rest) is refused, with one pinned
+ * exception: `issue_comment` is listed by `ci-meta-janitor-approve` alone
+ * (`CI_META_JANITOR_BUNDLE_EXCEPTION`), which a comment from `kilo-code-bot[bot]` starts and which
+ * `githubProblems` admits only for that whole policy. `workflow_run` runs with the base
+ * repository's privileges after a run that a pull request, even a fork's, may have started, and its
+ * token names the default branch whatever that run was, so a policy that accepts it accepts nothing
+ * else and grants no production.
+ */
+export const GITHUB_EVENTS = [
+  'push',
+  'schedule',
+  'workflow_dispatch',
+  'workflow_run',
+  'issue_comment',
+] as const;
+const GithubEventListSchema = z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length);
+
+/** A production GitHub policy accepts only jobs that run on this ref (design 4.2). */
+export const GITHUB_PRODUCTION_REF = 'refs/heads/main';
+
+/** Kilo-Org/cloud's stable identity: every pinned policy and carve-out names these exact ids. */
+export const KILO_ORG_CLOUD_REPOSITORY = {
+  repository: 'Kilo-Org/cloud',
+  repositoryId: '1145038391',
+  repositoryOwnerId: '201822503',
+} as const;
+
+/**
+ * The production GitHub policies that may accept a ref other than `GITHUB_PRODUCTION_REF`, each
+ * pinned to the whole policy: its workload, repository and ids, GitHub environment, one ref, one
+ * workflow file at that ref, events, exactly its secrets, and either its one pinned
+ * `github-app-token` grant or no token, dynamic or environment grant. A policy that differs in any
+ * field is refused like any other production policy off `main`. Today it holds one entry:
+ *
+ * - `ci-kilocode-app-key-v2` (manager ruling M76, the pattern of M62's v2 publish rule): the
+ *   `progress-commit` job of kilocode's `kilo-v2.yml` on `v2`, which opens the progress-map pull
+ *   request with a Kilo Maintainer installation token it mints from STS. The job runs only on a
+ *   push to `v2`; the `automation` environment admits deployments from `main` and `v2` alone.
+ */
+export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
+  {
+    workload: 'ci-kilocode-app-key-v2',
+    repository: 'Kilo-Org/kilocode',
+    repositoryId: '946087422',
+    repositoryOwnerId: '201822503',
+    environment: 'automation',
+    refs: ['refs/heads/v2'],
+    jobWorkflowRefs: ['Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2'],
+    events: ['push'],
+    environments: ['production'],
+    secrets: [],
+    githubAppToken: {
+      installation: 'kilo-maintainer',
+      repositories: ['Kilo-Org/kilocode'],
+      permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+      maxPerHour: 12,
+    },
+  },
+] as const;
+
+/** Equal lists in the same order; the exception pins each list exactly as written. */
+function sameList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+/** The bundle folder of a GitHub policy is `/ci/<workload>`, so its name starts with this. */
+export const GITHUB_WORKLOAD_PREFIX = 'ci-';
+
+export const WorkerBindingIdentitySchema = z.strictObject({
+  kind: z.literal('worker-binding'),
+});
+
+/**
+ * Fly machine tokens (https://fly.io/docs/security/openid-connect/). The org slug picks the issuer;
+ * the stable `org_id` and `app_id` claims bind the identity, so a renamed or recreated app with
+ * the same name is refused.
+ */
+export const FlyIdentitySchema = z.strictObject({
+  kind: z.literal('fly-oidc'),
+  org: SlugSchema,
+  orgId: StableIdSchema,
+  app: SlugSchema,
+  appId: StableIdSchema,
+});
+
+/**
+ * GitHub Actions job tokens (https://docs.github.com/en/actions/reference/security/oidc). The
+ * repository and owner ids bind the identity; `repository` (`<owner>/<name>`) builds the exact
+ * immutable-format subject the token must carry. `environment` is the one GitHub environment the
+ * policy trusts, required for production and for any token grant. `jobWorkflowRefs` lists every
+ * workflow file whose jobs may use the policy, each with its ref; a called reusable workflow is its
+ * own entry, because its jobs carry its own `job_workflow_ref`.
+ */
+export const GithubIdentitySchema = z.strictObject({
+  kind: z.literal('github-oidc'),
+  repository: GithubRepositorySchema,
+  repositoryId: NumericIdSchema,
+  repositoryOwnerId: NumericIdSchema,
+  environment: GithubEnvironmentSchema.optional(),
+  refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
+  jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
+  events: GithubEventListSchema,
+  /** Require the listed workflow to run directly, not as or through a reusable workflow. */
+  directWorkflow: z.literal(true).optional(),
+  /**
+   * The top-level workflows whose runs may call a listed `jobWorkflowRefs` entry: the token's
+   * `workflow_ref` must equal one of them. For a directly dispatched workflow the two are the
+   * same file. Absent: any caller on a listed ref may use the policy.
+   */
+  callerWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32).optional(),
+  /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
+  jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
+  /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
+  legacySubject: z.literal(true).optional(),
+  repoContextRef: z.strictObject({ callerWorkflowRef: JobWorkflowRefSchema }).optional(),
+});
+
+export type GithubIdentity = z.infer<typeof GithubIdentitySchema>;
+
+/**
+ * The one repository whose policies may set `legacySubject` (decision 2026-11-27): Kilo-Org/kilocode.
+ * Its tokens still carry the default subject `repo:Kilo-Org/kilocode:environment:<env>`, so STS
+ * accepts that form for it; the token's `repository_id` and `repository_owner_id` claims must still
+ * equal these ids, and every other binding still applies, so a renamed or recreated repository with
+ * the same name is refused.
+ *
+ * WHY: npm/cli#9969 (open): npm trusted publishing fails with "package not found" for repositories
+ * using use_immutable_subject, so kilocode cannot turn it on without breaking npm releases; Azure
+ * signing (its federated credential matches `sub`) also needs a new trust entry before the switch.
+ *
+ * HOW TO UPGRADE: when npm fixes #9969 -> add the Azure federated credential for
+ * `repo:Kilo-Org@201822503/kilocode@946087422:ref:refs/heads/main` -> turn on use_immutable_subject
+ * for kilocode -> prove oidc_check on main and v2 -> delete this exception (this constant, the
+ * `legacySubject` field and its loader check, `githubLegacySubject`, and the flag in the eight
+ * `ci-kilocode-*` policies).
+ */
+export const GITHUB_LEGACY_SUBJECT_REPOSITORY = {
+  repository: 'Kilo-Org/kilocode',
+  repositoryId: '946087422',
+  repositoryOwnerId: '201822503',
+} as const;
+
+// Desktop's existing immutable [repo, context, ref] template is also used by AWS federation.
+const GITHUB_REPO_CONTEXT_REF_REPOSITORY = {
+  repository: 'Kilo-Org/kilo-desktop',
+  repositoryId: '1428884203',
+  repositoryOwnerId: '201822503',
+} as const;
+
+/**
+ * The `sub` a token for this identity must carry: GitHub's immutable format, which names the owner
+ * and repository ids next to the names. A job with an environment carries the environment form; any
+ * other job carries the ref form for its `ref` claim.
+ */
+export function githubSubject(identity: GithubIdentity, ref: string): string {
+  const [owner, name] = identity.repository.split('/');
+  const repository = `repo:${owner}@${identity.repositoryOwnerId}/${name}@${identity.repositoryId}`;
+  return identity.environment === undefined
+    ? `${repository}:ref:${ref}`
+    : `${repository}:environment:${identity.environment}`;
+}
+
+/** GitHub's default subject for a `legacySubject` policy: the immutable form without the ids. */
+export function githubLegacySubject(identity: GithubIdentity, ref: string): string {
+  const repository = `repo:${identity.repository}`;
+  return identity.environment === undefined
+    ? `${repository}:ref:${ref}`
+    : `${repository}:environment:${identity.environment}`;
+}
+
+/**
+ * The manager folder a policy's own secrets live in (design 4.2), under the root folder the
+ * refresher reads; `/shared` is the fallback for every policy.
+ */
+export function bundleFolder(policy: Policy): { root: '/ci' | '/workloads'; path: string } {
+  const root = policy.identity.kind === 'github-oidc' ? '/ci' : '/workloads';
+  return { root, path: `${root}/${policy.workload}` };
+}
+
+/**
+ * The Vercel environment a policy may list: production only. `development` tokens come from a
+ * person's `vercel env pull` or `vercel dev`, not from a deployment, and any pull request builds a
+ * preview deployment, so neither binds an identity.
+ */
+const VercelEnvironmentSchema = z.literal('production');
+
+export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
+
+export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
+
+/**
+ * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
+ * The issuer is the team slug form `https://oidc.vercel.com/<teamSlug>`, the form the proof run
+ * recorded on exchanged function tokens; the team id form is refused. The stable `owner_id`,
+ * `project_id` and `environment` claims bind the identity; `projectName` is for people reading the
+ * policy and never authorizes.
+ */
+export const VercelIdentitySchema = z.strictObject({
+  kind: z.literal('vercel-oidc'),
+  teamSlug: SlugSchema,
+  teamId: z.string().regex(/^team_[A-Za-z0-9]{1,64}$/),
+  projectId: z.string().regex(/^prj_[A-Za-z0-9]{1,64}$/),
+  projectName: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/),
+  environments: z.tuple([VercelEnvironmentSchema]),
+});
+
+const GcpIdentitySchema = z.strictObject({
+  kind: z.literal('gcp-oidc'),
+  serviceAccountEmail: z
+    .email()
+    .max(254)
+    .regex(/^[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$/),
+  // IAM uniqueIds exceed the integer precision of YAML numbers. Require canonical decimal text.
+  subject: z.string().regex(/^[1-9][0-9]{0,31}$/),
+});
+
+export const PolicyIdentitySchema = z.discriminatedUnion('kind', [
+  WorkerBindingIdentitySchema,
+  FlyIdentitySchema,
+  GithubIdentitySchema,
+  VercelIdentitySchema,
+  GcpIdentitySchema,
+]);
+
+function hasDuplicates(values: readonly string[]): boolean {
+  return new Set(values).size !== values.length;
+}
+
+/**
+ * D53/M112 (manager ruling M112, 2026-11-27, extending Igor's D53): the Kilo-Org/cloud workflow
+ * files whose secret-bundle policies may accept `workflow_run`, alone or with `schedule` and
+ * workflow_dispatch`, and grant production. D53 admits those triggers for deploy-grant policies;
+ * these jobs already receive the same values as stored GitHub secrets
+ * on the same triggers, run main's workflow code in a GitHub environment that admits main alone,
+ * and read no input from the upstream run beyond what their own guards check. A policy uses the
+ * carve-out only when it is a Kilo-Org/cloud policy (ids below) on `refs/heads/main`, binds a
+ * GitHub environment, names exactly one of these files, accepts no event beyond the three, holds
+ * at least one secret, and grants no token, dynamic grant or environment grant. Removing a file
+ * here makes its policy fail to load.
+ */
+export const D53_M112_CI_BUNDLE_CARVE_OUT = {
+  ...KILO_ORG_CLOUD_REPOSITORY,
+  jobWorkflowRefs: [
+    'Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/cloud-agent-sentry-sourcemaps.yml@refs/heads/main',
+  ],
+} as const;
+
+const CARVE_OUT_EVENTS: readonly string[] = ['workflow_run', 'schedule', 'workflow_dispatch'];
+
+/** True for a secret-bundle policy inside `D53_M112_CI_BUNDLE_CARVE_OUT`. */
+function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean {
+  const carveOut = D53_M112_CI_BUNDLE_CARVE_OUT;
+  const files: readonly string[] = carveOut.jobWorkflowRefs;
+  return (
+    identity.repository === carveOut.repository &&
+    identity.repositoryId === carveOut.repositoryId &&
+    identity.repositoryOwnerId === carveOut.repositoryOwnerId &&
+    identity.environment !== undefined &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    files.includes(identity.jobWorkflowRefs[0] ?? '') &&
+    identity.events.every(event => CARVE_OUT_EVENTS.includes(event)) &&
+    policy.secrets.length > 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    policy.dynamic.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/** One policy's pinned `github-app-token` grant: every field, limits included, matches exactly. */
+type PinnedGithubAppGrant = {
+  installation: GithubAppInstallationName;
+  repositories: readonly string[];
+  permissions: Readonly<Record<string, 'read' | 'write'>>;
+  maxPerHour: number;
+  /** Absent: the grant must set no per-run limit. */
+  maxPerRun?: number;
+};
+
+/** Exact comparison of a policy's one `github-app-token` grant against a pinned exception. */
+function matchesPinnedGithubAppGrant(policy: Policy, expected: PinnedGithubAppGrant): boolean {
+  if (policy.dynamic.length !== 1) return false;
+  const entry = githubAppTokenGrant(policy);
+  if (entry === undefined) return false;
+  if (entry.installation !== expected.installation) return false;
+  if (!sameList(entry.repositories, expected.repositories)) return false;
+  if (entry.maxPerHour !== expected.maxPerHour) return false;
+  // Absent is a pin of its own: a limit added to a pinned grant widens what it allows.
+  if (entry.maxPerRun !== expected.maxPerRun) return false;
+  const actualKeys = Object.keys(entry.permissions).sort();
+  const expectedKeys = Object.keys(expected.permissions).sort();
+  if (!sameList(actualKeys, expectedKeys)) return false;
+  const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+  return expectedKeys.every(key => permissions[key] === expected.permissions[key]);
+}
+
+const KILO_MCP_RELEASE_APP_GRANT = {
+  installation: 'kilo-maintainer',
+  repositories: ['Kilo-Org/cloud'],
+  permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+  maxPerHour: 6,
+  maxPerRun: 4,
+} as const;
+
+/**
+ * The one policy that accepts `issue_comment`: the meta-janitor approval, which a comment from
+ * `kilo-code-bot[bot]` starts. Anyone can comment on a public pull request, so trusted parties do
+ * not alone start the event; the workflow itself refuses every comment that is not the bot's exact
+ * SHA-bound signal, and this entry pins the whole policy: one workload, one repository and its
+ * ids, one GitHub environment, one ref, one workflow file, one event and one pinned
+ * `github-app-token` grant, with no bundle secret, token or environment grant. `githubProblems`
+ * refuses `issue_comment` for every other policy, so adding an event here never widens another one.
+ */
+export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
+  {
+    workload: 'ci-meta-janitor-approve',
+    ...KILO_ORG_CLOUD_REPOSITORY,
+    environment: 'meta-janitor-approve',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
+    events: ['issue_comment'],
+    environments: ['production'],
+    secrets: [],
+    githubAppToken: {
+      installation: 'kilo-maintainer',
+      repositories: ['Kilo-Org/cloud'],
+      permissions: { pull_requests: 'write' },
+      maxPerHour: 12,
+    },
+  },
+] as const;
+
+/** One policy pin: every listed field must match, and nothing may add a grant outside `secrets`. */
+type PinnedPolicy = {
+  workload: string;
+  repository: string;
+  repositoryId: string;
+  repositoryOwnerId: string;
+  environment: string;
+  refs: readonly string[];
+  jobWorkflowRefs: readonly string[];
+  events: readonly string[];
+  /** Absent: `identity.callerWorkflowRefs` is not pinned. */
+  callerWorkflowRefs?: readonly string[];
+  environments: readonly string[];
+  secrets: readonly string[];
+  /** Absent: the policy must list no dynamic grant. */
+  githubAppToken?: PinnedGithubAppGrant;
+};
+
+/**
+ * Every policy the loader admits by exact match alone: one whose events or ref no other policy may
+ * use. A later exception is one more entry here, pinned to the whole policy; it must not widen an
+ * existing entry.
+ */
+const PINNED_POLICIES: readonly PinnedPolicy[] = [
+  ...GITHUB_PRODUCTION_REF_EXCEPTIONS,
+  ...CI_META_JANITOR_BUNDLE_EXCEPTION,
+  {
+    ...KILO_ORG_CLOUD_REPOSITORY,
+    workload: 'ci-kilo-mcp-release',
+    environment: 'release-kilo-mcp',
+    refs: [GITHUB_PRODUCTION_REF],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
+    callerWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main'],
+    events: CARVE_OUT_EVENTS,
+    environments: ['production'],
+    secrets: [],
+    githubAppToken: KILO_MCP_RELEASE_APP_GRANT,
+  },
+];
+
+/**
+ * True when the policy is exactly one pin: the same workload, repository and ids, GitHub
+ * environment, refs, workflow files, events, manager environments and secrets, with its one pinned
+ * `github-app-token` grant, its limits included (or no dynamic grant), and no audience, scope or
+ * environment grant.
+ */
+function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean {
+  return PINNED_POLICIES.some(
+    pin =>
+      policy.workload === pin.workload &&
+      identity.repository === pin.repository &&
+      identity.repositoryId === pin.repositoryId &&
+      identity.repositoryOwnerId === pin.repositoryOwnerId &&
+      identity.environment === pin.environment &&
+      sameList(identity.refs, pin.refs) &&
+      sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
+      sameList(identity.events, pin.events) &&
+      identity.jobWorkflowEvents === undefined &&
+      (pin.callerWorkflowRefs === undefined ||
+        (identity.callerWorkflowRefs !== undefined &&
+          sameList(identity.callerWorkflowRefs, pin.callerWorkflowRefs))) &&
+      sameList(policy.environments, pin.environments) &&
+      sameList(policy.secrets, pin.secrets) &&
+      (pin.githubAppToken === undefined
+        ? policy.dynamic.length === 0
+        : matchesPinnedGithubAppGrant(policy, pin.githubAppToken)) &&
+      policy.audiences.length === 0 &&
+      policy.scopes.length === 0 &&
+      Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
+
+/** The most unexpired Cloudflare deploy tokens, and mints per hour, a policy may allow. */
+export const CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING = 3;
+export const CLOUDFLARE_DEPLOY_MAX_PER_HOUR_CEILING = 12;
+
+/**
+ * The most mint requests one GitHub run attempt may make in an hour under a grant with
+ * `maxPerRun`. Kilo-Org/cloud's deploy-workers.yml runs one job per changed Worker (31 today) in
+ * parallel, each with its own token.
+ */
+export const CLOUDFLARE_DEPLOY_MAX_PER_RUN_CEILING = 64;
+
+/**
+ * Q71 carve-out for Cloudflare deploy grants (Q71b, decided by Igor 2026-11-27).
+ * The workflow files whose deploy-only policies may accept `workflow_run` together with
+ * `schedule` and `workflow_dispatch`, and grant production. Q71 refuses that elsewhere because
+ * STS cannot see the upstream run. Here the deploy job already receives the stored
+ * `CLOUDFLARE_API_TOKEN` on the same `workflow_run` trigger, runs main's workflow code and deploys
+ * the commit that `check-deployment-changes.yml` (or the runtime publisher's admission) picked from
+ * main, so a 1-hour token is no stronger than the stored token it replaces (Q65). A policy uses
+ * the carve-out only when it is a Kilo-Org/cloud policy (ids below), binds a GitHub environment,
+ * names only these files and holds nothing but its `cloudflare-deploy` grant.
+ */
+export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
+  ...KILO_ORG_CLOUD_REPOSITORY,
+  jobWorkflowRefs: [
+    'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
+  ],
+} as const;
+
+/** A Cloudflare account, zone or permission-group id: 32 lowercase hexadecimal characters. */
+export const CloudflareIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
+
+/**
+ * A permission group no deploy token may hold, matched on the name the policy declares: a token
+ * that can create API tokens or manage members can make a credential that outlives the 1-hour
+ * bound. A name check only catches a mistake; the pinned ids (`CLOUDFLARE_DEPLOY_PINS`), and the
+ * check that Cloudflare names each returned id as the policy does, catch a group listed under
+ * another name.
+ */
+const FORBIDDEN_PERMISSION_GROUP_NAME = /api[ _-]?tokens?|member/i;
+
+/**
+ * One Cloudflare permission group, by the id Cloudflare lists at
+ * `GET /accounts/<account>/tokens/permission_groups`, resolved when the policy is written (README
+ * "Cloudflare deploy tokens"). STS sends only the id. `name` is Cloudflare's name for that id: the
+ * loader checks it against `FORBIDDEN_PERMISSION_GROUP_NAME`, and a minted token whose returned
+ * name for the id differs is deleted. `scope` says which resource the group applies to: the account
+ * of `CF_DEPLOY_ACCOUNT_ID`, or each listed zone.
+ */
+const CloudflarePermissionGroupSchema = z.strictObject({
+  id: CloudflareIdSchema,
+  name: z.string().min(1).max(100),
+  scope: z.enum(['account', 'zone']),
+});
+
+// https://developers.cloudflare.com/workers/configuration/routing/routes/#validity
+const CloudflareRoutePatternSchema = z
+  .string()
+  .max(256)
+  .regex(
+    /^(?:https?:\/\/)?(?:\*\.?)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?:\/[^\s*?#<>\\]*\*?)?$/i
+  );
+
+/**
+ * One Cloudflare deploy-token grant (design 4.5, 6.3 `dynamic`): the permission set a GitHub
+ * deploy job's token carries, its lifetime, and the workload's limits. `intendedScripts` names the
+ * Workers the job deploys (empty for a job that deploys none) and `intendedRoutes` the zone route
+ * patterns it may add or change for audit and review. `scriptTags` maps each Worker to its Cloudflare script tag.
+ * A mint selects one tag by name, or every tag when `allowAllScripts` is set and the request
+ * names no Worker. The mint uses `Individual Workers Editor` on those tags, never account-wide.
+ */
+export const CloudflareDeployGrantSchema = z.strictObject({
+  grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
+  permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
+  permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
+  zones: z
+    .array(CloudflareIdSchema)
+    .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+    .default([]),
+  intendedScripts: z
+    .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
+    .max(64)
+    .default([]),
+  scriptTags: z.record(CloudflareDeployScriptSchema, CloudflareIdSchema).optional(),
+  allowAllScripts: z.literal(true).optional(),
+  intendedRoutes: z.array(CloudflareRoutePatternSchema).max(16).default([]),
+  /**
+   * Optional per-script route tuples: `script -> patterns`. When present for a script, the
+   * window check expects a route only when the same token intends that exact
+   * `(zone, pattern, script)` tuple. Absent (all existing policies): legacy independent
+   * script/pattern membership, so every current policy loads unchanged.
+   */
+  intendedRoutesByScript: z
+    .record(
+      z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+      z.array(CloudflareRoutePatternSchema).max(16)
+    )
+    .optional(),
+  ttlSeconds: z
+    .number()
+    .int()
+    .min(CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS)
+    .max(CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS)
+    .default(CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS),
+  maxActive: z.number().int().min(1),
+  maxPerHour: z.number().int().min(1),
+  /**
+   * Counts `maxActive` and `maxPerHour` in GitHub run attempts (run id and attempt) instead of
+   * tokens, and allows each run attempt this many mint requests per hour (`run_limit` beyond).
+   * For a workflow whose parallel jobs each deploy with their own token; absent: one token each.
+   */
+  maxPerRun: z.number().int().min(1).max(CLOUDFLARE_DEPLOY_MAX_PER_RUN_CEILING).optional(),
+});
+
+export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
+
+export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
+
+/** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
+export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
+/**
+ * The most mints a read-only Vercel grant may allow per hour: an admin page on a quiet deployment
+ * cold starts a fresh function instance, and each instance mints once per token lifetime.
+ */
+export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
+export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
+/** The most disjoint `github-app-token` entries one policy may list. */
+export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
+/** The GitHub App installations STS signs for, by the name a policy uses. */
+export type GithubAppInstallationName = keyof typeof GITHUB_APP_INSTALLATIONS;
+/**
+ * The keys of the installation table are exactly its name union; the tuple type keeps `z.enum`'s
+ * non-empty contract.
+ */
+export const GITHUB_APP_INSTALLATION_NAMES = Object.keys(GITHUB_APP_INSTALLATIONS) as [
+  GithubAppInstallationName,
+  ...GithubAppInstallationName[],
+];
+
+/**
+ * A permission whose `write` level lets its holder create a credential or grant that outlives the
+ * one-hour token (API-token and secret stores, member and role administration, account keys), so
+ * no grant may ask for it. Reads of these names are allowed.
+ */
+export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly string[] = [
+  'administration',
+  'dependabot_secrets',
+  'environments',
+  'gpg_keys',
+  'keys',
+  'members',
+  'organization_administration',
+  'organization_custom_org_roles',
+  'organization_custom_roles',
+  'organization_secrets',
+  'organization_self_hosted_runners',
+  'organization_user_blocking',
+  'secrets',
+];
+
+/**
+ * One GitHub App installation-token grant: the installation STS signs for, the exact repositories
+ * the token may reach and the exact permissions it may carry. A caller may request a subset,
+ * never more, and GitHub caps the token's life at one hour. No wildcard is expressible: the
+ * repository list is explicit and the permission names come from GitHub's own list.
+ */
+export const GithubAppTokenGrantSchema = z.strictObject({
+  grant: z.literal(GITHUB_APP_TOKEN_GRANT),
+  installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
+  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
+  permissions: GithubAppPermissionMapSchema,
+  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING),
+  /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
+  maxPerRun: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING).optional(),
+});
+
+export type GithubAppTokenGrant = z.infer<typeof GithubAppTokenGrantSchema>;
+
+export const DB_MIGRATION_LEASE_GRANT = 'db-migration-lease';
+
+/** Ceilings on CI database migration lease grants. */
+export const DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING = 4;
+export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 120;
+
+/**
+ * Q71 carve-out for CI database migration leases (decided by Igor 2026-12-05):
+ * `deploy-production.yml` runs `db-gate` on `workflow_run`, `schedule`, and
+ * `workflow_dispatch` on `refs/heads/main` inside its protected GitHub environment, where it
+ * previously read a long-lived `POSTGRES_URL`. Replacing that password with a 15-minute
+ * migration-only login is strictly narrower than the stored secret it replaces. A policy uses
+ * this carve-out only when it matches the exact Kilo-Org/cloud ids, environment, main ref,
+ * workflow file, and holds ONLY the `db-migration-lease` grant for that entry's target.
+ */
+export const Q71_DB_MIGRATION_LEASE_CARVE_OUT = {
+  ...KILO_ORG_CLOUD_REPOSITORY,
+  entries: [
+    {
+      environment: 'production',
+      stsEnvironment: 'production',
+      jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      target: 'app',
+    },
+  ],
+} as const;
+
+/**
+ * One CI database migration lease grant: the target database (`app`, `uts`, `app-readonly`, or
+ * `app-dml`), the maximum lease lifetime (default 15 minutes), and per-run / per-hour issuance
+ * limits. An operator target also bounds the login's `statement_timeout`.
+ */
+export const DbMigrationLeaseGrantSchema = z.strictObject({
+  grant: z.literal(DB_MIGRATION_LEASE_GRANT),
+  target: DbMigrationLeaseTargetSchema,
+  ttlSeconds: z
+    .number()
+    .int()
+    .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
+    .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS)
+    .default(DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS),
+  maxPerRun: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING).default(2),
+  maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(60),
+  /** Operator targets only: the default `statement_timeout`, in milliseconds. */
+  defaultStatementTimeoutMs: z
+    .number()
+    .int()
+    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+    .optional(),
+  /** Operator targets only: the largest `statement_timeout` a caller may request. */
+  maxStatementTimeoutMs: z
+    .number()
+    .int()
+    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+    .optional(),
+});
+
+export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;
+const DynamicGrantSchema = z.discriminatedUnion('grant', [
+  CloudflareDeployGrantSchema,
+  GithubAppTokenGrantSchema,
+  DbMigrationLeaseGrantSchema,
+]);
+
+export type DynamicGrant = z.infer<typeof DynamicGrantSchema>;
+
+/** The policy's Cloudflare deploy-token entry, or undefined when it lists none. */
+export function cloudflareDeployGrant(policy: Policy): CloudflareDeployGrant | undefined {
+  return policy.dynamic.find(
+    (entry): entry is CloudflareDeployGrant => entry.grant === CLOUDFLARE_DEPLOY_GRANT
+  );
+}
+
+/** Every GitHub App installation-token entry of the policy, in declaration order. */
+export function githubAppTokenGrants(policy: Policy): GithubAppTokenGrant[] {
+  return policy.dynamic.filter(
+    (entry): entry is GithubAppTokenGrant => entry.grant === GITHUB_APP_TOKEN_GRANT
+  );
+}
+
+/** The policy's first GitHub App installation-token entry, or undefined when it lists none. */
+export function githubAppTokenGrant(policy: Policy): GithubAppTokenGrant | undefined {
+  return githubAppTokenGrants(policy)[0];
+}
+
+/** The policy's DB migration lease entry, or undefined when it lists none. */
+export function dbMigrationLeaseGrant(policy: Policy): DbMigrationLeaseGrant | undefined {
+  return policy.dynamic.find(
+    (entry): entry is DbMigrationLeaseGrant => entry.grant === DB_MIGRATION_LEASE_GRANT
+  );
+}
+
+export type SecretAliases = Readonly<Record<string, string>>;
+
+/** The audiences a scope list grants: each scope's audience, once, in first-use order. */
+function audiencesOf(scopes: readonly string[]): string[] {
+  return [...new Set(scopes.map(scopeAudience))];
+}
+
+/** Grants for one STS environment. */
+const EnvironmentGrantsSchema = z
+  .strictObject({
+    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+    secrets: z.array(SecretNameSchema).max(256).default([]),
+    /**
+     * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
+     * the deploy-token capacity check reads the base policy.
+     */
+    dynamic: z
+      .array(GithubAppTokenGrantSchema)
+      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+      .default([]),
+    aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
+  })
+  .transform(grants => ({
+    audiences: audiencesOf(grants.scopes),
+    scopes: grants.scopes,
+    secrets: grants.secrets,
+    dynamic: grants.dynamic,
+    aliases: grants.aliases,
+  }));
+
+export const PolicySchema = z
+  .strictObject({
+    workload: WorkloadNameSchema,
+    environments: z.array(StsEnvironmentSchema).min(1).max(2),
+    identity: PolicyIdentitySchema,
+    secrets: z.array(SecretNameSchema).max(256),
+    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
+    /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
+    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+    /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
+    dynamic: z
+      .array(DynamicGrantSchema)
+      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+      .default([]),
+    environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
+  })
+  .transform(policy => ({
+    workload: policy.workload,
+    environments: policy.environments,
+    identity: policy.identity,
+    secrets: policy.secrets,
+    localOnlySecrets: policy.localOnlySecrets,
+    audiences: audiencesOf(policy.scopes),
+    scopes: policy.scopes,
+    dynamic: policy.dynamic,
+    environmentGrants: policy.environmentGrants,
+  }));
+
+export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
+export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
+
+/** The policy as STS applies it in one environment: the base grants plus that environment's. */
+export function effectivePolicy(policy: Policy, environment: StsEnvironment): Policy {
+  const { environmentGrants } = policy;
+  if (Object.keys(environmentGrants).length === 0) return policy;
+  const extra = environmentGrants[environment];
+  return {
+    ...policy,
+    audiences: [...new Set([...policy.audiences, ...(extra?.audiences ?? [])])],
+    scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
+    secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
+    dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
+    ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
+    environmentGrants: {},
+  };
+}
+
+export const PolicySnapshotEntrySchema = z.strictObject({
+  workload: z.string(),
+  environments: z.array(z.string()),
+  identity: z.string(),
+  secrets: z.array(z.string()),
+  // Left out for a policy without token grants, and in a snapshot stored before grants existed.
+  audiences: z.array(z.string()).default([]),
+  scopes: z.array(z.string()).default([]),
+  // Written only for a policy with dynamic grants, so an older reader parses the rest.
+  dynamic: z.array(z.string()).optional(),
+});
+
+export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
+
+/**
+ * Dynamic grants (design 6.3): at most one entry per grant, lifetimes within the grant's ceiling,
+ * and each grant only for the identity it was built for. `cloudflare-deploy` serves GitHub jobs.
+ */
+function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
+  const problems: string[] = [];
+  const singleGrants = policy.dynamic
+    .filter(entry => entry.grant !== GITHUB_APP_TOKEN_GRANT)
+    .map(entry => entry.grant);
+  if (hasDuplicates(singleGrants)) {
+    problems.push('dynamic lists a grant twice');
+  }
+  const appGrants = githubAppTokenGrants(policy);
+  if (appGrants.length > GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY) {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: at most ${GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY} entries per policy`
+    );
+  }
+  const seenAppRepos = new Set<string>();
+  for (const entry of appGrants) {
+    const entryRepos = new Set(entry.repositories.map(repository => repository.toLowerCase()));
+    for (const lower of entryRepos) {
+      if (seenAppRepos.has(lower)) {
+        const repository =
+          entry.repositories.find(candidate => candidate.toLowerCase() === lower) ?? lower;
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository ${repository} appears in more than one grant`
+        );
+      }
+      seenAppRepos.add(lower);
+    }
+  }
+  for (const entry of policy.dynamic) {
+    if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {
+      problems.push(...cloudflareDeployProblems(policy, entry, pins));
+      continue;
+    }
+    if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
+      problems.push(...githubAppTokenProblems(policy, entry));
+      continue;
+    }
+    if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
+      problems.push(...dbMigrationLeaseProblems(policy, entry));
+      continue;
+    }
+  }
+  return problems;
+}
+
+/**
+ * True for a policy inside `Q71_DB_MIGRATION_LEASE_CARVE_OUT`: a Kilo-Org/cloud app migration
+ * policy bound to `deploy-production.yml` (`production`) on `refs/heads/main`, accepting nothing
+ * beyond `workflow_run`, `schedule`, and `workflow_dispatch`, and holding ONLY its
+ * `db-migration-lease` grant.
+ */
+function usesDbMigrationLeaseCarveOut(policy: Policy, identity: GithubIdentity): boolean {
+  const carveOut = Q71_DB_MIGRATION_LEASE_CARVE_OUT;
+  const grant = dbMigrationLeaseGrant(policy);
+  if (grant === undefined) return false;
+  return (
+    identity.repository === carveOut.repository &&
+    identity.repositoryId === carveOut.repositoryId &&
+    identity.repositoryOwnerId === carveOut.repositoryOwnerId &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.events.every(event => CARVE_OUT_EVENTS.includes(event)) &&
+    identity.jobWorkflowEvents === undefined &&
+    policy.environments.length === 1 &&
+    policy.dynamic.length === 1 &&
+    policy.secrets.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0 &&
+    carveOut.entries.some(
+      entry =>
+        entry.environment === identity.environment &&
+        entry.stsEnvironment === policy.environments[0] &&
+        entry.jobWorkflowRef === identity.jobWorkflowRefs[0] &&
+        entry.target === grant.target
+    )
+  );
+}
+
+/**
+ * A CI database migration lease serves only a GitHub job bound to a protected GitHub environment
+ * on `refs/heads/main`, in every STS environment. `workflow_run` is admitted only for the pinned
+ * `Q71_DB_MIGRATION_LEASE_CARVE_OUT` workflows.
+ */
+function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant): string[] {
+  const problems: string[] = [];
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') {
+    problems.push(`dynamic ${DB_MIGRATION_LEASE_GRANT} is only for a github-oidc policy`);
+  } else {
+    if (identity.environment === undefined) {
+      problems.push(
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} must bind identity.environment`
+      );
+    }
+    if (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) {
+      problems.push(
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+    const listsWorkflowRun =
+      identity.events.includes('workflow_run') ||
+      Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+        events.includes('workflow_run')
+      );
+    if (listsWorkflowRun && !usesDbMigrationLeaseCarveOut(policy, identity)) {
+      problems.push(
+        `a github-oidc policy with dynamic ${DB_MIGRATION_LEASE_GRANT} accepts workflow_run only for the pinned migration deploy workflows`
+      );
+    }
+  }
+  if (entry.maxPerRun > entry.maxPerHour) {
+    problems.push(`dynamic ${DB_MIGRATION_LEASE_GRANT}: maxPerRun is above maxPerHour`);
+  }
+  const operator = isDbOperatorLeaseTarget(entry.target);
+  if (!operator) {
+    if (
+      entry.defaultStatementTimeoutMs !== undefined ||
+      entry.maxStatementTimeoutMs !== undefined
+    ) {
+      problems.push(
+        `dynamic ${DB_MIGRATION_LEASE_GRANT}: statement timeouts are only for an operator target`
+      );
+    }
+  } else {
+    if (
+      entry.defaultStatementTimeoutMs !== undefined &&
+      entry.defaultStatementTimeoutMs >
+        (entry.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+    ) {
+      problems.push(
+        `dynamic ${DB_MIGRATION_LEASE_GRANT}: defaultStatementTimeoutMs is above maxStatementTimeoutMs`
+      );
+    }
+    if (
+      identity.kind === 'github-oidc' &&
+      (identity.events.length !== 1 || identity.events[0] !== 'workflow_dispatch')
+    ) {
+      problems.push(
+        `a github-oidc policy with an operator ${DB_MIGRATION_LEASE_GRANT} target accepts only workflow_dispatch`
+      );
+    }
+    if (identity.kind === 'github-oidc' && identity.jobWorkflowEvents !== undefined) {
+      problems.push(
+        `a github-oidc policy with an operator ${DB_MIGRATION_LEASE_GRANT} target cannot narrow jobWorkflowEvents`
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * A GitHub App installation-token grant serves a GitHub job bound to a protected GitHub environment
+ * on `main`: the token can write where the App is installed, so the same main-only gate as every
+ * deploy grant applies in every STS environment. A production ref exception that pins this grant
+ * exactly (its workload, repository and ids, environment, ref, workflow file, events, secrets and
+ * permissions) is the one way a policy off `main` holds it. A Vercel deployment holds the grant
+ * read-only, in its production target alone (an installation token can write where the App is
+ * installed, and a preview deployment runs any pull request's code), and names no run. No grant may
+ * hold a permission whose write level can mint or grant a credential that outlives the one-hour
+ * token, and every list is explicit (the schema refuses a wildcard).
+ */
+function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
+  const problems: string[] = [];
+  const { identity } = policy;
+  if (identity.kind === 'vercel-oidc') {
+    if (entry.maxPerRun !== undefined) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy names no run, so it cannot set maxPerRun`
+      );
+    }
+    for (const [name, level] of Object.entries(entry.permissions)) {
+      if (level === 'write') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy holds ${name} at read only`
+        );
+      }
+    }
+  } else if (identity.kind !== 'github-oidc') {
+    problems.push(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+    );
+  } else {
+    if (identity.environment === undefined) {
+      problems.push(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} must bind identity.environment`
+      );
+    }
+    if (
+      (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) &&
+      !matchesPinnedPolicy(policy, identity)
+    ) {
+      problems.push(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+    if (entry.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a github-oidc policy allows at most ${String(GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING)} mints per hour`
+      );
+    }
+  }
+  if (hasDuplicates(entry.repositories)) {
+    problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
+  }
+  // One org-wide installation serves every repository, so a listed repository must belong to it:
+  // GitHub's access-token body names only bare repository names within that owner.
+  const owner = GITHUB_APP_INSTALLATIONS[entry.installation].owner;
+  for (const repository of entry.repositories) {
+    if (repository.slice(0, repository.indexOf('/')) !== owner) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository ${repository} is not owned by ${owner}, the installation's owner`
+      );
+    }
+  }
+  if (
+    identity.kind === 'github-oidc' &&
+    !matchesPinnedPolicy(policy, identity) &&
+    (identity.events.includes('workflow_run') ||
+      Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+        events.includes('workflow_run')
+      ))
+  ) {
+    problems.push(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+  }
+  if (identity.kind !== 'vercel-oidc') {
+    const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+    for (const [name, level] of Object.entries(permissions)) {
+      if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
+        );
+      }
+    }
+    // `workflows: write` can push a workflow that runs after the 1-hour token expires, so it is
+    // admitted only for a direct workflow, a pinned caller, or an exactly pinned policy.
+    if (
+      permissions.workflows === 'write' &&
+      identity.kind === 'github-oidc' &&
+      identity.directWorkflow !== true &&
+      identity.callerWorkflowRefs === undefined &&
+      !matchesPinnedPolicy(policy, identity)
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission workflows at write can outlive the token without directWorkflow, callerWorkflowRefs, or a pinned policy`
+      );
+    }
+  }
+  return problems;
+}
+
+const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
+  'ci-deploy-o11y': 'deploy-o11y.yml',
+  'ci-deploy-sts': 'deploy-sts.yml',
+  'ci-deploy-uts': 'deploy-uts.yml',
+  'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
+};
+const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+
+function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
+  const { identity } = policy;
+  if (
+    identity.kind !== 'github-oidc' ||
+    identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
+    identity.environment !== 'production' ||
+    !sameList(policy.environments, ['production']) ||
+    !sameList(identity.refs, [GITHUB_PRODUCTION_REF]) ||
+    // Only the bouncer deploy runs as its own top-level workflow; it must say so (below).
+    (policy.workload !== 'ci-deploy-bouncer' && identity.directWorkflow !== undefined) ||
+    identity.jobWorkflowEvents !== undefined ||
+    identity.legacySubject !== undefined ||
+    identity.repoContextRef !== undefined
+  ) {
+    return false;
+  }
+  if (policy.workload === 'ci-deploy-bouncer') {
+    return (
+      identity.repository === 'Kilo-Org/bouncer' &&
+      identity.directWorkflow === true &&
+      identity.repositoryId === '1395255492' &&
+      sameList(identity.jobWorkflowRefs, [
+        'Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main',
+      ]) &&
+      identity.callerWorkflowRefs === undefined &&
+      sameList(identity.events, ['push'])
+    );
+  }
+  return (
+    Object.hasOwn(CUSTOM_DOMAIN_CLOUD_WORKFLOWS, policy.workload) &&
+    identity.repository === KILO_ORG_CLOUD_REPOSITORY.repository &&
+    identity.repositoryId === KILO_ORG_CLOUD_REPOSITORY.repositoryId &&
+    sameList(identity.jobWorkflowRefs, [
+      `Kilo-Org/cloud/.github/workflows/${CUSTOM_DOMAIN_CLOUD_WORKFLOWS[policy.workload]}@refs/heads/main`,
+    ]) &&
+    sameList(identity.callerWorkflowRefs ?? [], [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+    ]) &&
+    sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch'])
+  );
+}
+
+/**
+ * o11y's Basin Pipelines upload fails with Cloudflare 10164 under Individual Workers Editor.
+ * The bench workflow deploys both Workers with one token; only dashboard has a script tag until
+ * the first ingest deploy creates its Worker. Remove each exception when its blocker is gone.
+ */
+function allowsAccountWideScripts(policy: Policy, entry: CloudflareDeployGrant): boolean {
+  const { identity } = policy;
+  if (
+    identity.kind !== 'github-oidc' ||
+    identity.repositoryOwnerId !== KILO_ORG_CLOUD_REPOSITORY.repositoryOwnerId ||
+    identity.environment !== 'production' ||
+    !sameList(policy.environments, ['production'])
+  ) {
+    return false;
+  }
+  switch (policy.workload) {
+    case 'ci-deploy-o11y':
+      return matchesCustomDomainDeployIdentity(policy) && sameList(entry.intendedScripts, ['o11y']);
+    case 'ci-deploy-kilo-bench':
+      return (
+        identity.repository === 'Kilo-Org/kilo-bench' &&
+        identity.repositoryId === '1160413907' &&
+        identity.directWorkflow === true &&
+        sameList(identity.jobWorkflowRefs ?? [], [
+          'Kilo-Org/kilo-bench/.github/workflows/deploy-prod.yml@refs/heads/main',
+        ]) &&
+        sameList(entry.intendedScripts, ['kilo-bench-dashboard', 'kilo-bench-ingest'])
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * A Cloudflare deploy-token grant serves only a GitHub job bound to a protected GitHub environment
+ * that runs on `refs/heads/main` alone: a deploy token reaches production Workers. Every group must
+ * be one of `pins.allowedGroups` with the same scope, and none may administer tokens or members, by its
+ * declared name or by an id in `pins.forbiddenGroupIds`. Every zone must be in
+ * `pins.allowedZones` of every environment the policy grants; every zone-scoped group needs a zone,
+ * and every zone a zone-scoped group.
+ */
+function cloudflareDeployProblems(
+  policy: Policy,
+  entry: CloudflareDeployGrant,
+  pins: CloudflareDeployPins
+): string[] {
+  const problems: string[] = [];
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT} is only for a github-oidc policy`);
+  } else {
+    if (identity.environment === undefined) {
+      problems.push(
+        `a github-oidc policy with dynamic ${CLOUDFLARE_DEPLOY_GRANT} must bind identity.environment`
+      );
+    }
+    if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF)) {
+      problems.push(
+        `a github-oidc policy with dynamic ${CLOUDFLARE_DEPLOY_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+  }
+  if (entry.maxActive > CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: maxActive is above ${CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING}`
+    );
+  }
+  if (entry.maxPerHour > CLOUDFLARE_DEPLOY_MAX_PER_HOUR_CEILING) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: maxPerHour is above ${CLOUDFLARE_DEPLOY_MAX_PER_HOUR_CEILING}`
+    );
+  }
+  if (entry.maxPerHour < entry.maxActive) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: maxPerHour is below maxActive`);
+  }
+  // Under maxPerRun every active run may hold maxPerRun tokens at once; together they must fit in
+  // this environment's share of the account's tokens.
+  if (
+    entry.maxPerRun !== undefined &&
+    entry.maxActive * entry.maxPerRun > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING
+  ) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: maxActive times maxPerRun is above ${DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING}`
+    );
+  }
+  if (hasDuplicates(entry.permissionGroups.map(group => group.id))) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permissionGroups lists a group twice`);
+  }
+  if (hasDuplicates(entry.zones)) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zones contains a duplicate`);
+  }
+  if (hasDuplicates(entry.intendedScripts)) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedScripts contains a duplicate`);
+  }
+  const hasAccountWideScripts = entry.permissionGroups.some(
+    group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+  );
+  if (
+    hasAccountWideScripts &&
+    entry.scriptTags === undefined &&
+    !allowsAccountWideScripts(policy, entry)
+  ) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Scripts Write requires scriptTags`);
+  }
+  if (
+    entry.allowAllScripts === true &&
+    (entry.scriptTags === undefined || entry.intendedScripts.length < 2)
+  ) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: allowAllScripts requires scriptTags for at least two Workers`
+    );
+  }
+  const { scriptTags } = entry;
+  if (scriptTags !== undefined) {
+    for (const script of Object.keys(scriptTags)) {
+      if (!entry.intendedScripts.includes(script)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
+        );
+      }
+    }
+    const tags = Object.values(scriptTags);
+    if (new Set(tags).size !== tags.length) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps two Workers to one script tag`
+      );
+    }
+    if (
+      tags.length === 0 ||
+      entry.intendedScripts.some(script => !Object.hasOwn(scriptTags, script))
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags must map every Worker in intendedScripts`
+      );
+    }
+    if (pins.perWorkerScriptsGroup.id === pins.scriptsWriteGroupId) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: the pins name one group as both the account-wide and the per-Worker script group`
+      );
+    }
+  }
+  if (hasDuplicates(entry.intendedRoutes)) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutes contains a duplicate`);
+  }
+  if (entry.intendedRoutesByScript !== undefined) {
+    for (const [script, patterns] of Object.entries(entry.intendedRoutesByScript)) {
+      if (entry.intendedScripts.length > 0 && !entry.intendedScripts.includes(script)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript names ${script}, which intendedScripts does not`
+        );
+      }
+      if (hasDuplicates(patterns)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript for ${script} contains a duplicate`
+        );
+      }
+      // `intendedRoutes` stays the grant's whole route list, so the Workers Routes Write gate
+      // below sees every tuple's pattern, and a tuple can only narrow a declared route.
+      for (const pattern of patterns) {
+        if (!entry.intendedRoutes.includes(pattern)) {
+          problems.push(
+            `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript for ${script} names ${pattern}, which intendedRoutes does not`
+          );
+        }
+      }
+    }
+  }
+  for (const group of entry.permissionGroups) {
+    if (
+      group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
+      entry.intendedRoutes.length === 0 &&
+      !(sameList(entry.zones, [KILOAPPS_IO_ZONE_ID]) && matchesCustomDomainDeployIdentity(policy))
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
+      );
+    }
+    if (FORBIDDEN_PERMISSION_GROUP_NAME.test(group.name)) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.name} administers tokens or members`
+      );
+    }
+    if (pins.forbiddenGroupIds.includes(group.id)) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.id} is a forbidden group (CLOUDFLARE_DEPLOY_PINS)`
+      );
+    }
+    if (
+      !pins.allowedGroups.some(allowed => allowed.id === group.id && allowed.scope === group.scope)
+    ) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.id} (${group.scope}) is not an allowed deploy group (CLOUDFLARE_DEPLOY_PINS)`
+      );
+    }
+  }
+  for (const zone of entry.zones) {
+    for (const environment of policy.environments) {
+      if (!pins.allowedZones[environment].includes(zone)) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${zone} is not an allowed ${environment} zone (CLOUDFLARE_DEPLOY_PINS)`
+        );
+      }
+    }
+  }
+  const zoneScoped = entry.permissionGroups.some(group => group.scope === 'zone');
+  if (zoneScoped && entry.zones.length === 0) {
+    problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: a zone-scoped permission group needs zones`);
+  }
+  if (!zoneScoped && entry.zones.length > 0) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zones without a zone-scoped permission group`
+    );
+  }
+  return problems;
+}
+
+/**
+ * Token grants: every scope registered. Audiences derive from the scopes at parse time, so no
+ * scope can sit outside a listed audience and no audience can lack a scope. A reserved scope
+ * (`STS_RESERVED_SCOPES`, today the canary's denied probe) and its audience are refused whatever
+ * the registry says, so STS denies every request for one.
+ */
+function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
+  const problems: string[] = [];
+  if (hasDuplicates(policy.scopes)) problems.push('scopes contains a duplicate');
+  for (const scope of policy.scopes) {
+    const audience = scopeAudience(scope);
+    if (STS_RESERVED_SCOPES.includes(scope)) {
+      problems.push(`scope ${scope} is reserved and no policy may grant it`);
+    }
+    if (!isRegisteredStsScope(audience, scope, registry)) {
+      problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
+    }
+  }
+  for (const audience of policy.audiences) {
+    if (STS_RESERVED_SCOPES.some(scope => scopeAudience(scope) === audience)) {
+      problems.push(`audience ${audience} is reserved and no policy may grant it`);
+    }
+    if (audience === policy.workload) {
+      problems.push(`audience ${audience} is the workload itself`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * True for a policy inside `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b): a Kilo-Org/cloud
+ * policy, by its ids, bound to a GitHub environment, naming only the carved-out workflow files,
+ * accepting nothing beyond `workflow_run`, `schedule` and `workflow_dispatch`, and holding its
+ * `cloudflare-deploy` grant and nothing else.
+ */
+function usesCloudflareDeployCarveOut(policy: Policy, identity: GithubIdentity): boolean {
+  const carveOut = Q71_CLOUDFLARE_DEPLOY_CARVE_OUT;
+  const files: readonly string[] = carveOut.jobWorkflowRefs;
+  return (
+    identity.repository === carveOut.repository &&
+    identity.repositoryId === carveOut.repositoryId &&
+    identity.repositoryOwnerId === carveOut.repositoryOwnerId &&
+    identity.environment !== undefined &&
+    identity.jobWorkflowRefs.every(entry => files.includes(entry)) &&
+    identity.events.every(event => event !== 'push') &&
+    policy.dynamic.length === 1 &&
+    cloudflareDeployGrant(policy) !== undefined &&
+    policy.secrets.length === 0 &&
+    policy.audiences.length === 0 &&
+    policy.scopes.length === 0 &&
+    Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
+
+function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
+  const problems: string[] = [];
+  if (!policy.workload.startsWith(GITHUB_WORKLOAD_PREFIX)) {
+    problems.push(
+      `a github-oidc workload is named ${GITHUB_WORKLOAD_PREFIX}<job>; its bundle folder is /ci/<workload>`
+    );
+  }
+  if (
+    identity.legacySubject === true &&
+    (identity.repository !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repository ||
+      identity.repositoryId !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryId ||
+      identity.repositoryOwnerId !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryOwnerId)
+  ) {
+    problems.push(
+      `identity.legacySubject is allowed only for ${GITHUB_LEGACY_SUBJECT_REPOSITORY.repository} (repository id ${GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryId}, owner id ${GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryOwnerId})`
+    );
+  }
+  if (hasDuplicates(identity.refs)) problems.push('identity.refs contains a duplicate');
+  if (hasDuplicates(identity.jobWorkflowRefs)) {
+    problems.push('identity.jobWorkflowRefs contains a duplicate');
+  }
+  if (identity.callerWorkflowRefs !== undefined && hasDuplicates(identity.callerWorkflowRefs)) {
+    problems.push('identity.callerWorkflowRefs contains a duplicate');
+  }
+  if (hasDuplicates(identity.events)) problems.push('identity.events contains a duplicate');
+  if (identity.jobWorkflowEvents !== undefined) {
+    const overrides = Object.entries(identity.jobWorkflowEvents);
+    if (overrides.length === 0) problems.push('identity.jobWorkflowEvents contains no overrides');
+    if (
+      identity.events.includes('workflow_run') ||
+      overrides.some(([, events]) => events.includes('workflow_run'))
+    ) {
+      problems.push('identity.jobWorkflowEvents is not allowed with workflow_run');
+    }
+    for (const [workflow, events] of overrides) {
+      if (!identity.jobWorkflowRefs.includes(workflow)) {
+        problems.push(`identity.jobWorkflowEvents names an unlisted job workflow ${workflow}`);
+      }
+      if (hasDuplicates(events)) {
+        problems.push(`identity.jobWorkflowEvents for ${workflow} contains a duplicate event`);
+      }
+    }
+  }
+  // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may list
+  // workflow_run with other events and grant production.
+  // D53/M112: the secret-bundle policies of D53_M112_CI_BUNDLE_CARVE_OUT may too.
+  const carvedOut =
+    usesCloudflareDeployCarveOut(policy, identity) ||
+    usesDbMigrationLeaseCarveOut(policy, identity) ||
+    usesCiBundleCarveOut(policy, identity) ||
+    matchesPinnedPolicy(policy, identity);
+  // `issue_comment` is startable by anyone who can comment on a public pull request, so only the
+  // pinned meta-janitor approval policy lists it; every other policy that lists it, in `events` or
+  // in a `jobWorkflowEvents` override, fails to load.
+  const listsIssueComment =
+    identity.events.includes('issue_comment') ||
+    Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+      events.includes('issue_comment')
+    );
+  if (listsIssueComment && !matchesPinnedPolicy(policy, identity)) {
+    problems.push(
+      'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
+    );
+  }
+  if (!carvedOut && identity.events.includes('workflow_run') && identity.events.length > 1) {
+    problems.push('a github-oidc policy that accepts workflow_run accepts no other event');
+  }
+  // A workflow_run job follows a run a pull request may have started, and its token carries the
+  // default branch whatever that run was; only an environment's protection rules stand between it
+  // and the policy's values, in any STS environment. STS cannot see the upstream run, so no
+  // production policy accepts it, except a carved-out one.
+  if (identity.events.includes('workflow_run') && identity.environment === undefined) {
+    problems.push('a github-oidc policy that accepts workflow_run must bind identity.environment');
+  }
+  if (
+    !carvedOut &&
+    identity.events.includes('workflow_run') &&
+    policy.environments.includes('production')
+  ) {
+    problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
+  }
+  const workflowPrefix = `${identity.repository}/.github/workflows/`;
+  if (identity.callerWorkflowRefs !== undefined) {
+    if (identity.repoContextRef !== undefined || identity.directWorkflow === true) {
+      problems.push(
+        'identity.callerWorkflowRefs cannot be combined with repoContextRef or directWorkflow'
+      );
+    }
+    for (const entry of identity.callerWorkflowRefs) {
+      if (!entry.startsWith(workflowPrefix)) {
+        problems.push(`caller workflow ${entry} is not a workflow file of ${identity.repository}`);
+      }
+      const ref = entry.slice(entry.indexOf('@') + 1);
+      if (!identity.refs.includes(ref)) {
+        problems.push(`caller workflow ${entry} runs on a ref that identity.refs does not list`);
+      }
+    }
+  }
+  if (identity.repoContextRef !== undefined) {
+    if (identity.directWorkflow === true) {
+      problems.push('identity.repoContextRef cannot be combined with directWorkflow');
+    }
+    const desktop = GITHUB_REPO_CONTEXT_REF_REPOSITORY;
+    if (
+      identity.repository !== desktop.repository ||
+      identity.repositoryId !== desktop.repositoryId ||
+      identity.repositoryOwnerId !== desktop.repositoryOwnerId
+    ) {
+      problems.push(
+        `identity.repoContextRef is allowed only for ${desktop.repository} and its ids`
+      );
+    }
+    if (identity.environment === undefined || identity.legacySubject === true) {
+      problems.push('identity.repoContextRef requires an environment and forbids legacySubject');
+    }
+    const { callerWorkflowRef } = identity.repoContextRef;
+    if (
+      !callerWorkflowRef.startsWith(workflowPrefix) ||
+      identity.refs.length !== 1 ||
+      !callerWorkflowRef.endsWith(`@${identity.refs[0]}`)
+    ) {
+      problems.push('identity.repoContextRef must pin the caller workflow to the only listed ref');
+    }
+  }
+  for (const entry of identity.jobWorkflowRefs) {
+    if (!entry.startsWith(workflowPrefix)) {
+      problems.push(`job workflow ${entry} is not a workflow file of ${identity.repository}`);
+    }
+    const ref = entry.slice(entry.indexOf('@') + 1);
+    if (!identity.refs.includes(ref)) {
+      problems.push(`job workflow ${entry} runs on a ref that identity.refs does not list`);
+    }
+  }
+  if (policy.environments.includes('production')) {
+    if (identity.environment === undefined) {
+      problems.push('a github-oidc policy that grants production must bind identity.environment');
+    }
+    const pinnedException = matchesPinnedPolicy(policy, identity);
+    if (identity.refs.some(ref => ref !== GITHUB_PRODUCTION_REF) && !pinnedException) {
+      problems.push(
+        `a github-oidc policy that grants production accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+  }
+  if (policy.audiences.length > 0 && identity.environment === undefined) {
+    problems.push('a github-oidc policy that grants tokens must bind identity.environment');
+  }
+  return problems;
+}
+
+/**
+ * Cross-field checks a single schema cannot express. Returns one message per problem. `registry`
+ * is the scope registry the grants are checked against, and `pins` the Cloudflare permission
+ * groups and zones deploy grants are checked against; tests pass their own.
+ */
+export function policyFileProblems(
+  policy: Policy,
+  registry: StsScopeRegistry = STS_SCOPE_REGISTRY,
+  pins: CloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS
+): string[] {
+  const problems = appliedPolicyProblems(policy, registry, pins);
+  if (policy.identity.kind === 'vercel-oidc') {
+    // A Vercel installation token sits in environmentGrants.production, never in the base grants
+    // a local run would also serve.
+    if (policy.dynamic.some(entry => entry.grant === GITHUB_APP_TOKEN_GRANT)) {
+      problems.push(
+        `a vercel-oidc policy grants dynamic ${GITHUB_APP_TOKEN_GRANT} only in environmentGrants.production`
+      );
+    }
+  }
+  for (const environment of STS_ENVIRONMENTS) {
+    const grants = policy.environmentGrants[environment];
+    if (grants === undefined) continue;
+    if (!policy.environments.includes(environment)) {
+      problems.push(
+        `environmentGrants.${environment} names an environment the policy does not list`
+      );
+    }
+    if (
+      grants.audiences.length +
+        grants.scopes.length +
+        grants.secrets.length +
+        grants.dynamic.length ===
+        0 &&
+      Object.keys(grants.aliases ?? {}).length === 0
+    ) {
+      problems.push(`environmentGrants.${environment} grants nothing`);
+    }
+    for (const problem of appliedPolicyProblems(
+      effectivePolicy(policy, environment),
+      registry,
+      pins
+    )) {
+      if (!problems.includes(problem)) problems.push(`${environment}: ${problem}`);
+    }
+  }
+  return problems;
+}
+
+/** The checks of one policy as STS applies it: the base policy, or one environment's. */
+function appliedPolicyProblems(
+  policy: Policy,
+  registry: StsScopeRegistry,
+  pins: CloudflareDeployPins
+): string[] {
+  const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
+  if (hasDuplicates(policy.environments)) problems.push('environments contains a duplicate');
+  if (hasDuplicates(policy.secrets)) problems.push('secrets contains a duplicate');
+  const distinctSecrets = new Set(policy.secrets);
+  if (distinctSecrets.size > 256) {
+    problems.push(
+      `secrets holds ${String(distinctSecrets.size)} distinct names, above the 256 a bundle can carry`
+    );
+  }
+  if (hasDuplicates(policy.localOnlySecrets ?? [])) {
+    problems.push('localOnlySecrets contains a duplicate');
+  }
+  for (const name of policy.localOnlySecrets ?? []) {
+    if (!policy.secrets.includes(name)) problems.push(`local-only secret ${name} is not granted`);
+  }
+  for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+    if (!policy.secrets.includes(name)) problems.push(`alias ${name} is not granted in secrets`);
+    if (name === target) problems.push(`alias ${name} cannot reference itself`);
+    if (MINTING_SECRET_NAMES.includes(target)) {
+      problems.push(`alias ${name} cannot target a minting credential`);
+    }
+  }
+  for (const name of policy.secrets) {
+    if (ENVIRONMENT_SUFFIX.test(name)) {
+      problems.push(
+        `secret ${name} carries an environment suffix; the manager environment picks it`
+      );
+    }
+    if (MINTING_SECRET_NAMES.includes(name)) {
+      problems.push(
+        `secret ${name} is a minting credential (${MINTING_FOLDER}); no policy may be granted it`
+      );
+    }
+  }
+  if (policy.identity.kind === 'github-oidc') {
+    problems.push(...githubProblems(policy, policy.identity));
+  } else if (policy.workload.startsWith(GITHUB_WORKLOAD_PREFIX)) {
+    // The name alone fixes the bundle folder, so a stored bundle can never move between `/ci` and
+    // `/workloads` while its workload keeps its name.
+    problems.push(`only a github-oidc workload is named ${GITHUB_WORKLOAD_PREFIX}<job>`);
+  }
+  if (
+    policy.identity.kind === 'vercel-oidc' &&
+    (policy.environments.length !== 1 || policy.environments[0] !== 'production')
+  ) {
+    problems.push('a vercel-oidc policy is served in production only');
+  }
+  return problems;
+}

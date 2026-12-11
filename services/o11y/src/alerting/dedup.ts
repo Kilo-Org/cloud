@@ -1,9 +1,11 @@
 /**
- * KV-based alert deduplication.
+ * KV-based alert deduplication for ticket and info alerts.
  *
  * Prevents the same alert from firing repeatedly by storing a cooldown
  * marker in KV with a TTL. Higher-severity alerts suppress lower-severity
- * ones for the same dimension.
+ * ones for the same dimension. Page alerts use the episode state in
+ * `alert-episode.ts`; their marker is still written on each page so a ticket
+ * for the same dimension stays suppressed for the page cooldown.
  */
 
 import type { AlertSeverity } from './slo-config';

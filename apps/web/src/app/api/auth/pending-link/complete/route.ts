@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+import * as z from 'zod';
+import { captureException } from '@sentry/nextjs';
+import type { PendingAuthLink, User } from '@kilocode/db/schema';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { isSameOrigin } from '@/lib/auth/same-origin';
@@ -10,7 +13,77 @@ import {
   pendingLinkPageUrl,
   readPendingLinkSecret,
 } from '@/lib/auth/pending-link';
+import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
+import { consumeSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
+import {
+  SIGN_IN_METHOD_CHANGE_CODE_LENGTH,
+  SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
+  type SignInMethodChangeRefusal,
+} from '@/lib/auth/sign-in-method-change-codes';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  auditAuthRoute,
+  authAuditRequestFromHeaders,
+  type AuthAuditAttempt,
+} from '@/lib/auth/auth-audit';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+
+const codeProofSchema = z.object({
+  code: z.string().regex(new RegExp(`^\\d{${SIGN_IN_METHOD_CHANGE_CODE_LENGTH}}$`)),
+  challengeId: z.uuid(),
+});
+
+function refused(refusal: SignInMethodChangeRefusal, status: number): NextResponse {
+  return NextResponse.json({ error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES[refusal] }, { status });
+}
+
+/**
+ * An existing-account link adds a sign-in method to the signed-in account, so,
+ * like a link started from Connected accounts, it needs the code emailed to the
+ * account's primary address for that change, bound to this browser session. A
+ * session cookie alone does not prove the mailbox, and the identity being added
+ * may have an email claim that its provider never verified. An explicit link
+ * spent its code when it started, so it needs none here.
+ *
+ * Returns the refusal, or null once the code is spent. The account checks run
+ * first, so a refused request does not spend the code.
+ */
+async function refuseUnprovenExistingAccountLink(
+  request: Request,
+  row: PendingAuthLink,
+  sessionUser: User,
+  webSessionId: string | undefined,
+  attempt: AuthAuditAttempt
+): Promise<NextResponse | null> {
+  if (sessionUser.id !== row.kilo_user_id) {
+    return NextResponse.json({ error: 'WRONG_ACCOUNT' }, { status: 403 });
+  }
+  if (!webSessionId) return refused('sessionReauthRequired', 403);
+  const policyRefusal = await authorizeSignInMethodChange({
+    user: sessionUser,
+    change: 'link',
+    provider: row.provider,
+  });
+  if (policyRefusal) return refused(policyRefusal, 403);
+
+  const proof = codeProofSchema.safeParse(await request.json().catch(() => undefined));
+  if (!proof.success) return refused('codeInvalid', 400);
+  const result = await consumeSignInMethodChangeCode(
+    {
+      userId: sessionUser.id,
+      email: sessionUser.google_user_email,
+      change: 'link',
+      provider: row.provider,
+      webSessionId,
+    },
+    proof.data.code,
+    proof.data.challengeId
+  );
+  if (result === 'invalid') return refused('codeInvalid', 400);
+  if (result === 'locked_now') attempt.lockout = true;
+  if (result === 'locked' || result === 'locked_now') return refused('codeLocked', 429);
+  return null;
+}
 
 /**
  * Redirect to a path on whatever origin the browser actually uses.
@@ -57,6 +130,17 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
 });
 
 export const POST = withRestTiming('/api/auth/pending-link/complete', async (request: Request) => {
+  // A refusal is recorded here; the link itself is recorded by
+  // recordSignInMethodChange when completePendingLink attaches it.
+  const attempt: AuthAuditAttempt = { action: 'auth.sign_in_method.link' };
+  return auditAuthRoute(
+    authAuditRequestFromHeaders(request.headers, '/api/auth/pending-link/complete'),
+    attempt,
+    () => attachPendingLink(request, attempt)
+  );
+});
+
+async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
   if (!isSameOrigin(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
@@ -67,10 +151,36 @@ export const POST = withRestTiming('/api/auth/pending-link/complete', async (req
     await clearPendingLinkCookie();
     return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
   }
+  attempt.userId = row.kilo_user_id;
+  attempt.method = row.provider;
 
-  const sessionUser = (await getUserFromSessionForCredentialIssuance()).user;
+  const session = await getUserFromSessionForCredentialIssuance();
+  const sessionUser = session.user;
+  // A refusal row hashes the email of the account the link names; the session
+  // already holds it when it is that account. A failed read leaves the hash
+  // out; the refusal is answered unchanged.
+  if (sessionUser?.id === row.kilo_user_id) {
+    attempt.email = sessionUser.google_user_email;
+  } else {
+    try {
+      attempt.email = (await findUserById(row.kilo_user_id))?.google_user_email ?? null;
+    } catch (error) {
+      captureException(error, { tags: { operation: 'pending_link_audit_email' } });
+    }
+  }
   if (!sessionUser) {
     return NextResponse.json({ error: 'SESSION_REQUIRED' }, { status: 401 });
+  }
+
+  if (row.kind === 'existing_account') {
+    const refusal = await refuseUnprovenExistingAccountLink(
+      request,
+      row,
+      sessionUser,
+      session.webSessionId,
+      attempt
+    );
+    if (refusal) return refusal;
   }
 
   const completed = await completePendingLink(secret, sessionUser.id);
@@ -85,7 +195,8 @@ export const POST = withRestTiming('/api/auth/pending-link/complete', async (req
   }
 
   await clearPendingLinkCookie();
+  attempt.skipSuccessRow = true;
   return NextResponse.json({
     redirectTo: redirectTargetFor(row.kind, completed.provider, row.callback_path),
   });
-});
+}

@@ -1,0 +1,282 @@
+import {
+  admitOperation,
+  formatSandboxV1OperationKey,
+  MAX_CANONICAL_RESULT_BYTES,
+  settleOperation,
+} from '@kilocode/db/operation-ledger';
+import { z } from 'zod';
+import { hashToSandboxId } from '../sandbox-id.js';
+import { getSandboxControlStub } from '../sandbox-control/stub.js';
+import { getPgDb } from '../db/pg.js';
+import type { Env } from '../types.js';
+import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { V1Failure, conflict } from './errors.js';
+
+/** The published replay window: one key answers replays for 24 hours. */
+export const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const STALE_CLAIM_MS = 2 * 60_000;
+const KEY_PATTERN = /^[\x20-\x7e]{1,255}$/;
+
+export type IdempotencyRequest = {
+  userId: string;
+  orgId: string | null;
+  operation: string;
+  /** The resource a request acts on: a sandbox id for a create, or empty. */
+  parentId?: string;
+  key: string;
+  /** A proposed stable identity for any side effect the claim can dispatch. */
+  resourceId?: string;
+  activeForMs?: number;
+  /** The canonical client intent, before any server-resolved default. */
+  intent: unknown;
+};
+
+export type IdempotencyClaim =
+  | {
+      kind: 'fresh';
+      resourceId: string;
+      complete: (response: { status: number; body: unknown; resourceId?: string }) => Promise<void>;
+      fail: () => Promise<void>;
+    }
+  | { kind: 'replay'; status: number; body: unknown; resourceId: string | null };
+
+/** Stable JSON: object keys sorted at every level, so equal intent hashes equal. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export async function requestHash(intent: unknown): Promise<string> {
+  return sha256(canonicalJson(intent));
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest))
+    .map(byte => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function readIdempotencyKey(request: Request): string | null {
+  const key = request.headers.get('idempotency-key');
+  if (key === null) return null;
+  if (!KEY_PATTERN.test(key)) {
+    throw new V1Failure(
+      400,
+      'invalid_idempotency_key',
+      'Idempotency-Key must be 1 to 255 printable ASCII characters'
+    );
+  }
+  return key;
+}
+
+/**
+ * Claims one idempotency key. A fresh claim runs the operation and stores its answer in the same
+ * 24-hour window; a repeated key replays that answer only when the client intent hashes equal,
+ * and answers `409` otherwise. The row is written before any resource exists, so two concurrent
+ * creates can never both proceed.
+ */
+export async function claimIdempotency(
+  env: Env,
+  request: IdempotencyRequest
+): Promise<IdempotencyClaim> {
+  const db = getPgDb(env);
+  const requestSha256 = await requestHash(request.intent);
+  const claimToken = crypto.randomUUID();
+  const claim = await admitOperation(db, {
+    userId: request.userId,
+    orgId: request.orgId,
+    domain: 'sandbox_v1',
+    intent: request.operation,
+    operationKey: formatSandboxV1OperationKey({ ...request, idempotencyKey: request.key }),
+    resourceKey: request.parentId,
+    taxonomy: 'reconcile-first',
+    leaseSeconds: Math.ceil((request.activeForMs ?? STALE_CLAIM_MS) / 1000),
+    retentionSeconds: IDEMPOTENCY_WINDOW_MS / 1000,
+    initialCanonicalResult: {
+      requestSha256,
+      resourceId: request.resourceId ?? crypto.randomUUID(),
+    },
+    expectedCanonicalField: { key: 'requestSha256', value: requestSha256 },
+    claimToken,
+    retryFailed: true,
+  });
+
+  switch (claim.admission) {
+    case 'canonical_mismatch':
+    case 'organization_mismatch':
+      throw conflict(
+        'idempotency_key_reused',
+        'This Idempotency-Key was used with a different request body'
+      );
+    case 'admitted':
+    case 'takeover':
+    case 'duplicate_reconcile_pending': {
+      const resourceId = z.string().parse(claim.row.canonical_result?.resourceId);
+      return freshClaim(env, db, {
+        rowId: claim.row.id,
+        claimToken,
+        resourceId,
+        requestSha256,
+        operation: request.operation,
+        parentId: request.parentId,
+        expiresAt: Date.parse(claim.row.expires_at),
+      });
+    }
+    case 'duplicate_settled': {
+      const parsed = replayReceipt.safeParse(claim.row.canonical_result);
+      if (!parsed.success) throw replayUnavailable();
+      const receipt = parsed.data;
+      const body =
+        'responseArtifactKey' in receipt
+          ? await readArtifact(env, receipt.responseArtifactKey, receipt.responseArtifactSha256)
+          : receipt.responseBody;
+      return {
+        kind: 'replay',
+        status: receipt.responseStatus,
+        body,
+        resourceId: receipt.responseResourceId,
+      };
+    }
+    case 'duplicate_in_flight':
+    case 'duplicate_reconcile_in_progress':
+      throw inFlight();
+  }
+}
+
+const replayMetadata = z.object({
+  responseStatus: z.int().min(200).max(599),
+  responseResourceId: z.string().nullable(),
+});
+const replayReceipt = z.union([
+  replayMetadata.extend({ responseBody: z.json() }),
+  replayMetadata.extend({
+    responseArtifactKey: z.string(),
+    responseArtifactSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+]);
+
+function inFlight(): V1Failure {
+  return new V1Failure(409, 'idempotency_in_progress', 'A request with this key is in progress', {
+    retryable: true,
+    retryAfterSeconds: 1,
+  });
+}
+
+function replayUnavailable(): V1Failure {
+  return new V1Failure(503, 'idempotency_replay_unavailable', 'The saved response is unavailable', {
+    retryable: true,
+    retryAfterSeconds: 2,
+  });
+}
+
+async function readArtifact(env: Env, key: string, expectedHash: string): Promise<unknown> {
+  try {
+    const text = await (await env.WORKSPACE_ARTIFACTS_BUCKET.get(key))?.text();
+    if (text === undefined || (await sha256(text)) !== expectedHash) throw replayUnavailable();
+    return JSON.parse(text);
+  } catch {
+    throw replayUnavailable();
+  }
+}
+
+function freshClaim(
+  env: Env,
+  db: ReturnType<typeof getPgDb>,
+  claim: {
+    rowId: string;
+    claimToken: string;
+    resourceId: string;
+    requestSha256: string;
+    operation: string;
+    parentId?: string;
+    expiresAt: number;
+  }
+): IdempotencyClaim {
+  const { rowId, claimToken: expectedClaimToken, resourceId, requestSha256 } = claim;
+  return {
+    kind: 'fresh',
+    resourceId,
+    complete: async response => {
+      const receipt = {
+        responseStatus: response.status,
+        responseResourceId: response.resourceId ?? null,
+      };
+      const inline = { ...receipt, responseBody: response.body };
+      const size = new TextEncoder().encode(
+        JSON.stringify({
+          requestSha256,
+          resourceId,
+          _claimToken: expectedClaimToken,
+          ...inline,
+        })
+      ).byteLength;
+      let canonicalResult: Record<string, unknown> = inline;
+      let objectKey: string | undefined;
+      if (size > MAX_CANONICAL_RESULT_BYTES) {
+        if (claim.operation !== 'exec' || claim.parentId === undefined) throw replayUnavailable();
+        const body = JSON.stringify(response.body);
+        const sandboxId = await hashToSandboxId(claim.parentId, 'ses');
+        const control = getSandboxControlStub(env, sandboxId);
+        objectKey = await control.queueV1ReplayArtifactExpiry({
+          worktreeId: claim.parentId,
+          rowId,
+          claimToken: expectedClaimToken,
+          expiresAt: claim.expiresAt,
+        });
+        await env.WORKSPACE_ARTIFACTS_BUCKET.put(objectKey, body);
+        canonicalResult = {
+          ...receipt,
+          responseArtifactKey: objectKey,
+          responseArtifactSha256: await sha256(body),
+        };
+      }
+
+      const result = await settleOperation(db, {
+        rowId,
+        expectedClaimToken,
+        status: 'completed',
+        canonicalResult,
+      });
+      if (!result.settled) {
+        if (objectKey !== undefined)
+          await env.WORKSPACE_ARTIFACTS_BUCKET.delete(objectKey).catch(() => {});
+        throw inFlight();
+      }
+    },
+    fail: async () => {
+      await settleOperation(db, { rowId, expectedClaimToken, status: 'failed' }).catch(() => {
+        logControlDiagnostic(
+          'cloud_agent_sandbox_v1_idempotency_settle_failed',
+          {
+            operation: claim.operation,
+            reason: 'ledger_unavailable',
+          },
+          'warn'
+        );
+      });
+    },
+  };
+}
+
+/** A replayed answer is served as stored, marked so a caller can tell it was not recomputed. */
+export function replayResponse(
+  claim: Extract<IdempotencyClaim, { kind: 'replay' }>,
+  location?: string
+): Response {
+  return Response.json(claim.body, {
+    status: claim.status,
+    headers: {
+      'cache-control': 'no-store',
+      'idempotent-replayed': 'true',
+      ...(location === undefined ? {} : { location }),
+    },
+  });
+}

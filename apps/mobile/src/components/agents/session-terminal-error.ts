@@ -1,14 +1,17 @@
-import { type SdkStatusMessageCode, type SessionStatusIndicator } from '@kilocode/cloud-agent-sdk';
+import { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+import {
+  type SdkStatusMessageCode,
+  type SessionSnapshotFailureKind,
+  type SessionStatusIndicator,
+} from '@kilocode/cloud-agent-sdk';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 
 import { i18n } from '@/i18n';
 import { type QueryErrorVariant } from '@/components/query-error';
 
 import { type MessageFailure } from './message-failure-state';
 import { isSafeFailureMessage } from './safe-failure-messages';
-import {
-  isTerminalSessionHistoryFailure,
-  sessionHistoryFailureCopyKey,
-} from './session-history-failures';
+import { sessionHistoryFailureCopy } from './session-history-failures';
 
 /**
  * Terminal error class for a session startup failure. The session manager's
@@ -23,6 +26,7 @@ export type TerminalErrorClass =
   | 'model'
   | 'gone'
   | 'unavailable'
+  | 'sandbox-connection'
   | 'transient'
   | 'unknown';
 
@@ -46,6 +50,9 @@ export type TerminalErrorClass =
  * a moment." satisfies both the unavailable and the transient test.
  */
 export function classifyTerminalError(message: string): TerminalErrorClass {
+  if (message === 'sandbox_unreachable' || message === SANDBOX_UNREACHABLE_MESSAGE) {
+    return 'sandbox-connection';
+  }
   if (message.includes('not authorized')) {
     return 'permission';
   }
@@ -90,30 +97,20 @@ function titleForClass(cls: TerminalErrorClass): string {
   return i18n.t('agentChat.session.couldNotLoadThisSession');
 }
 
-/** The reader's own copy for a class. The English original goes to Copy only. */
+const TERMINAL_ERROR_COPY = {
+  permission: 'queryError.permissionDescription',
+  credits: 'agentChat.session.notEnoughCredits',
+  busy: 'agentChat.session.previousTaskFinishing',
+  model: 'agentChat.session.modelUnavailable',
+  gone: 'queryError.notFoundDescription',
+  unavailable: 'agentChat.session.serviceUnavailable',
+  'sandbox-connection': 'agentChat.preparation.errorConnectionLost',
+  transient: 'agentChat.session.connectionTrouble',
+  unknown: 'agentChat.session.failedToLoadDetails',
+} satisfies Record<TerminalErrorClass, string>;
+
 function messageForClass(cls: TerminalErrorClass): string {
-  if (cls === 'permission') {
-    return i18n.t('queryError.permissionDescription');
-  }
-  if (cls === 'credits') {
-    return i18n.t('agentChat.session.notEnoughCredits');
-  }
-  if (cls === 'busy') {
-    return i18n.t('agentChat.session.previousTaskFinishing');
-  }
-  if (cls === 'model') {
-    return i18n.t('agentChat.session.modelUnavailable');
-  }
-  if (cls === 'gone') {
-    return i18n.t('queryError.notFoundDescription');
-  }
-  if (cls === 'unavailable') {
-    return i18n.t('agentChat.session.serviceUnavailable');
-  }
-  if (cls === 'transient') {
-    return i18n.t('agentChat.session.connectionTrouble');
-  }
-  return i18n.t('agentChat.session.failedToLoadDetails');
+  return i18n.t(TERMINAL_ERROR_COPY[cls]);
 }
 
 /**
@@ -122,7 +119,9 @@ function messageForClass(cls: TerminalErrorClass): string {
  * change something first, so they get no Retry.
  */
 function retryableClass(cls: TerminalErrorClass): boolean {
-  return cls === 'transient' || cls === 'busy' || cls === 'unavailable';
+  return (
+    cls === 'transient' || cls === 'busy' || cls === 'unavailable' || cls === 'sandbox-connection'
+  );
 }
 
 /**
@@ -401,7 +400,8 @@ export function describeSessionRuntimeFailure(message: string): SessionRuntimeFa
  *
  * Precedence: a populated transcript never shows a terminal error; a typed
  * transcript-read failure a retry cannot recover is terminal with its own
- * copy; any other `errorAtom` value is a retryable server failure; a lost
+ * copy, while the retryable kind states the temporary outage and keeps its
+ * Retry; any other `errorAtom` value is a retryable server failure; a lost
  * agent transport is a retryable connection failure; any other
  * `statusIndicator` of type `error` is classified by its message.
  *
@@ -427,7 +427,7 @@ export function resolveSessionTerminalError(input: {
    * The typed transcript-read failure the manager recorded with `error`, when
    * it carries one. The kind decides the branch; the string stays untyped.
    */
-  historyFailureKind?: 'retryable_failure' | 'too_large' | 'invalid_data' | null;
+  historyFailureKind?: SessionSnapshotFailureKind | null;
 }): SessionTerminalError | null {
   // A session with rows on screen is not a failed open. A failed preparation
   // group is the run's own statement of what went wrong, with the failed stage
@@ -438,16 +438,17 @@ export function resolveSessionTerminalError(input: {
   }
   if (input.error !== null) {
     // The atom carries the transport's own English text: an SDK fixed string,
-    // or a server failure the transport forwards. Show the reader translated
-    // copy and keep the original for the clipboard. The class decides the
-    // Retry for a transport failure; the typed transcript-read failure is
-    // decided by its kind instead, ahead of the classification.
-    if (isTerminalSessionHistoryFailure(input.historyFailureKind)) {
+    // or a server failure the transport forwards. The class decides the Retry
+    // for a transport failure; a typed transcript-read failure is decided by
+    // its kind instead, ahead of the classification.
+    if (input.historyFailureKind != null) {
+      const { copyKey, retryable } = sessionHistoryFailureCopy(input.historyFailureKind);
+      const title = i18n.t('agentChat.session.couldNotLoadThisSession');
       return {
         variant: 'server',
-        title: i18n.t('agentChat.session.couldNotLoadThisSession'),
-        message: i18n.t(sessionHistoryFailureCopyKey(input.historyFailureKind)),
-        retryable: false,
+        title,
+        message: i18n.t(copyKey),
+        retryable,
         retryWith: 'session',
         detail: input.error,
       };
@@ -484,6 +485,9 @@ export function resolveSessionTerminalError(input: {
   }
   if (input.statusIndicator?.type === 'error') {
     const detail = input.statusIndicator.message;
+    if (detail === WORKSPACE_STOP_RETRY_MESSAGE) {
+      return null;
+    }
     const code = input.statusIndicator.code;
     // The code names the failure without depending on the English message; a
     // code the app has no class for falls back to the message, through the same
@@ -502,19 +506,4 @@ export function resolveSessionTerminalError(input: {
     };
   }
   return null;
-}
-
-/**
- * Build the clipboard text for a terminal error: session id, then what the
- * reader saw, then the untranslated original that support needs.
- */
-export function buildTerminalErrorCopyText(input: {
-  sessionId: string;
-  title: string;
-  message: string;
-  /** The untranslated original. Omitted when the message already is it. */
-  detail?: string;
-}): string {
-  const { sessionId, title, message, detail } = input;
-  return [sessionId, title, message, detail === message ? '' : detail].filter(Boolean).join('\n');
 }

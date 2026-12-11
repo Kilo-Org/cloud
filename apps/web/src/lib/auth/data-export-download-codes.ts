@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import { randomInt, randomUUID, createHmac } from 'crypto';
 import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 
@@ -29,8 +29,8 @@ const RESEND_COOLDOWN_SECONDS = 60;
  * for one export cannot authorize another. Keyed by the server secret so a
  * database leak does not permit offline enumeration of the code space.
  */
-function hashDownloadCode(email: string, exportId: string, code: string): string {
-  return createHmac('sha256', NEXTAUTH_SECRET)
+async function hashDownloadCode(email: string, exportId: string, code: string): Promise<string> {
+  return createHmac('sha256', await readNextAuthSecret())
     .update(`${DOWNLOAD_CODE_PURPOSE}:${email}:${exportId}:${code}`)
     .digest('hex');
 }
@@ -90,7 +90,7 @@ export async function createDataExportDownloadCode(
         )
       );
     await tx.insert(magic_link_tokens).values({
-      token_hash: hashDownloadCode(normalizedEmail, exportId, code),
+      token_hash: await hashDownloadCode(normalizedEmail, exportId, code),
       email: normalizedEmail,
       expires_at: new Date(Date.now() + DOWNLOAD_CODE_EXPIRY_MINUTES * 60 * 1000).toISOString(),
       purpose: DOWNLOAD_CODE_PURPOSE,
@@ -118,7 +118,7 @@ export async function reserveDataExportDownloadCode(
   code: string,
   challengeId: string
 ): Promise<ReserveDownloadCodeResult> {
-  const token_hash = hashDownloadCode(normalizeEmail(email), exportId, code);
+  const token_hash = await hashDownloadCode(normalizeEmail(email), exportId, code);
 
   return db.transaction(async tx => {
     // Locked by challenge alone: liveness, the budget and the reservation are all
@@ -169,13 +169,7 @@ export async function consumeDataExportDownloadCode(challengeId: string): Promis
   await db
     .update(magic_link_tokens)
     .set({ consumed_at: sql`NOW()`, reserved_until: null })
-    .where(
-      and(
-        eq(magic_link_tokens.challenge_id, challengeId),
-        eq(magic_link_tokens.purpose, DOWNLOAD_CODE_PURPOSE),
-        isNull(magic_link_tokens.consumed_at)
-      )
-    );
+    .where(and(challengeFilter(challengeId), isNull(magic_link_tokens.consumed_at)));
 }
 
 /**
@@ -186,25 +180,12 @@ export async function releaseDataExportDownloadCode(challengeId: string): Promis
   await db
     .update(magic_link_tokens)
     .set({ reserved_until: null })
-    .where(
-      and(
-        eq(magic_link_tokens.challenge_id, challengeId),
-        eq(magic_link_tokens.purpose, DOWNLOAD_CODE_PURPOSE),
-        isNull(magic_link_tokens.consumed_at)
-      )
-    );
+    .where(and(challengeFilter(challengeId), isNull(magic_link_tokens.consumed_at)));
 }
 
 /** Drop a freshly minted code when its email could not be delivered. */
 export async function deleteDataExportDownloadCode(challengeId: string): Promise<void> {
-  await db
-    .delete(magic_link_tokens)
-    .where(
-      and(
-        eq(magic_link_tokens.challenge_id, challengeId),
-        eq(magic_link_tokens.purpose, DOWNLOAD_CODE_PURPOSE)
-      )
-    );
+  await db.delete(magic_link_tokens).where(challengeFilter(challengeId));
 }
 
 export const __test__ = {

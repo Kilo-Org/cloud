@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import { rootRouter } from '@/routers/root-router';
+import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import {
   CATALOG_JSON_DISPLAY_PATH,
   CATALOG_JSON_PATH,
@@ -19,7 +20,6 @@ import {
   buildCatalogRows,
   collectCatalogLeaves,
   generateMissingSummaries,
-  isDenylistedPath,
   parseKiloCompletion,
   procedureRequiresAdmin,
   readCommittedSummaries,
@@ -50,6 +50,17 @@ const withMutation = (leaves: CatalogLeaf[]): CatalogLeaf[] => [
 ];
 
 describe('mcp-catalog catalog', () => {
+  it.each(['start', 'resolveNetworkRequests', 'resolveSecretRequests', 'publish', 'revert'])(
+    'withholds setupRuns.%s from generic MCP calls',
+    operation => {
+      const path = `cloudEnvironments.setupRuns.${operation}`;
+      const leaves = collectCatalogLeaves(rootRouter);
+      expect(leaves.some(leaf => leaf.path === path)).toBe(true);
+      expect(isDenylistedPath(path)).toBe(true);
+      const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+      expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
+    }
+  );
   describe('collectCatalogLeaves', () => {
     it('yields leaves from the real rootRouter', () => {
       const leaves = collectCatalogLeaves(rootRouter);
@@ -134,15 +145,22 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('activeSessions.widgetCredential')).toBe(true);
       expect(isDenylistedPath('agentBriefing.updateContextPreferences')).toBe(true);
       expect(isDenylistedPath('githubApps.provideUserToken')).toBe(true);
+      expect(isDenylistedPath('githubApps.generateUserSigningKey')).toBe(true);
+      expect(isDenylistedPath('githubApps.setUserSigningKey')).toBe(true);
+      expect(isDenylistedPath('githubApps.removeUserSigningKey')).toBe(true);
       expect(isDenylistedPath('agentBriefing.estimateSummary')).toBe(false);
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
-      expect(isDenylistedPath('activeSessions.getToken')).toBe(false);
+      expect(isDenylistedPath('activeSessions.getToken')).toBe(true);
+      expect(isDenylistedPath('appShell.mintHandoff')).toBe(true);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceSnapshotRecovery')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportTerminalClientFailure')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportSandboxStatusStreamFailure')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportChatStreamTicketFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(false);
       expect(isDenylistedPath('organizations.cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
@@ -247,6 +265,26 @@ describe('mcp-catalog catalog', () => {
         expect(leaves.some(leaf => leaf.path === path)).toBe(true);
         expect(paths).not.toContain(path);
       }
+    });
+
+    it('withholds paid benchmark confirmation while keeping reads and pause', () => {
+      const leaves = collectCatalogLeaves(rootRouter).filter(leaf =>
+        leaf.path.startsWith('customRouterBenchmarks.')
+      );
+      const { rows } = buildCatalogRows(
+        leaves,
+        new Map(leaves.map(leaf => [leaf.path, 'Benchmark procedure.']))
+      );
+      const paths = rows.map(row => row.path);
+      expect(leaves.some(leaf => leaf.path === 'customRouterBenchmarks.start')).toBe(true);
+      expect(paths).not.toContain('customRouterBenchmarks.start');
+      expect(paths).toEqual(
+        expect.arrayContaining([
+          'customRouterBenchmarks.quote',
+          'customRouterBenchmarks.progress',
+          'customRouterBenchmarks.pause',
+        ])
+      );
     });
 
     it('fails on a zero-row catalog instead of emitting an empty one', () => {
@@ -494,6 +532,7 @@ describe('mcp-catalog catalog', () => {
       ['superadminProcedure.query(async () => ({}))', true],
       ['sessionViewerProcedure.query(async () => ({}))', true],
       ['apiRequestLogExporterProcedure.query(async () => ({}))', true],
+      ['internalReadProxyProcedure.query(async () => ({}))', true],
       ['baseProcedure.query(async () => ({}))', false],
       ['protectedProcedure.query(async () => ({}))', false],
       // A guard elsewhere in the chain does not make the procedure admin-only.

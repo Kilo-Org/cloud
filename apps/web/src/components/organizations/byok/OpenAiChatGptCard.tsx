@@ -13,6 +13,16 @@ import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/ope
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { ChatGptUsageLinkView } from '@/components/chatgpt/ChatGptUsageLinkView';
 import { ChatGptUsageLimitDialog } from '@/components/chatgpt/ChatGptUsageLimitDialog';
+import {
+  CHATGPT_TURNED_OFF_BADGE_LABEL,
+  ChatGptEnabledSwitch,
+} from '@/components/chatgpt/ChatGptEnabledSwitch';
+import { toast } from 'sonner';
+import { SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES } from '@/lib/auth/sign-in-method-change-codes';
+import {
+  SignInMethodCodeDialog,
+  type SignInMethodChallenge,
+} from '@/components/profile/SignInMethodCodeDialog';
 
 /**
  * The BYOK entry for a delegated "Sign in with ChatGPT" connection. It is not a
@@ -62,13 +72,9 @@ const FALLBACK_ERROR_MESSAGE = 'Your ChatGPT connection is not available. Reconn
 const FALLBACK_IDENTITY_LABEL = 'your ChatGPT account';
 const LOAD_ERROR_MESSAGE = "We couldn't load your ChatGPT connection. Try again.";
 const DISCONNECT_ERROR_MESSAGE = "We couldn't disconnect ChatGPT. Try again.";
-
-/**
- * Client-side code for a linking session that never started the OAuth
- * round-trip. It is fed through `authErrorCode`, so the card renders the same
- * generic connect-failure copy and try-again action as a returned OAuth error.
- */
-const CONNECT_FAILED_CODE = 'connect_failed';
+const TURNED_OFF_NOTE =
+  'Turned off. Requests do not use this ChatGPT subscription until you turn it back on.';
+const SET_ENABLED_ERROR_MESSAGE = "We couldn't update your ChatGPT connection. Try again.";
 
 /**
  * Shared by every state so the card keeps one padding and one reserved height:
@@ -96,6 +102,13 @@ const CARD_ACTION_CLASS = 'w-fit';
 
 /** The declined/failed authorization copy, keyed by the returned error code. */
 function openAiChatGptAuthErrorMessage(code: string): string {
+  // A refused connect start (no browser session, or a missing or wrong emailed
+  // code) or callback (single sign-on required) names what the person can do
+  // about it.
+  const signInMethodChangeMessage = SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[code];
+  if (signInMethodChangeMessage) {
+    return signInMethodChangeMessage;
+  }
   if (code === 'access_denied') {
     return 'ChatGPT was not connected. Try again.';
   }
@@ -136,6 +149,9 @@ export type OpenAiChatGptCardViewProps = {
   /** The recorded plan limit is dismissed: the card stops showing the message. */
   isUsageLimitDismissed?: boolean;
   onDismissUsageLimit?: () => void;
+  /** Turns the connected connection on or off without disconnecting it. */
+  onEnabledChange?: (enabled: boolean) => void;
+  isUpdatingEnabled?: boolean;
 };
 
 /**
@@ -147,7 +163,11 @@ function CardIndicator({ status }: Pick<OpenAiChatGptCardViewProps, 'status'>) {
     return null;
   }
   if (status.state === 'connected') {
-    return <Badge variant="new">{CONNECTED_LABEL}</Badge>;
+    return status.enabled === false ? (
+      <Badge variant="beta">{CHATGPT_TURNED_OFF_BADGE_LABEL}</Badge>
+    ) : (
+      <Badge variant="new">{CONNECTED_LABEL}</Badge>
+    );
   }
   if (status.state === 'error') {
     return <Badge variant="destructive">{RECONNECT_BADGE_LABEL}</Badge>;
@@ -213,6 +233,8 @@ function CardBody({
   isConnecting,
   isDisconnecting,
   isOrganization,
+  onEnabledChange,
+  isUpdatingEnabled,
 }: OpenAiChatGptCardViewProps) {
   if (hasLoadError) {
     return (
@@ -295,6 +317,9 @@ function CardBody({
   if (status.state === 'disconnected') {
     // The plain connect state. A returned or local connect failure takes the
     // branch above, so this body is only reached without an error code.
+    // This card never receives `reconnect_required`: only the organization's
+    // shared-services owner scope produces that state, and this card manages
+    // the caller's own connection.
     return (
       <>
         <p className="type-body text-muted-foreground">
@@ -308,6 +333,7 @@ function CardBody({
   }
 
   if (status.state === 'connected') {
+    const enabled = status.enabled !== false;
     return (
       <>
         <div className="space-y-1">
@@ -320,17 +346,25 @@ function CardBody({
           {isOrganization ? (
             <p className="type-body text-muted-foreground">{ORGANIZATION_SCOPE_NOTE}</p>
           ) : null}
+          {enabled ? null : <p className="type-body text-muted-foreground">{TURNED_OFF_NOTE}</p>}
         </div>
         <ChatGptUsageLinkView />
-        <Button
-          variant="outline"
-          size="sm"
-          className={CARD_ACTION_CLASS}
-          onClick={onDisconnect}
-          disabled={isDisconnecting}
-        >
-          {isDisconnecting ? DISCONNECTING_LABEL : DISCONNECT_LABEL}
-        </Button>
+        <div className="flex flex-wrap items-center gap-4">
+          <ChatGptEnabledSwitch
+            enabled={enabled}
+            isUpdating={isUpdatingEnabled}
+            onEnabledChange={onEnabledChange}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            className={CARD_ACTION_CLASS}
+            onClick={onDisconnect}
+            disabled={isDisconnecting}
+          >
+            {isDisconnecting ? DISCONNECTING_LABEL : DISCONNECT_LABEL}
+          </Button>
+        </div>
       </>
     );
   }
@@ -383,7 +417,11 @@ export function OpenAiChatGptCardView(props: OpenAiChatGptCardViewProps) {
   );
 }
 
-function OpenAiChatGptCardConnected({ organizationId }: { organizationId?: string }) {
+function OpenAiChatGptCardConnected({
+  organizationId,
+  codeChallenge,
+  onCodeChallengeChange,
+}: OpenAiChatGptCardProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const router = useRouter();
@@ -428,25 +466,57 @@ function OpenAiChatGptCardConnected({ organizationId }: { organizationId?: strin
     })
   );
 
+  const setEnabledMutation = useMutation(
+    trpc.openAiChatGpt.setEnabled.mutationOptions({
+      // A status read already in flight may predate the change, so it must not
+      // land after it and put the old state back on the card.
+      onMutate: async () => {
+        await queryClient.cancelQueries({
+          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
+        });
+      },
+      onError: () => {
+        toast.error(SET_ENABLED_ERROR_MESSAGE);
+      },
+      onSettled: () => {
+        void queryClient.invalidateQueries({
+          queryKey: trpc.openAiChatGpt.status.queryKey(ownerInput),
+        });
+      },
+    })
+  );
+
   const linkMutation = useMutation(trpc.user.linkAuthProvider.mutationOptions());
+  const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
 
   const handleConnect = () => {
     // A retry starts from a clean state so the failure copy never overlaps the
     // new attempt.
     setAuthErrorCode(null);
+    // The code step below asks for the emailed code before it starts the link.
+    setIsCodeDialogOpen(true);
+  };
+
+  const handleCodeVerified = async (code: string, challengeId: string) => {
     setIsConnecting(true);
-    void startOpenAiChatGptConnect(
-      () =>
-        linkMutation.mutateAsync(
-          organizationId ? { provider: 'openai', organizationId } : { provider: 'openai' }
-        ),
-      organizationId
-    ).catch(() => {
+    try {
+      await startOpenAiChatGptConnect(
+        () =>
+          linkMutation.mutateAsync({
+            provider: 'openai',
+            openAiIntent: 'connect',
+            organizationId,
+            code,
+            challengeId,
+          }),
+        organizationId
+      );
+    } catch (error) {
       // Only a failed attempt releases the busy state; a successful one
       // navigates away with the label still pending.
       setIsConnecting(false);
-      setAuthErrorCode(CONNECT_FAILED_CODE);
-    });
+      throw error;
+    }
   };
 
   const handleDisconnect = () => {
@@ -459,37 +529,61 @@ function OpenAiChatGptCardConnected({ organizationId }: { organizationId?: strin
   };
 
   return (
-    <OpenAiChatGptCardView
-      status={statusQuery.data}
-      authErrorCode={authErrorCode}
-      hasLoadError={statusQuery.isError}
-      hasDisconnectError={hasDisconnectError}
-      onConnect={handleConnect}
-      onDisconnect={handleDisconnect}
-      onRetry={handleRetryLoad}
-      isConnecting={isConnecting}
-      isDisconnecting={disconnectMutation.isPending}
-      isOrganization={Boolean(organizationId)}
-      isUsageLimitDismissed={
-        statusQuery.data?.usageLimit?.reachedAt === dismissedUsageLimitReachedAt
-      }
-      onDismissUsageLimit={() => {
-        setDismissedUsageLimitReachedAt(statusQuery.data?.usageLimit?.reachedAt ?? null);
-      }}
-    />
+    <>
+      <OpenAiChatGptCardView
+        status={statusQuery.data}
+        authErrorCode={authErrorCode}
+        hasLoadError={statusQuery.isError}
+        hasDisconnectError={hasDisconnectError}
+        onConnect={handleConnect}
+        onDisconnect={handleDisconnect}
+        onRetry={handleRetryLoad}
+        isConnecting={isConnecting}
+        isDisconnecting={disconnectMutation.isPending}
+        onEnabledChange={enabled => setEnabledMutation.mutate({ ...ownerInput, enabled })}
+        isUpdatingEnabled={setEnabledMutation.isPending}
+        isOrganization={Boolean(organizationId)}
+        isUsageLimitDismissed={
+          statusQuery.data?.usageLimit?.reachedAt === dismissedUsageLimitReachedAt
+        }
+        onDismissUsageLimit={() => {
+          setDismissedUsageLimitReachedAt(statusQuery.data?.usageLimit?.reachedAt ?? null);
+        }}
+      />
+      <SignInMethodCodeDialog
+        open={isCodeDialogOpen}
+        change="link"
+        provider="openai"
+        challenge={codeChallenge}
+        onChallengeChange={onCodeChallengeChange}
+        onOpenChange={setIsCodeDialogOpen}
+        onError={error => setAuthErrorCode(error)}
+        onVerified={handleCodeVerified}
+      />
+    </>
   );
 }
 
-export function OpenAiChatGptCard({ organizationId }: { organizationId?: string }) {
+type OpenAiChatGptCardProps = {
+  organizationId?: string;
+  /**
+   * The page's last requested sign-in method code. The server keeps one live
+   * code per account, so every card on a page that asks for one shares it.
+   */
+  codeChallenge: SignInMethodChallenge | null;
+  onCodeChallengeChange: (challenge: SignInMethodChallenge | null) => void;
+};
+
+export function OpenAiChatGptCard(props: OpenAiChatGptCardProps) {
   // `useSearchParams` needs a Suspense boundary; the fallback is the card's own
   // loading state, so the reserved height covers it too.
   return (
     <Suspense
       fallback={
-        <OpenAiChatGptCardView status={undefined} isOrganization={Boolean(organizationId)} />
+        <OpenAiChatGptCardView status={undefined} isOrganization={Boolean(props.organizationId)} />
       }
     >
-      <OpenAiChatGptCardConnected organizationId={organizationId} />
+      <OpenAiChatGptCardConnected {...props} />
     </Suspense>
   );
 }

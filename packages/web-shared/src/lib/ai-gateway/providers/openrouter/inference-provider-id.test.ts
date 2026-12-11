@@ -8,6 +8,7 @@ import {
   isVercelUserByokProviderAllowed,
   UserByokProviderIdSchema,
   UserByokTestModels,
+  normalizeInferenceProviderIds,
   normalizeVercelInferenceProviderIdForRouting,
   openRouterToVercelInferenceProviderId,
   OpenRouterInferenceProviderIdSchema,
@@ -129,8 +130,20 @@ describe('inference provider ids', () => {
     expect(isGatewayUserByokProviderId('anthropic')).toBe(false);
   });
 
+  test('keeps perplexity as an OpenRouter and Vercel provider but not as a user BYOK provider', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('perplexity')).toBe('perplexity');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('perplexity')).toBe('perplexity');
+    expect(UserByokProviderIdSchema.safeParse('perplexity').success).toBe(false);
+  });
+
   test('maps the OpenRouter Claude AWS provider to its Vercel provider id', () => {
     expect(openRouterToVercelInferenceProviderId('claude-on-aws')).toBe('claudeaws');
+  });
+
+  test('maps the OpenRouter Pareto Inference provider to its Vercel provider id', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('pareto-inference')).toBe('pareto-inference');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('pareto')).toBe('pareto');
+    expect(openRouterToVercelInferenceProviderId('pareto-inference')).toBe('pareto');
   });
 
   test('maps the OpenRouter Particle AI provider to its Vercel provider id', () => {
@@ -176,6 +189,38 @@ describe('inference provider ids', () => {
     expect(getVercelUserByokProviderIdForEndpoint('vertexAnthropic')).toBe('vertex');
     expect(getVercelUserByokProviderIdForEndpoint('vertex')).toBe('vertex');
     expect(getVercelUserByokProviderIdForEndpoint('unsupported')).toBeUndefined();
+  });
+
+  test('lowercases allow-list entries', () => {
+    expect(normalizeInferenceProviderIds(['OpenAI'])).toEqual(['openai']);
+  });
+
+  test('reduces an allow-list entry naming a model to its provider slug', () => {
+    expect(normalizeInferenceProviderIds(['openai/gpt-4o'])).toEqual(['openai']);
+  });
+
+  test('trims allow-list entries', () => {
+    expect(normalizeInferenceProviderIds([' openai ', '\tanthropic'])).toEqual([
+      'openai',
+      'anthropic',
+    ]);
+  });
+
+  test('drops allow-list entries that name no provider', () => {
+    expect(normalizeInferenceProviderIds(['openai', '', '   ', 'anthropic', '/gpt-4o'])).toEqual([
+      'openai',
+      'anthropic',
+    ]);
+  });
+
+  test('keeps the first occurrence of an allow-list entry that differs only in case', () => {
+    expect(normalizeInferenceProviderIds(['OpenAI', 'openai', 'OPENAI/gpt-4o'])).toEqual([
+      'openai',
+    ]);
+    expect(normalizeInferenceProviderIds(['Anthropic', 'openai', 'anthropic'])).toEqual([
+      'anthropic',
+      'openai',
+    ]);
   });
 });
 

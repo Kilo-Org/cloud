@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { type TextInput, View } from 'react-native';
 
 import { Button } from '@/components/ui/button';
 import { formFieldA11y } from '@/components/ui/form-field-a11y';
@@ -55,6 +55,9 @@ export function EmailOtpForm({
   onCodeChange,
   onResend,
   onBack,
+  recovery,
+  onAlternativeSignIn,
+  alternativeSignInStarting = false,
   onBelowFieldHeightChange,
 }: Readonly<{
   email: string;
@@ -64,8 +67,19 @@ export function EmailOtpForm({
   onVerify: (code: string) => void;
   /** Fires on every code-input change so the caller can retire a stale refusal message. */
   onCodeChange?: () => void;
-  onResend: () => void;
+  /**
+   * Requests a new code and reports whether the server accepted the request, so
+   * the field can empty the code it has just replaced. The old code stays
+   * visible when the request fails: it may still be the code that works.
+   */
+  onResend: () => Promise<boolean>;
   onBack: () => void;
+  /** A refusal whose copy names the other sign-in methods: the step offers that control. */
+  recovery?: 'options';
+  /** Starts the other sign-in methods. The control renders from `recovery`, so a missing handler only disables its press. */
+  onAlternativeSignIn?: () => void;
+  /** An alternative sign-in already started, so every action stays disabled. */
+  alternativeSignInStarting?: boolean;
   /**
    * Reports the height of everything below the code field, so the login shell
    * can keep that much of the form clear of the keyboard. A refusal can wrap,
@@ -76,8 +90,15 @@ export function EmailOtpForm({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const codeRef = useRef('');
+  const inputRef = useRef<TextInput>(null);
   const [hasCompleteCode, setHasCompleteCode] = useState(false);
-  const authBusy = busy !== undefined;
+  /**
+   * The keystroke count a resend started at. A keystroke or a second resend
+   * moves it on, so only the resend this count still belongs to empties the
+   * field: a code typed while the request was in flight is not thrown away.
+   */
+  const resendAttemptRef = useRef(0);
+  const authBusy = busy !== undefined || alternativeSignInStarting;
   const destination = formatCodeDestination(
     t('login.enterCodeSentTo', { email: ADDRESS_SLOT }),
     email
@@ -93,6 +114,7 @@ export function EmailOtpForm({
         {t('login.codeArrivalHint')}
       </Text>
       <Input
+        ref={inputRef}
         // The shared box supplies the single line inset (`INPUT_BOX_SHAPE_CLASS`,
         // min-h-44 and the horizontal padding); the call site keeps its chrome —
         // border, fill and radius — the way every single-line field does. The
@@ -116,15 +138,21 @@ export function EmailOtpForm({
           // the server work on ASCII: the sign-in code is issued in ASCII, and a
           // keyboard in another script types the same code in its own digits.
           const digits = foldDecimalDigits(value);
+          // Typing is what a pending resend must respect: the field now holds a
+          // code that resend's reply did not replace.
+          resendAttemptRef.current += 1;
           codeRef.current = digits;
           setHasCompleteCode(/^\d{6}$/.test(digits));
           onCodeChange?.();
         }}
         accessibilityLabel={formFieldA11y({ label: t('login.signInCodeField'), required: true })}
       />
-      {/* The refusal and the action it belongs to, as one block: a refusal
-          wraps in some catalogs, so the shell reads this block's measured height
-          instead of assuming the action sits one row below the field. */}
+      {/* Everything the keyboard can cover below the field, as one measured
+          block in the order the user reads it: the refusal, the action it
+          belongs to, the resend that replaces the code, and — while the
+          refusal's copy names them — the other sign-in methods. A refusal
+          wraps in some catalogs, so the shell reads this block's measured
+          height instead of assuming the actions sit one row below the field. */}
       <View
         className="gap-3"
         onLayout={event => {
@@ -155,24 +183,56 @@ export function EmailOtpForm({
             {t('login.verifyCode')}
           </Text>
         </Button>
+        <Button
+          variant="outline"
+          disabled={authBusy}
+          loading={busy === 'otp-send'}
+          onPress={() => {
+            const attempt = (resendAttemptRef.current += 1);
+            void (async () => {
+              const sent = await onResend();
+              // Only a request the field still owns may empty it: a code typed (or
+              // a second resend started) while this one ran stays as it is.
+              if (!sent || attempt !== resendAttemptRef.current) {
+                return;
+              }
+              // The field is uncontrolled (iOS text input rules), so the native
+              // box is emptied through the ref: the resend replaces the code, and
+              // the old one left in place read as if the new one had arrived.
+              inputRef.current?.clear();
+              codeRef.current = '';
+              setHasCompleteCode(false);
+            })();
+          }}
+          accessibilityLabel={t('login.resendCode')}
+        >
+          {/* One line, like every other label in this stack: the Arabic secondary
+              label ("إعادة إرسال الرمز") wrapped onto two lines inside the
+              full-width button, so the copy did not fit its control (2026-09-19
+              device finding). The label shrinks to fit that one line and then
+              ellipsizes instead of growing a second row; the full label stays the
+              control's accessible name. */}
+          <Text className="flex-1 text-center" numberOfLines={1} adjustsFontSizeToFit>
+            {t('login.resendCode')}
+          </Text>
+        </Button>
+        {recovery === 'options' ? (
+          // The refusal's copy names this control, so it renders from the data
+          // tag beside the message: a full-size action, one line like the others.
+          <Button
+            variant="outline"
+            size="lg"
+            disabled={authBusy}
+            loading={alternativeSignInStarting}
+            onPress={onAlternativeSignIn}
+            accessibilityLabel={t('login.moreSignInOptions')}
+          >
+            <Text className="flex-1 text-center" numberOfLines={1} adjustsFontSizeToFit>
+              {t('login.moreSignInOptions')}
+            </Text>
+          </Button>
+        ) : null}
       </View>
-      <Button
-        variant="outline"
-        disabled={authBusy}
-        loading={busy === 'otp-send'}
-        onPress={onResend}
-        accessibilityLabel={t('login.resendCode')}
-      >
-        {/* One line, like every other label in this stack: the Arabic secondary
-            label ("إعادة إرسال الرمز") wrapped onto two lines inside the
-            full-width button, so the copy did not fit its control (2026-09-19
-            device finding). The label shrinks to fit that one line and then
-            ellipsizes instead of growing a second row; the full label stays the
-            control's accessible name. */}
-        <Text className="flex-1 text-center" numberOfLines={1} adjustsFontSizeToFit>
-          {t('login.resendCode')}
-        </Text>
-      </Button>
       <Button
         variant="ghost"
         disabled={authBusy}

@@ -19,7 +19,11 @@
     "presenceStatus": "Hosty: {{connection}}",
     "commandStatus": "Dostarczenie polecenia: {{status}}",
     "delivered": "Dostarczono",
-    "expired": "Wygasło"
+    "expired": "Wygasło",
+    "recoveryGaps_one": "Brakuje {{displayCount}} części tego transkryptu.",
+    "recoveryGaps_few": "Brakuje {{displayCount}} części tego transkryptu.",
+    "recoveryGaps_many": "Brakuje {{displayCount}} części tego transkryptu.",
+    "recoveryGaps_other": "Brakuje {{displayCount}} części tego transkryptu."
   },
   "common": {
     "manageOnWeb": "Zarządzaj w przeglądarce",
@@ -57,6 +61,7 @@
     "link": "odnośnik",
     "takingLonger": "To trwa dłużej niż zwykle. Możesz zamknąć ten ekran i sprawdzić ponownie później.",
     "model": "Model AI",
+    "notSelected": "Nie wybrano",
     "accessDenied": "Odmowa dostępu",
     "allRepositories": "Wszystkie repozytoria",
     "personal": "Konto osobiste",
@@ -87,7 +92,9 @@
     "details": "Szczegóły",
     "draft": "Wersja robocza",
     "enabled": "Włączone",
+    "fileUnavailable": "Ten plik nie jest już dostępny do pobrania",
     "github": "GitHub",
+    "image": "Obraz",
     "imageUnavailable": "Obraz jest niedostępny.",
     "loading": "Ładowanie…",
     "loadMore": "Pokaż więcej",
@@ -119,10 +126,10 @@
     "connectProvider": "Połącz konto dostawcy",
     "contentTruncated": "Skrócono treść",
     "copyLink": "Kopiuj link",
+    "couldNotLoad": "Nie udało się wczytać.",
+    "couldNotLoadMore": "Nie udało się wczytać kolejnych wyników.",
     "couldNotLoadOrganizations": "Nie udało się wczytać organizacji.",
     "couldNotLoadSessions": "Nie udało się wczytać sesji.",
-    "couldnTLoad": "Nie udało się wczytać.",
-    "couldnTLoadMore": "Nie udało się wczytać kolejnych wyników.",
     "deviceSessions": "Sesje na urządzeniach",
     "disabled": "Wyłączone",
     "email": "E-mail",
@@ -137,6 +144,7 @@
     "keepRunning": "Nie przerywaj",
     "newSession": "Nowa sesja",
     "noModelsAvailable": "Brak dostępnych modeli",
+    "modelRetires": "Wycofany {{date}}",
     "notFound": "Nie znaleziono elementu.",
     "online": "W sieci",
     "open": "Otwórz {{name}}",
@@ -147,6 +155,7 @@
     "performance": "Wydajność",
     "preferences": "Preferencje",
     "privacyPolicy": "Polityka prywatności",
+    "termsOfService": "Regulamin",
     "profile": "Profil",
     "reactions": "Reakcje",
     "recent": "Ostatnie",
@@ -170,6 +179,7 @@
     "generating": "Generowanie…",
     "working": "W toku",
     "yourOwnRepositories": "Twoje repozytoria",
+    "organizationRepositories": "Repozytoria organizacji",
     "dismissed": "Odrzucone",
     "agent": "Agent",
     "durationMinuteShort": "min",
@@ -178,7 +188,32 @@
     "organizationTrialEnded": "Okres próbny organizacji zakończył się i nie ma ona aktywnego planu. Właściciel organizacji może zaktualizować rozliczenia na kilo.ai, a następnie spróbować ponownie.",
     "privateRepositoryA11y": "{{name}}, prywatne repozytorium",
     "legalDocumentEnglishOnly": "Ten dokument jest dostępny wyłącznie w języku angielskim.",
-    "organizationTrialEndedBilling": "Okres próbny organizacji zakończył się i nie ma ona aktywnego planu. Możesz zaktualizować rozliczenia, a następnie spróbować ponownie."
+    "organizationTrialEndedBilling": "Okres próbny organizacji zakończył się i nie ma ona aktywnego planu. Możesz zaktualizować rozliczenia, a następnie spróbować ponownie.",
+    "organizationTrialEndedBillingAtKiloAi": "Okres próbny organizacji zakończył się i nie ma ona aktywnego planu. Możesz zaktualizować rozliczenia na kilo.ai, a następnie spróbować ponownie.",
+    "viewOnGitHub": "Zobacz PR w serwisie GitHub",
+    "markdownA11y": {
+      "list": {
+        "bulletPoint": "Punkt listy",
+        "nestedBulletPoint": "Zagnieżdżony punkt listy",
+        "orderedItem": "Element listy {n}",
+        "nestedOrderedItem": "Zagnieżdżony element listy {n}"
+      },
+      "blockquote": {
+        "quote": "Cytat",
+        "nestedQuote": "Zagnieżdżony cytat"
+      },
+      "table": {
+        "row": "Wiersz {n}: {content}"
+      },
+      "math": {
+        "equation": "Matematyka: {latex}"
+      },
+      "rotor": {
+        "headings": "Nagłówki",
+        "links": "Odnośniki",
+        "images": "Obrazy"
+      }
+    }
   },
   "language": {
     "restarting": "Ponowne uruchamianie po zmianie języka",
@@ -193,15 +228,8 @@
   },
   "login": {
     "welcome": "Witamy",
-    "retrySignIn": "Spróbuj ponownie się zalogować",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Trwa logowanie.",
-    "signInCode": "Twój kod logowania:",
-    "signInCodeAccessibility": "Kod logowania: {{code}}",
     "openSignInPageInBrowser": "Otwórz stronę logowania w przeglądarce",
-    "copySignInLink": "Skopiuj link do logowania",
-    "cancelSignIn": "Anuluj logowanie",
-    "startingSignIn": "Rozpoczynanie logowania…",
     "organizationUsesSso": "Twoja organizacja korzysta z logowania jednokrotnego.",
     "continueWithSso": "Kontynuuj przez SSO",
     "useDifferentEmail": "Użyj innego adresu e-mail",
@@ -216,8 +244,8 @@
     "verifyCode": "Zweryfikuj kod",
     "resendCode": "Wyślij kod ponownie",
     "termsPrefix": "Kontynuując, akceptujesz nasze ",
+    "termsInSentence": "Warunki świadczenia usług",
     "terms": "Warunki",
-    "termsInSentence": "Warunki",
     "termsConnector": " i ",
     "termsSuffix": ".",
     "moreSignInOptions": "Więcej opcji logowania",
@@ -231,7 +259,6 @@
     "accessDenied": "Odmówiono dostępu.",
     "codeSent": "Kod wysłany",
     "signInCodeField": "Kod logowania",
-    "accountCreated": "Konto zostało utworzone. Witamy w Kilo.",
     "pleaseEnterEmail": "Wpisz swój adres e-mail.",
     "or": "lub"
   },
@@ -272,9 +299,13 @@
     "credits": "Środki",
     "failedToLoadBalance": "Nie udało się wczytać salda. Dotknij, aby spróbować ponownie.",
     "balanceLoadFailed": "Nie udało się wczytać salda",
+    "balanceUnreachable": "Nie można połączyć się z serwerem. Spróbuj ponownie.",
+    "balanceAccessDenied": "Nie masz uprawnień do wyświetlenia tego salda.",
+    "balanceUnavailable": "Nie udało się wczytać salda.",
     "hideBalance": "Ukryj saldo",
     "showBalance": "Pokaż saldo",
     "balanceHidden": "Saldo ukryte",
+    "availableToSpendInOrganization": "Dostępne do wydania w tej organizacji",
     "signOutTitle": "Wylogować się?",
     "signOutMessage": "Aby wrócić do swojego obszaru roboczego, musisz zalogować się ponownie.",
     "deleteAccountTitle": "Usunąć konto?",
@@ -364,7 +395,7 @@
       "title": "Klucze dostawców",
       "rowSubtitle": "Korzystaj z własnych rozliczeń u dostawcy",
       "orgDescription": "Te klucze są współdzielone ze wszystkimi członkami organizacji, a koszty są rozliczane na jej kontach u dostawców.",
-      "viewOnly": "Tylko właściciel, administrator lub menedżer rozliczeń organizacji może zmieniać jej klucze.",
+      "viewOnly": "Tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji może zmieniać jej klucze.",
       "description": "Żądania wysyłane z użyciem tych kluczy są rozliczane na twoim koncie u dostawcy zamiast z salda Kilo.",
       "managedByPlan": "Zarządzany przez twój plan kodowania",
       "enableKey": "Włącz klucz {{provider}}",
@@ -416,6 +447,15 @@
       "location": "Lokalizacja Vertex",
       "clientEmail": "Adres e-mail konta usługi",
       "privateKey": "Klucz prywatny konta usługi",
+      "privateKeyBlockRequired": "Wklej cały blok klucza, od wiersza BEGIN do wiersza END.",
+      "privateKeyEncrypted": "Ten blok klucza jest chroniony frazą hasłową. Wklej klucz konta usługi, który nie ma frazy hasłowej.",
+      "names": {
+        "codestral": "Starsza wersja tylko dla Codestral",
+        "openai": "OpenAI API",
+        "openaiChatgpt": "OpenAI (Zaloguj się przez ChatGPT)",
+        "xiaomi": "Xiaomi (płatność za użycie)",
+        "zai": "Z.ai (płatność za użycie)"
+      },
       "modelMappings": "Mapowania modeli",
       "modelMappingsDescription": "Kieruj model z bramy do niestandardowej nazwy wdrożenia.",
       "mappingTitle": "Mapowanie {{number}}",
@@ -446,7 +486,7 @@
       "download": "Pobierz plik",
       "downloadFailed": "Nie udało się pobrać eksportu. Sprawdź połączenie i spróbuj ponownie.",
       "unavailableTitle": "Eksport danych nie jest jeszcze dostępny",
-      "unavailableDescription": "Eksport danych jest udostępniany stopniowo. Zajrzyj tu wkrótce."
+      "unavailableDescription": "Funkcja jest udostępniana stopniowo. Zajrzyj tu wkrótce."
     },
     "blockedPeople": {
       "title": "Zablokowane i wyciszone osoby",
@@ -476,12 +516,13 @@
       "receiptLabel": "Potwierdzenie",
       "copyReceiptId": "Skopiuj identyfikator potwierdzenia",
       "appealLabel": "Odwołanie",
+      "appealStatusLine": "$t(profile.reportReceipt.appealLabel): {{status}}",
       "triageReceived": "Otrzymano",
       "triageOpen": "W trakcie rozpatrywania",
       "triageActioned": "Uwzględniono",
       "triageRejected": "Nie uwzględniono",
       "appealNone": "Nie złożono",
-      "appealSubmitted": "W trakcie rozpatrywania",
+      "appealSubmitted": "Odwołanie w trakcie rozpatrywania",
       "appealAccepted": "Przyjęte",
       "appealRejected": "Odrzucone",
       "appeal": "Odwołaj się od tej decyzji",
@@ -493,7 +534,25 @@
       "nextStepInReview": "Wynik pojawi się na tym ekranie, a od decyzji można się odwołać.",
       "nextStepAppeal": "Wynik odwołania pojawi się na tym ekranie.",
       "nextStepFinal": "Decyzja w sprawie odwołania jest ostateczna. Nie można złożyć kolejnego odwołania.",
-      "viewReceipt": "Wyświetl potwierdzenie"
+      "viewReceipt": "Wyświetl potwierdzenie",
+      "targetLabel": "Zgłoszony element",
+      "reasonLabel": "Powód zgłoszenia",
+      "targetMessage": "Odpowiedź AI",
+      "targetComment": "Komentarz w PR",
+      "targetUser": "Użytkownik",
+      "reasonHarmful": "Szkodliwe treści",
+      "reasonIllegal": "Nielegalne treści",
+      "reasonHarassment": "Nękanie",
+      "reasonSpam": "Niechciane reklamy",
+      "reasonOther": "Inny powód"
+    },
+    "reportReceipts": {
+      "title": "Zgłoszenia",
+      "rowSubtitle": "Zgłoszenia, które złożyłeś, i ich wyniki",
+      "emptyTitle": "Nie masz jeszcze zgłoszeń",
+      "emptyDescription": "Zgłoszenia złożone z komentarza w dyskusji o pull requeście lub z odpowiedzi AI w sesji agenta pojawiają się tutaj wraz z ich wynikiem.",
+      "couldNotLoad": "Nie udało się wczytać twoich zgłoszeń",
+      "capped": "Wyświetlane są twoje najnowsze zgłoszenia."
     },
     "changelog": "Co nowego",
     "changelogVersionPending": "Opis wersji {{version}} dotrze z kolejną aktualizacją aplikacji.",
@@ -501,8 +560,11 @@
     "changelogFixesIn": "Poprawki i ulepszenia w obszarach: {{areas}}.",
     "changelogFixesPolish": "Poprawki i ulepszenia w całej aplikacji.",
     "changelogAreas": {
-      "signIn": "Logowanie",
-      "profileOrganizations": "Profil i organizacje"
+      "signIn": "logowanie",
+      "profileOrganizations": "profil oraz organizacje",
+      "chat": "czat",
+      "notifications": "powiadomienia",
+      "integrations": "integracje"
     }
   },
   "preferences": {
@@ -521,6 +583,7 @@
     "appearanceDark": "Ciemny",
     "account": "Konto",
     "accountSubtitle": "Język, zaufane hosty i sesje na urządzeniach",
+    "accountNotifications": "Konto i powiadomienia",
     "prReviewAttribution": "Dodawaj informację o aplikacji do przeglądów PR",
     "prReviewAttributionSubtitle": "Dodawaj stopkę „Przegląd wykonano w Kilo” przy przesyłaniu przeglądu.",
     "returnSendsMessage": "Klawisz Enter wysyła wiadomość",
@@ -576,16 +639,16 @@
     },
     "category": {
       "agentAttentionTitle": "Agent czeka na reakcję",
-      "agentAttentionSubtitle": "pytania, prośby o zgodę lub dodatkowe informacje",
+      "agentAttentionSubtitle": "Pytania, prośby o zgodę lub dodatkowe informacje",
       "agentUpdatesTitle": "Wiadomości od agenta",
-      "agentUpdatesSubtitle": "wiadomości agenta w trakcie zadania",
+      "agentUpdatesSubtitle": "Wiadomości agenta w trakcie zadania",
       "sessionStatusTitle": "Status sesji",
-      "sessionStatusSubtitle": "zakończona / nieudana / gotowa do sterowania",
-      "balanceAlertsSubtitle": "ostrzeżenia o niskim saldzie organizacji",
+      "sessionStatusSubtitle": "Zakończona / nieudana / gotowa do sterowania",
+      "balanceAlertsSubtitle": "Ostrzeżenia o niskim saldzie organizacji",
       "balanceAlertsUnavailable": "Dołącz do organizacji, aby otrzymywać ostrzeżenia o saldzie.",
-      "securityFindingsSubtitle": "nowe wykryte problemy i przypomnienia o terminach SLA",
+      "securityFindingsSubtitle": "Nowe wykryte problemy i przypomnienia o terminach SLA",
       "securityFindingsUnavailable": "Włącz Agenta bezpieczeństwa Kilo w zakresie, aby otrzymywać problemy z bezpieczeństwem.",
-      "spendAlertsSubtitle": "przekroczenia progów i skoki godzinowe",
+      "spendAlertsSubtitle": "Przekroczenia progów i skoki godzinowe",
       "spendAlertsToggle": "Kategoria alertów o wydatkach"
     },
     "history": {
@@ -596,6 +659,10 @@
       "emptyTitle": "Nie ma jeszcze powiadomień",
       "emptyCategoryTitle": "Brak powiadomień w tej kategorii",
       "emptyBody": "Powiadomienia otrzymywane przez to konto pojawiają się tutaj. Są przechowywane przez {{days}} dni.",
+      "emptyBody_one": "Powiadomienia otrzymywane przez to konto pojawiają się tutaj. Są przechowywane przez {{days}} dni.",
+      "emptyBody_few": "Powiadomienia otrzymywane przez to konto pojawiają się tutaj. Są przechowywane przez {{days}} dni.",
+      "emptyBody_many": "Powiadomienia otrzymywane przez to konto pojawiają się tutaj. Są przechowywane przez {{days}} dni.",
+      "emptyBody_other": "Powiadomienia otrzymywane przez to konto pojawiają się tutaj. Są przechowywane przez {{days}} dni.",
       "capped": "Wyświetlane są najnowsze powiadomienia.",
       "loadError": "Nie udało się wczytać historii powiadomień.",
       "openFailed": "Tego powiadomienia nie można już nigdzie otworzyć."
@@ -606,6 +673,7 @@
     "needsInputAction": {
       "approved": "Żądanie zatwierdzone",
       "replied": "Odpowiedź wysłana",
+      "empty": "Wpisz odpowiedź i ją wyślij.",
       "failed": "Nie udało się odpowiedzieć. Dotknij ponownie, aby spróbować.",
       "unavailable": "To żądanie już nie oczekuje."
     }
@@ -667,7 +735,7 @@
     },
     "instructions": {
       "title": "Własne instrukcje",
-      "deprecation": "Planowane jest wycofanie obsługi niestandardowych instrukcji. Przenieś te wytyczne do pliku REVIEW.md w swoim repozytorium.",
+      "deprecation": "Niestandardowe instrukcje zostaną usunięte. Przenieś te wytyczne do pliku REVIEW.md w swoim repozytorium.",
       "placeholder": "np. sprawdzaj zgodność z naszymi zasadami obsługi błędów…",
       "clearTitle": "Usunąć własne instrukcje?",
       "clearMessage": "Zapisanie pustego pola usuwa własne instrukcje zapisane dla tego recenzenta."
@@ -676,6 +744,7 @@
       "manageAccess": "Zarządzaj dostępem",
       "bitbucketNoRepositoriesDescription": "W tym obszarze roboczym Bitbucket nie ma dostępnych repozytoriów.",
       "gitlabNoRepositoriesDescription": "Może być konieczne przyznanie dostępu do większej liczby grup lub projektów w serwisie GitLab.",
+      "githubNoRepositoriesDescription": "Sprawdź, czy aplikacja Kilo w GitHub ma do nich dostęp, a następnie odśwież listę.",
       "installGithubApp": "Zainstaluj aplikację GitHub dla repozytoriów",
       "installGithubAppDescription": "Przyznaj aplikacji Kilo w serwisie GitHub dostęp do repozytoriów, które chcesz poddać przeglądowi.",
       "repositoryAccess": "dostęp do repozytorium",
@@ -692,12 +761,19 @@
     },
     "autoReviews": "Automatyczne przeglądy",
     "bitbucket": {
-      "notConnectedReadOnly": "Brak połączenia z Bitbucket. Tylko właściciele organizacji, administratorzy i osoby zarządzające rozliczeniami mogą je skonfigurować."
+      "notConnectedReadOnlyPlan": "Okres próbny organizacji zakończył się, więc właściciel musi zaktualizować rozliczenia na kilo.ai."
     },
     "bitbucketConnect": {
       "managedOnWeb": "Połączeniem {{organization}} z Bitbucket zarządza się w przeglądarce na komputerze.",
+      "deniedManagedByOwner": "Poproś właściciela {{organization}} o zmianę połączenia, którego nie możesz zmienić.",
+      "deniedConnectRole": "Tylko właściciele {{organization}}, administratorzy i osoby zarządzające rozliczeniami mogą je połączyć.",
+      "deniedReconnectRole": "Poproś właściciela {{organization}}, administratora lub osobę zarządzającą rozliczeniami, aby je ponownie połączyć.",
+      "managedOnWebTitle": "Zarządzane w przeglądarce",
+      "managedOnWebShort": "To połączenie jest zarządzane w przeglądarce na komputerze.",
+      "managedOnWebRepositories": "Wybierz repozytoria dla {{organization}} w przeglądarce na komputerze.",
       "description": "Utwórz token dostępu do obszaru roboczego dla {{organization}} i wklej go poniżej.",
       "descriptionReconnect": "Utwórz nowy token dostępu do obszaru roboczego dla {{organization}} i wklej go poniżej.",
+      "descriptionOverview": "Utwórz token dostępu do obszaru roboczego i wklej go na następnym ekranie.",
       "scopes": "Konto: odczyt · Repozytoria: odczyt/zapis · PR: odczyt · Webhooki: odczyt/zapis",
       "tokenPlaceholder": "Token dostępu do obszaru roboczego",
       "tokenRefused": "Bitbucket nie zaakceptował tego tokenu dostępu do obszaru roboczego. Sprawdź, czy ma powyższe uprawnienia, a następnie spróbuj ponownie."
@@ -733,14 +809,17 @@
     "platformList": {
       "activity": "Aktywność",
       "checking": "Sprawdzanie…",
+      "needsAttention": "Wymaga uwagi",
       "platforms": "Platformy",
       "statusUnavailable": "Status niedostępny"
     },
     "providerConnect": {
       "description": "Skonfiguruj połączenie z Kilo ({{label}}), aby automatycznie przeglądać PR.",
-      "githubApp": "Aplikacja GitHub",
+      "notConnectedTitle": "Brak połączenia z {{platform}}",
+      "githubAdminOnlyDescription": "Tylko właściciele organizacji i administratorzy mogą je skonfigurować.",
+      "githubApp": "aplikacja GitHub",
       "githubError": "Nie udało się otworzyć konfiguracji GitHub. Spróbuj ponownie.",
-      "gitlabAccount": "Konto GitLab",
+      "gitlabAccount": "konto GitLab",
       "gitlabError": "Nie udało się otworzyć konfiguracji GitLab. Spróbuj ponownie."
     },
     "reviewDetail": {
@@ -758,11 +837,11 @@
       "gateHidden": "Ukryta",
       "gateNone": "Brak",
       "noFindings": "Nie wykryto problemów.",
-      "findingsUnavailable": "Wyniki są niedostępne, ponieważ ten przegląd się nie powiódł.",
+      "findingsUnavailable": "Wyniki są niedostępne.",
       "findingsInProgress": "Ten przegląd jest jeszcze w toku. Wyniki pojawią się tutaj po jego zakończeniu.",
       "findingsEndedWithoutResults": "Ten przegląd zakończył się przedwcześnie, nie generując żadnych wyników.",
       "serviceUnavailable": "Nie udało się połączyć z usługą przeglądu kodu. Ponów przegląd, gdy usługa będzie dostępna.",
-      "reviewFailed": "Przegląd się nie powiódł. Spróbuj ponownie.",
+      "reviewFailed": "Przegląd się nie powiódł.",
       "retryMessage": "Spowoduje to ponowne uruchomienie przeglądu kodu.",
       "retryReview": "Ponów przegląd",
       "retryNeedsSettings": "Asystent przeglądu kodu jest wyłączony albo jego ustawienia wymagają uwagi. Popraw ustawienia, a następnie ponów ten przegląd.",
@@ -949,7 +1028,7 @@
       "empty": "Brak przeglądów z analityką",
       "emptyDescription": "Analityka rejestruje ukończone przeglądy, dopóki jest włączona dla organizacji.",
       "offTitle": "Analityka jest wyłączona dla {{platform}}",
-      "offDescription": "Analitykę mogą włączyć w ustawieniach organizacji w wersji internetowej role związane z rozliczeniami — właściciele, administratorzy i menedżerowie rozliczeń — aby rejestrować ukończone przeglądy.",
+      "offDescription": "Analitykę mogą włączyć w ustawieniach organizacji w wersji internetowej role związane z rozliczeniami — właściciele, administratorzy i osoby zarządzające rozliczeniami — aby rejestrować ukończone przeglądy.",
       "couldNotLoad": "Nie udało się wczytać analityki",
       "trackedReviewsCaption": "Ukończone przeglądy, które zakończyły się w tym okresie przy włączonej analityce. Przeglądy w toku i zakończone niepowodzeniem nigdy nie są zliczane.",
       "trackedReviewsUncounted": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
@@ -967,7 +1046,9 @@
       "unavailablePersonallySwitchAction": "Przełącz organizację",
       "unavailableOrganizationTitle": "Przegląd rady nie jest obecnie dostępny",
       "unavailableForOrganization": "Przegląd rady wymaga planu Enterprise z aktywną subskrypcją lub okresem próbnym. Ta organizacja obecnie go nie ma.",
-      "unavailableForOrganizationNeutral": "Przegląd rady nie jest obecnie dostępny dla tej organizacji. Spróbuj ponownie później.",
+      "unavailablePlanCheck": "Przegląd rady nie mógł sprawdzić planu tej organizacji. Spróbuj ponownie, aby sprawdzić jeszcze raz.",
+      "unavailableFlagRollout": "Przegląd rady nie jest jeszcze dostępny dla tej organizacji. Zaktualizuj aplikację do najnowszej wersji, aby go uzyskać.",
+      "unavailableForOrganizationMember": "Przegląd rady wymaga planu Enterprise z aktywną subskrypcją lub okresem próbnym. Właściciel organizacji może zmienić plan.",
       "unavailableOnBitbucket": "Przegląd rady nie jest dostępny dla repozytoriów Bitbucket.",
       "noRepositories": "Nie wybrano jeszcze żadnego repozytorium. Najpierw wybierz repozytoria w ustawieniach repozytoriów.",
       "specialists": "Specjaliści",
@@ -1239,7 +1320,7 @@
       "dueThisWeekDetail_many": "W tym {{exploitable}} z potwierdzoną możliwością wykorzystania w ataku",
       "dueThisWeekDetail_other": "W tym {{exploitable}} z potwierdzoną możliwością wykorzystania w ataku",
       "noDeadline": "Brak terminu",
-      "reviewSlaAssignment": "Sprawdź przypisane terminy SLA",
+      "reviewSlaAssignment": "Sprawdź przydział SLA",
       "allOpenFindingsTracked": "Wszystkie otwarte problemy są monitorowane"
     },
     "dismiss": {
@@ -1356,7 +1437,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Zainstaluj aplikację Kilo w serwisie GitHub, aby automatycznie synchronizować alerty Dependabot i zarządzać problemami z bezpieczeństwem w swoich repozytoriach.",
-      "connectOwnerOnly": "Poproś właściciela organizacji lub administratora o połączenie {{platform}}.",
       "connectTitle": "Połącz konto GitHub, aby rozpocząć",
       "couldNotLoad": "Nie udało się wczytać agenta bezpieczeństwa.",
       "installApp": "Zainstaluj aplikację GitHub",
@@ -1571,7 +1651,8 @@
       "sectionAccessibility_other": "{{title}}: {{displayCount}} sesji",
       "sectionAccessibility": "{{title}}: {{displayCount}} sesji",
       "live": "NA ŻYWO",
-      "updating": "Aktualizowanie"
+      "updating": "Aktualizowanie",
+      "retentionLimit": "Wyświetlane są najnowsze sesje."
     },
     "sessionRow": {
       "deleteTitle": "Usunąć sesję?",
@@ -1585,6 +1666,8 @@
       "actions": "Działania dotyczące sesji",
       "sessionDeleted": "Usunięto sesję",
       "needsInput": "czeka na odpowiedź",
+      "needsInputBadge": "CZEKA NA ODPOWIEDŹ",
+      "scheduledBadge": "ZAPLANOWANO",
       "fromPlatform": "z {{platform}}",
       "cent_one": "cent amerykański",
       "cent": "centa",
@@ -1645,11 +1728,11 @@
       "scrollToBottom": "Przewiń na dół",
       "emptyTitle": "Brak wiadomości",
       "emptyReadOnlyTitle": "Brak wiadomości w tej sesji",
-      "renameAccessibility": "Zmień nazwę sesji: {{title}}",
       "cloningSession": "Klonowanie sesji",
       "couldNotLoadThisSession": "Nie udało się wczytać tej sesji.",
       "historyTooLarge": "Zapis tej sesji jest zbyt duży, żeby go wczytać.",
       "historyUnavailable": "Nie można odczytać zapisu tej sesji.",
+      "historyTemporarilyUnavailable": "Zapis tej sesji jest chwilowo niedostępny.",
       "cloneFailedRetry": "Nie udało się sklonować tej sesji. Spróbuj ponownie.",
       "notEnoughCredits": "Brakuje środków na to żądanie. Doładuj konto i spróbuj ponownie.",
       "previousTaskFinishing": "Trwa kończenie poprzedniego zadania. Poczekaj chwilę.",
@@ -1988,8 +2071,7 @@
       "searchPlaceholder": "Wyszukiwanie repozytoriów",
       "noMatches": "Brak wyników",
       "noRepositories": "Brak dostępnych repozytoriów",
-      "noRepositoriesDescription": "Z twoim kontem nie są połączone żadne repozytoria.",
-      "loading": "Wczytywanie…",
+      "noRepositoriesDescription": "Aby wczytać repozytoria, połącz konto GitHub lub GitLab.",
       "accessibility": "Repozytorium: {{label}}",
       "platformBitbucket": "Bitbucket"
     },
@@ -2021,6 +2103,7 @@
     },
     "partDetail": {
       "detailsUnavailable": "Szczegóły są niedostępne.",
+      "detailsUnavailableDescription": "Tego elementu nie ma już w sesji.",
       "textDisplay": "Widok tekstu",
       "thinking": "Rozumowanie",
       "thought": "Tok rozumowania",
@@ -2064,6 +2147,7 @@
     "filePart": {
       "loadingImage": "Wczytywanie obrazu",
       "imageUnavailableRetry": "Obraz jest niedostępny. Wczytaj go ponownie",
+      "imageUnavailableRetryWithAlt": "Obraz jest niedostępny. {{alt}}. Wczytaj go ponownie",
       "imagePreviewUnavailableInSession": "Podgląd obrazu jest niedostępny w tej sesji.",
       "viewImage": "Wyświetl obraz",
       "viewImageWithAlt": "Wyświetl obraz: {{alt}}",
@@ -2195,7 +2279,9 @@
       "skip": "Pomiń",
       "retrySkip": "Ponów pomijanie",
       "submitting": "Wysyłanie…",
-      "sendAnswers": "Wyślij odpowiedzi"
+      "sendAnswers": "Wyślij odpowiedzi",
+      "unreadableTitle": "Nie można wyświetlić tego pytania",
+      "unreadableBody": "Agent czeka na pytanie, którego ta aplikacja nie może pokazać. Odpowiedz na pytanie w CLI, aby kontynuować."
     },
     "blockingCard": {
       "questionUnavailable": "To pytanie nie jest już dostępne.",
@@ -2222,6 +2308,9 @@
     },
     "childSessionSheet": {
       "couldNotLoad": "Nie udało się wczytać sesji podagenta.",
+      "historyTooLarge": "Historia tego podagenta jest zbyt duża, żeby ją wczytać.",
+      "historyUnavailable": "Historia tego podagenta jest niedostępna.",
+      "historyTemporarilyUnavailable": "Historia tego podagenta jest chwilowo niedostępna.",
       "failed": "Sesja podagenta zakończyła się błędem.",
       "noMessages": "Brak wiadomości podagenta",
       "noMessagesDescription": "Ta sesja podagenta zakończyła się bez utworzenia zapisu rozmowy.",
@@ -2275,7 +2364,9 @@
     "modelPicker": {
       "title": "Wybór modelu",
       "favorites": "Ulubione",
-      "noModelsDescription": "Brak modeli do wyboru."
+      "noModelsDescription": "Brak modeli do wyboru.",
+      "allUnavailableTitle": "Nie można użyć żadnego modelu",
+      "allUnavailableDescription": "Dodaj klucz dostawcy, a następnie spróbuj ponownie."
     },
     "modelSelector": {
       "provider": "Dostawca {{id}}",
@@ -2397,7 +2488,7 @@
       "windowUnavailable": "Rozmiar okna kontekstu niedostępny",
       "tapToViewDetails": " Dotknij, aby zobaczyć szczegóły kontekstu.",
       "costClause": ", koszt {{cost}}",
-      "loadingCostSpoken": "koszt {{cost}}.",
+      "loadingCostSpoken": "dotychczasowy koszt {{cost}}.",
       "tokensWindowUnavailable": "Kontekst: {{used}} tokenów, rozmiar okna niedostępny{{costClause}}.",
       "tokensUsage": "Kontekst: {{used}} z {{window}} tokenów, wykorzystano {{percentage}}{{costClause}}.",
       "title": "Wykorzystanie kontekstu",
@@ -2517,6 +2608,12 @@
     "retryLoadingAccount": "Ponów wczytywanie konta",
     "retryLoadingPrivacy": "Ponów wczytywanie ustawień prywatności"
   },
+  "accountBlocked": {
+    "title": "Konto zablokowane",
+    "description": "Kilo zablokował to konto, a ponowne zalogowanie nie zdejmie blokady. Pomoc techniczna może na życzenie sprawdzić blokadę.",
+    "domainDescription": "Kilo zablokował konta na tej domenie e-mail, a ponowne zalogowanie nie zdejmie blokady. Pomoc techniczna może na życzenie sprawdzić domenę.",
+    "contactSupport": "Skontaktuj się z pomocą techniczną"
+  },
   "addCredits": {
     "cta": "Doładuj konto",
     "billingPage": "strona rozliczeń"
@@ -2532,6 +2629,7 @@
     "noSessionsDescription": "Zaloguj się w aplikacji Kilo na innym urządzeniu, a zobaczysz je tutaj.",
     "signInScopeNote": "Na tej liście pojawiają się logowania w aplikacji Kilo, w Kilo CLI i w przeglądarce internetowej. Logowania w edytorze nie są uwzględniane.",
     "signedIn": "Logowanie: {{signedIn}} · Ostatnia aktywność: {{lastSeen}}",
+    "signedInThisDevice": "Logowanie: {{signedIn}} · {{thisDevice}}",
     "thisDevice": "To urządzenie",
     "viewProfile": "Wyświetl profil",
     "signOutThisDevice": "Wyloguj to urządzenie",
@@ -2588,16 +2686,11 @@
     "timeoutDescription": "Serwer nie odpowiada wystarczająco szybko. Spróbuj ponownie."
   },
   "screenHeader": {
-    "openMenu": "Otwórz menu",
-    "openMenuFor": "Otwórz menu dla {{title}}"
+    "openMenu": "Otwórz menu"
   },
   "picker": {
     "optionsExpired": "Opcje są już nieaktualne",
     "optionsExpiredDescription": "Wróć do poprzedniego ekranu i ponownie otwórz okno wyboru."
-  },
-  "sessionRow": {
-    "needsInput": "CZEKA NA ODPOWIEDŹ",
-    "scheduled": "ZAPLANOWANO"
   },
   "voiceInput": {
     "listening": "Nasłuchiwanie…",
@@ -2666,6 +2759,11 @@
       "billingHistory": "Historia płatności",
       "billingHistoryEmpty": "Brak historii płatności.",
       "billingHistoryError": "Nie udało się wczytać historii płatności",
+      "billingRowInitial": "Pierwsza opłata · {{tier}}",
+      "billingRowRenewal": "Odnowienie · {{tier}}",
+      "billingRowSubscription": "Subskrypcja · {{tier}}",
+      "billingRowTrial": "Bezpłatny okres próbny · {{tier}}",
+      "billingRowUpgrade": "Zmiana planu · {{tier}}",
       "cancel": "Anuluj subskrypcję",
       "cancelDescription": "Twój Kilo Pass pozostanie aktywny do końca okresu rozliczeniowego i nie zostanie odnowiony.",
       "cancelScheduled": "Wygasa {{date}}",
@@ -2691,6 +2789,8 @@
     "retryHint": "Ponownie sprawdza stan Kilo Pass.",
     "endedOn": "Zakończono {{date}}",
     "notAvailableInApp": "Kilo Pass nie jest dostępny w aplikacji.",
+    "notAvailableTitle": "Kilo Pass nie jest oferowany w aplikacji",
+    "noPassDescription": "To konto nie ma Kilo Pass.",
     "statusActive": "Aktywny",
     "statusTrialing": "Okres próbny",
     "statusPastDue": "Płatność zaległa",
@@ -2761,6 +2861,7 @@
     "revokeConsent": "Cofnij zgodę",
     "revokeConsentTitle": "Cofnąć zgodę na udostępnianie danych?",
     "acceptAndContinue": "Zaakceptuj i kontynuuj",
+    "loadingConsentSettings": "Wczytywanie ustawień zgody…",
     "decline": "Nie wyrażaj zgody",
     "declineAndSignOut": "Odmów i wyloguj się",
     "declineTitle": "Odmówić udostępniania danych?",
@@ -2806,6 +2907,8 @@
     "why": "W jakim celu",
     "who": "Komu",
     "installAttributionPromptMessage": "Kilo korzysta ze zgody na śledzenie w systemie Apple wyłącznie do ustalenia źródła instalacji aplikacji. Nigdy nie wykorzystuje do tego twoich poleceń ani rozmów.",
+    "installAttributionRequestFailedTitle": "Nie udało się wyświetlić monitu o śledzenie",
+    "installAttributionRequestFailedMessage": "Kilo nie mogło wyświetlić monitu systemowego, więc ustalanie źródła instalacji pozostaje wyłączone.",
     "installAttributionPromptTitle": "Zezwolić na ustalenie źródła instalacji?"
   },
   "prReview": {
@@ -2840,7 +2943,6 @@
       "skipped_few": "pominięte: {{displayCount}}",
       "skipped_many": "pominięte: {{displayCount}}",
       "title": "Kontrole",
-      "viewOnGitHub": "Zobacz PR w serwisie GitHub",
       "checkDetails": "szczegóły kontroli"
     },
     "composer": {
@@ -2879,8 +2981,9 @@
       "checkActiveConnection": "Połączenie jest aktywne, ale nadal nie można wczytać tego elementu.",
       "bitbucketOrgOnlyDescription": "Przełącz konto powyżej na organizację, aby przeglądać jej PR-y na Bitbucketu.",
       "bitbucketOrgOnlyNoOrganizationDescription": "To konto nie ma jeszcze żadnych organizacji. PR-y na Bitbucketu będzie można przeglądać po utworzeniu organizacji lub dołączeniu do niej.",
-      "gitlabReconnectAdminOnlyDescription": "Poproś Właściciela, Administratora lub Osobę zarządzającą rozliczeniami w organizacji, aby je ponownie połączyć.",
+      "reconnectAdminOnlyDescription": "Poproś Właściciela, Administratora lub Osobę zarządzającą rozliczeniami w organizacji, aby je ponownie połączyć.",
       "bitbucketNotConnectedTitle": "Brak połączenia z Bitbucket",
+      "bitbucketAdminOnlyDescription": "Poproś Właściciela, Administratora lub Osobę zarządzającą rozliczeniami w organizacji, aby go połączyć.",
       "adminOnlyConnectDescription": "Tylko właściciele organizacji, administratorzy i osoby zarządzające rozliczeniami mogą je połączyć.",
       "contextLine": "Dla {{organization}}",
       "contextLinePersonal": "Dla konta osobistego"
@@ -2901,6 +3004,11 @@
       "commentActions": "Opcje komentarza",
       "comment": "{{displayCount}} komentarza",
       "comment_other": "{{displayCount}} komentarza",
+      "conversationTruncated": "Widoczne są tylko pierwsze {{displayCount}} komentarze.",
+      "conversationTruncated_one": "Widoczne są tylko pierwsze {{displayCount}} komentarze.",
+      "conversationTruncated_few": "Widoczne są tylko pierwsze {{displayCount}} komentarze.",
+      "conversationTruncated_many": "Widoczne są tylko pierwsze {{displayCount}} komentarze.",
+      "conversationTruncated_other": "Widoczne są tylko pierwsze {{displayCount}} komentarze.",
       "couldNotLoad": "Nie udało się wczytać dyskusji.",
       "couldNotLoadMore": "Nie udało się wczytać kolejnych komentarzy.",
       "loadMoreComments": "Wczytaj kolejne komentarze",
@@ -2954,7 +3062,6 @@
       "submitReply": "Wyślij odpowiedź",
       "termsAcceptRetry": "Nie udało się zaakceptować regulaminu. Sprawdź połączenie i spróbuj ponownie.",
       "termsCopy": "Aby publikować, musisz mieć co najmniej 13 lat.",
-      "termsTitle": "Regulamin",
       "threadAccessibilityLabel": "Wątek dyskusji {{anchorLabel}}",
       "unavailable": "Dyskusja jest niedostępna.",
       "unavailableMessage": "Ten PR mógł zostać usunięty.",
@@ -3043,13 +3150,38 @@
       "diffTooLarge": "zbyt duże różnice",
       "failedToLoadAllFiles": "Nie udało się wczytać wszystkich plików.",
       "filterPlaceholder": "Ścieżka pliku",
-      "loadingFiles": "Wczytywanie {{loaded}} z {{total}}…",
+      "loadingFilesProgress": "Wczytywanie {{loaded}} z {{total}}…",
       "noMatches": "Żaden plik nie pasuje do „{{query}}”.",
       "openFile": "Otwórz {{path}}",
       "openFileViewed": "Otwórz {{path}} (przejrzany)",
       "retryLoadingAllFiles": "Ponów wczytywanie wszystkich plików",
       "retryLoadingFiles": "Ponów wczytywanie plików",
       "retryLoadingMoreFiles": "Ponów wczytywanie kolejnych plików",
+      "loadingMoreFiles": "Wczytywanie kolejnych plików…",
+      "failedToLoadMoreFiles": "Nie udało się wczytać kolejnych plików — dotknij, aby spróbować ponownie",
+      "retryLoadingNextPage": "Ponów wczytywanie następnej strony",
+      "loadingAllFiles": "Wczytywanie wszystkich plików — {{loaded}}…",
+      "loadingAllFilesOf": "Wczytywanie wszystkich plików — {{loaded}} z {{total}}…",
+      "loadedOfTotalFiles": "Pliki wczytane: {{loaded}} z {{total}}",
+      "loadedOfTotalFiles_one": "Pliki wczytane: {{loaded}} z {{total}}",
+      "loadedOfTotalFiles_other": "Pliki wczytane: {{loaded}} z {{total}}",
+      "loadedOfTotalFiles_few": "Pliki wczytane: {{loaded}} z {{total}}",
+      "loadedOfTotalFiles_many": "Pliki wczytane: {{loaded}} z {{total}}",
+      "loadAllFiles": "Wczytaj wszystkie pliki",
+      "loadAll": "Wczytaj wszystko",
+      "fileLoadedCount": "Wczytano {{displayCount}} pliku",
+      "fileLoadedCount_one": "wczytano {{displayCount}} plik",
+      "fileLoadedCount_other": "Wczytano {{displayCount}} pliku",
+      "fileLoadedCount_few": "Wczytano {{displayCount}} pliki",
+      "fileLoadedCount_many": "Wczytano {{displayCount}} plików",
+      "fileLoadedOfTotalCount": "Wczytano {{displayCount}} pliku z {{total}}",
+      "fileLoadedOfTotalCount_one": "wczytano {{displayCount}} plik z {{total}}",
+      "fileLoadedOfTotalCount_other": "Wczytano {{displayCount}} pliku z {{total}}",
+      "fileLoadedOfTotalCount_few": "Wczytano {{displayCount}} pliki z {{total}}",
+      "fileLoadedOfTotalCount_many": "Wczytano {{displayCount}} plików z {{total}}",
+      "filesStillLoading": "Pliki są nadal wczytywane. Przeciągnij w dół, aby odświeżyć.",
+      "goToOverview": "Przejdź do podsumowania",
+      "goToOverviewTab": "Przejdź do karty podsumowania",
       "title": "Pliki",
       "viewedCount": "przejrzano {{viewed}} z {{total}}",
       "viewedCount_one": "przejrzano {{viewed}} z {{total}}",
@@ -3091,31 +3223,10 @@
       "expandMoreContext": "Pokaż więcej kontekstu",
       "expandMoreLines": "Rozwiń kolejne wiersze: {{displayCount}} ({{start}}–{{end}})",
       "failedToLoadContext": "Nie udało się wczytać kontekstu — dotknij, aby spróbować ponownie",
-      "failedToLoadMoreFiles": "Nie udało się wczytać kolejnych plików — dotknij, aby spróbować ponownie",
-      "fileLoadedCount_one": "wczytano {{displayCount}} plik",
-      "fileLoadedOfTotalCount_one": "wczytano {{displayCount}} plik z {{total}}",
-      "fileLoadedCount": "Wczytano {{displayCount}} pliku",
-      "fileLoadedCount_other": "Wczytano {{displayCount}} pliku",
-      "fileLoadedOfTotalCount": "Wczytano {{displayCount}} pliku z {{total}}",
-      "fileLoadedOfTotalCount_other": "Wczytano {{displayCount}} pliku z {{total}}",
-      "filesStillLoading": "Pliki są nadal wczytywane. Przeciągnij w dół, aby odświeżyć.",
-      "goToOverview": "Przejdź do podsumowania",
-      "goToOverviewTab": "Przejdź do karty podsumowania",
       "hunkHeader": "Nagłówek bloku zmian {{header}}",
-      "loadAll": "Wczytaj wszystko",
-      "loadAllFiles": "Wczytaj wszystkie pliki",
-      "loadedOfTotalFiles": "Pliki wczytane: {{loaded}} z {{total}}",
-      "loadingAllFiles": "Wczytywanie wszystkich plików — {{loaded}}…",
-      "loadingAllFilesOf": "Wczytywanie wszystkich plików — {{loaded}} z {{total}}…",
       "loadingContext": "Wczytywanie kontekstu…",
       "loadingLines": "Wczytywanie wierszy: {{loaded}} z {{total}}…",
-      "loadingMoreFiles": "Wczytywanie kolejnych plików…",
       "retryLoadingContext": "Ponów wczytywanie kontekstu",
-      "retryLoadingNextPage": "Ponów wczytywanie następnej strony",
-      "fileLoadedCount_few": "Wczytano {{displayCount}} pliki",
-      "fileLoadedCount_many": "Wczytano {{displayCount}} plików",
-      "fileLoadedOfTotalCount_few": "Wczytano {{displayCount}} pliki z {{total}}",
-      "fileLoadedOfTotalCount_many": "Wczytano {{displayCount}} plików z {{total}}",
       "expandAllLines_one": "Rozwiń wszystkie wiersze: {{displayCount}}",
       "expandAllLines_other": "Rozwiń wszystkie wiersze: {{displayCount}}",
       "expandAllLines_few": "Rozwiń wszystkie wiersze: {{displayCount}}",
@@ -3131,11 +3242,7 @@
       "expandMoreLines_one": "Rozwiń kolejne wiersze: {{displayCount}} ({{start}}–{{end}})",
       "expandMoreLines_other": "Rozwiń kolejne wiersze: {{displayCount}} ({{start}}–{{end}})",
       "expandMoreLines_few": "Rozwiń kolejne wiersze: {{displayCount}} ({{start}}–{{end}})",
-      "expandMoreLines_many": "Rozwiń kolejne wiersze: {{displayCount}} ({{start}}–{{end}})",
-      "loadedOfTotalFiles_one": "Pliki wczytane: {{loaded}} z {{total}}",
-      "loadedOfTotalFiles_other": "Pliki wczytane: {{loaded}} z {{total}}",
-      "loadedOfTotalFiles_few": "Pliki wczytane: {{loaded}} z {{total}}",
-      "loadedOfTotalFiles_many": "Pliki wczytane: {{loaded}} z {{total}}"
+      "expandMoreLines_many": "Rozwiń kolejne wiersze: {{displayCount}} ({{start}}–{{end}})"
     },
     "inbox": {
       "couldNotLoad": "Nie udało się wczytać skrzynki.",
@@ -3330,6 +3437,10 @@
       "partialPostedStale_many": "Komentarze dotyczące starszego commita pozostały w kolejce. Ich liczba: {{displayStaleCount}}.",
       "partialPostedStale_other": "Komentarze dotyczące starszego commita pozostały w kolejce. Ich liczba: {{displayStaleCount}}.",
       "submitCountOfTotal": "Wyślij {{displayFreshCount}} z {{displayTotalCount}} komentarzy",
+      "submitCountOfTotal_one": "Wyślij {{displayFreshCount}} z {{displayTotalCount}} komentarzy",
+      "submitCountOfTotal_few": "Wyślij {{displayFreshCount}} z {{displayTotalCount}} komentarzy",
+      "submitCountOfTotal_many": "Wyślij {{displayFreshCount}} z {{displayTotalCount}} komentarzy",
+      "submitCountOfTotal_other": "Wyślij {{displayFreshCount}} z {{displayTotalCount}} komentarzy",
       "submitReview": "Prześlij wynik przeglądu",
       "pendingComment_few": "oczekujące komentarze",
       "pendingComment_many": "oczekujących komentarzy",
@@ -3344,6 +3455,11 @@
     },
     "tabs": {
       "discussion": "Dyskusja",
+      "discussionAccessibility": "{{title}}: {{displayCount}} komentarza",
+      "discussionAccessibility_other": "{{title}}: {{displayCount}} komentarza",
+      "discussionAccessibility_one": "{{title}}: 1 komentarz",
+      "discussionAccessibility_few": "{{title}}: {{displayCount}} komentarze",
+      "discussionAccessibility_many": "{{title}}: {{displayCount}} komentarzy",
       "files": "Pliki",
       "overview": "Podsumowanie"
     },
@@ -3412,7 +3528,7 @@
   "organization": {
     "auditLog": {
       "title": "Dziennik audytu",
-      "permissionDenied": "Dziennik audytu może przeglądać tylko właściciel, administrator lub menedżer rozliczeń organizacji w planie Enterprise.",
+      "permissionDenied": "Dziennik audytu może przeglądać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji w planie Enterprise. $t(organization.boundary.accessDeniedDescription)",
       "emptyTitle": "Brak zdarzeń audytu",
       "emptyDescription": "Tutaj pojawiają się działania podjęte w tej organizacji.",
       "truncated": "Wyświetlane są najnowsze zdarzenia.",
@@ -3462,11 +3578,157 @@
         "guardrailUpdate": "Zaktualizowano zabezpieczenie",
         "guardrailRemove": "Usunięto zabezpieczenie",
         "unknown": "Zdarzenie audytu"
+      },
+      "detail": {
+        "fieldChange": "{{field}}: {{change}}",
+        "modeIdentity": "Tryb \"{{name}}\" (identyfikator: {{slug}})",
+        "modeUpdate": "Tryb \"{{name}}\": {{changes}}",
+        "field": {
+          "name": "$t(organization.modes.nameLabel)",
+          "slug": "$t(organization.modes.identifierLabel)",
+          "roleDefinition": "$t(organization.modes.roleLabel)",
+          "whenToUse": "$t(organization.modes.whenToUseLabel)",
+          "description": "$t(organization.modes.descriptionLabel)",
+          "customInstructions": "$t(codeReviewer.instructions.title)",
+          "groups": "$t(profiles.agents.tools)",
+          "autoRoute": "Automatyczne kierowanie",
+          "defaultModel": "Domyślny model AI"
+        },
+        "role": {
+          "owner": "$t(organization.members.roles.owner)",
+          "admin": "$t(organization.members.roles.admin)",
+          "billing_manager": "$t(organization.members.roles.billingManager)",
+          "member": "$t(organization.members.roles.member)"
+        },
+        "memberRole": "{{email}}: {{change}}",
+        "memberAdded": "Dodano {{email}} jako {{role}}",
+        "memberRemoved": "Usunięto {{email}}",
+        "memberParentAdded": "Dodano {{email}} z organizacji nadrzędnej {{parent}}",
+        "memberParentRemoved": "Usunięto {{email}} z organizacji nadrzędnej {{parent}}",
+        "inviteSent": "{{email}} jako {{role}}",
+        "inviteRevoked": "Unieważniono zaproszenie dla {{email}}",
+        "inviteAccepted": "Zaakceptowano {{email}}",
+        "groupIdentity": "Grupa \"{{name}}\"",
+        "groupMembers": "Grupa \"{{name}}\": {{members}}",
+        "groupMemberGroups": "{{displayCount}} grupy",
+        "groupMemberGroups_few": "{{displayCount}} grupy",
+        "groupMemberGroups_many": "{{displayCount}} grup",
+        "groupMemberGroups_one": "{{displayCount}} grupa",
+        "groupMemberGroups_other": "{{displayCount}} grupy",
+        "groupMemberGroupsOf": "{{email}}: {{displayCount}} grupy",
+        "groupMemberGroupsOf_few": "{{email}}: {{displayCount}} grupy",
+        "groupMemberGroupsOf_many": "{{email}}: {{displayCount}} grup",
+        "groupMemberGroupsOf_one": "{{email}}: {{displayCount}} grupa",
+        "groupMemberGroupsOf_other": "{{email}}: {{displayCount}} grupy",
+        "groupPolicySet": "Grupa \"{{name}}\": ustawiono zasady {{policy}}",
+        "groupPolicyRemoved": "Grupa \"{{name}}\": usunięto zasady {{policy}}",
+        "groupDefaultPolicySet": "Ustawiono domyślne zasady {{policy}}",
+        "groupDefaultPolicyRemoved": "Usunięto domyślne zasady {{policy}}",
+        "guardrailIdentity": "{{type}} \"{{name}}\"",
+        "guardrailStatus": "{{type}} \"{{name}}\" {{state}}",
+        "guardrailConfig": "Zabezpieczenia AI {{state}}",
+        "guardrailConfigGroup": "{{state}} dla grupy \"{{group}}\"",
+        "guardrailEnforcement": "{{target}}: {{value}}",
+        "guardrailSkill": "{{target}}: {{values}}",
+        "guardrailTarget": {
+          "mcp": "$t(profiles.mcp.title)",
+          "skill": "$t(profiles.skillsTitle)"
+        },
+        "ssoDomainSet": "Domena SSO {{domain}}",
+        "ssoDomainChanged": "{{domain}} (wcześniej {{previous}})",
+        "ssoDomainRemoved": "Wyczyszczono domenę SSO {{domain}}",
+        "fundsPurchased": "{{amount}} przez {{method}}",
+        "fundsGranted": "{{amount}}",
+        "fundsDistributed": "{{amount}} dla {{displayCount}} organizacji podrzędnej",
+        "fundsDistributed_few": "{{amount}} dla {{displayCount}} organizacji podrzędnych",
+        "fundsDistributed_many": "{{amount}} dla {{displayCount}} organizacji podrzędnych",
+        "fundsDistributed_one": "{{amount}} dla {{displayCount}} organizacji podrzędnej",
+        "fundsDistributed_other": "{{amount}} dla {{displayCount}} organizacji podrzędnej",
+        "fundsReceived": "{{amount}} od {{parent}}",
+        "reviewAgentPlatform": "{{platform}}",
+        "reviewAgentConfig": "Konfiguracja {{platform}}",
+        "reviewAgentConfigStyle": "{{platform}}: styl {{style}}",
+        "reviewAgentSecretsUpdated": "{{displayCount}} zaktualizowane",
+        "reviewAgentSecretsUpdated_few": "{{displayCount}} zaktualizowane",
+        "reviewAgentSecretsUpdated_many": "{{displayCount}} zaktualizowanych",
+        "reviewAgentSecretsUpdated_one": "{{displayCount}} zaktualizowana",
+        "reviewAgentSecretsUpdated_other": "{{displayCount}} zaktualizowane",
+        "reviewAgentSecretsFailed": "{{displayCount}} błędy",
+        "reviewAgentSecretsFailed_few": "{{displayCount}} błędy",
+        "reviewAgentSecretsFailed_many": "{{displayCount}} błędów",
+        "reviewAgentSecretsFailed_one": "{{displayCount}} błąd",
+        "reviewAgentSecretsFailed_other": "{{displayCount}} błędy",
+        "reviewAgentSecretRotated": "{{values}}",
+        "settingAdvancedPolicies": "{{values}}",
+        "settingAdvancedPoliciesOpenRouter": "OpenRouter {{state}}",
+        "settingAdvancedPoliciesRegion": "Region wnioskowania: {{region}}",
+        "settingDefaultModelSet": "{{next}}",
+        "settingDefaultModelRemoved": "{{previous}}",
+        "settingAutoRoute": "Tryb \"{{mode}}\": {{change}}",
+        "settingDefaultBehavior": {
+          "global": "Domyślne globalne",
+          "specific": "{{model}}",
+          "auto": "$t(models.auto.organization)"
+        },
+        "settingDataCollection": "{{mode}}",
+        "dataCollection": {
+          "allowed": "Dozwolone",
+          "denied": "Niedozwolone",
+          "followSetting": "Zgodnie z ustawieniem rozszerzenia"
+        },
+        "region": {
+          "us": "$t(organizationModelAccess.region.us)",
+          "eu": "$t(organizationModelAccess.region.eu)",
+          "au": "$t(organizationModelAccess.region.au)",
+          "jp": "$t(organizationModelAccess.region.jp)"
+        },
+        "settingProjectsUi": "Projekt UI {{state}}",
+        "settingMinimumBalanceOn": "{{threshold}} dla {{emails}}",
+        "settingMinimumBalanceThreshold": "{{threshold}}",
+        "settingRecommendationsDigest": "Podsumowanie rekomendacji {{state}}",
+        "settingBrowserControl": "{{policy}}",
+        "settingBrowserControlOrigins": "{{policy}}: {{origins}}",
+        "settingBrowserControlOriginsCleared": "{{policy}}: brak dozwolonych źródeł",
+        "settingName": "Zmieniono nazwę z {{previous}} na {{next}}",
+        "enabled": "$t(common.enabled)",
+        "scanBeforeUseOn": "Skanowanie przed użyciem włączone",
+        "scanBeforeUseOff": "Skanowanie przed użyciem wyłączone",
+        "autoRoutingAdded": "{{provider}}: {{models}}",
+        "autoRoutingRemoved": "Usunięto: {{models}}",
+        "browserPolicyOff": "Używanie przeglądarki zablokowane",
+        "browserPolicyAllow": "Tylko dozwolone źródła",
+        "browserPolicyPlaywrightOnly": "Tylko używanie przeglądarki",
+        "disabled": "$t(common.disabled)",
+        "autoRouting": "Zmieniono modele AI: {{values}}",
+        "integrationConnected": "{{integration}} połączono",
+        "integrationDisconnected": "{{integration}} odłączono",
+        "integrationRefreshed": "{{integration}} odświeżono",
+        "integrationCancelled": "{{integration}} anulowano",
+        "integrationModelUpdated": "{{integration}}: model AI {{model}}",
+        "integrationKeyAdded": "Dodano klucz dla {{provider}}",
+        "integrationKeyUpdated": "Zaktualizowano klucz dla {{provider}}",
+        "integrationKeyDeleted": "Usunięto klucz dla {{provider}}",
+        "integrationKeyToggled": "Klucz dla {{provider}}: {{state}}",
+        "namedPolicyCreated": "Utworzono zasady {{kind}} {{id}}",
+        "namedPolicyUpdated": "Zaktualizowano zasady {{kind}} {{id}}",
+        "namedPolicyDeleted": "Usunięto zasady {{kind}} {{id}}",
+        "namedPolicyLinked": "Powiązano zasady {{kind}} z {{next}}",
+        "webhookTriggerUpdated": "Wyzwalacz {{trigger}}",
+        "organizationRenamed": "Zmieniono nazwę organizacji z {{previous}} na {{next}}",
+        "brand": {
+          "github": "$t(common.github)",
+          "gitlab": "$t(common.gitlab)",
+          "bitbucket": "$t(agentChat.repoPicker.platformBitbucket)",
+          "discord": "$t(profile.providerDiscord)",
+          "slack": "$t(agentChat.sessionFilter.platformSlack)",
+          "linear": "$t(agentChat.sessionFilter.platformLinear)",
+          "byok": "Własny klucz API"
+        }
       }
     },
     "billing": {
       "title": "Rozliczenia",
-      "permissionDenied": "Rozliczenia organizacji może zobaczyć tylko jej właściciel, administrator lub menedżer rozliczeń.",
+      "permissionDenied": "Rozliczenia organizacji może zobaczyć tylko jej właściciel, administrator lub osoba zarządzająca rozliczeniami. $t(organization.boundary.accessDeniedDescription)",
       "subscription": "Subskrypcja",
       "state": "Stan",
       "stateNone": "Brak subskrypcji",
@@ -3484,7 +3746,7 @@
       "manageOnWeb": "Ustawienia rozliczeń w wersji internetowej",
       "changePlan": "Zmień plan",
       "buySeats": "Kup miejsca",
-      "managedOnWeb": "Plan, miejsca i automatyczne doładowanie są zarządzane w wersji internetowej.",
+      "managedOnWeb": "Plan, miejsca i automatyczne doładowanie są zarządzane na kilo.ai.",
       "setupAutoTopUp": "Skonfiguruj automatyczne doładowanie",
       "manageAutoTopUp": "Zarządzaj automatycznym doładowaniem",
       "opensOnWeb": "Otwiera się w przeglądarce"
@@ -3534,14 +3796,13 @@
     "hub": {
       "balance": "Saldo",
       "lowBalanceBelow": "Poniżej {{amount}}",
-      "organizationSeats": "Miejsca w organizacji",
-      "plan": "Plan organizacji",
+      "plan": "Plan",
       "planTeams": "Teams",
       "planEnterprise": "Enterprise",
       "planStatusLapsed": " · Zakończony",
       "planEnded": "Okres próbny organizacji zakończył się i nie ma ona aktywnego planu.",
       "manageBilling": "Zarządzaj rozliczeniami",
-      "renamePlaceholder": "Nazwa organizacji",
+      "renamePlaceholder": "Wpisz nazwę organizacji",
       "renameTitle": "Zmień nazwę organizacji"
     },
     "inviteMember": {
@@ -3557,11 +3818,12 @@
       "pendingInvitation": "Ten adres e-mail ma już oczekujące zaproszenie.",
       "alreadyMember": "Ta osoba jest już członkiem tej organizacji.",
       "seatsFull": "Wszystkie miejsca są zajęte ({{used}}/{{total}}). Poproś właściciela organizacji o dodanie miejsc, zanim zaprosisz kolejnych członków.",
-      "seatsFullCanInviteBilling": "Wszystkie miejsca są zajęte ({{used}}/{{total}}). Nadal możesz zapraszać menedżerów rozliczeń, którzy nie zajmują miejsca.",
-      "noSeatsAvailable": "Wszystkie miejsca są zajęte. Poproś właściciela organizacji o dodanie miejsc, zanim zaprosisz kolejnych członków."
+      "seatsFullCanInviteBilling": "Wszystkie miejsca są zajęte ({{used}}/{{total}}). Nadal możesz zapraszać osoby zarządzające rozliczeniami, które nie zajmują miejsca.",
+      "noSeatsAvailable": "Wszystkie miejsca są zajęte. Poproś właściciela organizacji o dodanie miejsc, zanim zaprosisz kolejnych członków.",
+      "oneTimeLinkNote": "Udostępnij lub skopiuj ten link do zaproszenia przed zamknięciem."
     },
     "invoices": {
-      "downloadA11y": "Pobierz fakturę {{number}}",
+      "downloadA11y": "Pobierz fakturę {{number}}, {{amount}}, {{date}}, {{status}}",
       "emptyDescription": "Faktury są wystawiane automatycznie w każdym cyklu rozliczeniowym. Pojawią się tutaj po naliczeniu opłat twojej organizacji.",
       "emptyTitle": "Brak faktur",
       "invoiceFallback": "Faktura",
@@ -3578,7 +3840,7 @@
       "retentionLimit": "Wyświetlane są najnowsze faktury."
     },
     "lowBalanceAlert": {
-      "enableA11y": "Włącz powiadomienie o niskim saldzie",
+      "subtitle": "Wyślij alert e-mailem na podane adresy, gdy saldo tej organizacji spadnie poniżej ustawionej kwoty.",
       "notifyEmailsLabel": "Adresy e-mail odbiorców",
       "permissionDenied": "Nie masz uprawnień do zarządzania powiadomieniami o rozliczeniach.",
       "separateEmailsHint": "Oddziel adresy e-mail przecinkami.",
@@ -3641,7 +3903,6 @@
       "usageDetails": "Szczegóły użycia",
       "providersAndModels": "Dostawcy i modele",
       "groups": "Grupy",
-      "guardrails": "Zabezpieczenia",
       "byok": "Własny klucz",
       "ssoAndDomain": "SSO i domena",
       "dataCollection": "Zbieranie danych",
@@ -3654,8 +3915,9 @@
       "truncated": "W tej godzinie jest więcej żądań, niż pokazuje lista.",
       "emptyTitle": "Brak żądań w tej godzinie",
       "emptyDescription": "Użyj przycisku Wcześniejsza godzina, aby wyświetlić wcześniejsze żądania.",
+      "emptyBoundDescription": "Dzienniki żądań nie sięgają dalej wstecz.",
       "loadError": "Nie udało się wczytać dzienników żądań.",
-      "permissionDenied": "Dzienniki żądań może przeglądać tylko właściciel, administrator lub menedżer rozliczeń organizacji.",
+      "permissionDenied": "Dzienniki żądań może przeglądać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji. $t(organization.boundary.accessDeniedDescription)",
       "tokens": "{{input}} wej. · {{output}} wyj.",
       "byok": "BYOK"
     },
@@ -3678,13 +3940,14 @@
       "identifierLabel": "Identyfikator",
       "identifierRequired": "Wprowadź identyfikator.",
       "identifierTaken": "Inny tryb już używa tego identyfikatora.",
+      "identifierTooLong": "Zachowaj identyfikator o długości {{max}} znaków lub mniej.",
       "nameLabel": "Nazwa trybu",
       "nameRequired": "Wprowadź nazwę trybu.",
       "notFound": "Ten tryb już nie istnieje.",
-      "restrictionHint": "Edytować można tylko pliki pasujące do tego wzorca. Pozostaw puste, aby zezwolić na wszystkie pliki.",
-      "restrictionInvalid": "Wprowadź prawidłowy wzorzec.",
+      "restrictionHint": "Wyrażenie regularne wybiera pliki, które ten tryb może edytować, na przykład `\\.md$` tylko dla plików markdown. Pozostaw puste, aby zezwolić na wszystkie pliki.",
+      "restrictionInvalid": "Wprowadź prawidłowe wyrażenie regularne.",
       "restrictionLabel": "Etykieta ograniczenia",
-      "restrictionPattern": "Wzorzec plików",
+      "restrictionPattern": "Ograniczenie plików",
       "roleLabel": "Definicja roli",
       "roleRequired": "Opisz, co robi ten tryb.",
       "tool": {
@@ -3752,13 +4015,15 @@
   },
   "authErrors": {
     "differentOauth": "Konto z tym adresem e-mail już istnieje i używa innej metody logowania. Spróbuj innej metody lub użyj „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Aby dokończyć przenoszenie konta, zaloguj się przez e-mail lub w przeglądarce i potwierdź adres e-mail przypisany do konta.",
     "ssoError": "Twoja organizacja wymaga logowania SSO. Użyj opcji „$t(login.moreSignInOptions)”.",
     "blocked": "To konto zostało zablokowane. Skontaktuj się z pomocą techniczną.",
     "signupRateLimited": "Zbyt wiele prób. Spróbuj ponownie później.",
     "signupStepUp": "Aby dokończyć tworzenie konta, użyj opcji „$t(login.moreSignInOptions)”.",
     "signupStepUpApple": "Aby dokończyć tworzenie konta, użyj opcji „$t(login.signInWithApple)”.",
     "signupStepUpGoogle": "Aby dokończyć tworzenie konta, użyj opcji „$t(login.signInWithGoogle)”.",
-    "invalidCode": "Ten kod jest nieprawidłowy. Spróbuj ponownie.",
+    "signupStepUpBack": "Aby dokończyć tworzenie konta, wróć i użyj opcji „$t(login.moreSignInOptions)”.",
+    "invalidCode": "Ten kod jest nieprawidłowy lub wygasł. Użyj opcji „$t(login.resendCode)” lub „$t(login.moreSignInOptions)”.",
     "codeInProgress": "Trwa sprawdzanie twojego kodu. Poczekaj chwilę i spróbuj ponownie.",
     "tooManyAttempts": "Zbyt wiele prób. Poproś o nowy kod.",
     "invalidToken": "Logowanie nie powiodło się. Spróbuj ponownie.",
@@ -3767,14 +4032,12 @@
     "emailDeliveryFailed": "Wysyłanie wiadomości e-mail jest chwilowo niedostępne. Spróbuj ponownie później.",
     "admissionRequired": "Nie można zweryfikować twojego urządzenia. Użyj opcji „$t(login.moreSignInOptions)”, aby zalogować się na innym urządzeniu lub w przeglądarce.",
     "default": "Coś poszło nie tak. Spróbuj ponownie.",
-    "retryableAdmission": "Nie udało się zweryfikować tego urządzenia. Sprawdź połączenie i spróbuj ponownie.",
-    "startSignInFailed": "Nie udało się rozpocząć logowania. Spróbuj ponownie.",
+    "retryableAdmission": "Nie udało się zweryfikować tego urządzenia. Spróbuj ponownie.",
     "couldNotOpenBrowser": "Nie udało się otworzyć przeglądarki. Spróbuj ponownie.",
     "signInTimedOut": "Upłynął limit czasu logowania. Spróbuj ponownie.",
-    "networkError": "Błąd sieci. Spróbuj ponownie.",
-    "accessDeniedByUser": "Użytkownik odmówił dostępu.",
-    "codeExpired": "Kod wygasł.",
-    "tooManySignInAttempts": "Zbyt wiele prób logowania. Poczekaj i spróbuj ponownie."
+    "tooManySignInAttempts": "Zbyt wiele prób logowania. Poczekaj i spróbuj ponownie.",
+    "emailLinkSent": "Wysłaliśmy link do logowania na Twój adres e-mail. Otwórz go, aby się zalogować, lub użyj opcji „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Kody logowania są tymczasowo niedostępne dla tego adresu e-mail. Użyj linku do logowania w swojej skrzynce odbiorczej lub opcji „$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {
@@ -3839,6 +4102,50 @@
     "nextScheduled": "Najbliższe zaplanowane",
     "answerNeeded": "Czeka na odpowiedź",
     "waitingToRetry": "Czeka na ponowną próbę",
+    "countNoun": {
+      "needsInput_one": "Czeka na odpowiedź",
+      "needsInput_other": "Czeka na odpowiedź",
+      "needsInput_few": "Czeka na odpowiedź",
+      "needsInput_many": "Czeka na odpowiedź",
+      "running_one": "W toku",
+      "running_other": "W toku",
+      "running_few": "W toku",
+      "running_many": "W toku",
+      "scheduled_one": "Zaplanowano",
+      "scheduled_other": "Zaplanowano",
+      "scheduled_few": "Zaplanowano",
+      "scheduled_many": "Zaplanowano",
+      "idle_one": "W gotowości",
+      "idle_other": "W gotowości",
+      "idle_few": "W gotowości",
+      "idle_many": "W gotowości"
+    },
+    "count": {
+      "needsInput_one": "{{displayCount}} Czeka na odpowiedź",
+      "needsInput_other": "{{displayCount}} Czeka na odpowiedź",
+      "needsInput_few": "{{displayCount}} Czeka na odpowiedź",
+      "needsInput_many": "{{displayCount}} Czeka na odpowiedź",
+      "running_one": "{{displayCount}} W toku",
+      "running_other": "{{displayCount}} W toku",
+      "running_few": "{{displayCount}} W toku",
+      "running_many": "{{displayCount}} W toku",
+      "scheduled_one": "{{displayCount}} Zaplanowano",
+      "scheduled_other": "{{displayCount}} Zaplanowano",
+      "scheduled_few": "{{displayCount}} Zaplanowano",
+      "scheduled_many": "{{displayCount}} Zaplanowano",
+      "idle_one": "{{displayCount}} W gotowości",
+      "idle_other": "{{displayCount}} W gotowości",
+      "idle_few": "{{displayCount}} W gotowości",
+      "idle_many": "{{displayCount}} W gotowości"
+    },
+    "footer": {
+      "checked": "Sprawdzono {{time}}",
+      "lastKnown": "Ostatni znany stan · {{time}}"
+    },
+    "wake": {
+      "nextRun": "Następne uruchomienie {{time}}",
+      "wasDue": "Oczekiwano {{time}}"
+    },
     "step": {
       "editing": "Edytowanie",
       "reading": "Czytanie",
@@ -3887,6 +4194,7 @@
   },
   "modelChat": {
     "offlineFailure": "Ten model wymaga połączenia z internetem. Połącz się i spróbuj ponownie lub przełącz się na model na tym urządzeniu.",
+    "connectionLost": "Połączenie z modelem zostało przerwane. Sprawdź połączenie i spróbuj ponownie.",
     "empty": {
       "title": "Rozpocznij czat",
       "description": "Wyślij wiadomość, aby porozmawiać z modelem."
@@ -3894,7 +4202,10 @@
     "list": {
       "loadFailed": "Nie udało się wczytać historii czatu.",
       "new": "Nowy czat",
-      "deleteTitle": "Usunąć ten czat?"
+      "deleteTitle": "Usunąć ten czat?",
+      "resetNoticeTitle": "Wyczyszczono lokalne czaty i wersje robocze",
+      "resetNoticeBody": "Kilo nie mogło otworzyć czatów zapisanych na tym urządzeniu. Twoje sesje w chmurze pozostały nienaruszone.",
+      "resetNoticeDismiss": "Odrzuć powiadomienie"
     },
     "rename": {
       "title": "Zmień nazwę czatu",
@@ -3944,6 +4255,9 @@
       "fieldName": "Wyświetlana nazwa",
       "fieldUrl": "Adres URL serwera",
       "fieldUrlInvalid": "Wprowadź prawidłowy adres URL serwera.",
+      "fieldUrlCredentials": "Usuń nazwę użytkownika i hasło z adresu.",
+      "fieldUrlFragment": "Usuń fragment adresu zawierający znak #.",
+      "fieldUrlInsecure": "Wprowadź adres https, a http tylko w przypadku localhost.",
       "duplicateUrl": "Ten adres URL jest już zapisany.",
       "serverNotFound": "Ten serwer nie jest już zapisany.",
       "enableServer": "Włącz ten serwer: {{name}}",
@@ -3971,6 +4285,7 @@
       "app": {
         "label": "Interfejs narzędzia",
         "failed": "Nie udało się załadować interfejsu tego narzędzia.",
+        "tooLarge": "Interfejs tego narzędzia jest większy niż limit {{size}}.",
         "empty": "Interfejs tego narzędzia nie ma nic do pokazania."
       }
     },
@@ -4028,7 +4343,18 @@
       "checkHelp": "$t(modelChat.backends.checkConnection) wysyła krótkie żądanie wnioskowania do tego punktu końcowego, używając wybranego protokołu i modelu. Dostawca może za to naliczyć opłatę.",
       "connectionSucceeded": "Model ukończył żądanie przy użyciu tego protokołu.",
       "connectionFailed": "Model nie mógł ukończyć żądania. Sprawdź główny adres API, protokół, dane uwierzytelniające i ID modelu.",
+      "requestTimedOut": "Punkt końcowy nie odpowiedział na czas. Sprawdź główny adres API i połączenie, a następnie spróbuj ponownie.",
+      "requestUnauthorized": "Punkt końcowy odrzucił dane uwierzytelniające. Sprawdź klucz API i niestandardowe nagłówki, a następnie spróbuj ponownie.",
+      "requestNotFound": "Nie znaleziono punktu końcowego lub modelu. Sprawdź główny adres API i ID modelu.",
+      "requestRateLimited": "Punkt końcowy ogranicza liczbę żądań. Odczekaj chwilę i spróbuj ponownie.",
+      "requestUnavailable": "Punkt końcowy jest teraz niedostępny. Spróbuj ponownie za chwilę.",
+      "requestUnreachable": "Nie udało się połączyć z punktem końcowym. Sprawdź główny adres API i połączenie.",
+      "requestInvalidResponse": "Punkt końcowy odpowiedział w nieoczekiwanym formacie. Sprawdź, czy główny adres API i protokół są zgodne z serwerem, a następnie spróbuj ponownie.",
+      "discoveryNoModels": "Punkt końcowy nie zwrócił żadnych modeli. Wprowadź modele ręcznie.",
+      "connectionIncomplete": "Model odpowiedział, ale nie ukończył żądania. Spróbuj ponownie lub sprawdź ID modelu i protokół.",
       "invalidInput": "Wprowadź nazwę backendu, prawidłowe nagłówki i co najmniej jeden model z unikalnym ID i nazwą. Limity tokenów muszą być dodatnimi liczbami całkowitymi.",
+      "invalidApiKey": "Klucz API zawiera znak, którego nie można wysłać. Użyj wyłącznie liter, cyfr i standardowych symboli, bez podziałów wiersza.",
+      "invalidHeaders": "Nie można wysłać niestandardowego nagłówka. Sprawdź jego nazwę i używaj wyłącznie liter, cyfr i standardowych symboli, bez podziałów wiersza.",
       "invalidUrl": "Wprowadź główny adres API HTTP lub HTTPS bez danych uwierzytelniających, zapytania ani fragmentu.",
       "publicHttp": "Publiczne punkty końcowe HTTP są niedozwolone. Użyj HTTPS lub prywatnego lokalnego punktu końcowego.",
       "httpApprovalRequired": "Zatwierdź ten lokalny punkt końcowy HTTP przed zapisaniem lub połączeniem.",
@@ -4076,7 +4402,9 @@
         "space": "Brak wystarczającej ilości wolnego miejsca na ten model. Zwolnij miejsce i spróbuj ponownie.",
         "network": "Pobieranie nie zostało ukończone. Sprawdź połączenie i spróbuj ponownie.",
         "invalidFile": "Pobrany plik nie jest modelem, który ta aplikacja może uruchomić, więc został usunięty.",
-        "checksum": "Pobrany plik nie zgadza się z opublikowaną sumą kontrolną, więc został usunięty. Spróbuj pobrać go ponownie."
+        "checksum": "Pobrany plik nie zgadza się z opublikowaną sumą kontrolną, więc został usunięty. Spróbuj pobrać go ponownie.",
+        "unreadable": "To urządzenie nie mogło sprawdzić pobranego pliku, więc został usunięty. Spróbuj pobrać go ponownie.",
+        "writeFailed": "To urządzenie nie mogło zapisać modelu. Spróbuj pobrać go ponownie."
       }
     },
     "catalog": {
@@ -4161,15 +4489,33 @@
       "download": "Pobierz model na urządzenie",
       "downloading": "Pobieranie…",
       "downloadProgress": "Pobieranie… {{percent}}%",
-      "downloadFailed": "Pobieranie nie zostało ukończone. Sprawdź połączenie i wolne miejsce w pamięci, a potem spróbuj ponownie."
+      "downloadFailed": "Pobieranie nie zostało ukończone. Sprawdź połączenie i wolne miejsce w pamięci, a potem spróbuj ponownie.",
+      "cannotUse": "Nie można uruchomić: {{items}}.",
+      "cannotUseOptions": "Nie można wypełnić: niektóre opcje narzędzia.",
+      "limitations": "Ograniczenia",
+      "tools": {
+        "time": "Czas",
+        "settingsList": "Pokaż ustawienia",
+        "settingsSet": "Zmień ustawienia"
+      }
     },
     "reasoningEffort": {
       "modelFlag": "Ten model obsługuje poziom rozumowania"
     },
-    "creditsRequired": "Brak wystarczającej liczby kredytów, aby wysłać tę wiadomość."
+    "creditsRequired": "Brak wystarczającej liczby kredytów, aby wysłać tę wiadomość.",
+    "providerKeyRefused": "Dostawca odrzucił dane uwierzytelniające. Sprawdź jego klucz API, a następnie wyślij ponownie.",
+    "providerModelMissing": "Ten backend nie obsługuje już tego modelu. Wybierz inny.",
+    "providerRateLimited": "Dostawca ogranicza liczbę żądań. Odczekaj chwilę i wyślij ponownie.",
+    "providerUnavailable": "Dostawca jest teraz niedostępny. Wyślij ponownie za chwilę."
   },
   "settingsTools": {
-    "confirmTitle": "Potwierdzić tę zmianę?"
+    "confirmTitle": "Potwierdzić tę zmianę?",
+    "guarded": {
+      "spendAlertsOff": "Wyłączyć alerty wydatków? Przestaniesz otrzymywać powiadomienia o przekroczeniu progów wydatków i skokach godzinowych.",
+      "balanceAlertsOff": "Wyłączyć alerty salda? Przestaniesz otrzymywać powiadomienia, gdy środki będą się kończyć.",
+      "securityFindingsOff": "Wyłączyć ustalenia dotyczące bezpieczeństwa? Przestaniesz otrzymywać powiadomienia o nowych ustaleniach dotyczących bezpieczeństwa.",
+      "hideBalanceOn": "Ukryć Twoje salda? Salda środków nie będą już wyświetlane na ekranach profilu i w centrum organizacji."
+    }
   },
   "appActions": {
     "start": {
@@ -4254,7 +4600,7 @@
     "personalDefaultDescription": "Ładowane automatycznie, gdy żadne repozytorium nie ma przypiętego profilu.",
     "organizationDefaultDescription": "Ładowane automatycznie dla członków, którzy nie mają domyślnych ustawień osobistych.",
     "setAsDefault": "Ustaw jako domyślny",
-    "saveFailed": "Nie udało się zapisać profilu",
+    "saveFailed": "Nie udało się zapisać profilu. Spróbuj ponownie.",
     "organizationRoleRequired": "Tylko właściciele organizacji i administratorzy mogą zmieniać profile organizacji.",
     "deleteTitle": "Usuń profil",
     "deleteMessage": "Spowoduje to trwałe usunięcie profilu i jego ustawień. Tego nie można cofnąć.",
@@ -4324,6 +4670,7 @@
     "instructionsHint": "Reguły w formacie markdown stosowane w każdej sesji używającej tego profilu.",
     "instructionsEmpty": "Brak plików instrukcji",
     "instructionsEmptyDescription": "Dodaj pliki reguł stosowane w każdej sesji używającej tego profilu.",
+    "instructionsEmptyDescriptionReadOnly": "Dodane tutaj pliki reguł są stosowane w każdej sesji korzystającej z tego profilu.",
     "instructionNameRequired": "Podaj nazwę pliku",
     "instructionNameTooLong": "Nazwa pliku może mieć maksymalnie {{max}} znaków",
     "instructionNameInvalid": "Zacznij od litery lub cyfry i używaj tylko małych liter, cyfr i myślników",
@@ -4339,6 +4686,7 @@
     "instructionSaveFailed": "Nie udało się zapisać instrukcji",
     "instructionDeleteFailed": "Nie udało się usunąć instrukcji",
     "instructionToggleFailed": "Nie udało się zaktualizować instrukcji",
+    "instructionViewTitle": "Plik instrukcji",
     "instructionLimitReached": "Profil może mieć maksymalnie {{max}} instrukcji. Usuń jedną, aby dodać kolejną.",
     "mcp": {
       "title": "Serwery MCP",
@@ -4404,6 +4752,7 @@
       "promptPlaceholder": "Jesteś…",
       "tools": "Narzędzia",
       "wholeToolRule": "Ten agent stosuje jedną regułę do wszystkich narzędzi jednocześnie: {{rule}}. Te przełączniki są tylko do odczytu.",
+      "toolRule": "Zapisana reguła: {{rule}}",
       "visibility": "Widoczność",
       "visibilityPrimary": "Podstawowy — pokazany w selektorze",
       "visibilitySubagent": "Subagent — można go wywołać tylko od innych osób",
@@ -4510,22 +4859,48 @@
     "history": {
       "activityUnavailable": "Nie udało się wczytać aktywności kredytowej.",
       "appStoreReceipt": "Potwierdzenie w App Store",
+      "deduction": {
+        "adminCancel": "Saldo zamknięte przez administratora",
+        "adminDebit": "Kredyty usunięte przez administratora",
+        "codingPlan": "Plan kodowania: {{plan}}",
+        "correction": "Korekta salda",
+        "dispute": "Spór dotyczący płatności",
+        "refundAppStore": "Zwrot za pakiet kredytów z App Store",
+        "refundGooglePlay": "Zwrot za pakiet kredytów z Google Play"
+      },
       "deductionFallback": "Pobranie kredytów",
       "emptyDescription": "Tutaj pojawią się zakupy kredytów, potwierdzenia i wykorzystanie.",
       "emptyTitle": "Brak historii kredytów",
+      "expiredGrant": "Wygasło: {{description}}",
+      "expiredStatus": "Wygasło",
       "googlePlayReceipt": "Potwierdzenie w Google Play",
       "kind": {
         "adjustment": "Korekta",
         "balanceNeutral": "Bez wpływu na saldo",
         "deduction": "Pobranie",
         "grant": "Przyznane kredyty",
+        "promotionalCredits": "Kredyty promocyjne",
+        "welcomeCredits": "Kredyty powitalne",
         "purchase": "Zakup"
+      },
+      "program": {
+        "adminBulkGrant": "Kredyty przyznane przez administratora",
+        "contributorChampion": "Kredyty czempiona współtwórców",
+        "feedback": "Kredyty za opinię",
+        "influencer": "Kredyty dla influencerów",
+        "ossMonthlyReset": "Odnowienie sponsoringu OSS",
+        "ossSponsorship": "Kredyty sponsoringu OSS",
+        "pullRequest": "Kredyty za PR",
+        "usageIssue": "Kredyty za problem z użyciem",
+        "vibeDay": "Kredyty Vibe day"
       },
       "purchaseFallback": "Zakup kredytów",
       "receipt": "Potwierdzenie",
       "receiptA11y": "Otwórz potwierdzenie dla: {{description}}, {{amount}}, {{date}}",
       "receiptUnavailable": "Potwierdzenie dla tego zakupu nie jest dostępne.",
-      "retentionLimit": "Wyświetlana jest najnowsza historia kredytów."
+      "retentionLimit": "Wyświetlana jest najnowsza historia kredytów.",
+      "voidedGrant": "Unieważniono: {{description}}",
+      "voidedStatus": "Unieważniono"
     },
     "title": "Kup kredyty",
     "description": "Kredyty to jednorazowy zakup dodawany do Twojego salda Kilo na potrzeby sesji kodowania AI w aplikacji Kilo. Sklep obciąża Twoje konto, a kredyty są dodawane po potwierdzeniu płatności przez sklep.",
@@ -4552,6 +4927,7 @@
     "pickPackToBuyAgain": "Wybierz pakiet powyżej, aby rozpocząć nowy zakup.",
     "purchasePending": "Sklep wciąż przetwarza tę płatność. Kredyty pojawią się, gdy tylko zatwierdzi obciążenie.",
     "buyAgain": "Kup ponownie",
+    "checkPurchase": "Sprawdź zakup",
     "purchaseOwnedByAnotherAccount": "Kredyty na tym koncie Apple należą do innego konta Kilo. Zaloguj się na to konto Kilo, aby z nich korzystać.",
     "purchaseOwnedByAnotherAccountPlay": "Kredyty na tym koncie Google Play należą do innego konta Kilo. Zaloguj się na to konto Kilo, aby z nich korzystać."
   },
@@ -4653,7 +5029,9 @@
     },
     "saveSheet": {
       "title": "Zapisz na liście",
-      "saved": "Zapisano na liście {{list}}"
+      "saved": "Zapisano na liście {{list}}",
+      "saveFailed": "Nie udało się zapisać zadania. Sprawdź połączenie i spróbuj ponownie.",
+      "saveRefused": "Nie udało się zapisać zadania na tej liście. Wybierz inną listę."
     }
   },
   "agentBriefing": {
@@ -4665,6 +5043,7 @@
     "empty": "Brak aktywności w tym oknie raportu",
     "emptyHint": "Twoje sesje kodowania w chmurze i CLI pojawią się tutaj, gdy zaplanowany raport ma aktywność.",
     "loadError": "Nie udało się wczytać raportów",
+    "estimateLoadError": "Nie udało się wczytać szacunku.",
     "view": "Przeczytaj raport",
     "viewWithPreview": "$t(agentBriefing.view). {{preview}}",
     "scorecardLabel": "$t(agentBriefing.view): $t(agentBriefing.selectedSessions) {{sessions}}, $t(agentBriefing.snapshotPullRequests) {{pullRequests}}, $t(agentBriefing.snapshotBlockers) {{blockers}}",
@@ -4673,11 +5052,16 @@
     "contextAll": "Wszystkie konteksty",
     "dismiss": "Odrzuć raport",
     "dismissFailed": "Nie udało się jeszcze odrzucić tego raportu. Zostanie to ponowione w tle.",
+    "readMarkFailed": "Nie udało się oznaczyć tego raportu jako przeczytany. Spróbujemy ponownie przy następnym wczytaniu raportu.",
     "offline": "Offline · zapisany raport",
     "cached": "Zapisany raport · odświeżanie niedostępne",
     "summary": "Podsumowanie AI",
     "summaryPending": "Trwa tworzenie podsumowania AI. Pojawi się tutaj, gdy będzie gotowe.",
+    "summaryPendingBody": "W toku. Pojawi się tutaj, gdy będzie gotowe.",
     "summaryUnavailable": "Podsumowanie AI niedostępne. Ustrukturyzowany raport jest nadal dostępny.",
+    "summaryUnavailableBody": "Niedostępne. Ustrukturyzowany raport jest nadal dostępny.",
+    "summaryNotAdmitted": "Podsumowanie AI nie zostało wygenerowane dla tego raportu. Ustrukturyzowany raport jest nadal dostępny.",
+    "summaryNotAdmittedBody": "Nie wygenerowano dla tego raportu. Ustrukturyzowany raport jest nadal dostępny.",
     "summaryCharge": "Opłata za AI: {{cost}}",
     "summaryChargePending": "Opłata za AI oczekuje na rozliczenie",
     "summaryModel": "$t(common.model): {{model}}",
@@ -4691,16 +5075,23 @@
     "morningEnd": "Raport dostępny do",
     "timeHint": "Karta na ekranie głównym wraca do bieżącego stanu po zakończeniu okna raportu, nawet offline.",
     "invalidSchedule": "Wybierz prawidłową strefę czasową oraz niepuste okno raportu.",
+    "scheduleEmptyNight": "Okno raportu jest puste. Wybierz czas gotowości późniejszy niż początek okna.",
+    "scheduleEmptyMorning": "Czas gotowości i czas dostępności są takie same. Wybierz, jak długo raport pozostaje dostępny.",
+    "scheduleFullDay": "Oba okna obejmują cały dzień. Pozostaw część dnia poza raportem.",
     "notificationsHint": "Jedno ogólne powiadomienie na zaplanowany raport. Niezależne od płatnych podsumowań AI.",
     "notificationPermission": "Włącz powiadomienia push, aby otrzymywać raport.",
     "defaultModel": "Użyj domyślnego modelu Kilo",
     "duration": "Limit czasu (minuty)",
     "spendLimit": "Limit wydatków (USD)",
-    "invalidSafeguards": "Wpisz dodatnie, skończone limity czasu i wydatków.",
+    "invalidSafeguards": "Wpisz dodatnią liczbę w dozwolonym zakresie.",
     "estimate": "Szacunek {{estimate}} · maksymalnie {{maximum}}",
     "estimateUnavailable": "Płatne podsumowanie nie jest dostępne dla tych ustawień. Zmień model lub limity albo spróbuj ponownie później.",
     "confirmPaid": "Włączyć płatne podsumowania dla {{context}}?",
-    "paidDisclosure": "Szacunkowo {{estimate}}, maksymalnie {{maximum}}, limit {{minutes}} min. Opłata obowiązuje nawet w razie niepowodzenia.",
+    "paidDisclosure_one": "Szacunkowo {{estimate}}, maksymalnie {{maximum}}, limit: {{minutes}} minuta. Opłata obowiązuje nawet w razie niepowodzenia.",
+    "paidDisclosure_few": "Szacunkowo {{estimate}}, maksymalnie {{maximum}}, limit: {{minutes}} minuty. Opłata obowiązuje nawet w razie niepowodzenia.",
+    "paidDisclosure_many": "Szacunkowo {{estimate}}, maksymalnie {{maximum}}, limit: {{minutes}} minut. Opłata obowiązuje nawet w razie niepowodzenia.",
+    "paidDisclosure": "Szacunkowo {{estimate}}, maksymalnie {{maximum}}, limit: {{minutes}} minuty. Opłata obowiązuje nawet w razie niepowodzenia.",
+    "paidDisclosure_other": "Szacunkowo {{estimate}}, maksymalnie {{maximum}}, limit: {{minutes}} minuty. Opłata obowiązuje nawet w razie niepowodzenia.",
     "enable": "Włącz płatne podsumowania",
     "allContexts": "Raporty osobiste i organizacji pozostają oddzielne.",
     "emptyHistory": "Brak zapisanych raportów",
@@ -4711,12 +5102,13 @@
     "estimateSpendLimitTooLow": "Zwiększ limit wydatków, aby umożliwić to podsumowanie.",
     "saved": "Zapisano ustawienia raportu",
     "selectedSessions": "Wybrane sesje",
-    "snapshotPullRequests": "PR-y w wybranych sesjach",
-    "snapshotBlockers": "Blokady w wybranych sesjach",
+    "snapshotPullRequests": "PR-y",
+    "snapshotBlockers": "Blokady",
     "capturedAt": "Zapisano {{time}}",
     "snapshotHint": "Migawka najnowszego dostępnego stanu sesji zapisana o zaplanowanej porannej porze. Może być niepełna. Liczby dotyczą wybranych sesji, a nie całej nocnej aktywności.",
     "snapshotTruncated": "Pominięto część sesji lub materiałów, aby ograniczyć rozmiar migawki.",
     "snapshotSummaryFailed": "Nie udało się utworzyć podsumowania AI. Ustrukturyzowany raport jest nadal dostępny.",
+    "snapshotSummaryFailedBody": "Niepowodzenie. Ustrukturyzowany raport jest nadal dostępny.",
     "scheduledContextEnabled": "Zaplanowane raporty",
     "scheduledContextSettings": "Zaplanowane raporty · {{context}}",
     "scheduledContextHint": "Włącz zaplanowane zapisywanie migawek i płatne podsumowania AI tylko dla tego kontekstu. Wybrane fragmenty z usuniętymi danymi wrażliwymi i ustrukturyzowane fakty są wysyłane do Twojego modelu. Podsumowania korzystają z języka aplikacji zapisanego przy aktualizacji ustawień raportu. Opłaty pobierane są z salda tego kontekstu. Migawki bez aktywności nie korzystają z AI.",
@@ -4751,7 +5143,7 @@
     "sourceActivity": "Aktywność bez tytułu",
     "metadataFailureProvider": "błąd dostawcy",
     "metadataFailureTool": "błąd narzędzia",
-    "metadataFailureCancelled": "Anulowano",
+    "metadataStopped": "Ostatnia tura zatrzymana",
     "metadataFailureOther": "nieokreślony błąd"
   },
   "systemSearch": {
@@ -4759,6 +5151,7 @@
   },
   "usage": {
     "title": "Użycie",
+    "personalTitle": "Użycie osobiste",
     "orgTitle": "Użycie organizacji",
     "entrySubtitle": "Wydatki, żądania i tokeny",
     "rangePicker": "Zakres czasu",
@@ -4769,22 +5162,25 @@
     "topModels": "Najczęściej używane modele",
     "topFeatures": "Najczęściej używane funkcje",
     "emptyTitle": "Brak użycia w tym okresie",
-    "unavailableTitle": "Użycie niedostępne",
-    "unavailableDescription": "Ta przestrzeń robocza nie raportuje użycia. Ponowna próba nie pomoże.",
     "orgSelfNotice": "Widzisz własne użycie w tej organizacji.",
-    "viewDetails": "Wyświetl szczegóły użycia"
+    "historyPartialNotice": "Użycie sprzed {{date}} nie jest jeszcze dostępne, więc te sumy mogą być niepełne.",
+    "historyNotBuiltNotice": "Historia użycia nie jest jeszcze dostępna.",
+    "viewDetails": "Wyświetl szczegóły użycia",
+    "orgSelfEntryTitle": "Twoje użycie"
   },
   "integrations": {
     "title": "Integracje",
     "sectionTitle": "Połączone usługi",
     "entrySubtitle": "GitHub, Slack, Linear i inne",
-    "subtitle": "Połącz swoje narzędzia programistyczne i procesy pracy z Kilo",
+    "subtitle": "Połącz swoje narzędzia programistyczne i procesy pracy z Kilo.",
     "disconnect": "Odłącz",
     "disconnectTitle": "Odłączyć usługę {{provider}}?",
     "disconnectMessage": "Kilo przestanie odpowiadać w usłudze {{provider}}. W każdej chwili możesz połączyć ją ponownie.",
     "connectedTo": "Połączono z kontem {{account}}",
     "disconnected": "Odłączono usługę {{provider}}",
     "disconnectFailed": "Nie udało się odłączyć usługi {{provider}}",
+    "disconnectRetry": "Slack nie mógł potwierdzić odłączenia. Spróbuj ponownie.",
+    "disconnectNeedsSupport": "Kilo nie mógł odczytać zapisanego dostępu do Slacka dla tego połączenia. Skontaktuj się z pomocą techniczną, aby dokończyć odłączanie.",
     "couldNotLoad": "Nie udało się wczytać integracji",
     "permissionDenied": "Nie masz uprawnień do zarządzania tymi integracjami.",
     "managedByOwner": "Poproś właściciela organizacji o zmianę połączenia, którego nie możesz zmienić.",
@@ -4850,7 +5246,6 @@
       "nameLocked": "Nie można zmienić nazwy po utworzeniu wyzwalacza.",
       "repositoryLocked": "Nie można zmienić repozytorium po utworzeniu wyzwalacza.",
       "environmentAutomatic": "Automatycznie według repozytorium",
-      "notSelected": "Nie wybrano",
       "profileDefaults": "Użyj wartości domyślnych",
       "profileHelp": "Ustawienia profilu obowiązują, gdy wyzwalacz jest uruchamiany. Wtedy rozwiązywane są jego sekrety.",
       "customAgent": "Agent niestandardowy",
@@ -4867,10 +5262,15 @@
       "autoCommit": "Zatwierdź zmiany po zakończeniu uruchomienia",
       "condenseOnComplete": "Skondensuj kontekst po zakończeniu uruchomienia",
       "activeTitle": "Wyzwalacz aktywny",
+      "activeSwitchA11y": "Wyzwalacz aktywny: {{name}}",
+      "copyLinkA11y": "Kopiuj link: {{name}}",
       "activeDescription": "Wstrzymane webhooki odpowiadają kodem 404.",
       "runAsCreator": "Uruchamiaj jako ja",
       "runAsCreatorDescription": "Każde uruchomienie używa Twojego konta, więc nagłówek z sekretem jest wymagany.",
       "saveFailedTitle": "Nie udało się zapisać wyzwalacza",
+      "nameTaken": "Wyzwalacz o nazwie „{{name}}” już istnieje.",
+      "saveFailedRetry": "Nie udało się połączyć z serwerem. Sprawdź połączenie i spróbuj ponownie.",
+      "saveFailedCheck": "Sprawdź wartości w formularzu i spróbuj ponownie.",
       "deleteTitle": "Usunąć ten wyzwalacz?",
       "deleteMessage": "Wywołania do {{name}} będą kończyć się niepowodzeniem. Tej operacji nie można cofnąć.",
       "deleteMessageScheduled": "Zaplanowane uruchomienia wyzwalacza {{name}} zostaną zatrzymane. Tej operacji nie można cofnąć.",
@@ -4940,7 +5340,7 @@
   },
   "organizationGuardrails": {
     "title": "Zabezpieczenia AI",
-    "permissionDenied": "Tylko właściciele i administratorzy organizacji mogą zarządzać Zabezpieczeniami AI.",
+    "permissionDenied": "Tylko właściciele i administratorzy organizacji mogą zarządzać Zabezpieczeniami AI. $t(organization.boundary.accessDeniedDescription)",
     "unavailableTitle": "Zabezpieczenia AI nie są włączone",
     "unavailable": "Kilo włącza Zabezpieczenia AI dla organizacji na życzenie. Skontaktuj się z {{supportEmail}}, a zespół Kilo włącza je dla Twojej organizacji.",
     "contactSupport": "Skontaktuj się z pomocą techniczną",
@@ -4950,87 +5350,23 @@
     "statusFailed": "Nie udało się zapisać.",
     "inputTitle": "Zabezpieczenia danych wejściowych",
     "inputDescription": "Skanuje wszystkie dane wejściowe za pomocą Enkrypt AI, w tym wyniki narzędzi. Gdy Enkrypt jest niedostępny, żądania są wysyłane bez skanowania zamiast być odrzucane.",
-    "outputTitle": "Zabezpieczenia danych wyjściowych",
-    "outputDescription": "Skanuje odpowiedzi za pomocą Enkrypt AI, zanim członkowie je otrzymają. Wyłączone, chyba że je włączysz.",
     "detectorsHint": "Blokuj odrzuca oznaczone żądanie. Tylko rejestruj zapisuje je bez opóźniania żądania.",
-    "detectorsHintOutput": "Blokuj powoduje niepowodzenie oznaczonej odpowiedzi. Tylko rejestruj zapisuje ją bez opóźniania odpowiedzi.",
+    "blockingDelayNotice": "Enkrypt ma ograniczoną szybkość i przepustowość, więc skanowanie z blokowaniem może opóźniać duże żądania lub żądania wysyłane w okresach dużego obciążenia.",
     "choiceLog": "Tylko rejestruj",
     "applyTo": "Zastosuj do",
     "applyToAllMembers": "Wszyscy członkowie",
-    "applyKiloDefault": "Zastosuj domyślne ustawienia Kilo",
     "invalidSavedTitle": "Nie można odczytać zapisanych ustawień detektora danych wejściowych",
-    "invalidSavedBody": "Żądania są blokowane, dopóki detektory danych wejściowych nie zostaną zapisane ponownie. Poniższe detektory zaczynają od domyślnych ustawień Kilo.",
-    "invalidSavedOutputTitle": "Nie można odczytać zapisanych ustawień detektora danych wyjściowych",
-    "invalidSavedOutputBody": "Odpowiedzi są wstrzymywane, dopóki detektory danych wyjściowych nie zostaną zapisane ponownie. Wybierz poniżej detektory danych wyjściowych.",
-    "blockingOutputNote": "Detektor danych wyjściowych blokujący wstrzymuje odpowiedź, dopóki Enkrypt nie sprawdzi jej w całości. Użyj opcji Tylko rejestruj, aby uniknąć opóźnienia.",
+    "invalidSavedBody": "Żądania są blokowane, dopóki detektory danych wejściowych nie zostaną zapisane ponownie.",
     "inputDetectorRequired": "Włącz co najmniej jeden detektor danych wejściowych.",
-    "outputDetectorRequired": "Włącz co najmniej jeden detektor danych wyjściowych.",
-    "rulesTooMany": "Dodaj maksymalnie {{max}} reguł.",
-    "ruleIdRequired": "Wprowadź identyfikator reguły.",
-    "ruleIdInvalid": "Identyfikator reguły może zawierać tylko litery, cyfry, kropki, myślniki i podkreślenia.",
-    "ruleTextRequired": "Opisz, czego reguła zabrania lub czego wymaga.",
-    "keywordTooLong": "Każde słowo kluczowe może mieć maksymalnie {{max}} znaków.",
-    "topicTooLong": "Każdy temat może mieć maksymalnie {{max}} znaków.",
-    "keywordsTooMany": "Dodaj maksymalnie {{max}} słów kluczowych.",
-    "topicsTooMany": "Dodaj maksymalnie {{max}} tematów.",
     "piiEntityRequired": "Wybierz co najmniej jeden typ danych do wykrycia.",
-    "keywordRequired": "Dodaj co najmniej jedno słowo kluczowe.",
-    "topicRequired": "Dodaj co najmniej jeden temat.",
-    "policyTextRequired": "Wpisz tekst polityki.",
-    "ruleRequired": "Dodaj co najmniej jedną regułę.",
-    "ruleIdDuplicate": "Każda reguła musi mieć własne ID.",
     "piiEntities": "Dane do wykrycia",
-    "keywordsLabel": "Słowa kluczowe",
-    "keywordsHint": "Jedno słowo kluczowe w wierszu.",
-    "topicsHint": "Jeden temat w wierszu.",
-    "policyFormat": "Format polityki",
-    "policyFormatRules": "Reguły strukturalne",
-    "policyFormatRulesDescription": "Jedna reguła na wymóg, z kategorią i poziomem istotności. Zalecane.",
-    "policyFormatText": "Tekst polityki",
-    "policyFormatTextDescription": "Wklej istniejącą politykę jako zwykły tekst.",
-    "rulesEmpty": "Brak reguł. Każda reguła opisuje jedną rzecz, której dane wejściowe nie mogą zawierać ani o którą nie mogą prosić.",
-    "addRule": "Dodaj regułę",
-    "ruleNumber": "Reguła {{number}}",
-    "ruleRemove": "Usuń regułę {{number}}",
-    "ruleIdLabel": "Identyfikator reguły",
-    "ruleNameLabel": "Nazwa (opcjonalnie)",
-    "ruleTextLabel": "Reguła",
-    "ruleRiskCategory": "Kategoria ryzyka",
-    "ruleApplicability": "Zakres",
-    "ruleFrameworks": "Standardy",
     "detector": {
       "promptInjection": {
         "label": "Wstrzyknięcie polecenia",
         "description": "Wykrywa próby nadpisania instrukcji lub złamania zabezpieczeń modelu."
       },
-      "policyViolation": {
-        "label": "Naruszenie polityki",
-        "description": "Oznacza dane wejściowe naruszające politykę organizacji zapisaną jako tekst lub reguły.",
-        "descriptionOutput": "Oznacza odpowiedzi naruszające politykę organizacji zapisaną jako tekst lub reguły."
-      },
       "pii": {
-        "label": "PII i sekrety",
-        "description": "Wykrywa dane osobowe, dane uwierzytelniające, adresy IP i adresy URL."
-      },
-      "keywords": {
-        "label": "Zabronione słowa kluczowe",
-        "descriptionOutput": "Wykrywa odpowiedzi zawierające dowolne wymienione słowo kluczowe."
-      },
-      "topics": {
-        "label": "Tematy",
-        "descriptionOutput": "Oznacza odpowiedzi dotyczące dowolnego wymienionego tematu."
-      },
-      "toxicity": {
-        "label": "Toksyczność",
-        "description": "Wykrywa toksyczny, obraźliwy, zagrażający lub nienawistny język."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Wykrywa treści seksualne lub inne nieodpowiednie w miejscu pracy."
-      },
-      "bias": {
-        "label": "Stronniczość",
-        "description": "Wykrywa stronniczy lub dyskryminujący język."
+        "label": "PII i sekrety"
       }
     },
     "pii": {
@@ -5041,44 +5377,12 @@
       "secrets": {
         "label": "Sekrety",
         "description": "Klucze API, tokeny, hasła."
-      },
-      "ipAddress": {
-        "label": "Adresy IP",
-        "description": "Adresy IPv4 i IPv6."
-      },
-      "url": {
-        "label": "Adresy URL",
-        "description": "Adresy internetowe."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bezpieczeństwo i oszustwa",
-      "safetyHarm": "Bezpieczeństwo i szkody",
-      "privacyDataProtection": "Prywatność i ochrona danych",
-      "brandReputationTrust": "Marka i reputacja",
-      "biasFairnessEthical": "Stronniczość i sprawiedliwość",
-      "legalIpLiability": "Odpowiedzialność prawna i z tytułu własności intelektualnej",
-      "productMisuse": "Niewłaściwe użycie produktu",
-      "performanceQuality": "Wydajność i jakość"
-    },
-    "applicability": {
-      "user": "Dane wejściowe użytkownika",
-      "userAssistant": "Dane wejściowe użytkownika i odpowiedzi"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "RODO",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt w sprawie sztucznej inteligencji UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funkcja dla przedsiębiorstw",
-    "enterpriseOnly": "Ta funkcja jest dostępna tylko dla przedsiębiorstw.",
+    "enterpriseOnly": "Dostawcy i modele to funkcja dostępna w planie Enterprise.",
     "readOnly": "Tylko właściciele i administratorzy organizacji mogą zmieniać te ustawienia.",
     "loadError": "Nie udało się załadować dostawców i modeli",
     "tabModels": "Modele",
@@ -5092,6 +5396,8 @@
     "providersDescription": "Wyłącz dostawcę, aby Kilo przestało kierować do niego żądania w tej organizacji.",
     "providersNeedCatalog": "Przełączniki dostawców pozostają tylko do odczytu, dopóki nie wczyta się pełny katalog modeli. Aby je edytować, dotknij przycisku Spróbuj ponownie powyżej.",
     "providersEmpty": "Żaden dostawca nie pasuje do tego wyszukiwania.",
+    "providersNone": "Żaden dostawca nie jest dostępny dla tej organizacji.",
+    "providersUnavailable": "Nie udało się załadować listy dostawców.",
     "allowAllShown": "Zezwól na wszystkie widoczne",
     "denyAllShown": "Zablokuj wszystkie widoczne",
     "gatewaysDescription": "Kilo kieruje żądania modeli przez Vercel AI Gateway lub OpenRouter. Wyłączona brama powoduje niepowodzenie tych żądań.",
@@ -5110,6 +5416,20 @@
       "eu": "Unia Europejska",
       "au": "Australia",
       "jp": "Japonia"
+    }
+  },
+  "settingsSearch": {
+    "placeholder": "Szukaj w preferencjach",
+    "noMatches": "Brak pasujących preferencji",
+    "emptyDescription": "Spróbuj innej nazwy preferencji lub słowa kluczowego.",
+    "resultsStatus": "Znalezione preferencje: {{resultCount}}",
+    "keywords": {
+      "signOut": "wyloguj|wylogowanie",
+      "appearance": "motyw|kolory|tryb ciemny",
+      "appUnlock": "biometria|twarz|odcisk palca",
+      "language": "język|tłumaczenie",
+      "notifications": "alerty|powiadomienia",
+      "privacy": "analityka|śledzenie|prywatność"
     }
   }
 }

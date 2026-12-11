@@ -1,7 +1,9 @@
+import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { z } from 'zod';
 import { ReasoningEffortSchema, type ReasoningEffort } from '@kilocode/db/schema-types';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { isGptOssModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -11,21 +13,37 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { OPENAI_CHATGPT_RECONNECT_MESSAGE, resolveOpenAiChatGptAccessToken } from './refresh';
+import { openAiChatGptConnectorGone } from './connector';
 import {
-  getOpenAiChatGptStoredConnection,
+  openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
+  readOpenAiChatGptStoredConnection,
   type OpenAiChatGptOwner,
   type OpenAiChatGptStoredConnection,
+  type OpenAiChatGptStoredConnectionDisabled,
+  type OpenAiChatGptStoredConnectionUnreadable,
 } from './store';
 import { isOpenAiModelServed } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
-import { OPENAI_CHATGPT_API_KEY_ENV, OPENAI_CHATGPT_API_URL } from './upstream';
+import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
 
 /**
  * Routing for the delegated "Sign in with ChatGPT" connection. When a person
  * has an enabled connection, an eligible OpenAI model is served by api.openai.com
  * on the delegated token instead of a managed gateway.
  */
+
+/**
+ * Shown on the organization's shared connection card when the person recorded
+ * as its connector is gone: the account row is missing, the account is
+ * soft-deleted or being deleted, or it holds no usable email. The row belongs
+ * to the organization, so an organization owner or admin reconnects it instead
+ * of losing it. Routing skips the shared row and falls back to the caller's own
+ * connection; only when that does not serve either does the organization's
+ * Kilo-credits fallback setting decide between Kilo's route and a refusal.
+ */
+export const OPENAI_CHATGPT_SHARED_RECONNECT_MESSAGE =
+  'The account that connected the shared-services ChatGPT connection for this organization is no longer available. An organization owner or admin can reconnect it.';
 
 /**
  * The delegated access token travels in its own upstream header. `extraHeaders`
@@ -131,7 +149,59 @@ export type OpenAiChatGptRoutingResult =
        */
       kind: 'reconnect';
       message: string;
+    }
+  | {
+      /**
+       * The person has an enabled connection for an eligible request, but the KMS service did
+       * not open it, such as during an outage. The request must fail: serving it through
+       * another billing path would spend Kilo credits instead of the ChatGPT plan.
+       */
+      kind: 'unreadable';
+    }
+  | {
+      /**
+       * An owner has a connection for an eligible request, but it cannot serve it and no later
+       * candidate served it; see `reportedReason`. Whether the request then takes Kilo's route
+       * is the owner's Kilo-credits fallback setting, which `getProvider` applies, except that a
+       * connection the owner turned off never blocks it.
+       */
+      kind: 'unservable';
+      reason: OpenAiChatGptUnservableReason;
     };
+
+/**
+ * Why a connection that exists for an eligible request cannot serve it:
+ * - `disabled`: turned off, or disabled after OpenAI rejected its tokens;
+ * - `not-connected`: the stored connection is not in the connected state, or it vanished or
+ *   turned unparseable between the eligibility read and the token refresh;
+ * - `refresh-failed`: the token refresh failed transiently;
+ * - `connector-gone`: the account that connected the organization's shared connection is gone.
+ */
+export type OpenAiChatGptUnservableReason =
+  | 'disabled'
+  | 'not-connected'
+  | 'refresh-failed'
+  | 'connector-gone';
+
+/**
+ * Which candidate's reason the result reports: a transient failure first, since a retry may then
+ * succeed, and a connection the owner turned off last, since it does not count as configured.
+ */
+const UNSERVABLE_REASON_RANK: Record<OpenAiChatGptUnservableReason, number> = {
+  'refresh-failed': 3,
+  'not-connected': 2,
+  'connector-gone': 2,
+  disabled: 1,
+};
+
+function reportedReason(
+  current: OpenAiChatGptUnservableReason | undefined,
+  next: OpenAiChatGptUnservableReason
+): OpenAiChatGptUnservableReason {
+  return current && UNSERVABLE_REASON_RANK[current] >= UNSERVABLE_REASON_RANK[next]
+    ? current
+    : next;
+}
 
 function isOpenAiChatGptModel(requestedModel: string): boolean {
   const model = requestedModel.trim().toLowerCase();
@@ -175,12 +245,15 @@ export async function getOpenAiChatGptCandidateModel(
  * connection falls back to the caller's own connection, which is the behavior
  * every existing caller has today.
  */
-function openAiChatGptOwnerCandidates(input: OpenAiChatGptRoutingInput): OpenAiChatGptOwner[] {
+export function openAiChatGptOwnerCandidates(
+  input: Pick<OpenAiChatGptRoutingInput, 'userId' | 'organizationId' | 'botId'>
+): OpenAiChatGptOwner[] {
   const owners: OpenAiChatGptOwner[] = [];
   if (input.botId && input.organizationId) {
     owners.push(openAiChatGptSharedServicesOwner(input.organizationId));
   }
-  if (input.userId) {
+  // An organization bot key is not a person: it never spends a member's own ChatGPT plan.
+  if (input.userId && !isOrganizationBot(input.botId)) {
     owners.push({ kiloUserId: input.userId, organizationId: input.organizationId ?? null });
   }
   return owners;
@@ -189,57 +262,140 @@ function openAiChatGptOwnerCandidates(input: OpenAiChatGptRoutingInput): OpenAiC
 /**
  * Whether a stored row may serve traffic. The payload's `status` mirrors a save
  * or a terminal failure, but a person can also disable the row through the
- * ordinary BYOK toggle, which leaves the payload saying `connected`. Both the
+ * connection card's switch, which leaves the payload saying `connected`. Both the
  * enable flag and a connected status must hold for the route to be eligible and
  * for the models list to carry the BYOK tag.
  */
-function isUsableStoredConnection(stored: OpenAiChatGptStoredConnection | null): boolean {
+function isUsableStoredConnection(
+  stored: OpenAiChatGptStoredConnection | null
+): stored is OpenAiChatGptStoredConnection {
   return stored?.isEnabled === true && stored.connection.status === 'connected';
 }
 
 /**
+ * A shared connector that cannot serve stays in that state until an owner or
+ * admin reconnects it, so the report describes one standing fact rather than an
+ * event. The shared report window keeps that fact visible without repeating it
+ * on every request, and bounds the keys it remembers.
+ */
+function logSharedConnectorGone(organizationId: string, connectorId: string): void {
+  const key = `openai-chatgpt-shared-connector-gone:${organizationId}:${connectorId}`;
+  if (!claimReportWindow(key, Date.now())) return;
+  logExceptInTest(
+    JSON.stringify({
+      type: 'openai_chatgpt_shared_connector_gone',
+      organizationId,
+      connectorId,
+    })
+  );
+}
+
+/**
+ * The owner's stored connection when it may serve traffic, `unreadable` when the KMS service did
+ * not open it, `disabled` when the row is disabled, or null. The shared-services connector rule
+ * applies here so routing and the models-list tag cannot disagree; only a caller that reports the
+ * condition passes `onSharedConnectorGone`.
+ */
+async function readServableStoredConnection(
+  owner: OpenAiChatGptOwner,
+  onSharedConnectorGone?: (organizationId: string, connectorId: string) => void
+): Promise<
+  | OpenAiChatGptStoredConnection
+  | OpenAiChatGptStoredConnectionUnreadable
+  | OpenAiChatGptStoredConnectionDisabled
+  | { kind: 'not-connected' }
+  | { kind: 'connector-gone' }
+  | null
+> {
+  const stored = await readOpenAiChatGptStoredConnection(owner);
+  if (!stored) return null;
+  // A disabled row has no payload, so neither the status nor the shared connector applies.
+  if ('kind' in stored && stored.kind === 'disabled') return stored;
+  // A row without a usable payload is a connection that is not connected.
+  if ('kind' in stored && stored.kind === 'invalid') return { kind: 'not-connected' };
+  if ('kind' in stored && stored.kind === 'unreadable') {
+    // The payload's status is unknown, so the enabled row counts as a connection that serves.
+    console.error(
+      '[openai-chatgpt] stored connection unreadable: %s (%s)',
+      stored.causeName,
+      openAiChatGptOwnerKey(owner)
+    );
+  } else if (!('kind' in stored) && !isUsableStoredConnection(stored)) {
+    return { kind: 'not-connected' };
+  }
+
+  if (owner.scope === 'shared_services' && (await openAiChatGptConnectorGone(stored))) {
+    onSharedConnectorGone?.(owner.organizationId, stored.createdBy);
+    return { kind: 'connector-gone' };
+  }
+
+  return stored;
+}
+
+/**
  * The upstream model one specific owner's connection would serve the request
- * with, or null when that connection is not eligible.
+ * with, `unreadable` when the KMS service did not open that connection,
+ * `disabled` when the connection is disabled, or null when that connection is
+ * not eligible. `disabled` is only reported for a request the connection would
+ * otherwise have been eligible for.
  */
 async function eligibleUpstreamModelForOwner(
   input: OpenAiChatGptRoutingInput,
   owner: OpenAiChatGptOwner
-): Promise<string | null> {
+): Promise<
+  | { kind: 'eligible'; upstreamModel: string }
+  | { kind: 'unreadable' }
+  | { kind: 'unservable'; reason: Exclude<OpenAiChatGptUnservableReason, 'refresh-failed'> }
+  | null
+> {
   const upstreamModel = await getOpenAiChatGptCandidateModel(
     input.request.kind,
     input.requestedModel
   );
   if (!upstreamModel) return null;
 
-  if (!(await isOpenAiModelServed(getEnvVariable(OPENAI_CHATGPT_API_KEY_ENV), upstreamModel))) {
+  if (!(await isOpenAiModelServed(upstreamModel))) {
     return null;
   }
 
-  const stored = await getOpenAiChatGptStoredConnection(owner);
-  return isUsableStoredConnection(stored) ? upstreamModel : null;
+  const stored = await readServableStoredConnection(owner, logSharedConnectorGone);
+  if (!stored) return null;
+  if ('kind' in stored) {
+    return stored.kind === 'unreadable'
+      ? { kind: 'unreadable' }
+      : { kind: 'unservable', reason: stored.kind };
+  }
+
+  return { kind: 'eligible', upstreamModel };
 }
 
 /**
  * The catalog model ids an enabled ChatGPT connection can serve, for the models
- * list's BYOK tag. Returns null when the person has no usable connection, so the
- * caller leaves the list untouched. The served-model gate is the same one
- * routing uses, so a model is tagged only when the delegated route can carry it.
+ * list's BYOK tag. Returns null when the usable connection is not there, so the
+ * caller leaves the list untouched: a person with no usable connection, or an
+ * organization's shared connection whose recorded connector is gone. The
+ * served-model gate is the same one routing uses, so a model is tagged only when
+ * the delegated route can carry it.
  */
 export async function getOpenAiChatGptByokModelIds(
   owner: OpenAiChatGptOwner,
   candidateModelIds: readonly string[]
 ): Promise<Set<string> | null> {
-  const stored = await getOpenAiChatGptStoredConnection(owner);
-  if (!isUsableStoredConnection(stored)) return null;
+  // Same order as routing: an unconfigured deployment cannot tag anything, so it
+  // must not read and decrypt the stored row to find that out.
+  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
 
-  const apiKey = getEnvVariable(OPENAI_CHATGPT_API_KEY_ENV);
-  if (apiKey.trim().length === 0) return null;
+  // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
+  // reads these ids as servable and must not pick a model only that connection serves.
+  const stored = await readServableStoredConnection(owner);
+  // A connection that cannot serve tags nothing, like a missing one.
+  if (!stored || 'kind' in stored) return null;
 
   const tagged = await Promise.all(
     candidateModelIds.map(async modelId => {
       const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
       if (!upstreamModel) return null;
-      return (await isOpenAiModelServed(apiKey, upstreamModel)) ? modelId : null;
+      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
     })
   );
   return new Set(tagged.filter((id): id is string => id !== null));
@@ -247,11 +403,15 @@ export async function getOpenAiChatGptByokModelIds(
 
 /**
  * Returns `models` with the ChatGPT-served ones marked BYOK-available, so the
- * model picker and the extension show the BYOK badge like pasted BYOK keys. The
- * list is returned unchanged when the person has no usable connection.
+ * model picker and the extension show the BYOK badge like pasted BYOK keys. A
+ * marked model comes back with `hasUserByokAvailable: true` and `isFree: false`,
+ * including one that already carried the badge; the constraint names `isFree`
+ * because this helper is one of the places that rewrites it. The list is
+ * returned unchanged when the person has no usable connection. The caller runs
+ * it after `addUserByokAvailability`.
  */
 export async function tagOpenAiChatGptByokModels<
-  T extends { id: string; hasUserByokAvailable?: boolean },
+  T extends { id: string; hasUserByokAvailable?: boolean; isFree?: boolean },
 >(owner: OpenAiChatGptOwner, models: T[]): Promise<T[]> {
   const byokModelIds = await getOpenAiChatGptByokModelIds(
     owner,
@@ -259,9 +419,9 @@ export async function tagOpenAiChatGptByokModels<
   );
   if (!byokModelIds) return models;
   return models.map(model =>
-    model.hasUserByokAvailable !== true && !byokModelIds.has(model.id)
-      ? model
-      : { ...model, hasUserByokAvailable: true, isFree: false }
+    model.hasUserByokAvailable === true || byokModelIds.has(model.id)
+      ? markByokAvailable(model)
+      : model
   );
 }
 
@@ -279,6 +439,48 @@ function normalizeReasoningEffort(
   if (parsed.success) return parsed.data;
   normalizations.add('reasoning_effort_removed');
   return undefined;
+}
+
+type ToolNamespaceLookup = {
+  topLevelNames: Set<string>;
+  namespaceByCallType: Record<'function' | 'custom', Map<string, string | null>>;
+};
+
+function indexToolNamespaces(tools: unknown[]): ToolNamespaceLookup {
+  const topLevelNames = new Set<string>();
+  const namespaceByCallType: ToolNamespaceLookup['namespaceByCallType'] = {
+    function: new Map(),
+    custom: new Map(),
+  };
+
+  for (const tool of tools) {
+    if (!isRecord(tool)) continue;
+    if (tool.type !== 'namespace') {
+      if (typeof tool.name === 'string') topLevelNames.add(tool.name);
+      continue;
+    }
+    if (typeof tool.name !== 'string' || !Array.isArray(tool.tools)) continue;
+
+    const functionNames = new Set<string>();
+    const customNames = new Set<string>();
+    for (const nestedTool of tool.tools) {
+      if (!isRecord(nestedTool) || typeof nestedTool.name !== 'string') continue;
+      if (nestedTool.type === 'function') functionNames.add(nestedTool.name);
+      else if (nestedTool.type === 'custom') customNames.add(nestedTool.name);
+    }
+
+    for (const [callType, names] of [
+      ['function', functionNames],
+      ['custom', customNames],
+    ] as const) {
+      const lookup = namespaceByCallType[callType];
+      for (const name of names) {
+        lookup.set(name, lookup.has(name) ? null : tool.name);
+      }
+    }
+  }
+
+  return { topLevelNames, namespaceByCallType };
 }
 
 function normalizeInputItems(
@@ -302,6 +504,8 @@ function normalizeInputItems(
   });
   body.input = normalizedInput;
 
+  let toolNamespaces: ToolNamespaceLookup | undefined;
+
   for (const item of normalizedInput) {
     if (!isRecord(item)) continue;
 
@@ -316,28 +520,12 @@ function normalizeInputItems(
       typeof item.name === 'string' &&
       Array.isArray(body.tools)
     ) {
+      toolNamespaces ??= indexToolNamespaces(body.tools);
       const toolType = item.type === 'function_call' ? 'function' : 'custom';
-      if (
-        body.tools.some(
-          tool => isRecord(tool) && tool.type !== 'namespace' && tool.name === item.name
-        )
-      ) {
-        continue;
-      }
-      const namespaces = body.tools.flatMap(tool =>
-        isRecord(tool) &&
-        tool.type === 'namespace' &&
-        typeof tool.name === 'string' &&
-        Array.isArray(tool.tools) &&
-        tool.tools.some(
-          nestedTool =>
-            isRecord(nestedTool) && nestedTool.type === toolType && nestedTool.name === item.name
-        )
-          ? [tool.name]
-          : []
-      );
-      if (namespaces.length === 1) {
-        item.namespace = namespaces[0];
+      if (toolNamespaces.topLevelNames.has(item.name)) continue;
+      const namespace = toolNamespaces.namespaceByCallType[toolType].get(item.name);
+      if (namespace !== undefined && namespace !== null) {
+        item.namespace = namespace;
         normalizations.add('tool_namespace_added');
       }
     }
@@ -371,7 +559,8 @@ export function buildOpenAiChatGptProvider(
   apiKey: string,
   accessToken: string,
   upstreamModel: string,
-  owner?: OpenAiChatGptOwner
+  owner?: OpenAiChatGptOwner,
+  credentialKeyId?: string
 ): Provider | null {
   if (apiKey.trim().length === 0) return null;
 
@@ -379,6 +568,7 @@ export function buildOpenAiChatGptProvider(
     type: OPENAI_CHATGPT_PROVIDER_ID,
     inferenceProviderId: OPENAI_CHATGPT_PROVIDER_ID,
     ...(owner ? { chatGptOwner: owner } : {}),
+    ...(credentialKeyId ? { chatGptCredentialKeyId: credentialKeyId } : {}),
     apiUrl: OPENAI_CHATGPT_API_URL,
     apiUrlOverrides: {},
     disableUrlSuffix: false,
@@ -477,35 +667,72 @@ export function buildOpenAiChatGptProvider(
 /**
  * Resolves the ChatGPT connection as a provider, a reconnect requirement, or
  * null when the request is not eligible or cannot be served. A `reconnect`
- * result is returned when the person's enabled credential is terminally dead:
- * the request must fail readably instead of silently running on another billing
- * path. Callers keep the standard abuse and organization policy checks
+ * result is returned when the person's enabled credential is terminally dead
+ * and the deployment can serve the route at all: the request must fail readably
+ * instead of silently running on another billing path. An `unreadable` result is
+ * returned for the same reason when the KMS service cannot open the connection
+ * or seal its refreshed tokens, such as during an outage. An `unservable` result is returned
+ * when an owner has a connection for an eligible request that cannot serve it and no later
+ * candidate served it; `getProvider` then refuses the request or takes Kilo's route, as the
+ * owner's Kilo-credits fallback setting says. Null means no owner has a connection for the
+ * request, which is then not a ChatGPT request at all. Without the partner key the deployment
+ * is not configured for token sharing, so it returns null without consulting any stored
+ * credential.
+ * Callers keep the standard abuse and organization policy checks
  * (`bypassAccessCheck: false`), but skip the zero-balance paid-model block:
  * the ChatGPT plan pays for the request, not Kilo credits.
  */
 export async function checkOpenAiChatGptByok(
   input: OpenAiChatGptRoutingInput
 ): Promise<OpenAiChatGptRoutingResult | null> {
+  const apiKey = await readOpenAiChatGptPartnerKey();
+  // Without the partner key the deployment cannot serve a delegated request at
+  // all, so the request takes the ordinary gateway route without reading or
+  // refreshing the stored connection.
+  if (apiKey === null) return null;
+
   const candidates = openAiChatGptOwnerCandidates(input);
+  let unservable: OpenAiChatGptUnservableReason | undefined;
 
   for (const owner of candidates) {
-    const upstreamModel = await eligibleUpstreamModelForOwner(input, owner);
-    if (!upstreamModel) continue;
+    const eligibility = await eligibleUpstreamModelForOwner(input, owner);
+    if (!eligibility) continue;
+    // A connection that cannot serve lets a later candidate (the caller's own connection after the
+    // organization's shared one) take the request: that is one BYOK route failing over to another.
+    if (eligibility.kind === 'unservable') {
+      unservable = reportedReason(unservable, eligibility.reason);
+      continue;
+    }
+    // The connection would take the request, so a later candidate must not take it instead.
+    if (eligibility.kind === 'unreadable') return { kind: 'unreadable' };
+    const { upstreamModel } = eligibility;
 
     const outcome = await resolveOpenAiChatGptAccessToken(owner);
 
-    // A terminally dead credential must fail readably instead of falling back
-    // to the next connection or another billing path.
     if (outcome.kind === 'terminal') {
       return { kind: 'reconnect', message: OPENAI_CHATGPT_RECONNECT_MESSAGE };
     }
-    // `no_connection` and a transient `failed` refresh keep the existing route,
-    // and let a later candidate (the caller's own connection) be tried.
-    if (outcome.kind !== 'access_token') continue;
+    if (outcome.kind === 'kms_unavailable') return { kind: 'unreadable' };
+    // The row read as connected a moment ago, so `no_connection` means it changed or its payload
+    // is unparseable. Both, and a transient `failed` refresh, let a later candidate be tried.
+    if (outcome.kind === 'no_connection') {
+      unservable = reportedReason(unservable, 'not-connected');
+      continue;
+    }
+    if (outcome.kind === 'failed') {
+      unservable = reportedReason(unservable, 'refresh-failed');
+      continue;
+    }
 
-    const apiKey = getEnvVariable(OPENAI_CHATGPT_API_KEY_ENV);
-    const provider = buildOpenAiChatGptProvider(apiKey, outcome.accessToken, upstreamModel, owner);
-    // A missing partner key is a deployment-wide misconfiguration.
+    // The key is present, so this never returns null; the guard stays because the
+    // builder's type admits it, and it keeps the ordinary route if that changes.
+    const provider = buildOpenAiChatGptProvider(
+      apiKey,
+      outcome.accessToken,
+      upstreamModel,
+      owner,
+      outcome.credentialKeyId
+    );
     if (!provider) return null;
 
     return {
@@ -517,5 +744,5 @@ export async function checkOpenAiChatGptByok(
     };
   }
 
-  return null;
+  return unservable ? { kind: 'unservable', reason: unservable } : null;
 }

@@ -64,7 +64,7 @@ function claudeThinking(modelID: string | null | undefined): ClaudeThinking | un
   const versionFirst =
     /claude-(\d+)(?:[.-](\d{1,2}))?-(opus|sonnet|haiku|fable|mythos)(?:[.@-]|$)/i.exec(modelID);
   // A version-first id such as `claude-3-7-sonnet-...` also contains a family segment after the
-  // version; prefer the parse that names the family before the version.
+  // version; prefer the version-first parse, which reads 3.7 instead of the trailing date.
   const version = versionFirst
     ? { family: versionFirst[3], major: versionFirst[1], minor: versionFirst[2] }
     : familyFirst

@@ -65,7 +65,7 @@
       "Type": "String",
       "Default": "",
       "Description": "Optional IAM permissions boundary ARN attached to the stack controller and proxy roles.",
-      "AllowedPattern": "(arn:aws:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+)?"
+      "AllowedPattern": "(arn:aws:iam::(aws|[0-9]{12}):policy/[A-Za-z0-9+=,.@_/-]+)?"
     }
   },
   "Resources": {

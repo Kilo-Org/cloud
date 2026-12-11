@@ -106,7 +106,7 @@ it('derives the controller role ARN that the template creates', () => {
 it('builds a v2 Change Set command that preserves every customer-chosen parameter', () => {
   const cmd = buildAwsEc2ChangeSetCommand({
     region: 'us-east-1',
-    stackName: 'kilo-77bf6226b2b44513bc34b72d160563da',
+    stackName: 'kilo-test-stack',
     templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
   });
   expect(cmd).toContain('aws cloudformation create-change-set');
@@ -122,7 +122,7 @@ it('builds a v2 Change Set command that preserves every customer-chosen paramete
 
   const boundedCmd = buildAwsEc2ChangeSetCommand({
     region: 'us-east-1',
-    stackName: 'kilo-77bf6226b2b44513bc34b72d160563da',
+    stackName: 'kilo-test-stack',
     templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
     preservePermissionsBoundary: true,
   });

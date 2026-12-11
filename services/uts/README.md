@@ -1005,7 +1005,7 @@ organization a request names against the subject itself.
 - A refused gate writes at most one `ai.kilo.uts.gate.refused` row per grant, or per browser
   session, per minute.
 - `POST /internal/authority/membership-removed` (scope `uts:authority.sync`, workload `web`)
-  applies Web's membership change for one organization, `{ subject, org_id, change, notify }`.
+  applies Web's membership change for one organization, `{ operation_id, actor, source_version, subject, org_id, change, notify }`.
   `removed` revokes the member's PATs, first-party and third-party grants, workflow grants,
   sandbox grants and runtime delegations bound to that organization, and publishes their feed
   entries; credentials of other organizations and personal ones stay. `removed` and `demoted`

@@ -92,20 +92,23 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
-      if (runtime !== undefined) {
-        const entries = await runtime.store.revoke(input);
-        if (entries.length !== 0 && (await runtime.publish(entries)) !== 'published')
-          return temporarilyUnavailable();
+      const personalEntries = runtime === undefined ? [] : await runtime.store.revoke(input);
+      const botRevoked =
+        deps.botRuntime === undefined ? { entries: [] } : await deps.botRuntime.store.revoke(input);
+      if (
+        runtime !== undefined &&
+        personalEntries.length !== 0 &&
+        (await runtime.publish(personalEntries)) !== 'published'
+      ) {
+        return temporarilyUnavailable();
       }
-      if (deps.botRuntime !== undefined) {
-        const revoked = await deps.botRuntime.store.revoke(input);
-        if (
-          revoked === null ||
-          (revoked.entries.length !== 0 &&
-            (await deps.botRuntime.publish(revoked.entries)) !== 'published')
-        ) {
-          return temporarilyUnavailable();
-        }
+      if (
+        deps.botRuntime !== undefined &&
+        (botRevoked === null ||
+          (botRevoked.entries.length !== 0 &&
+            (await deps.botRuntime.publish(botRevoked.entries)) !== 'published'))
+      ) {
+        return temporarilyUnavailable();
       }
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

@@ -104,6 +104,15 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
         claims.scope === 'kilo-gateway:inference' &&
         claims.act?.sub === 'cloud-agent-next' &&
         claims.req === 'cloud-agent-next')
+  )
+  .refine(
+    claims =>
+      claims.dlg === undefined ||
+      (claims.aud === 'kilo-gateway' &&
+        claims.scope === 'kilo-gateway:inference' &&
+        claims.act?.sub === 'cloud-agent-next' &&
+        claims.req === undefined &&
+        claims.workflow_root === undefined)
   );
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 

@@ -1166,20 +1166,14 @@ const SCOPE_LABELS: ReadonlyMap<string, string> = new Map([
   [KILO_API_AUTO_ROUTING_READ_SCOPE, 'Read Kilo Auto Routing settings'],
   [KILO_API_AUTO_ROUTING_WRITE_SCOPE, 'Change Kilo Auto Routing settings'],
   [AUTO_ROUTING_UTS_SCOPES.decide, 'Use Kilo Auto Routing'],
-  [AUTO_ROUTING_UTS_SCOPES.evalPlan, 'Use Kilo Auto Routing'],
-  [AUTO_ROUTING_UTS_SCOPES.evalCase, 'Use Kilo Auto Routing'],
-  [AUTO_ROUTING_UTS_SCOPES.evalResult, 'Use Kilo Auto Routing'],
+  [AUTO_ROUTING_UTS_SCOPES.evalPlan, 'Run Kilo Auto Routing evaluations'],
+  [AUTO_ROUTING_UTS_SCOPES.evalCase, 'Run Kilo Auto Routing evaluations'],
+  [AUTO_ROUTING_UTS_SCOPES.evalResult, 'Run Kilo Auto Routing evaluations'],
 ]);
 
 /** The line a confirm page shows for one scope: its plain-English label when known, else the scope itself. */
 function scopeLabel(scope: string): string {
-  const label =
-    SCOPE_LABELS.get(scope) ??
-    (scope.startsWith('auto-routing:')
-      ? scope.endsWith('.write')
-        ? 'Change Kilo Auto Routing settings'
-        : 'Use Kilo Auto Routing'
-      : undefined);
+  const label = SCOPE_LABELS.get(scope);
   return label === undefined ? `<code>${escapeHtml(scope)}</code>` : escapeHtml(label);
 }
 

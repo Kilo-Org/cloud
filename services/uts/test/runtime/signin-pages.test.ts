@@ -1547,8 +1547,10 @@ describe('lazy import refusal', () => {
         [
           'kilo-api:permission-policy.read',
           'session-sync:grants.exchange',
-          'auto-routing:decide',
-          'auto-routing:eval-case.read',
+          'auto-routing:custom-router.decide',
+          'auto-routing:custom-router.eval-plan',
+          'auto-routing:custom-router.eval-case',
+          'auto-routing:future.unknown',
         ],
         {
           organizationId: orgId,
@@ -1562,7 +1564,9 @@ describe('lazy import refusal', () => {
       expect(html).toContain('<li>Read organization rules and settings</li>');
       expect(html).toContain('<li>Sync chat sessions across your devices</li>');
       expect(html).toContain('<li>Use Kilo Auto Routing</li>');
-      expect(html.match(/Use Kilo Auto Routing/g)).toHaveLength(1);
+      expect(html).toContain('<li>Run Kilo Auto Routing evaluations</li>');
+      expect(html.match(/Run Kilo Auto Routing evaluations/g)).toHaveLength(1);
+      expect(html).toContain('<li><code>auto-routing:future.unknown</code></li>');
       expect(html).not.toContain('kilo-api:permission-policy.read');
       expect(html).toContain(
         '<details><summary>Sign-in destination: <code>127.0.0.1:50276</code></summary><p>The app receives the sign-in at <code>http://127.0.0.1:50276/callback</code>.</p></details>'

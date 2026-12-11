@@ -9,6 +9,7 @@ import {
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono, type Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { createMiddleware } from 'hono/factory';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
@@ -33,6 +34,7 @@ import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
 import { readHostedShareTranscript } from './services/hosted-share';
+import { describeDbFailure } from './util/db-failure';
 import {
   resolveSessionShareToken,
   ShareLookupUnavailableError,
@@ -130,6 +132,32 @@ const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
 const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>();
 
 export const app = new Hono<AppEnv>();
+
+/**
+ * The one place that decides what an uncaught request failure reports. Hono's
+ * default handler prints the error itself, and a Drizzle failure prints the SQL
+ * and its bound parameters, which quote session and user identifiers. Log the
+ * redacted failure class and SQLSTATE instead. `routePath` is the route pattern,
+ * so no identifier from the request reaches the line.
+ */
+export function logUnhandledRequestFailure(
+  error: unknown,
+  request: { method: string; routePath: string }
+): void {
+  console.error({
+    event: 'unhandled_request_error',
+    method: request.method,
+    route: request.routePath,
+    ...describeDbFailure(error),
+  });
+}
+
+app.onError((error, c) => {
+  // An HTTPException is a deliberate answer (a body limit, an auth challenge), not a failure.
+  if (error instanceof HTTPException) return error.getResponse();
+  logUnhandledRequestFailure(error, { method: c.req.method, routePath: c.req.routePath });
+  return c.text('Internal Server Error', 500);
+});
 
 const resourceMetadataSchema = z.object({
   resource: z.string(),

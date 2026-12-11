@@ -3011,6 +3011,28 @@ describe('window check', () => {
       'sts: deploy token window check skipped Custom Domains',
       expect.anything()
     );
+
+    // Once Custom Domains recovers, the next list still compares against the last good snapshot
+    // (not treated as a first list).
+    cloudflare.setDomainsStatus(200);
+    const target = cloudflare.domains.find(d => d.hostname === 'bouncer.example.invalid');
+    if (target === undefined) throw new Error('missing domain fixture');
+    target.service = 'hijacked-after-refusal';
+    const fourth = issued((await mint()).result);
+    expect((await revoke(fourth.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const recovered = (await deployTokenEvents('unexpected_domain')).map(
+      event => event.data.attributes
+    );
+    expect(recovered).toHaveLength(5);
+    expect(recovered[4]).toMatchObject({
+      hostname: 'bouncer.example.invalid',
+      service: 'hijacked-after-refusal',
+      previousService: 'evil-worker',
+      firstListOfDomains: false,
+      tokenIds: [third.tokenId, fourth.tokenId],
+    });
   });
 
   it('audits a Worker deleted since the previous complete script list, but not from a list that dropped scripts', async () => {

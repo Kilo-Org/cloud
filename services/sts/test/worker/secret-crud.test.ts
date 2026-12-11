@@ -4001,7 +4001,11 @@ describe('secret-crud serve flow', () => {
       override: { SECRET_CRUD_SUPER_ADMINS: 'admin-2' },
       reason: 'approver_revoked',
     },
-    { name: 'policy no longer declares the target', override: null, reason: null },
+    {
+      name: 'policy no longer declares the target',
+      override: null,
+      reason: 'folder_not_canonical_owner',
+    },
   ])(
     'entitlement re-check: a claimed write never reaches Infisical once $name, and frees the key',
     async ({ override, reason }) => {
@@ -4065,15 +4069,13 @@ describe('secret-crud serve flow', () => {
         d
       );
       SecretCrudDO.policyIndexOverride = policiesIndex;
-      expect(result).toMatchObject(
-        reason === null ? { status: 'refused' } : { status: 'refused', reason }
-      );
+      expect(result).toMatchObject({ status: 'refused', reason });
       expect(written).not.toHaveBeenCalled();
       // The ledger failed the claim itself: the key is free at once, not after the grace.
       const row = await stub.target({ requestId, staffSub: 'requester-serve', now: Date.now() });
       expect(row).toMatchObject({
         status: 'failed',
-        failureCode: result.status === 'refused' ? result.reason : 'unexpected',
+        failureCode: reason,
       });
       d.ledger = stub;
       expect((await submit()).status).toBe('ok');

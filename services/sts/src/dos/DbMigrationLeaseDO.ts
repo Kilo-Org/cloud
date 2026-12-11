@@ -451,26 +451,43 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       // Its confirmed drop retries above: giving up would report a role that is gone, and a drop
       // now would only repeat the write that already succeeded.
       if (this.#pendingDropFor(row.slot) !== null) continue;
-      // A caller's drop of a lease already given up on (`unconfirmed`) is not given up on again:
-      // that would only repeat the `unconfirmed` audit, so it keeps retrying on its backoff.
-      if (
-        row.state !== 'unconfirmed' &&
-        now >= row.expiresAt + DB_MIGRATION_LEASE_DROP_CLEANUP_MS
-      ) {
-        // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
-        // drop, and that no drop in flight owns, may be given up on.
-        if (this.#dropping.has(row.leaseId)) continue;
-        const current = this.#rowForSlot(row.slot);
-        if (current === undefined || current.dropCause === null) continue;
-        const caller = this.#dropCaller(current);
-        if (!(await this.#markUnconfirmed(current, caller, now))) continue;
-        console.error('sts: db migration lease drop unconfirmed past 24h window; check pg_roles', {
-          workload: current.workload,
-          target: current.target,
-          leaseId: current.leaseId,
-          roleName: current.roleName,
-        });
-        continue;
+      // Past the 24h cleanup window, stop retrying so the row can be pruned and the alarm does not
+      // wake hourly forever. A caller's drop of an already-`unconfirmed` lease gets at least one
+      // attempt (`dropAttempts === 0`), then clears its schedule without repeating the `unconfirmed`
+      // audit event.
+      if (now >= row.expiresAt + DB_MIGRATION_LEASE_DROP_CLEANUP_MS) {
+        if (row.state === 'unconfirmed') {
+          if (row.dropAttempts > 0) {
+            if (this.#dropping.has(row.leaseId)) continue;
+            this.#db
+              .update(schema.dbMigrationLease)
+              .set({ dropCause: null, dropRetryAt: null })
+              .where(
+                and(
+                  eq(schema.dbMigrationLease.slot, row.slot),
+                  isNotNull(schema.dbMigrationLease.dropCause)
+                )
+              )
+              .run();
+            this.#clearRevoker(row.slot);
+            continue;
+          }
+        } else {
+          // The snapshot is stale after earlier drops in this alarm: only a row that still owes a
+          // drop, and that no drop in flight owns, may be given up on.
+          if (this.#dropping.has(row.leaseId)) continue;
+          const current = this.#rowForSlot(row.slot);
+          if (current === undefined || current.dropCause === null) continue;
+          const caller = this.#dropCaller(current);
+          if (!(await this.#markUnconfirmed(current, caller, now))) continue;
+          console.error('sts: db migration lease drop unconfirmed past 24h window; check pg_roles', {
+            workload: current.workload,
+            target: current.target,
+            leaseId: current.leaseId,
+            roleName: current.roleName,
+          });
+          continue;
+        }
       }
       await this.#dropOnce(row.slot, row.leaseId);
     }

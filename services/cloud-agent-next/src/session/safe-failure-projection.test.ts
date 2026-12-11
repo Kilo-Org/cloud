@@ -267,6 +267,29 @@ describe('confirmed account quota', () => {
     expect(classifyAssistantFailure(safeError)).toEqual(failure);
   });
 
+  it('reads an explicit provider quota code from the error body', () => {
+    expect(
+      classifyAssistantFailure({
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          responseBody: JSON.stringify({
+            error: {
+              message:
+                'You exceeded your current quota, please check your plan and billing details.',
+              type: 'insufficient_quota',
+              code: 'insufficient_quota',
+            },
+          }),
+        },
+      })
+    ).toEqual({
+      reason: 'account_quota_exceeded',
+      providerOwnership: 'unknown',
+      safeMessage: ACCOUNT_QUOTA_MESSAGE,
+    });
+  });
+
   it.each([
     ['a bare 429', { name: 'APIError', data: { statusCode: 429 } }],
     [

@@ -399,7 +399,57 @@ function classifySdkStatus(source: unknown): CloudAgentAssistantFailureReason | 
  * message. The frame sanitizer bounds the body elsewhere; the read is bounded
  * again here so a large body is never parsed.
  */
-const GATEWAY_ERROR_BODY_MAX_LENGTH = 4096;
+const BOUNDED_ERROR_BODY_MAX_LENGTH = 4096;
+
+/**
+ * Bounded provider `code`/`type` values that name an exhausted quota rather
+ * than a transient per-minute rate limit. The value is accepted only from these
+ * exact fields: a provider that only returns an HTTP 429 stays unattributed.
+ */
+const PROVIDER_QUOTA_CODES: ReadonlySet<string> = new Set(['insufficient_quota']);
+
+type BoundedErrorBodyEvidence = {
+  errorType: string | undefined;
+  accountQuota: boolean;
+};
+
+function hasProviderQuotaCode(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    (typeof record.code === 'string' && PROVIDER_QUOTA_CODES.has(record.code)) ||
+    (typeof record.type === 'string' && PROVIDER_QUOTA_CODES.has(record.type))
+  );
+}
+
+function parseBoundedErrorBody(body: string): BoundedErrorBodyEvidence | undefined {
+  if (body.length === 0 || body.length > BOUNDED_ERROR_BODY_MAX_LENGTH) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  return {
+    errorType: typeof record.error_type === 'string' ? record.error_type : undefined,
+    // The gateway's own allowance marker, or an explicit provider quota code.
+    accountQuota:
+      record.account_quota === true ||
+      hasProviderQuotaCode(record) ||
+      hasProviderQuotaCode(record.error),
+  };
+}
+
+/**
+ * True when an HTTP error body carries a confirmed account quota: the gateway's
+ * allowance marker or an explicit provider quota code. Used by the native error
+ * adapter, which sees the runtime's `response.body` but not the typed failure.
+ */
+export function hasAccountQuotaBodyEvidence(body: string | undefined): boolean {
+  return body !== undefined && parseBoundedErrorBody(body)?.accountQuota === true;
+}
 
 function classifyGatewayOrigin(
   errorType: string | undefined
@@ -414,40 +464,22 @@ function classifyGatewayOrigin(
   }
 }
 
-function readGatewayErrorBody(
-  source: unknown
-): { errorType: string | undefined; accountQuota: boolean } | undefined {
+function readGatewayErrorBody(source: unknown): BoundedErrorBodyEvidence | undefined {
   if (typeof source !== 'object' || source === null || !('data' in source)) return undefined;
   const data = source.data;
   if (typeof data !== 'object' || data === null || !('responseBody' in data)) return undefined;
   const body = data.responseBody;
-  if (
-    typeof body !== 'string' ||
-    body.length === 0 ||
-    body.length > GATEWAY_ERROR_BODY_MAX_LENGTH
-  ) {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== 'object' || parsed === null) return undefined;
-  const record = parsed as Record<string, unknown>;
-  return {
-    errorType: typeof record.error_type === 'string' ? record.error_type : undefined,
-    accountQuota: record.account_quota === true,
-  };
+  if (typeof body !== 'string') return undefined;
+  return parseBoundedErrorBody(body);
 }
 
 /**
- * Only two bounded producers say a quota is confirmed: the gateway's marker on
- * its own account-allowance refusal, and the native runtime's quota tokens.
- * Everything else, including an HTTP 429 from a provider, stays unattributed.
+ * Three bounded signals confirm a quota: the gateway's own allowance marker or
+ * an explicit provider quota code in the error body, and the native runtime's
+ * quota tokens. Everything else, including an HTTP 429 from a provider, stays
+ * unattributed.
  */
-function hasExplicitAccountQuota(source: unknown, accountQuotaBodyMarker: boolean): boolean {
+function hasExplicitAccountQuota(source: unknown, accountQuotaBodyEvidence: boolean): boolean {
   if (
     typeof source === 'object' &&
     source !== null &&
@@ -457,7 +489,7 @@ function hasExplicitAccountQuota(source: unknown, accountQuotaBodyMarker: boolea
   ) {
     return true;
   }
-  return accountQuotaBodyMarker;
+  return accountQuotaBodyEvidence;
 }
 
 function classifyAssistantFailureText(message: string): CloudAgentAssistantFailureReason {

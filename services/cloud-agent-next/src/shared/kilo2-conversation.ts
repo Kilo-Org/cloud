@@ -7,7 +7,14 @@ import { tokenUsageSchema } from './token-usage';
 
 const timestamp = z.number().finite();
 const model = z.object({ id: z.string(), providerID: z.string(), variant: z.string().optional() });
-const error = z.object({ type: z.string(), message: z.string(), status: z.number().optional() });
+const error = z.object({
+  type: z.string(),
+  message: z.string(),
+  status: z.number().optional(),
+  // The runtime keeps the provider or gateway HTTP body of a failed request
+  // here. A reader checks only a bounded quota marker in it.
+  response: z.object({ body: z.string() }).optional(),
+});
 /** Native tool results carry files by URI, including stored media references. */
 export const kilo2FileContentSchema = z
   .object({

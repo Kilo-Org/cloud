@@ -2288,7 +2288,7 @@ describe('secret-crud serve flow', () => {
     // batch and schedules the alarm; bounded alarm ticks finish the remaining rows.
     await freshStub.secretCrudDeliveryTail('__warm__', NOW);
     let alarmsRun = 0;
-    while (alarmsRun < 20 && (await runDurableObjectAlarm(freshStub))) {
+    while (alarmsRun < 25 && (await runDurableObjectAlarm(freshStub))) {
       alarmsRun += 1;
       if ((await freshStub.secretCrudDeliveryTail('__warm__', NOW)).scannedAll) break;
     }

@@ -198,28 +198,49 @@ export class AuditLog {
     }
     return this.storage.transactionSync(() => {
       const checkpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
-      const rows = this.db
-        .select({ seq: auditEvent.seq, event: auditEvent.event })
-        .from(auditEvent)
-        .where(gt(auditEvent.seq, checkpoint))
-        .orderBy(asc(auditEvent.seq))
-        .limit(maxRows)
-        .all();
+      // Stream rows lazily from SQLite so hitting `maxKeys` stops reading and decoding
+      // further payloads. Rows already indexed atomically by live deliveries advance the
+      // checkpoint without re-decoding or consuming backfill key budget.
+      const cursor = this.storage.sql.exec<{
+        seq: number;
+        event: string;
+        already_indexed: number;
+      }>(
+        `SELECT a.seq, a.event,
+          EXISTS(SELECT 1 FROM bundle_delivered_key k WHERE k.seq = a.seq) AS already_indexed
+         FROM audit_event a
+         WHERE a.seq > ?
+         ORDER BY a.seq ASC
+         LIMIT ?`,
+        checkpoint,
+        maxRows
+      );
       let scanned = checkpoint;
       let indexedKeys = 0;
-      let processedRows = 0;
-      for (const row of rows) {
-        if (processedRows > 0 && indexedKeys >= maxKeys) {
+      let fetchedRows = 0;
+      let indexedRows = 0;
+      for (const row of cursor) {
+        fetchedRows += 1;
+        if (row.already_indexed !== 0) {
+          scanned = row.seq;
+          continue;
+        }
+        const parsed: unknown = JSON.parse(row.event);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          throw new Error('malformed audit event');
+        }
+        // `projectBundleDeliveredKeys` validates `type` and every `data.attributes` field at runtime.
+        const projected = projectBundleDeliveredKeys(parsed as AuditEvent);
+        if (indexedRows > 0 && indexedKeys + projected.length > maxKeys) {
           kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
           return { done: false, checkpoint: scanned, indexedKeys };
         }
-        const projected = projectBundleDeliveredKeys(row.event);
         this.insertDeliveredKeys(row.seq, projected);
         indexedKeys += projected.length;
         scanned = row.seq;
-        processedRows += 1;
+        indexedRows += 1;
       }
-      if (rows.length < maxRows) {
+      if (fetchedRows < maxRows) {
         const high = this.producerHighSeq();
         kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
         return { done: true, checkpoint: high, indexedKeys };

@@ -1648,35 +1648,60 @@ describe('bundle delivered key index (B2-M01)', () => {
     expect(await checkpoint(stub)).toBe(1);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await checkpoint(stub)).toBe(2);
+    expect((await stub.secretCrudDeliveryTail('GIANT_0', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('GIANT_1199', 0)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('TAIL_KEY', 0)).deliveriesNamingKey).toBe(1);
   });
 
-  it('stops alarm backfill after the wall-time budget expires and schedules a follow-up alarm', async () => {
-    const stub = getBundleStub(env, config, 'o11y');
-    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
-    await read(stub);
-    await runInDurableObject(stub, async (instance, state) => {
-      let fakeNow = Date.now();
-      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-      const backfillSpy = vi
-        .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
-        .mockImplementation(() => {
-          fakeNow += 2_000;
-          return { done: false, checkpoint: 1, indexedKeys: 10 };
-        });
-      try {
-        await state.storage.deleteAlarm();
-        await instance.alarm();
-        // Exceeded the 1,500 ms wall budget on slice 1, so slices 2..5 do not run in this alarm.
-        expect(backfillSpy).toHaveBeenCalledTimes(1);
-        expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
-        const nextAlarm = await state.storage.getAlarm();
-        expect(nextAlarm).not.toBeNull();
-        expect(nextAlarm! - fakeNow).toBeLessThanOrEqual(1_500);
-      } finally {
-        backfillSpy.mockRestore();
-        nowSpy.mockRestore();
+  it('checks the next row projection before inserting so multi-key deliveries do not overshoot the budget', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    // 5 deliveries x 256 keys = 1,280 keys: 3 rows fit in the 1,000-key startup budget (768 <= 1,000),
+    // while row 4 would push the slice to 1,024 > 1,000 and must be deferred to the alarm.
+    const batchSecrets = Array.from({ length: 256 }, (_, i) => `BATCH_KEY_${i}:1`);
+    const batchSources = Array.from({ length: 256 }, () => 'own');
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 5 }, () => ({
+        attributes: { secrets: batchSecrets, sources: batchSources },
+        createdAt: now,
+      }))
+    );
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(3);
+    expect(await indexRows(stub)).toHaveLength(768);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await checkpoint(stub)).toBe(5);
+    expect(await indexRows(stub)).toHaveLength(1_280);
+  });
+
+  it('skips rows already indexed by live deliveries without charging backfill key budget', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    const now = Date.now();
+    const secrets = Array.from({ length: 100 }, (_, i) => `LIVE_KEY_${i}:1`);
+    const sources = Array.from({ length: 100 }, () => 'own');
+    // Seed 1 unindexed legacy row followed by 15 rows that already have index rows (simulating live appends).
+    await seedDeliveries(
+      stub,
+      Array.from({ length: 16 }, () => ({
+        attributes: { secrets, sources },
+        createdAt: now,
+      }))
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      for (let seq = 2; seq <= 16; seq += 1) {
+        state.storage.sql.exec(
+          `INSERT INTO bundle_delivered_key (seq, key, own_folder) VALUES (?, 'LIVE_KEY_0', 1)`,
+          seq
+        );
       }
+    });
+    // Total keys across 16 rows would be 1,600 (> 1,000 startup cap), but only seq 1 needs indexing (100 keys),
+    // so startup sweeps through all 16 rows in a single pass instead of stalling behind live traffic.
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(16);
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBeUndefined();
     });
   });
 });

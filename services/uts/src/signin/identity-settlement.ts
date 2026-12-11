@@ -407,13 +407,16 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
+  // The policy decision was read before the lock. The account's mailbox is the gate, so its
+  // current domain proves the decision still applies; a change (or an account the read did not
+  // find) is a retry, never an admission on the stale answer. A WorkOS sign-in checks it too, so a
+  // `required: false` read before a concurrent mailbox move never skips the check below.
+  if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
+    throw authorityUnavailable();
   if (identity.provider === 'workos' && sso.required) {
     // The account's primary domain requires SSO: only an identity from that organization's own
     // WorkOS organization and connection is its SSO. A WorkOS identity linked through another
-    // organization's connection is not. A decision read for another account or domain than the
-    // locked row is a retry.
-    if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
-      throw authorityUnavailable();
+    // organization's connection is not.
     if (
       !proofMatches(sso.domainAuthority ?? { kind: 'absent' }, {
         connection: identity.connectionId,
@@ -424,16 +427,9 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     }
   }
-  if (identity.provider !== 'workos') {
-    // The policy decision was read before the lock. The account's mailbox is the gate, so its
-    // current domain proves the decision still applies; a change (or an account the read did not
-    // find) is a retry, never an admission on the stale answer.
-    if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
-      throw authorityUnavailable();
-    if (sso.required) {
-      await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
-      return { outcome: 'sso_required' };
-    }
+  if (identity.provider !== 'workos' && sso.required) {
+    await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
+    return { outcome: 'sso_required' };
   }
   await tx
     .update(m)

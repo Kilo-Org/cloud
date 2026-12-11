@@ -53,6 +53,7 @@ const ALLOWANCES = {
   email_code_entry: 10,
   passkey_sign_in_verify: 10,
   passkey_session_challenge: 10,
+  passkey_session_verify: 10,
   native_token: 10,
   secret_crud_lookup: 10,
   signup_card_read: 10,
@@ -83,6 +84,7 @@ export type AnonymousWrite =
   | 'email_code_entry'
   | 'passkey_sign_in_verify'
   | 'passkey_session_challenge'
+  | 'passkey_session_verify'
   | 'native_token'
   | 'secret_crud_lookup'
   | 'signup_card_read';
@@ -106,6 +108,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   email_code_entry: 'email_code_entry',
   passkey_sign_in_verify: 'passkey_sign_in_verify',
   passkey_session_challenge: 'passkey_session_challenge',
+  passkey_session_verify: 'passkey_session_verify',
   native_token: 'native_token',
   secret_crud_lookup: 'secret_crud_lookup',
   signup_card_read: 'signup_card_read',

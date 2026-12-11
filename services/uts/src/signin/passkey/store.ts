@@ -126,7 +126,14 @@ async function insertChallenge(
 ) {
   // A session ceremony keeps at most one challenge outstanding: a new one spends the session's
   // earlier issued challenges of the same ceremony, so repeated option calls cannot pile up rows.
+  // The session row is locked first, so concurrent option calls of one session run one at a time
+  // and each sees the challenge the previous one issued.
   if (sessionId !== null) {
+    await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(eq(browserSessions.id, sessionId))
+      .for('no key update');
     await tx
       .update(c)
       .set({ status: 'consumed', consumedAt: now })

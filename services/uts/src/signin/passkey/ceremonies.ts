@@ -389,14 +389,14 @@ export async function handlePasskeyVerify(request: Request, deps: SignInDeps): P
   const body = await readSameOriginJson(request, VerifyRequestSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
   // Every cheap refusal runs before the store opens a connection: an anonymous sign-in counts in
-  // its own window (each one can reach Web's resolver), and a session ceremony needs its cookie
-  // and a decodable challenge first.
+  // its own window (each one can reach Web's resolver), and a session ceremony counts in another,
+  // then needs its cookie and a decodable challenge.
+  const limited = anonymousWriteRefusal(
+    requestNetwork(request).clientIp,
+    body.ceremony === 'sign_in' ? 'passkey_sign_in_verify' : 'passkey_session_verify'
+  );
+  if (limited !== null) return limited;
   if (body.ceremony === 'sign_in') {
-    const limited = anonymousWriteRefusal(
-      requestNetwork(request).clientIp,
-      'passkey_sign_in_verify'
-    );
-    if (limited !== null) return limited;
     if ((await challengeHashOf(body.response.response.clientDataJSON)) === null)
       return refused('unknown_challenge');
     return await inStore(deps, store => verifySignIn(request, body, deps, store));

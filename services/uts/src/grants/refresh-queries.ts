@@ -203,12 +203,16 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       /**
        * Seconds until a rotated token may rotate again: a family that already rotated waits 30
        * seconds between rotations, so a client cannot loop refreshes into unbounded rotated-token
-       * and audit rows. Null when the token may rotate now (or has never rotated).
+       * and audit rows. Null when the token may rotate now (or has never rotated). The tombstone
+       * read goes through the `family_expires_at` index, which a rotation copies from its family,
+       * so it touches only this family's tombstones instead of scanning the table.
        */
       rotationRetryAfter: sql<
         number | null
       >`case when ${thirdPartyRefreshTokens.issuedAt} > now() - interval '30 seconds'
-        and exists (select 1 from ${thirdPartyRotatedTokens} where ${thirdPartyRotatedTokens.familyId} = ${thirdPartyGrantFamilies.id})
+        and exists (select 1 from ${thirdPartyRotatedTokens}
+          where ${thirdPartyRotatedTokens.familyExpiresAt} = ${thirdPartyGrantFamilies.expiresAt}
+            and ${thirdPartyRotatedTokens.familyId} = ${thirdPartyGrantFamilies.id})
         then greatest(1, ceil(extract(epoch from ${thirdPartyRefreshTokens.issuedAt} + interval '30 seconds' - now())))::int end`,
       expiresAt: thirdPartyGrantFamilies.expiresAt,
       deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})::text`,

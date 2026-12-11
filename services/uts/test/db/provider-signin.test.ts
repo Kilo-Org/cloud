@@ -2314,6 +2314,36 @@ describe('email sign-in', () => {
     expect(sendLimitAddress(`+${local}@example.com`)).toBe(`+${local}@example.com`);
   });
 
+  it('counts dotted and googlemail spellings of one Gmail mailbox against one send limit', async () => {
+    expect(sendLimitAddress('a.b+1@gmail.com')).toBe('ab@gmail.com');
+    expect(sendLimitAddress('ab+2@googlemail.com')).toBe('ab@gmail.com');
+    expect(sendLimitAddress('a.b@example.com')).toBe('a.b@example.com');
+    const local = randomBytes(5).toString('hex');
+    const spellings = [
+      `${local.slice(0, 2)}.${local.slice(2)}+1@gmail.com`,
+      `${local}+2@googlemail.com`,
+      `${local.slice(0, 4)}.${local.slice(4)}@gmail.com`,
+      `${local}@googlemail.com`,
+      `${local}@gmail.com`,
+      `${local.slice(0, 1)}.${local.slice(1)}+3@googlemail.com`,
+    ];
+    const sent = [];
+    for (const spelling of spellings) sent.push((await sendEmail(spelling)).result);
+    expect(sent.map(result => result.outcome === 'stored' && result.withCode)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+    const limits = await owner.query<{ sent_in_hour: number }>(
+      `SELECT sent_in_hour FROM uts.email_code_limits WHERE email_hash = $1`,
+      [keyed('kilo-uts-email', `${local}@gmail.com`)]
+    );
+    expect(limits.rows).toEqual([{ sent_in_hour: 5 }]);
+  });
+
   it('reuses the already enrolled email method after code or link redemption', async () => {
     const email = address();
     const accountId = await accountWithEmailMethod(email);

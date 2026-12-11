@@ -188,7 +188,9 @@ export async function exchangeWidget(
     outcome: 'issued',
     subjectId: parent.accountId,
     orgId,
-    ssoOrganizationId: parent.ssoOrganizationId,
+    // The session's SSO organization belongs to the parent's organization: a widget minted for
+    // another organization (or none) never pairs that organization with it.
+    ssoOrganizationId: parent.orgId === orgId ? parent.ssoOrganizationId : null,
     orgRole: role,
     authTime: new Date(parent.authTime),
     amr: parent.amr,

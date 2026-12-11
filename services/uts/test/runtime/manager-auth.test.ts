@@ -127,7 +127,7 @@ describe('manager login key', () => {
     }
   });
 
-  it('shares one in-flight key-set read among concurrent misses (B3-24)', async () => {
+  it('lets concurrent misses poll the one key-set read in flight instead of reading again (B3-24)', async () => {
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const jwks = vi.fn(async () => {
       await gate;

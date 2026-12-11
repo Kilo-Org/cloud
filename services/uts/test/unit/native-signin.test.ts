@@ -1096,38 +1096,44 @@ describe('native sign-in token', () => {
     );
   });
 
-  it('reports a wrong code without issuing anything', async () => {
-    const provider = fakeProviderStore({
-      localSignInOwner: async () => 'account-1',
-      verifyEmailCode: async () => ({
-        outcome: 'invalid_code',
-        entriesLeft: 3,
-        returnTo: '/signin/done',
-        bound: false,
-      }),
-    });
-    const grants = fakeGrants();
-    const result = await call(
-      nativeDeps({
-        grants,
-        providerStore: provider.store,
-        email: EMAIL_METHOD,
-        config: EMAIL_CONFIG,
-      }),
-      UTS_NATIVE_SIGNIN_TOKEN_PATH,
-      tokenBody({ method: 'email_otp', email: EMAIL, code: '000000' })
-    );
-    expect(result).toMatchObject({
-      status: 400,
-      body: { error: 'invalid_code', entries_left: 3 },
-    });
-    expect(grants.calls).toHaveLength(0);
-    // The app holds no browser binder and follows no stored path.
-    expect(provider.calls.find(call => call.method === 'verifyEmailCode')?.input[0]).toMatchObject({
-      binderHashes: [],
-      redeemOnly: true,
-    });
-  });
+  it.each([
+    [false, { error: 'invalid_code', error_description: 'that code is not right' }],
+    [true, { error: 'invalid_code', error_description: 'that code is not right', entries_left: 3 }],
+  ])(
+    'reports a wrong code (bound %s) without issuing anything, with entries left only for a bound code',
+    async (bound, body) => {
+      const provider = fakeProviderStore({
+        localSignInOwner: async () => 'account-1',
+        verifyEmailCode: async () => ({
+          outcome: 'invalid_code',
+          entriesLeft: 3,
+          returnTo: '/signin/done',
+          bound,
+        }),
+      });
+      const grants = fakeGrants();
+      const result = await call(
+        nativeDeps({
+          grants,
+          providerStore: provider.store,
+          email: EMAIL_METHOD,
+          config: EMAIL_CONFIG,
+        }),
+        UTS_NATIVE_SIGNIN_TOKEN_PATH,
+        tokenBody({ method: 'email_otp', email: EMAIL, code: '000000' })
+      );
+      // An unbound miss and an unbound wrong guess answer the same body (B3-03).
+      expect(result).toEqual(expect.objectContaining({ status: 400, body }));
+      expect(grants.calls).toHaveLength(0);
+      // The app holds no browser binder and follows no stored path.
+      expect(
+        provider.calls.find(call => call.method === 'verifyEmailCode')?.input[0]
+      ).toMatchObject({
+        binderHashes: [],
+        redeemOnly: true,
+      });
+    }
+  );
 
   it('reads the challenge before the ID token, so a spent challenge never reaches a verifier (B3-11)', async () => {
     const provider = fakeProviderStore({ readFlow: async () => null });
@@ -1143,6 +1149,32 @@ describe('native sign-in token', () => {
     );
     // Google is not configured here: verifying the token first would answer method_unavailable.
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(provider.calls.map(call => call.method)).toEqual(['readFlow']);
+  });
+
+  it('lets one completion of a challenge run at a time in the isolate', async () => {
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+    const { promise: reading, resolve: readStarted } = Promise.withResolvers<void>();
+    const provider = fakeProviderStore({
+      readFlow: async () => {
+        readStarted();
+        await gate;
+        return null;
+      },
+    });
+    const deps = nativeDeps({ providerStore: provider.store });
+    const body = tokenBody({
+      method: 'google',
+      id_token: 'not.a.token',
+      challenge_id: 'C'.repeat(43),
+      challenge: 'D'.repeat(43),
+    });
+    const first = call(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+    await reading;
+    const replay = await call(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+    expect(replay).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    open();
+    expect(await first).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect(provider.calls.map(call => call.method)).toEqual(['readFlow']);
   });
 

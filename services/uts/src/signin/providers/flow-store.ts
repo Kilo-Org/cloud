@@ -196,10 +196,13 @@ export async function startFlow(
   if (input.intent.kind === 'link') {
     const live = await liveBrowserSession(tx, input.intent.sessionTokenHash);
     if (!live) return { outcome: 'no_session' };
+    // The pass row is locked through the insert, so concurrent starts on one pass run one at a
+    // time and the supersession below leaves exactly one issued flow.
     const pass = await tx
       .select({ id: g.id })
       .from(g)
-      .where(linkPass(input.intent.gatePassId, live.accountId, live.id));
+      .where(linkPass(input.intent.gatePassId, live.accountId, live.id))
+      .for('update');
     if (pass.length === 0) {
       await auditSessionGateRefusal(
         tx,

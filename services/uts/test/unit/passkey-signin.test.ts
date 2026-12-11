@@ -243,6 +243,33 @@ describe('passkey sign-in', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('limits session ceremony verifications per writer before the store opens', async () => {
+    const assertion = await assertionOf();
+    const store = fakeSignIn({});
+    const stepUp = {
+      ...assertion.body,
+      ceremony: 'step_up' as const,
+      response: {
+        ...assertion.body.response,
+        response: { ...assertion.body.response.response, clientDataJSON: 'e30' },
+      },
+    };
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handlePasskeyVerify(
+        pageJson('/signin/passkey/verify', stepUp, {
+          cookie: 'A'.repeat(43),
+          clientIp: '198.51.100.83',
+        }),
+        store.deps
+      );
+      statuses.push(response.status);
+    }
+    expect(statuses.slice(0, 10).every(status => status === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(store.calls).toEqual([]);
+  });
+
   it('limits session ceremony challenges per writer before the session read (B3-13)', async () => {
     const store = fakeSignIn({
       createChallenge: async () => ({ outcome: 'created', registration: null, passkeys: [] }),

@@ -879,6 +879,9 @@ type SettledSession = {
   amr: readonly string[];
 };
 
+/** Challenges whose native token completion is in flight in this isolate, by state hash. */
+const settlingChallenges = new Set<string>();
+
 /**
  * The browser session one method's sign-in starts, through the pages' own statements: the flow
  * consume for Apple and Google, the code check for the email, the assertion for the passkey.
@@ -897,51 +900,64 @@ async function settleIdentity(
     if (idToken.length === 0) return refusal('invalid_grant', 'the identity token is empty');
     const stateHash = await sha256(challengeId);
     const binderHash = await sha256(challenge);
-    // The challenge is read before the ID token is verified: a used or unknown challenge never
-    // reaches the provider's keys or Web's resolver.
-    const live = await deps.methods.store(store => store.readFlow(stateHash, binderHash, method));
-    if (live === null) return refusal('invalid_grant', 'the challenge is unknown, used or expired');
-    const identity = await oidcIdentity(
-      deps.methods.settings,
-      deps.attestation,
-      method,
-      idToken,
-      await nonceOf(challenge)
-    );
-    if (identity instanceof Response) return identity;
-    const sessionToken = randomCredential();
-    const sessionTokenHash = await sha256(sessionToken);
-    const result = await deps.methods.store(async store => {
-      const expectedAccount = await resolvedAccount(
-        deps,
-        store,
-        method,
-        identity.subject,
-        identity.email,
-        identity.emailProven,
-        identity.profile?.clientId,
-        new Date().toISOString()
-      );
-      if (typeof expectedAccount === 'object') {
-        // A refusal no retry of this proof can change spends the challenge, so one challenge
-        // cannot ask the resolver again.
-        if (expectedAccount.terminal) await store.consumeFlow(stateHash, binderHash, method);
-        return expectedAccount.refusal;
+    const key = base64url(stateHash);
+    // One completion per challenge in this isolate: a concurrent replay of the same challenge
+    // never reaches the provider's keys or Web's resolver beside the first.
+    if (settlingChallenges.has(key)) {
+      return refusal('invalid_grant', 'the challenge is unknown, used or expired');
+    }
+    settlingChallenges.add(key);
+    try {
+      // The challenge is read before the ID token is verified: a used or unknown challenge never
+      // reaches the provider's keys or Web's resolver.
+      const live = await deps.methods.store(store => store.readFlow(stateHash, binderHash, method));
+      if (live === null) {
+        return refusal('invalid_grant', 'the challenge is unknown, used or expired');
       }
-      return await store.completeFlow({
-        environment: deps.config.environment,
-        stateHash,
-        binderHash,
-        provider: method,
-        identity,
-        sessionTokenHash,
-        network,
-        ...(expectedAccount === undefined ? {} : { expectedAccount }),
+      const identity = await oidcIdentity(
+        deps.methods.settings,
+        deps.attestation,
+        method,
+        idToken,
+        await nonceOf(challenge)
+      );
+      if (identity instanceof Response) return identity;
+      const sessionToken = randomCredential();
+      const sessionTokenHash = await sha256(sessionToken);
+      const result = await deps.methods.store(async store => {
+        const expectedAccount = await resolvedAccount(
+          deps,
+          store,
+          method,
+          identity.subject,
+          identity.email,
+          identity.emailProven,
+          identity.profile?.clientId,
+          new Date().toISOString()
+        );
+        if (typeof expectedAccount === 'object') {
+          // A refusal no retry of this proof can change spends the challenge, so one challenge
+          // cannot ask the resolver again.
+          if (expectedAccount.terminal) await store.consumeFlow(stateHash, binderHash, method);
+          return expectedAccount.refusal;
+        }
+        return await store.completeFlow({
+          environment: deps.config.environment,
+          stateHash,
+          binderHash,
+          provider: method,
+          identity,
+          sessionTokenHash,
+          network,
+          ...(expectedAccount === undefined ? {} : { expectedAccount }),
+        });
       });
-    });
-    if (result instanceof Response) return result;
-    if (result.outcome !== 'signed_in') return flowRefusal(result.outcome);
-    return settledSessionOf(result.signedIn);
+      if (result instanceof Response) return result;
+      if (result.outcome !== 'signed_in') return flowRefusal(result.outcome);
+      return settledSessionOf(result.signedIn);
+    } finally {
+      settlingChallenges.delete(key);
+    }
   }
   if (method === 'email_otp') {
     const email = mailAddress(body.email);
@@ -974,9 +990,13 @@ async function settleIdentity(
         redeemOnly: true,
       });
       if (verified.outcome === 'invalid_code') {
-        return refusal('invalid_code', 'that code is not right', {
-          entries_left: verified.entriesLeft,
-        });
+        // A wrong guess at an unbound code answers as a miss does: no count of entries left
+        // tells a guesser that a code is waiting for the address.
+        return refusal(
+          'invalid_code',
+          'that code is not right',
+          verified.bound ? { entries_left: verified.entriesLeft } : {}
+        );
       }
       if (verified.outcome === 'code_locked') {
         return refusal('code_locked', 'the code is exhausted; request a new email', {

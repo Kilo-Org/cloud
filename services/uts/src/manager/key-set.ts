@@ -34,10 +34,17 @@ let held: HeldKeySet | null = null;
 let signedLogins = 0;
 
 /**
- * The isolate's one key-set read in flight per environment: concurrent misses await it instead of
- * each asking the key object. It resolves to plain data only and never rejects.
+ * The isolate's key-set read in flight per environment, as plain data: a concurrent miss polls
+ * `held` for a short while instead of asking the key object too. It never awaits another request's
+ * promise, which workerd may cancel with that request.
  */
-const reading = new Map<string, Promise<HeldKeySet>>();
+const reading = new Map<string, { startedAt: number }>();
+
+/** How long a miss waits for another request's read before it reads the key object itself. */
+const JOIN_DEADLINE_MS = 2_000;
+
+/** How often a waiting miss looks at `held` again. */
+const JOIN_POLL_MS = 10;
 
 /** Drops the isolate's key-set read; tests only. */
 export function resetManagerKeySet(): void {
@@ -84,19 +91,26 @@ function heldResponse(entry: HeldKeySet): Response {
  * so the key that login created is served at once.
  */
 export async function managerKeySet(env: Env, config: UtsConfig): Promise<Response> {
-  if (held !== null && held.environment === config.environment && held.expiresAt > Date.now()) {
-    return heldResponse(held);
-  }
   const environment = config.environment;
-  let read = reading.get(environment);
-  if (read === undefined) {
-    const started = readKeySet(env, config).finally(() => {
-      if (reading.get(environment) === started) reading.delete(environment);
-    });
-    read = started;
-    reading.set(environment, read);
+  const fresh = () =>
+    held !== null && held.environment === environment && held.expiresAt > Date.now() ? held : null;
+  const cached = fresh();
+  if (cached !== null) return heldResponse(cached);
+  const other = reading.get(environment);
+  if (other !== undefined && Date.now() - other.startedAt < JOIN_DEADLINE_MS) {
+    while (reading.get(environment) === other && Date.now() - other.startedAt < JOIN_DEADLINE_MS) {
+      await scheduler.wait(JOIN_POLL_MS);
+    }
+    const joined = fresh();
+    if (joined !== null) return heldResponse(joined);
   }
-  return heldResponse(await read);
+  const slot = { startedAt: Date.now() };
+  reading.set(environment, slot);
+  try {
+    return heldResponse(await readKeySet(env, config));
+  } finally {
+    if (reading.get(environment) === slot) reading.delete(environment);
+  }
 }
 
 /** One read of the key object, kept in `held` unless a login signed while it was in flight. */

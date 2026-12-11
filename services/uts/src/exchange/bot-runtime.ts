@@ -269,7 +269,7 @@ export function botRuntimeDelegations(
                 sql`coalesce(${leases.automationSource}->>'subject', ${workflowGrants.accountId})`
               )
             )
-            .leftJoin(sourceRow, eq(sourceRow.grantId, leases.workGrantId))
+            .innerJoin(sourceRow, eq(sourceRow.grantId, leases.workGrantId))
             .leftJoin(parentGrant, eq(parentGrant.id, sourceRow.parentGrantId))
             .where(
               and(
@@ -278,11 +278,12 @@ export function botRuntimeDelegations(
                 isNull(leases.revokedAt),
                 gt(leases.deadline, sql`clock_timestamp()`),
                 eq(workflowGrants.status, 'active'),
+                eq(sourceRow.environment, environment),
                 eq(accounts.status, 'active'),
                 eq(principalAccount.status, 'active'),
                 or(
                   isNull(accounts.revokedBefore),
-                  sql`${accounts.revokedBefore} < least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
+                  sql`${accounts.revokedBefore} < ${workflowGrants.createdAt}`
                 ),
                 or(
                   isNull(principalAccount.revokedBefore),
@@ -299,7 +300,19 @@ export function botRuntimeDelegations(
                     .where(
                       and(
                         eq(revocations.kind, 'subject'),
-                        sql`${revocations.subjectId} in (${accounts.id}, ${principalAccount.id})`,
+                        eq(revocations.subjectId, accounts.id),
+                        sql`${revocations.revokedBefore} >= ${workflowGrants.createdAt}`
+                      )
+                    )
+                ),
+                notExists(
+                  db
+                    .select()
+                    .from(revocations)
+                    .where(
+                      and(
+                        eq(revocations.kind, 'subject'),
+                        eq(revocations.subjectId, principalAccount.id),
                         sql`${revocations.revokedBefore} >= least(${leases.launchIssuedAt}, ${workflowGrants.createdAt})`
                       )
                     )

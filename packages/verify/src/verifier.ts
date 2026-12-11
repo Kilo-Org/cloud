@@ -465,18 +465,19 @@ function utsTrustFor(uts: {
     cache = { withBootstrap: new WeakMap() };
     byRevocation.set(uts.revocation, cache);
   }
+  const bootstrapSource = uts.bootstrap ?? null;
   const found =
-    uts.bootstrap === undefined ? cache.withoutBootstrap : cache.withBootstrap.get(uts.bootstrap);
+    bootstrapSource === null ? cache.withoutBootstrap : cache.withBootstrap.get(bootstrapSource);
   if (found !== undefined) return found;
   const keySet = createKeySetCache(uts.jwks, 'uts');
   const feed = createRevocationFeed(uts.revocation, (kid, now) => keySet.feedKey(kid, now));
   const trust: UtsTrust = {
     keySet,
     feed,
-    bootstrap: uts.bootstrap === undefined ? null : createBootstrap(uts.bootstrap, keySet, feed),
+    bootstrap: bootstrapSource === null ? null : createBootstrap(bootstrapSource, keySet, feed),
   };
-  if (uts.bootstrap === undefined) cache.withoutBootstrap = trust;
-  else cache.withBootstrap.set(uts.bootstrap, trust);
+  if (bootstrapSource === null) cache.withoutBootstrap = trust;
+  else cache.withBootstrap.set(bootstrapSource, trust);
   return trust;
 }
 

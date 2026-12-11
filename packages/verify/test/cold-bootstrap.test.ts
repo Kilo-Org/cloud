@@ -66,16 +66,25 @@ describe('offline bearer checks before the cold UTS bootstrap', () => {
   it('refuses wrong algorithm, missing kid, wrong typ, and header extension without a fetch', async () => {
     const encode = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
     const sig = Buffer.alloc(64, 1).toString('base64url');
-    const body = encode(utsClaims());
-    const cases: Array<[Record<string, unknown>, string]> = [
-      [{ alg: 'HS256', typ: 'at+jwt', kid: h.uts.kid }, 'algorithm'],
-      [{ alg: 'EdDSA', typ: 'at+jwt' }, 'kid_missing'],
-      [{ alg: 'EdDSA', typ: 'JWT', kid: h.uts.kid }, 'type'],
-      [{ alg: 'EdDSA', typ: 'at+jwt', kid: h.uts.kid, crit: ['exp'] }, 'header_extension'],
+    const cases: Array<[Record<string, unknown>, Record<string, unknown>, string]> = [
+      [{ alg: 'HS256', typ: 'at+jwt', kid: h.uts.kid }, utsClaims(), 'algorithm'],
+      [{ alg: 'EdDSA', typ: 'at+jwt' }, utsClaims(), 'kid_missing'],
+      [{ alg: 'EdDSA', typ: 'JWT', kid: h.uts.kid }, utsClaims(), 'type'],
+      [
+        { alg: 'EdDSA', typ: 'at+jwt', kid: h.uts.kid, crit: ['exp'] },
+        utsClaims(),
+        'header_extension',
+      ],
+      [
+        { alg: 'EdDSA', typ: 'at+jwt', kid: h.uts.kid },
+        { ...utsClaims(), iss: 'https://other.example' },
+        'issuer',
+      ],
+      [{ alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-2026-01' }, utsClaims(), 'not_token_key'],
     ];
-    for (const [hdr, reason] of cases) {
+    for (const [hdr, claims, reason] of cases) {
       expect(
-        await h.verifier.verify(bearer(`${encode(hdr)}.${body}.${sig}`), route, h.ctx)
+        await h.verifier.verify(bearer(`${encode(hdr)}.${encode(claims)}.${sig}`), route, h.ctx)
       ).toMatchObject({ ok: false, status: 401, reason });
       expectNoFetch();
     }

@@ -160,6 +160,9 @@ it('inspects without consuming and issues only once', async () => {
       })
     )
   ).toBeNull();
+  expect(
+    await store.drizzle(db => verifyPreviewSession(db, cookieHash, binding.host, null, null))
+  ).toBeNull();
   expect(await read('other.preview.example:8443')).toBeNull();
   await owner.query(
     "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",

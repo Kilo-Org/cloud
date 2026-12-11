@@ -367,10 +367,6 @@ export async function createRuntimeDelegation(
   return settleDelegationAnswer(response, { requireDelegationId: true });
 }
 
-/**
- * Renew one stored delegation. The issuer keeps the original deadline and rechecks the live grant;
- * the answer is a fresh inference token and never a new delegation handle.
- */
 type DelegationOperationInput =
   | { delegationId: string; signal: AbortSignal; fetchTimeoutMs?: undefined }
   | { delegationId: string; signal?: AbortSignal; fetchTimeoutMs: number };
@@ -381,6 +377,10 @@ function fetchSignalFor(input: DelegationOperationInput): AbortSignal {
   return input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
 }
 
+/**
+ * Renew one stored delegation. The issuer keeps the original deadline and rechecks the live grant;
+ * the answer is a fresh inference token and never a new delegation handle.
+ */
 export async function renewRuntimeDelegation(
   call: RuntimeDelegationCall,
   input: DelegationOperationInput

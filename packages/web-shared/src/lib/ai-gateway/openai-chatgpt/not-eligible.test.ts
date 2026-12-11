@@ -14,6 +14,7 @@ import { isChatGptUserNotEligible, probeOpenAiChatGptEligibility } from './eligi
 import {
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
+  hasEnabledOpenAiChatGptConnectionRow,
   markOpenAiChatGptNotEligible,
   readOpenAiChatGptStoredConnection,
   saveOpenAiChatGptConnection,
@@ -250,6 +251,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
       await expect(readPayloadColumns()).resolves.toEqual({ envelope: null, isEnabled: true });
       await expect(getOpenAiChatGptConnection(owner)).resolves.toBeNull();
       await expect(readOpenAiChatGptStoredConnection(owner)).resolves.toEqual({ kind: 'invalid' });
+      await expect(hasEnabledOpenAiChatGptConnectionRow(owner)).resolves.toBe(true);
     });
 
     it('clears a credential the refusal names without decrypting it under the row lock', async () => {

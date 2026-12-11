@@ -388,6 +388,19 @@ export async function getOpenAiChatGptStoredConnectionFromPrimary(
   return await getStoredConnection(db, owner);
 }
 
+/**
+ * Whether the owner has an enabled row on the primary, whatever its payload holds. The status
+ * router asks this only when the payload did not open: an enabled row without a usable payload,
+ * such as one whose refused credential was cleared during a KMS outage, still blocks the requests
+ * it would serve, so it must be reported as needing a reconnect rather than as no connection.
+ */
+export async function hasEnabledOpenAiChatGptConnectionRow(
+  owner: OpenAiChatGptOwner
+): Promise<boolean> {
+  const row = await readOpenAiChatGptConnectionRow(db, owner);
+  return row?.is_enabled === true;
+}
+
 async function getStoredConnection(
   fromDb: OpenAiChatGptDatabase,
   owner: OpenAiChatGptOwner

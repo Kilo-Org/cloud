@@ -200,22 +200,31 @@ const sessionAttachEnvSchema = z
     message: RESERVED_ENV_VARS_MESSAGE,
   });
 
+/**
+ * Branch selection shared by the route spec, a workspace root and an attach
+ * payload. `branch` is absent when the session works on the repository default
+ * branch; `requestedBranch` keeps the branch asked for at admission, so the
+ * auto-commit main/master guard does not treat an observed switch as consent.
+ */
+export const branchSelectionFields = {
+  branch: z.string().min(1).max(256).optional(),
+  requestedBranch: z.string().min(1).max(256).optional(),
+  /** `working`: the generated branch; `default`: the repository default; `observed`: the branch the agent switched to. */
+  branchMode: z.enum(['working', 'default', 'observed']).optional(),
+  /** Stacked workspace base branch, when the session starts from one. */
+  baseBranch: z.string().min(1).max(256).optional(),
+  baseSha: z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+    .optional(),
+};
+
 export const sessionAttachPayloadSchema = z
   .object({
     captureNativeRuntimeId: z.literal(true).optional(),
     snapshotIdentity: z.string().min(1).max(512).optional(),
     directory: z.string().min(1).max(1024).optional(),
-    branch: z.string().min(1).max(256).optional(),
-    /** The branch asked for at admission; the auto-commit guard reads it. */
-    requestedBranch: z.string().min(1).max(256).optional(),
-    branchMode: z.enum(['working', 'default', 'observed']).optional(),
-    /** Stacked workspace base: the branch the working branch starts from. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    /** The resolved commit the working branch starts from. */
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
     kilo: z
       .object({
         scopeId: z.string().min(1).max(256),

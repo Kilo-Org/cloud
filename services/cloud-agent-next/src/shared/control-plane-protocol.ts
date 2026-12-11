@@ -18,7 +18,11 @@ import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
-import { gitAuthorSchema, sessionAttachMcpServersSchema } from './sandbox-control-protocol.js';
+import {
+  branchSelectionFields,
+  gitAuthorSchema,
+  sessionAttachMcpServersSchema,
+} from './sandbox-control-protocol.js';
 import {
   sessionTerminalClosePayloadSchema,
   sessionTerminalConnectPayloadSchema,
@@ -500,24 +504,7 @@ export const controlPlaneWorkspaceRootSchema = z
         platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS),
       })
       .strict(),
-    branch: z.string().min(1).max(256).optional(),
-    /**
-     * The branch the user asked for at admission. The wrapper uses it only for
-     * the auto-commit main/master permission; checkout uses `branch`.
-     */
-    requestedBranch: z.string().min(1).max(256).optional(),
-    /**
-     * `working`: the session's generated branch; create it when the remote has
-     * none. `default`: leave out `branch` and check out the repository's
-     * default branch without creating one.
-     */
-    branchMode: z.enum(['working', 'default', 'observed']).optional(),
-    /** Stacked workspace base of the launch repository; other roots never carry one. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
   })
   .strict();
 export type ControlPlaneWorkspaceRoot = z.infer<typeof controlPlaneWorkspaceRootSchema>;
@@ -569,17 +556,7 @@ const routeSpecObjectSchema = z
         ])
       )
       .optional(),
-    branch: z.string().min(1).max(256).optional(),
-    /** The branch the user asked for at admission, for the auto-commit guard. */
-    requestedBranch: z.string().min(1).max(256).optional(),
-    branchMode: z.enum(['working', 'default', 'observed']).optional(),
-    /** Stacked workspace base: create the working branch from origin/<baseBranch>. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    /** The exact commit the working branch starts from, resolved by the web router. */
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
     worktreeRecovery: worktreeRecoverySchema.optional(),
     cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
     workspaceSnapshot: z
@@ -2272,14 +2249,7 @@ export const sandboxPrepareSpecSchema = z
     attemptId: z.string().min(1).max(128),
     environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
     git: controlPlaneRouteGitSchema.optional(),
-    branch: z.string().min(1).max(256).optional(),
-    requestedBranch: z.string().min(1).max(256).optional(),
-    branchMode: z.enum(['working', 'default', 'observed']).optional(),
-    baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
     roots: z.array(controlPlaneWorkspaceRootSchema).min(1).max(100).optional(),
     /** A verified root that may still need preparation. */
     retainedAllocationId: z.string().min(1).max(256).optional(),

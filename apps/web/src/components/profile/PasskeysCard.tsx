@@ -51,7 +51,14 @@ function passkeyLabel(passkey: PasskeySummary): string {
  * A failed request keeps whatever the list already showed — including a row
  * whose removal failed — and reports the failure inline beside a working retry.
  */
-export function PasskeysCard() {
+export function PasskeysCard({
+  sessionRef = null,
+  pathname = '/profile',
+}: {
+  /** The UTS browser session reference, or null on the NextAuth surface. */
+  sessionRef?: string | null;
+  pathname?: string;
+}) {
   const trpc = useTRPC();
   const passkeysQuery = useQuery(trpc.user.getPasskeys.queryOptions());
 
@@ -311,7 +318,12 @@ export function PasskeysCard() {
           <DialogHeader>
             <DialogTitle>Add a passkey</DialogTitle>
           </DialogHeader>
-          <PasskeyEnrollmentSteps enrollment={enrollment} Description={DialogDescription} />
+          <PasskeyEnrollmentSteps
+            enrollment={enrollment}
+            Description={DialogDescription}
+            sessionRef={sessionRef}
+            pathname={pathname}
+          />
         </DialogContent>
       </Dialog>
     </Card>

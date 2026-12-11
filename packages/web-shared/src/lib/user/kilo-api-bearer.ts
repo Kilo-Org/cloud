@@ -1,9 +1,8 @@
 import 'server-only';
 import {
   KILO_API_UTS_SCOPES,
-  KWF_FACTORY_CONTROL_ACCOUNT_ID,
-  KWF_INTERNAL_BOT_GRANT,
-  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  KWF_DISPATCH_GRANT,
+  KWF_USAGE_GRANT,
   type InternalBotGrant,
   type KiloApiUtsScope,
 } from '@kilocode/uts-contracts';
@@ -14,15 +13,8 @@ export { KILO_API_UTS_SCOPES };
 export type { KiloApiUtsScope };
 
 const KILO_API_INTERNAL_BOT_GRANTS = {
-  [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead]: {
-    ...KWF_INTERNAL_BOT_GRANT,
-    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-  },
-  [KILO_API_UTS_SCOPES.codeReviewsDispatch]: {
-    ...KWF_INTERNAL_BOT_GRANT,
-    subjects: [KWF_FACTORY_CONTROL_ACCOUNT_ID],
-    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-  },
+  [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead]: KWF_USAGE_GRANT,
+  [KILO_API_UTS_SCOPES.codeReviewsDispatch]: KWF_DISPATCH_GRANT,
 } satisfies Record<string, InternalBotGrant>;
 
 type KiloApiInternalBotScope = keyof typeof KILO_API_INTERNAL_BOT_GRANTS;

@@ -1,4 +1,4 @@
-import { KILO_API_UTS_SCOPES, KWF_INTERNAL_BOT_GRANT } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, KWF_USAGE_GRANT } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { and, asc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
@@ -828,7 +828,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
   getTable: baseProcedure
     .use(async ({ ctx, getRawInput, next }) => {
       // Check the explicit selectors before the normal schema supplies defaults.
-      if (ctx.userBearerClientId === KWF_INTERNAL_BOT_GRANT.workload) {
+      if (ctx.userBearerClientId === KWF_USAGE_GRANT.workload) {
         const parsed = botSelfUsageInput.safeParse(await getRawInput());
         if (
           !parsed.success ||

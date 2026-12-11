@@ -511,11 +511,11 @@ async function probeGcpMint(env: ProbeEnv, ctx: ExecutionContext): Promise<Respo
   const config = readConfig(env);
   const provider = await createProvider('https://accounts.google.com', config.issuer);
   const otherKey = await createProvider(provider.issuer, config.issuer);
-  const subject = '110554538817887462695';
+  const subject = '113771608034185910046';
   const claims = {
     sub: subject,
     azp: subject,
-    email: 'kwf-bot-token-refresh@kilocode.iam.gserviceaccount.com',
+    email: 'kwf-drain@kilocode.iam.gserviceaccount.com',
     email_verified: true,
   };
   const requested = { audience: 'uts', scope: 'uts:bot-token.mint' };

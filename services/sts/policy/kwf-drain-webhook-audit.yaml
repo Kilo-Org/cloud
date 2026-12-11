@@ -1,0 +1,9 @@
+workload: kwf-drain-webhook-audit
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-drain-webhook-audit@kilocode.iam.gserviceaccount.com
+  subject: '111202229543457259040'
+secrets:
+  - KWF_SLACK_BOT_TOKEN

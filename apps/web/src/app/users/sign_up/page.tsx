@@ -18,8 +18,8 @@ import React from 'react';
  * The account-creation entry. Where the deployment serves UTS browser sessions it starts a UTS
  * sign-in with `mode=signup`, so a new visitor sees "Create your Kilo account" and the create card
  * after their provider or email proof. Otherwise the NextAuth create form stays, so the page keeps
- * working when UTS browser sessions are off. A live session redirects into the app, and a
- * cross-site arrival gets this page's own Continue action, exactly like `/users/sign_in`.
+ * working when UTS browser sessions are off. A live session redirects into the app, and every
+ * other arrival redirects straight to the start route, which owns the Continue page.
  */
 export default async function SignUpPage({
   searchParams,
@@ -140,23 +140,6 @@ export default async function SignUpPage({
               </div>
             </>
           )}
-        </div>
-      </AuthPageLayout>
-    );
-  }
-
-  const fetchSite = headersList.get('sec-fetch-site');
-  if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') {
-    return (
-      <AuthPageLayout>
-        <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
-          <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
-            Create your Kilo account.
-          </h1>
-          <p className="text-muted-foreground mb-6 text-sm">Finish signing up from this page.</p>
-          <Button asChild>
-            <Link href={startPath}>Continue to Kilo</Link>
-          </Button>
         </div>
       </AuthPageLayout>
     );

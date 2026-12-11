@@ -1,7 +1,9 @@
 import {
+  UTS_AUTHORIZE_PATH,
   UTS_EMAIL_CODE_PATH,
   UTS_EMAIL_LINK_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_SIGNIN_CHOICE_PARAM,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
@@ -27,6 +29,7 @@ import {
   EMAIL_ROUTE,
   EMAIL_ROUTE_FIELD,
   appSignInHref,
+  continuePage,
   emailCheckPage,
   emailLinkLandingPage,
   escapeHtml,
@@ -35,6 +38,8 @@ import {
   ssoChoicePage,
   unavailablePage,
 } from '../pages';
+import { lastMethodCookie } from '../last-method';
+import { sessionCookie } from '../session';
 import { logMisconfigured, recipientAllowed } from '../providers/config';
 import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
@@ -112,6 +117,8 @@ const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
 /**
  * The code entry. The code's POST redirects to the sign-in's `returnTo`, so the page's
  * `form-action` names that request's `clientOrigin` (`clientReturnOrigin`) beside `'self'`.
+ * The validated `returnTo` rides back in the form, so a re-render after a wrong or malformed
+ * code keeps both that origin and the plain return path as its way back.
  */
 export function codeEntryPage(
   email: string,
@@ -119,7 +126,8 @@ export function codeEntryPage(
   clientOrigin: string | null,
   message: string | null,
   status = 200,
-  nextHref: string | null = null
+  nextHref: string | null = null,
+  returnTo: string | null = null
 ) {
   const address = maskedAddress(email);
   const intro = withCode
@@ -128,9 +136,9 @@ export function codeEntryPage(
   const form = withCode
     ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}" id="email-code-form">
 <input type="hidden" name="email" value="${escapeHtml(email)}">
-<div class="field">
+${returnTo === null ? '' : `<input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">\n`}<div class="field">
 <label for="email-code">Code</label>
-<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
+<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){6}" maxlength="12" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
 </div>
 <button type="submit">Sign in</button>
 </form>`
@@ -142,7 +150,7 @@ export function codeEntryPage(
   const next =
     nextHref === null
       ? ''
-      : `\n<p><a href="${escapeHtml(nextHref)}" class="back-link">Start sign-in again</a></p>`;
+      : `\n<p><a href="${escapeHtml(nextHref)}" class="back-link">Use another email or sign-in method</a></p>`;
   return page(
     'Check your email',
     'email-code',
@@ -168,22 +176,19 @@ function queryLinkPage(nextHref: string | null = null): Response {
 }
 
 /**
- * The link's confirmation page. It names the account's address; opened in another browser than
- * the one that asked for the email, it says so and its button confirms that, because a link
- * someone else asked for would sign the reader into that person's account. Its POST redirects to
- * the email's `returnTo`, whose `clientOrigin` the page's `form-action` names beside `'self'`.
+ * The link's confirmation page, for a browser other than the one that asked for the email: it
+ * names the account's address, says so, and its button confirms that, because a link someone
+ * else asked for would sign the reader into that person's account. Its POST redirects to the
+ * email's `returnTo`, whose `clientOrigin` the page's `form-action` names beside `'self'`.
  * The token travels in the form body only.
  */
 export function linkConfirmPage(
   token: string,
   email: string,
-  sameBrowser: boolean,
   clientOrigin: string | null
 ): Response {
   const address = escapeHtml(maskedAddress(email));
-  const text = sameBrowser
-    ? `<p>Sign in as ${address}?</p>`
-    : `<p class="notice notice-warning">This sign-in link was requested in another browser. Sign in as ${address} only if you asked for it yourself; if you did not, close this page.</p>`;
+  const text = `<p class="notice notice-warning">This sign-in link was requested in another browser. Sign in as ${address} only if you asked for it yourself; if you did not, close this page.</p>`;
   return page(
     'Sign in to Kilo',
     'email-link',
@@ -191,7 +196,8 @@ export function linkConfirmPage(
 <form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-form">
 <input type="hidden" name="step" value="confirm">
 <input type="hidden" name="token" value="${escapeHtml(token)}">
-${sameBrowser ? '' : '<input type="hidden" name="other_browser" value="confirmed">\n'}<button type="submit">Sign in as ${address}</button>
+<input type="hidden" name="other_browser" value="confirmed">
+<button type="submit">Sign in as ${address}</button>
 </form>`,
     200,
     clientOrigin
@@ -367,11 +373,15 @@ export async function handleEmailRequest(
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
       return upstreamFailurePage(sent === 'retryable', returnTo);
     }
+    const plainReturn = plainReturnPath(returnTo);
     const response = codeEntryPage(
       email,
       stored.withCode,
       clientReturnOrigin(returnTo, environment),
-      null
+      null,
+      200,
+      changeMethodHref(plainReturn),
+      plainReturn
     );
     // Ties the email to this browser: its link signs in here without the other-browser warning.
     response.headers.append(
@@ -385,13 +395,29 @@ export async function handleEmailRequest(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const email = mailAddress(form.get('email'));
-    const code = form.get('code')?.trim() ?? '';
-    if (email === null || !CODE_FORMAT.test(code)) {
+    // Pasted codes arrive with the spaces or hyphens people copy them with; strip both.
+    const code = form.get('code')?.replace(/[\s-]+/g, '') ?? '';
+    if (email === null) {
       return messagePage(
         'Sign in to Kilo',
         'Enter the six-digit code from the email.',
         400,
         appSignInHref(environment)
+      );
+    }
+    if (!CODE_FORMAT.test(code)) {
+      // A malformed code keeps the user on this screen to fix it, not back at a fresh sign-in:
+      // the form's validated return path keeps its client origin and its way back.
+      const returnTo = returnPathOf(form.get('return_to'));
+      const plainReturn = plainReturnPath(returnTo);
+      return codeEntryPage(
+        email,
+        true,
+        clientReturnOrigin(returnTo, environment),
+        'Enter the six-digit code from the email.',
+        400,
+        changeMethodHref(plainReturn),
+        plainReturn
       );
     }
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
@@ -424,21 +450,35 @@ export async function handleEmailRequest(
       if (resolved instanceof Response) return resolved;
       result = resolved;
     }
+    const rawFormReturn = form.get('return_to');
+    const formReturn =
+      rawFormReturn === null || rawFormReturn === ''
+        ? null
+        : plainReturnPath(returnPathOf(rawFormReturn));
     if (result.outcome === 'signed_in') {
       const back = await openReturnPath(hashKey, result.returnTo);
       // The sign-in is complete, so the hinted request is spent: the old browser session's
       // confirmation must not follow this redirect.
-      return signedInRedirect(
-        sessionToken,
-        completedReturnPath(back.returnTo),
-        'email',
-        back.cookies
-      );
+      const completed = completedReturnPath(back.returnTo);
+      const targetOrigin = clientReturnOrigin(completed, environment);
+      // If the page's form-action did not name this cross-origin web return (e.g. a pre-deploy
+      // form without `return_to` after a typo), break the form-action redirect chain with the
+      // same CSP-safe continue page used for magic-link review.
+      if (targetOrigin !== null && clientReturnOrigin(formReturn, environment) !== targetOrigin) {
+        const response = continuePage('Signing you in.', completed);
+        response.headers.append('Set-Cookie', sessionCookie(sessionToken));
+        response.headers.append('Set-Cookie', lastMethodCookie('email'));
+        for (const cookie of back.cookies) response.headers.append('Set-Cookie', cookie);
+        return response;
+      }
+      return signedInRedirect(sessionToken, completed, 'email', back.cookies);
     }
     if (result.outcome === 'account_missing')
       return refusalPage('link_required', plainReturnPath(result.returnTo));
     await logSignInOutcome(request, 'email_code', null, result.outcome, methods.clientGeoHashKey);
     if (result.outcome === 'invalid_code') {
+      // Use only the submitting form's own validated return path on a wrong guess so a bad code
+      // can never leak another browser's stored OAuth authorization URL or state.
       const message =
         result.entriesLeft > 0
           ? `That code is not right. ${result.entriesLeft} tries left.`
@@ -446,23 +486,27 @@ export async function handleEmailRequest(
       return codeEntryPage(
         email,
         result.entriesLeft > 0,
-        clientReturnOrigin(
-          result.returnTo === null ? null : plainReturnPath(result.returnTo),
-          environment
-        ),
+        clientReturnOrigin(formReturn, environment),
         message,
         400,
         result.entriesLeft > 0
-          ? null
-          : result.returnTo === null
+          ? formReturn === null
+            ? null
+            : changeMethodHref(formReturn)
+          : formReturn === null
             ? appSignInHref(environment)
-            : plainReturnPath(result.returnTo)
+            : changeMethodHref(formReturn),
+        formReturn
       );
     }
     if (result.outcome === 'codes_stopped')
       return refusalPage('codes_stopped', null, null, appSignInHref(environment));
     if (result.outcome === 'network_limited')
       return refusalPage('network_limited', null, null, appSignInHref(environment));
+    if (result.outcome === 'code_locked') {
+      // Exhausting attempts never proved mailbox ownership, so never echo the stored return path.
+      return refusalPage('code_locked', formReturn, null, appSignInHref(environment));
+    }
     return refusalPage(
       result.outcome,
       plainReturnPath(result.returnTo),
@@ -504,12 +548,16 @@ export async function handleEmailRequest(
     }
     if (read === null) return refusalPage('invalid_link', null, null, appSignInHref(environment));
     const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);
-    return linkConfirmPage(
-      token,
-      read.email,
-      sameBrowser,
-      clientReturnOrigin(plainReturnPath(read.returnTo), environment)
-    );
+    // The browser that asked for this email already proved it holds the binder cookie (and the
+    // POST above proved same-origin): complete the sign-in now instead of asking for a second,
+    // identical confirmation click. Only another browser gets the confirmation page.
+    if (!sameBrowser) {
+      return linkConfirmPage(
+        token,
+        read.email,
+        clientReturnOrigin(plainReturnPath(read.returnTo), environment)
+      );
+    }
   }
   const sessionToken = randomCredential();
   const sessionTokenHash = await sha256(sessionToken);
@@ -551,10 +599,23 @@ export async function handleEmailRequest(
   }
   if (result.outcome === 'signed_in') {
     const back = await openReturnPath(hashKey, result.returnTo);
-    return signedInRedirect(sessionToken, completedReturnPath(back.returnTo), 'email', [
-      `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
-      ...back.cookies,
-    ]);
+    const completed = completedReturnPath(back.returnTo);
+    const clearedBinder = `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+    // The review POST came from the landing page, whose `form-action` is `'self'` alone:
+    // browsers enforce it on every redirect hop, so a 303 here would block a cross-origin
+    // return (an authorization request that redirects on to the web app). The continue page
+    // breaks the chain with a meta refresh that is not a form submission, carrying the exact
+    // cookies the redirect would set. The confirmation page names its client origin in its own
+    // `form-action`, so its POST keeps the redirect.
+    if (step.data === 'review') {
+      const response = continuePage('Signing you in.', completed);
+      response.headers.append('Set-Cookie', sessionCookie(sessionToken));
+      response.headers.append('Set-Cookie', lastMethodCookie('email'));
+      response.headers.append('Set-Cookie', clearedBinder);
+      for (const cookie of back.cookies) response.headers.append('Set-Cookie', cookie);
+      return response;
+    }
+    return signedInRedirect(sessionToken, completed, 'email', [clearedBinder, ...back.cookies]);
   }
   if (result.outcome === 'account_missing') {
     const response = refusalPage('link_required', plainReturnPath(result.returnTo));
@@ -566,11 +627,32 @@ export async function handleEmailRequest(
   }
   await logSignInOutcome(request, 'email_link', null, result.outcome, methods.clientGeoHashKey);
   if (result.outcome === 'confirm_other_browser') {
-    return messagePage(
-      'Sign in to Kilo',
-      'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
-      409,
-      appSignInHref(environment)
+    // Re-render the confirmation page here, where the user already is, instead of sending
+    // them back to reopen the email. The stored row still names the address; without it
+    // (expired between the two reads) the old message is the only honest answer.
+    let read;
+    try {
+      read = await methods.store(store => store.readEmailLink(linkHash));
+    } catch (error) {
+      return unavailablePage(
+        classifyFailure(error, 'email_link') === 'retryable',
+        null,
+        null,
+        appSignInHref(environment)
+      );
+    }
+    if (read === null) {
+      return messagePage(
+        'Sign in to Kilo',
+        'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
+        409,
+        appSignInHref(environment)
+      );
+    }
+    return linkConfirmPage(
+      token,
+      read.email,
+      clientReturnOrigin(plainReturnPath(result.returnTo), environment)
     );
   }
   return refusalPage(
@@ -641,4 +723,12 @@ async function completeRedeemedEmail(
       plainReturnPath(proof.returnTo)
     );
   }
+}
+
+/** For an `/authorize` return path, keep `choose_method=1` on the change-method Back link only. */
+function changeMethodHref(returnPath: string): string {
+  if (!returnPath.startsWith(`${UTS_AUTHORIZE_PATH}?`)) return returnPath;
+  const parsed = new URL(returnPath, 'https://issuer.invalid');
+  parsed.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
+  return `${parsed.pathname}${parsed.search}`;
 }

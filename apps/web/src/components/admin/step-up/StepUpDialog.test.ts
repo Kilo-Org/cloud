@@ -23,7 +23,15 @@ jest.mock('@simplewebauthn/browser', () => ({
   startRegistration: jest.fn(),
 }));
 jest.mock('./StepUpSignInAgainButton', () => ({
-  StepUpSignInAgainButton: () => React.createElement('button', null, 'Sign out and sign in again'),
+  StepUpSignInAgainButton: (props: { revokeAllBrowsers?: boolean; size?: string }) =>
+    React.createElement(
+      'button',
+      {
+        'data-revoke-all-browsers': String(props?.revokeAllBrowsers ?? 'default'),
+        'data-size': props?.size ?? '',
+      },
+      'Sign out and sign in again'
+    ),
 }));
 jest.mock('@/components/ui/dialog', () => {
   const Context = React.createContext<{ open: boolean } | null>(null);
@@ -106,7 +114,11 @@ let mounted: { container: HTMLElement; root: Root; cleanup: () => void } | undef
 const onVerified = jest.fn();
 const onCancel = jest.fn();
 
-function mount() {
+function mount(
+  requirement: Parameters<typeof StepUpDialogComponent>[0]['requirement'] = {
+    code: 'MFA_REQUIRED',
+  }
+) {
   const dom = installDom();
   let root!: Root;
   act(() => {
@@ -114,7 +126,7 @@ function mount() {
     root.render(
       createElement(StepUpDialog, {
         open: true,
-        requirement: { code: 'MFA_REQUIRED' },
+        requirement,
         onVerified,
         onCancel,
       })
@@ -227,8 +239,29 @@ describe('StepUpDialog', () => {
 
     expect(requestBody(1)).toEqual({ action: 'send_code' });
     expect(button('Sign out and sign in again')).toBeDefined();
+    expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
+      'default'
+    );
     expect(mounted!.container.textContent).toContain('Sign in again before adding a passkey');
     expect(onVerified).not.toHaveBeenCalled();
+  });
+
+  it('passes revokeAllBrowsers=true for SESSION_UNBOUND security recovery and false for routine REAUTH_REQUIRED', async () => {
+    mount({ code: 'SESSION_UNBOUND' });
+    await flush();
+    expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
+      'true'
+    );
+
+    act(() => mounted?.root.unmount());
+    mounted?.cleanup();
+    mounted = undefined;
+
+    mount({ code: 'REAUTH_REQUIRED' });
+    await flush();
+    expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
+      'false'
+    );
   });
 
   it('tells an off-network admin to connect to WARP', async () => {

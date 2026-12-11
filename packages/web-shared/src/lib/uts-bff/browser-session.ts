@@ -209,12 +209,16 @@ export function isAppOriginSubmission(setup: BrowserSessionSetup, request: Reque
  * transaction. Next's router marks its own prefetches; the Fetch Metadata and `Purpose` headers
  * cover the browser's own speculation.
  */
+export function isSpeculativeHeaders(headers: Pick<Headers, 'get'>): boolean {
+  if (headers.get('next-router-prefetch') === '1') return true;
+  if (headers.get('x-middleware-prefetch') === '1') return true;
+  const purpose = `${headers.get('sec-purpose') ?? ''},${headers.get('purpose') ?? ''}`;
+  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+}
+
 export function isSpeculativeRequest(request: Request): boolean {
   if (request.method === 'HEAD') return true;
-  if (request.headers.get('next-router-prefetch') === '1') return true;
-  if (request.headers.get('x-middleware-prefetch') === '1') return true;
-  const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
-  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+  return isSpeculativeHeaders(request.headers);
 }
 
 /** `Lax` keeps the cookies on the top-level GET back from UTS, and off cross-site posts. */

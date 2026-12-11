@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
-import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
+import { KILO_API_UTS_SCOPES, KILO_GATEWAY_INFERENCE_SCOPE } from './scopes';
+import {
+  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  UtsAudienceSchema,
+  UtsScopeSchema,
+  type UtsAccessTokenClaims,
+} from './token';
 
 /**
  * The bot-token mint (design 5.3, 6.5): a workload that runs as an internal bot account, such as
@@ -72,16 +78,128 @@ export function isEnsurableInternalBotAccount(accountId: string): boolean {
   );
 }
 
-export const KWF_INTERNAL_BOT_GRANT = {
-  workload: 'kwf-bot-token-refresh',
-  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-  subjects: KWF_INTERNAL_BOT_SLUGS.map(bot => ensurableInternalBotAccount(bot).userId),
-  maxLifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
-} as const;
-
 export const KWF_FACTORY_CONTROL_ACCOUNT_ID =
   ensurableInternalBotAccount('kwf-factory-control').userId;
 
+export type KwfBotPolicyEntry = {
+  readonly workload: string;
+  readonly account: string;
+  readonly org: string;
+  readonly scopes: readonly string[];
+  readonly lifetimeSeconds: number;
+};
+
+const kwfAccount = (slug: (typeof KWF_INTERNAL_BOT_SLUGS)[number]) =>
+  ensurableInternalBotAccount(slug).userId;
+
+/**
+ * Least-privilege per-workload KWF bot policies: each GCP workload mints directly from STS->UTS
+ * only for the bot account(s) and scope(s) it consumes.
+ */
+export const KWF_BOT_POLICIES: readonly KwfBotPolicyEntry[] = [
+  {
+    workload: 'kwf-drain',
+    account: kwfAccount('kwf-factory-control'),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  },
+  {
+    workload: 'kwf-drain-webhook',
+    account: kwfAccount('kwf-factory-control'),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_API_UTS_SCOPES.codeReviewsDispatch],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  },
+  {
+    workload: 'kwf-dashboard',
+    account: kwfAccount('kwf-factory-control'),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_API_UTS_SCOPES.usageAnalyticsSelfRead],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  },
+  ...KWF_INTERNAL_BOT_SLUGS.filter(slug => slug !== 'kwf-factory-control').map(slug => ({
+    workload: 'kwf-dashboard',
+    account: kwfAccount(slug),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead],
+    lifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  })),
+  ...(
+    [
+      'kwf-factory-control',
+      'kwf-factory-work-items',
+      'kwf-experiment-a',
+      'kwf-experiment-b',
+    ] as const
+  ).map(slug => ({
+    workload: 'kwf-drain-work',
+    account: kwfAccount(slug),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  })),
+  {
+    workload: 'kwf-planner-task',
+    account: kwfAccount('kwf-endless-e2e'),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  },
+  ...(['kwf-janitor', 'kwf-janitor-sentry', 'kwf-janitor-parity'] as const).map(workload => ({
+    workload,
+    account: kwfAccount('kwf-other-janitors'),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  })),
+  {
+    workload: 'kwf-janitor-exploit',
+    account: kwfAccount('kwf-security-janitors'),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  },
+  ...(['kwf-review', 'kwf-review-work'] as const).map(workload => ({
+    workload,
+    account: kwfAccount('kwf-igor-review'),
+    org: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+    lifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  })),
+];
+
+const kwfInferenceByWorkload = new Map<string, string[]>();
+for (const policy of KWF_BOT_POLICIES) {
+  if (!policy.scopes.includes(KILO_GATEWAY_INFERENCE_SCOPE)) continue;
+  const subjects = kwfInferenceByWorkload.get(policy.workload) ?? [];
+  subjects.push(policy.account);
+  kwfInferenceByWorkload.set(policy.workload, subjects);
+}
+
+export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = Array.from(
+  kwfInferenceByWorkload,
+  ([workload, subjects]) => ({
+    workload,
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects,
+    maxLifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  })
+);
+
+export const KWF_USAGE_GRANT: InternalBotGrant = {
+  workload: 'kwf-dashboard',
+  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  subjects: KWF_INTERNAL_BOT_SLUGS.map(kwfAccount),
+  maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+};
+
+export const KWF_DISPATCH_GRANT: InternalBotGrant = {
+  workload: 'kwf-drain-webhook',
+  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  subjects: [KWF_FACTORY_CONTROL_ACCOUNT_ID],
+  maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+};
 export type InternalBotGrant = {
   readonly workload: string;
   readonly organizationId: string;

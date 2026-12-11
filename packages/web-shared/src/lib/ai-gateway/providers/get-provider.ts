@@ -191,7 +191,6 @@ export type GetProviderResult =
    * private provider's credentials are unusable. Answered like an unknown model.
    */
   | { kind: 'byok-private-provider-unavailable' }
-  | { kind: 'chatgpt-reconnect'; message: string }
   /**
    * The KMS service did not open the caller's enabled ChatGPT connection, such as during an
    * outage. Serving the request another way would bill Kilo credits instead of the plan.
@@ -1083,8 +1082,9 @@ async function selectProvider(
   };
 
   /**
-   * A connection whose credential is terminally dead or unreadable fails readably instead of
-   * resolving to another billing path, unless the owner's setting allows Kilo credits.
+   * A connection whose credential is unreadable fails readably instead of resolving to another
+   * billing path, unless the owner's setting allows Kilo credits. A terminally dead credential is
+   * unservable: the owner's serving keys go first, then the setting decides at Kilo's route.
    */
   const checkChatGpt = async (planIndex: number): Promise<GetProviderResult | null> => {
     const openAiChatGptByok = await checkOpenAiChatGptByok({
@@ -1099,12 +1099,6 @@ async function selectProvider(
       return null;
     }
     switch (openAiChatGptByok.kind) {
-      case 'reconnect': {
-        decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' });
-        fallback.note({ route: 'chatgpt', reason: 'reconnect' });
-        if (fallback.enabled) return null;
-        return fallback.refuse({ kind: 'chatgpt-reconnect', message: openAiChatGptByok.message });
-      }
       case 'unreadable': {
         decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'unreadable-credential' });
         fallback.note({ route: 'chatgpt', reason: 'unreadable-credential' });

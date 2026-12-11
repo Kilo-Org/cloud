@@ -12,7 +12,7 @@ import type {
   GatewayResponsesRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { OPENAI_CHATGPT_RECONNECT_MESSAGE, resolveOpenAiChatGptAccessToken } from './refresh';
+import { resolveOpenAiChatGptAccessToken } from './refresh';
 import { openAiChatGptConnectorGone } from './connector';
 import {
   openAiChatGptOwnerKey,
@@ -139,16 +139,6 @@ export type OpenAiChatGptRoutingResult =
       userByok: null;
       bypassAccessCheck: false;
       skipBalanceCheck: true;
-    }
-  | {
-      /**
-       * The person has an enabled connection for an eligible request, but the
-       * stored credential is terminally dead. The request must fail with the
-       * reconnect message: serving it through another billing path would spend
-       * a different allowance without telling the person.
-       */
-      kind: 'reconnect';
-      message: string;
     }
   | {
       /**
@@ -673,15 +663,12 @@ export function buildOpenAiChatGptProvider(
 }
 
 /**
- * Resolves the ChatGPT connection as a provider, a reconnect requirement, or
- * null when the request is not eligible or cannot be served. A `reconnect`
- * result is returned when the person's enabled credential is terminally dead
- * and the deployment can serve the route at all: the request must fail readably
- * instead of silently running on another billing path. An `unreadable` result is
- * returned for the same reason when the KMS service cannot open the connection
- * or seal its refreshed tokens, such as during an outage. An `unservable` result is returned
- * when an owner has a connection for an eligible request that cannot serve it and no later
- * candidate served it; `getProvider` then refuses the request or takes Kilo's route, as the
+ * Resolves the ChatGPT connection as a provider, or null when the request is not eligible or
+ * cannot be served. An `unreadable` result is returned when the KMS service cannot open the
+ * connection or seal its refreshed tokens, such as during an outage: the request must fail
+ * readably instead of silently running on another billing path. An `unservable` result is
+ * returned when an owner has a connection for an eligible request that cannot serve it, such as
+ * a terminally dead credential (`reconnect`), and no later candidate served it; `getProvider` then refuses the request or takes Kilo's route, as the
  * owner's Kilo-credits fallback setting says. Null means no owner has a connection for the
  * request, which is then not a ChatGPT request at all. Without the partner key the deployment
  * is not configured for token sharing, so it returns null without consulting any stored
@@ -717,8 +704,11 @@ export async function checkOpenAiChatGptByok(
 
     const outcome = await resolveOpenAiChatGptAccessToken(owner);
 
+    // This request just proved the credential dead, which later requests read from the stored
+    // error state. Both report `reconnect` and let a later candidate or key serve first.
     if (outcome.kind === 'terminal') {
-      return { kind: 'reconnect', message: OPENAI_CHATGPT_RECONNECT_MESSAGE };
+      unservable = reportedReason(unservable, 'reconnect');
+      continue;
     }
     if (outcome.kind === 'kms_unavailable') return { kind: 'unreadable' };
     // The row read as connected a moment ago, so `no_connection` means it changed or its payload

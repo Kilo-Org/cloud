@@ -874,45 +874,6 @@ describe('the ChatGPT connection', () => {
     expect(off.result).toEqual(refused({ route: 'chatgpt', reason: 'refresh-failed' }));
   });
 
-  test('a connection that must be reconnected fails readably when falling back is off', async () => {
-    jest
-      .mocked(checkOpenAiChatGptByok)
-      .mockResolvedValue({ kind: 'reconnect', message: 'Reconnect ChatGPT' });
-
-    const routed = await run({ fallback: false, api: 'responses' });
-
-    expect(routed.result).toEqual({ kind: 'chatgpt-reconnect', message: 'Reconnect ChatGPT' });
-    expect(fallbackSteps(routed)).toEqual([
-      {
-        step: 'kilo-credits-fallback',
-        outcome: 'refused',
-        reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
-      },
-    ]);
-  });
-
-  test('a connection that must be reconnected takes Kilo’s route when falling back is on', async () => {
-    jest
-      .mocked(checkOpenAiChatGptByok)
-      .mockResolvedValue({ kind: 'reconnect', message: 'Reconnect ChatGPT' });
-
-    const routed = await run({ fallback: true, api: 'responses' });
-
-    await expectKiloOnly(routed);
-    expect(routed.decision.steps).toContainEqual({
-      step: 'chatgpt',
-      outcome: 'rejected',
-      reason: 'reconnect',
-    });
-    expect(fallbackSteps(routed)).toEqual([
-      {
-        step: 'kilo-credits-fallback',
-        outcome: 'fell-back',
-        reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
-      },
-    ]);
-  });
-
   test('an unreadable connection fails as unreadable when falling back is off', async () => {
     jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'unreadable' });
 
@@ -1287,7 +1248,7 @@ describe('a request that names an auto model', () => {
 
   test.each([
     ['not-connected', { kind: 'unservable', reason: 'not-connected' }],
-    ['reconnect', { kind: 'reconnect', message: 'Reconnect ChatGPT' }],
+    ['reconnect', { kind: 'unservable', reason: 'reconnect' }],
     ['unreadable', { kind: 'unreadable' }],
   ] as const)('falls back for a ChatGPT connection that is %s', async (_label, chatGpt) => {
     jest.mocked(checkOpenAiChatGptByok).mockResolvedValue(chatGpt);

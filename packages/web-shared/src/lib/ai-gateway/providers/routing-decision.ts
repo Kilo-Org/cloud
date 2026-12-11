@@ -189,7 +189,10 @@ const RoutingDecisionStepSchema = z.union([
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('rejected'),
-    /** `unreadable-credential`: the KMS service did not open the stored connection. */
+    /**
+     * `unreadable-credential`: the KMS service did not open the stored connection. `reconnect` is
+     * only in older records; a terminally dead credential is now a skipped step.
+     */
     reason: z.enum(['reconnect', 'unreadable-credential']),
   }),
   z.object({
@@ -316,6 +319,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.enum([
+      /** Only in older records: a terminally dead ChatGPT credential is now unservable. */
       'chatgpt-reconnect',
       'chatgpt-connection-unreadable',
       'byok-key-unreadable',

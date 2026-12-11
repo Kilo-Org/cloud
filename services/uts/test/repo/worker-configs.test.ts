@@ -549,7 +549,12 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        observability: { enabled: true, traces: { enabled: true }, redact_query_string: true },
+        observability: {
+          enabled: true,
+          logs: { enabled: true, invocation_logs: true, destinations: ['axiom-uts-logs'] },
+          traces: { enabled: true },
+          redact_query_string: true,
+        },
       }))
     );
     expect(problems).toEqual([expect.stringContaining('traces.enabled resolves to true')]);
@@ -559,7 +564,11 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        observability: { enabled: true, traces: { enabled: false } },
+        observability: {
+          enabled: true,
+          logs: { enabled: true, invocation_logs: true, destinations: ['axiom-uts-logs'] },
+          traces: { enabled: false },
+        },
       }))
     );
     expect(problems).toEqual([
@@ -580,6 +589,24 @@ describe('the UTS configs themselves', () => {
         })
       )
     ).toEqual([`${MINT_CONFIG} (top level): logpush resolves to undefined; it must be false`]);
+  });
+
+  it('pin the mint Worker production OTel log destination to axiom-uts-logs', () => {
+    expect(
+      utsConfigProblems(
+        mintWith(raw => ({
+          ...raw,
+          observability: {
+            enabled: true,
+            logs: { enabled: true, invocation_logs: true, destinations: ['other-dest'] },
+            traces: { enabled: false },
+            redact_query_string: true,
+          },
+        }))
+      )
+    ).toEqual([
+      `${MINT_CONFIG} (top level): observability.logs.destinations resolves to ["other-dest"]; expected ["axiom-uts-logs"]`,
+    ]);
   });
   it('fail a deployed mint block without the eu jurisdiction or the Frankfurt placement', () => {
     const problems = utsConfigProblems(

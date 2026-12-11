@@ -17,7 +17,10 @@ import {
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  browserReservationIsLive,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
@@ -144,7 +147,8 @@ async function mintUtsOffersScopeOnce(
     authority.kind !== 'current' ||
     authority.authority.family !== 'uts' ||
     authority.authority.user_id !== ctx.user.id ||
-    authority.authority.generation !== session.generation
+    authority.authority.generation !== session.generation ||
+    browserReservationIsLive(authority.authority)
   ) {
     throw staleSession();
   }

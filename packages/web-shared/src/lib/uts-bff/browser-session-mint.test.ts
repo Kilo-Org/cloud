@@ -67,6 +67,19 @@ test('refuses an unscoped session whose generation is null without calling UTS',
   expect(mint).not.toHaveBeenCalled();
 });
 
+test('refuses a session with a live authority reservation without calling UTS', async () => {
+  const mint = jest.fn<() => Promise<KiloWebOutcome<MintedToken>>>();
+  const outcome = await mintFromRequestSession({
+    session: { ...session, reservationLive: true },
+    userId: USER,
+    webSessionId: SID,
+    target: TARGET,
+    setup: setupWith(mint),
+  });
+  expect(outcome).toEqual({ kind: 'invalid_session' });
+  expect(mint).not.toHaveBeenCalled();
+});
+
 function issuedSetup(overrides: Record<string, unknown> = {}) {
   return setupWith(async () => ({
     kind: 'ok',

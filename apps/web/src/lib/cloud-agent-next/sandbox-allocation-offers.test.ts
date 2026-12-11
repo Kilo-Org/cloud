@@ -83,6 +83,10 @@ beforeEach(async () => {
       family: 'uts',
       user_id: user.id,
       generation: browserSession.generation,
+      reservation_hash: null,
+      reservation_action: null,
+      reservation_expires_at: null,
+      reservation_rotated: false,
     },
     credential: `${handle}.none`,
   });

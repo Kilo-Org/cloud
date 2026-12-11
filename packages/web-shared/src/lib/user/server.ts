@@ -239,7 +239,7 @@ async function readSession(
   // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
   // NextAuth cookie is the retired credential and is never decoded either. The second case is
   // reported once for the request, so a ramp step that retires browsers is visible at the gate.
-  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) {
+  if (!acceptsBrowserSessions() || !hasNextAuthSessionCookie(cookieHeader)) {
     return null;
   }
   if (servesUtsBrowserSignIn()) {
@@ -1988,12 +1988,13 @@ const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
 
 /**
  * Whether a `Cookie` header holds a browser session cookie: one NextAuth's reader would take as its
- * session, under either prefix, or a UTS session cookie under any environment's name. A presented
- * session that was rejected or not read is never mistaken for none.
+ * session, under either prefix (by name, even if malformed or empty), or a UTS session cookie under
+ * any environment's name. A presented session that was rejected or not read is never mistaken for
+ * none.
  */
-function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
+function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
   if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
+  const hasNextAuthName = cookieHeader.split(';').some(pair => {
     const separator = pair.indexOf('=');
     const name = (separator === -1 ? pair : pair.slice(0, separator)).trim();
     return (
@@ -2003,10 +2004,7 @@ function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
       name.startsWith('__Secure-next-auth.session-token.')
     );
   });
-}
-
-function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
-  if (hasNextAuthSessionCredential(cookieHeader)) return true;
+  if (hasNextAuthName) return true;
   return [...UTS_SESSION_COOKIE_NAMES].some(name => cookieValues(cookieHeader, name).length > 0);
 }
 

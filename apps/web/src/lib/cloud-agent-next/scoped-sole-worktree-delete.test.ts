@@ -20,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   mintFromRequestSession: (...args: unknown[]) => mockRequestMint(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
 }));
 
@@ -74,7 +75,15 @@ beforeEach(() => {
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
-    authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+    authority: {
+      family: 'uts',
+      user_id: user.id,
+      generation: browserSession.generation,
+      reservation_hash: null,
+      reservation_action: null,
+      reservation_expires_at: null,
+      reservation_rotated: false,
+    },
     credential: `${handle}.none`,
   });
 });

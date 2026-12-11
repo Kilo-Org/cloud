@@ -139,14 +139,8 @@ function detailValue(label: string, requestDetails?: RequestLogDetails) {
 }
 
 describe('request-log gateway region', () => {
-  it('names a known region and keeps its id', () => {
-    expect(detailValue('Gateway region', { ...details(), gateway_region: 'sfo1' })).toBe(
-      'San Francisco (sfo1)'
-    );
-  });
-
-  it('shows an unknown region as recorded', () => {
-    expect(detailValue('Gateway region', { ...details(), gateway_region: 'iad1' })).toBe('iad1');
+  it('shows the region as recorded', () => {
+    expect(detailValue('Gateway region', { ...details(), gateway_region: 'sfo1' })).toBe('sfo1');
   });
 
   it('shows no region when none was archived or details have not loaded', () => {

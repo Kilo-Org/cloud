@@ -20,7 +20,7 @@ import {
 } from './format';
 import { RequestSheetFrame } from './RequestSheetFrame';
 import { RoutingDecisionFlow } from './RoutingDecisionFlow';
-import { gatewayName, gatewayRegionName, partnerInferenceProviderOf } from './routing-labels';
+import { gatewayName, partnerInferenceProviderOf } from './routing-labels';
 
 type RequestLogsOutputs = inferRouterOutputs<RootRouter>['organizations']['requestLogs'];
 export type RequestLogRow = RequestLogsOutputs['list'][number];
@@ -74,10 +74,7 @@ export function RequestSummary({
           { label: 'API', value: request?.api_kind ? apiKindLabel(request.api_kind) : ABSENT },
           { label: 'Streamed', value: yesNo(request?.streamed ?? null) },
           { label: 'Requested region', value: request?.inference_region ?? 'Global' },
-          {
-            label: 'Gateway region',
-            value: details?.gateway_region ? gatewayRegionName(details.gateway_region) : ABSENT,
-          },
+          { label: 'Gateway region', value: details?.gateway_region ?? ABSENT },
           { label: 'Feature', value: row.feature ?? ABSENT },
           { label: 'Project', value: row.project_id ?? ABSENT },
           { label: 'Editor', value: request?.editor_name ?? ABSENT },

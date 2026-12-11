@@ -258,8 +258,7 @@ export function redactLiteralPreview(
   const windowLen = maxChars * 4;
   const bounded =
     text.length > windowLen ? text.slice(0, windowLen).replace(/[^\s'"]+$/, '') : text;
-  const collapsed = redactSensitive(bounded)
-    .replace(STRING_LITERAL_RE, '?')
+  const collapsed = redactSensitive(bounded.replace(STRING_LITERAL_RE, '?'))
     .replace(NUMBER_LITERAL_RE, '?')
     .replace(/\s+/g, ' ')
     .trim();

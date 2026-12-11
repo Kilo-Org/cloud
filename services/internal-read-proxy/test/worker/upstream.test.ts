@@ -179,6 +179,10 @@ describe('redactLiteralPreview', () => {
     expect(redactLiteralPreview('x | where msg == @"C:\\path" or h"secret" or "q\\"x"')).toBe(
       'x | where msg == ? or ? or ?'
     );
+    expect(redactLiteralPreview('x | where msg == "prose api_key=\\"secret\\" trailing"')).toBe(
+      'x | where msg == ?'
+    );
+    expect(redactLiteralPreview("SELECT E'secret', can't, 'tail'")).toBe("SELECT ?, can't, ?");
   });
 
   it('replaces a literal left open or cut on a trailing backslash at the preview cutoff', () => {

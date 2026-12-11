@@ -335,6 +335,7 @@ async function ensureDailyPart(
       delete progress.hours[label];
       sliceProgress = { hourStart: hourIso, slices: {}, gaps: [] };
       hourSlices[label] = sliceProgress;
+      await registry.writeInfisicalAuditCursor(cursor);
     }
   }
   if (sliceProgress === undefined) throw new Error('daily_slice_progress_missing');

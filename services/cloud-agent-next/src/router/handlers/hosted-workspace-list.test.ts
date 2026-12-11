@@ -14,6 +14,12 @@ const personalKey = (workspaceId: string) =>
 
 const mocks = vi.hoisted(() => ({
   readWorkspacePullRequestSummaries: vi.fn(async () => new Map()),
+  list: vi.fn(),
+  get: vi.fn(),
+}));
+vi.mock('../../persistence/hosted-workspace-read.js', () => ({
+  listHostedWorkspaces: (...args: unknown[]) => mocks.list(...args),
+  getHostedWorkspace: (...args: unknown[]) => mocks.get(...args),
 }));
 vi.mock('../../session/workspace-pull-request.js', async importOriginal => {
   const actual = await importOriginal<typeof workspacePullRequestModule>();
@@ -97,17 +103,18 @@ function workspace(id: string = workspaceId) {
 }
 
 function fixture(items = [workspace()]) {
-  const listCloudAgentWorkspaces = vi.fn(async () => ({
+  const listCloudAgentWorkspaces = mocks.list;
+  listCloudAgentWorkspaces.mockImplementation(async () => ({
     items,
     nextCursor: workspaceCursor,
   }));
-  const getCloudAgentWorkspace = vi.fn(async () => items[0] ?? null);
+  const getCloudAgentWorkspace = mocks.get;
+  getCloudAgentWorkspace.mockImplementation(async () => items[0] ?? null);
   const durableObjectAccess = vi.fn(() => {
     throw new Error('Hosted workspace discovery must not access Durable Objects');
   });
   const ctx = {
     env: {
-      SESSION_INGEST: { listCloudAgentWorkspaces, getCloudAgentWorkspace },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
     } as unknown as Env,
@@ -124,6 +131,8 @@ function fixture(items = [workspace()]) {
 }
 
 beforeEach(() => {
+  mocks.list.mockReset();
+  mocks.get.mockReset();
   mocks.readWorkspacePullRequestSummaries.mockReset();
   mocks.readWorkspacePullRequestSummaries.mockResolvedValue(new Map());
 });
@@ -150,20 +159,22 @@ describe('hosted workspace discovery', () => {
       ],
       nextCursor: workspaceCursor,
     });
-    expect(test.listCloudAgentWorkspaces).toHaveBeenCalledWith({
-      kiloUserId: userId,
-      limit: 25,
-      sessionLimit: 5,
-      cursor: workspaceCursor,
-      repositoryUrl: 'https://github.com/Kilo-Org/cloud',
-    });
-    expect(mocks.readWorkspacePullRequestSummaries).toHaveBeenCalledWith(
-      expect.objectContaining({ SESSION_INGEST: expect.anything() }),
+    expect(test.listCloudAgentWorkspaces).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
       {
-        userId,
-        workspaces: [expect.objectContaining({ workspaceId, organizationId: null })],
-      }
+        kiloUserId: userId,
+        limit: 25,
+        sessionLimit: 5,
+        cursor: workspaceCursor,
+        repositoryUrl: 'https://github.com/Kilo-Org/cloud',
+      },
+      undefined
     );
+    expect(mocks.readWorkspacePullRequestSummaries).toHaveBeenCalledWith(expect.anything(), {
+      userId,
+      workspaces: [expect.objectContaining({ workspaceId, organizationId: null })],
+    });
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 
@@ -178,12 +189,12 @@ describe('hosted workspace discovery', () => {
       pullRequest: null,
       sessions: [{ workspaceId, userId }],
     });
-    expect(test.getCloudAgentWorkspace).toHaveBeenCalledWith({
-      kiloUserId: userId,
-      workspaceId,
-      sessionLimit: 20,
-      sessionCursor,
-    });
+    expect(test.getCloudAgentWorkspace).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      { kiloUserId: userId, workspaceId, sessionLimit: 20, sessionCursor },
+      undefined
+    );
     expect(mocks.readWorkspacePullRequestSummaries).toHaveBeenCalledWith(expect.anything(), {
       userId,
       workspaces: [expect.objectContaining({ workspaceId, organizationId: null })],

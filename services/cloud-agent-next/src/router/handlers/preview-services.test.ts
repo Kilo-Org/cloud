@@ -14,6 +14,11 @@ const { queryAccess, admitsOrganizationCredential } = vi.hoisted(() => ({
   admitsOrganizationCredential: vi.fn(),
 }));
 
+const workspaceRead = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('../../persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: (...args: unknown[]) => workspaceRead.get(...args),
+}));
+
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryAccessibleCloudAgentSession: queryAccess,
@@ -137,7 +142,8 @@ function setup(
 ) {
   const contextUserId = options.user ?? userId;
   const organizationId = options.organizationId ?? null;
-  const getCloudAgentWorkspace = vi.fn(async () =>
+  const getCloudAgentWorkspace = workspaceRead.get;
+  getCloudAgentWorkspace.mockImplementation(async () =>
     options.workspace === undefined
       ? workspaceSummary({
           organizationId,
@@ -168,7 +174,6 @@ function setup(
     request: new Request('https://worker.test/trpc'),
     env: {
       HYPERDRIVE: { connectionString: 'postgresql://test' },
-      SESSION_INGEST: { getCloudAgentWorkspace },
       SANDBOX_SESSION: session,
       SANDBOX_CONTROL: sandbox,
     },
@@ -261,11 +266,12 @@ describe('listPreviewServices', () => {
         status: 'running',
       });
       expect(queryAccess).not.toHaveBeenCalled();
-      expect(getCloudAgentWorkspace).toHaveBeenCalledWith({
-        kiloUserId: userId,
-        workspaceId: worktreeId,
-        sessionLimit: 1,
-      });
+      expect(getCloudAgentWorkspace).toHaveBeenCalledWith(
+        expect.anything(),
+        undefined,
+        { kiloUserId: userId, workspaceId: worktreeId, sessionLimit: 1 },
+        null
+      );
       expect(getCloudAgentWorkspace).toHaveBeenCalledTimes(1);
       expect(sandbox.getByName).toHaveBeenCalledWith(sandboxId);
       expect(previewTarget).toHaveBeenCalledWith({

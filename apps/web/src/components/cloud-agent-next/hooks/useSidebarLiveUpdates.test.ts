@@ -488,6 +488,23 @@ describe('useSidebarLiveUpdates', () => {
       expect(mockNetwork[name]).not.toHaveBeenCalled();
   });
 
+  it('refreshes open tab titles on a workspace update that changes only the title', async () => {
+    const options = scope();
+    const first = workspace();
+    options.workspaces = [first];
+    observe('listWorkspaces', options.workspaceListInput, workspacePages([first]), true);
+    const chatsInput = { organizationId: ORGANIZATION, worktreeId: WORKTREE_A };
+    observe('workspaceChats', chatsInput, chatPages(), true);
+    mockNetwork.workspaceSummaries.mockResolvedValue({
+      workspaces: [{ ...first, defaultTitle: 'Renamed chat' }],
+    });
+    await render(options);
+    await act(async () => emit('workspace.updated', { worktreeId: WORKTREE_A }));
+    await advance(300);
+    expect(mockNetwork.workspaceChats).toHaveBeenCalledTimes(1);
+    expect(mockNetwork.workspaceChats).toHaveBeenCalledWith(chatsInput);
+  });
+
   it('aborts stalled summary requests and processes later workspace events', async () => {
     const options = scope();
     const first = workspace();

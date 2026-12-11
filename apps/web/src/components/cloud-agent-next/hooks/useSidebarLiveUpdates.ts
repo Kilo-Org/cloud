@@ -225,6 +225,7 @@ export function useSidebarLiveUpdates(options: Options): void {
             const next = lookupReplacements.get(id);
             if (!previous || !next) return true;
             return (
+              previous.defaultTitle !== next.defaultTitle ||
               previous.chatTabsRevision !== next.chatTabsRevision ||
               previous.chatCount !== next.chatCount ||
               previous.closedChatCount !== next.closedChatCount

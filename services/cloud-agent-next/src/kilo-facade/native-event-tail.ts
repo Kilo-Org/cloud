@@ -16,6 +16,7 @@ import {
 } from './native-event-source.js';
 import { publicCloudAgentDirectory } from './public-sdk-projection.js';
 import { openSessionStreamSocket, type SessionStreamSocket } from './session-stream-socket.js';
+import { resolveHostedRootSessionForKiloSession } from '../session-sync-root-sessions.js';
 
 /**
  * Native `/event` live tail. It reads the session DO's hibernatable `/stream`
@@ -141,7 +142,17 @@ export async function openNativeEventTail(params: {
     seams.readPage ?? defaultReadPage(env, userId, cloudAgentSessionId, kiloSessionId);
   const resolveRoot =
     seams.resolveRoot ??
-    (input => env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession(input));
+    (async input => {
+      const resolved = await resolveHostedRootSessionForKiloSession(env, undefined, {
+        userId: input.kiloUserId,
+        kiloSessionId: input.kiloSessionId,
+      });
+      // A dependency failure is retried to the probe bound; only a definitive miss is permanent.
+      if (resolved.kind === 'unavailable') throw new Error(resolved.code);
+      return resolved.kind === 'found'
+        ? { cloudAgentSessionId: resolved.cloudAgentSessionId }
+        : null;
+    });
 
   let done = false;
   let socket: SessionStreamSocket | null = null;

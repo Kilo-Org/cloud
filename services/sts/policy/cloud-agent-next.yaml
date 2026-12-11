@@ -47,6 +47,9 @@ scopes:
   - webhook-agent-ingest:execution.callback
   - session-sync:hosted-lifecycle.write
   - session-sync:summaries.read
+  # The Session DO's live-state push (wakeup, activity, sandbox snapshot and roster read triggers)
+  # for the owning browser, over Session Ingest's STS-gated `/internal/cloud-agent/live-state`.
+  - session-ingest:cloud-agent-live-state.publish
   - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify

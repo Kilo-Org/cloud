@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AnswerAdmissionModule from '../session/answer-admission.js';
+import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
+import type * as ControlPlaneInputModule from '../session/control-plane-session-input.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
   chatMetadata,
   chatProfileBundle,
+  createChat,
   replyInteraction,
   rejectInteraction,
   type ChatHandle,
@@ -19,6 +22,53 @@ vi.mock('../session/answer-admission.js', async importOriginal => ({
   ...(await importOriginal<typeof AnswerAdmissionModule>()),
   answerWithAdmission: vi.fn(),
 }));
+
+const ownership = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock('../persistence/hosted-session-ownership.js', () => ({
+  createHostedSessionOwnership: ownership.create,
+}));
+
+const runtime = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
+  ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
+  createRuntimeAuthorization: runtime.create,
+  sealRuntimeAuthorization: vi.fn(async () => 'runtime-seal'),
+}));
+vi.mock('../secrets.js', () => ({
+  readCloudAgentNextSecret: vi.fn(async () => 'nextauth-secret'),
+}));
+
+const sessionStubs = vi.hoisted(() => ({ ids: [] as string[], register: vi.fn() }));
+vi.mock('../sandbox-session/session-stub.js', () => ({
+  getSandboxSessionStub: (_env: unknown, _owner: string, id: string) => {
+    sessionStubs.ids.push(id);
+    return {
+      getSession: async () => ({ type: 'session-not-found' }),
+      registerSessionFromMetadata: sessionStubs.register,
+    };
+  },
+}));
+
+const queue = vi.hoisted(() => ({
+  calls: [] as Array<{ cloudAgentSessionId: string; messageId: string }>,
+}));
+vi.mock('../session/queue-message.js', () => ({
+  preflightAndQueuePromptMessage: async (input: {
+    cloudAgentSessionId: string;
+    turn: { id: string };
+  }) => {
+    queue.calls.push({
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      messageId: input.turn.id,
+    });
+    return { messageId: input.turn.id, delivery: 'queued' as const };
+  },
+}));
+vi.mock('../session/control-plane-session-input.js', async importOriginal => ({
+  ...(await importOriginal<typeof ControlPlaneInputModule>()),
+  buildControlPlaneSandboxSelection: () => ({ provider: 'cloudflare-containers' }),
+}));
+vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
 
 const env = {} as unknown as Env;
 const auth = {
@@ -329,5 +379,88 @@ describe('the metadata of a chat on a pinned sandbox', () => {
       branchName: 'release',
     });
     expect(metadata.workspace?.egressMode).toBeUndefined();
+  });
+});
+
+describe('a Sandbox v1 chat create', () => {
+  const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
+  const FIRST_ID = 'workspace_11111111-1111-4111-8111-111111111111';
+  const SECOND_ID = 'workspace_22222222-2222-4222-8222-222222222222';
+  const spec = {
+    mode: 'blank',
+    directory: `/workspace/user-1/worktrees/${WORKTREE_ID}`,
+    owner: { userId: 'user-1', orgId: null },
+    provider: 'kilo-managed',
+    providerBinding: { kind: 'cloudflare-containers' },
+    allocation: 'cloudflare-containers-standard-3',
+    payer: { type: 'user', id: 'user-1' },
+    placement: {},
+    repositories: [],
+    environment: null,
+    environmentId: null,
+    profileId: null,
+    label: null,
+    idleTimeoutMs: null,
+  } as const;
+
+  function handle(): SandboxHandle {
+    return {
+      row: { worktreeId: WORKTREE_ID, gitUrl: null, gitBranch: null },
+      control: {},
+      status: 'running',
+      sandboxId: 'ses-sandbox',
+      runtime: { status: 'running', workspace: { spec } },
+      summaryUnavailable: false,
+    } as unknown as SandboxHandle;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStubs.ids = [];
+    queue.calls = [];
+    sessionStubs.register.mockResolvedValue({ success: true });
+    runtime.create.mockResolvedValue({
+      tokens: { 'kilo-api': 'token', 'kilo-gateway': 'token', 'session-ingest': 'token' },
+      authorization: {},
+    });
+  });
+
+  it('sends each created chat to the id its ownership write returned', async () => {
+    ownership.create
+      .mockResolvedValueOnce({ status: 'ready', cloudAgentSessionId: FIRST_ID })
+      .mockResolvedValueOnce({ status: 'ready', cloudAgentSessionId: SECOND_ID });
+    const env = {
+      ENVIRONMENT: 'test',
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+    } as unknown as Env;
+    const messageIdA = 'msg_018f1e2d3c4b-test-a';
+    const messageIdB = 'msg_018f1e2d3c4b-test-b';
+
+    await createChat(env, auth, handle(), {
+      prompt: 'first prompt',
+      model: 'test/model',
+      messageId: messageIdA,
+    });
+    await createChat(env, auth, handle(), {
+      prompt: 'second prompt',
+      model: 'test/model',
+      messageId: messageIdB,
+    });
+
+    expect(queue.calls).toEqual([
+      { cloudAgentSessionId: FIRST_ID, messageId: messageIdA },
+      { cloudAgentSessionId: SECOND_ID, messageId: messageIdB },
+    ]);
+    // Each create registers the chat on the id the ownership write chose, not the proposed one.
+    const registered = sessionStubs.register.mock.calls.map(
+      call => call[0].metadata.identity.sessionId
+    );
+    expect(registered).toEqual([FIRST_ID, SECOND_ID]);
+    expect(ownership.create).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      expect.objectContaining({ cloudAgentSessionId: expect.stringMatching(/^workspace_/) }),
+      { preferWorkspaceAnchor: true }
+    );
   });
 });

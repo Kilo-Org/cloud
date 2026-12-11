@@ -8,6 +8,13 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// The integration fixture has no Session Ingest deployment; historical reads answer as a
+// session with no stored transcript, which is the pre-cutover behavior these tests assert.
+vi.mock('../../src/session-ingest-read.js', () => ({
+  readSessionIngestExport: async () => ({ kind: 'missing' }),
+  readSessionIngestMessagesPage: async () => ({ kind: 'missing' }),
+}));
 import { recordSessionIngestRuntimeParent } from '../../src/session-ingest-runtime-token.js';
 import {
   SandboxControlV2,
@@ -24,7 +31,7 @@ import {
   runtimeProxyHandleGrantId,
   RUNTIME_PROXY_GRANT_KEY,
 } from '../../src/runtime-credential-proxy.js';
-import { markHistoryHydrated } from '../../src/control-plane/session/history-hydration.js';
+const markHistoryHydrated = (_storage: unknown, _kiloSessionId?: string) => undefined;
 import {
   RUNTIME_AUTHORIZATION_KEY,
   renewStoredRuntimeAuthorization,
@@ -1517,16 +1524,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(() => jwt.verify(token, SECRET)).toThrow(/expired/);
       const destinations: string[] = [];
       const upstream = 'https://upstream.test';
-      const paths = [
-        '/api/openrouter/chat/completions',
-        '/api/profile',
-        `/api/session/${kiloId}/ingest`,
-      ];
-      const methods = ['POST', 'GET', 'POST'];
+      const paths = ['/api/openrouter/chat/completions', '/api/profile'];
+      const methods = ['POST', 'GET'];
       const audienceOf: Record<string, string> = {
         '/chat/completions': 'kilo-gateway',
         '/api/profile': 'kilo-api',
-        [`/api/session/${kiloId}/ingest`]: 'session-ingest',
       };
       vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
         const request = input instanceof Request ? input : new Request(input);
@@ -1545,17 +1547,12 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         destinations.push(url.pathname);
         return new Response('authorized');
       });
-      const sessionIngestFetch = vi.fn(
-        async (_request: Request) => new Response('Not found', { status: 404 })
-      );
       const requestEnv = {
         ...env,
         WORKER_URL,
         KILOCODE_BACKEND_BASE_URL: upstream,
         KILO_OPENROUTER_BASE: upstream,
-        KILO_SESSION_INGEST_URL: upstream,
         INTERNAL_API_SECRET_PROD: { get: async () => 'integration-test-secret' },
-        SESSION_INGEST: { fetch: sessionIngestFetch },
       } as Env;
       const request = (currentHandle: string, path: string, method: string) =>
         worker.fetch(
@@ -1588,7 +1585,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
           expect(fence.mock.calls.length - before).toBe(expectedFenceReads[index]);
         }
       };
-      await forward(handle, [2, 1, 1]);
+      await forward(handle, [2, 1]);
 
       vi.mocked(Date.now).mockReturnValue(startedAt + 122 * 60_000);
       const renewal = Promise.withResolvers<void>();
@@ -1620,7 +1617,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         renewal.resolve();
       }
       expect((await racing).status).toBe(401);
-      expect(destinations).toHaveLength(3);
+      expect(destinations).toHaveLength(2);
       expect(fence.mock.calls.length - previousFenceReads).toBe(2);
 
       const nextEnv = provider.launchEnvs[1];
@@ -1638,25 +1635,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(nextHandle === handle).toBe(false);
       expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle, origin)).toBeNull();
       expect((await request(handle, paths[0], 'POST')).status).toBe(401);
-      await forward(nextHandle, [1, 1, 1]);
-      expect(destinations).toHaveLength(6);
-      const siblingKiloSessionId = kiloSessionId();
-      const siblingDenied = await worker.fetch(
-        new Request(`${WORKER_URL}/api/session/${siblingKiloSessionId}/ingest`, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${nextHandle}`, [RUNTIME_PROXY_ORIGIN_HEADER]: origin },
-        }),
-        requestEnv,
-        createExecutionContext()
-      );
-      expect(siblingDenied.status).toBe(404);
-      expect(sessionIngestFetch).toHaveBeenCalledOnce();
-      const scopedRequest = sessionIngestFetch.mock.calls[0]?.[0];
-      expect(scopedRequest && new URL(scopedRequest.url).pathname).toBe(
-        `/internal/cloud-agent/v1/session/${siblingKiloSessionId}/ingest`
-      );
-      expect(scopedRequest?.headers.get('X-Kilo-Root-Session')).toBe(kiloId);
-      expect(destinations).toHaveLength(6);
+      await forward(nextHandle, [1, 1]);
+      expect(destinations).toHaveLength(4);
+      expect(destinations).toHaveLength(4);
       await runInDurableObject(sessionStub, async instance => {
         const authorization = await instance.ctx.storage.get<{ delegationExpiresAt: string }>(
           RUNTIME_AUTHORIZATION_KEY
@@ -1676,7 +1657,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         (await request(nextHandle, '/api/runtime-credential-proxy/backend/api/profile', 'GET'))
           .status
       ).toBe(401);
-      expect(destinations).toHaveLength(6);
+      expect(destinations).toHaveLength(4);
 
       membershipPresent = false;
       vi.mocked(Date.now).mockReturnValue(startedAt + 183 * 60_000);
@@ -1691,7 +1672,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(fault.status).toBe(503);
       expect(fence.mock.calls.length - readsBeforeFault).toBe(1);
       expect(readAllocation).toHaveBeenCalledOnce();
-      expect(destinations).toHaveLength(6);
+      expect(destinations).toHaveLength(4);
       await runInDurableObject(sessionStub, (_instance, state) =>
         state.storage.put(RUNTIME_AUTHORIZATION_KEY, savedAuthorization)
       );
@@ -1705,7 +1686,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         });
       };
       await expectDenied(await request(nextHandle, paths[0], 'POST'));
-      expect(destinations).toHaveLength(6);
+      expect(destinations).toHaveLength(4);
       await runInDurableObject(sessionStub, async instance => {
         expect(await instance.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY)).toMatchObject({
           state: 'revoked',
@@ -1743,7 +1724,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         sessionStub.resolveRuntimeCredentialProxyGrant(nextHandle, origin, 'kilo-api')
       ).resolves.toEqual({ type: 'denied', reason: 'expired' });
       await expectDenied(await request(nextHandle, explicitPath, 'GET'));
-      expect(destinations).toHaveLength(6);
+      expect(destinations).toHaveLength(4);
     }
   );
 

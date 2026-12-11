@@ -1,5 +1,8 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE } from '@kilocode/sts-contracts';
+import {
+  STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
+  STS_SESSION_SYNC_SUMMARIES_READ,
+} from '@kilocode/sts-contracts';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClient,
@@ -8,6 +11,7 @@ import {
 import type {
   HostedPrecreateRequest,
   HostedPrecreateResponse,
+  SessionSummary,
   SessionSyncPrincipal,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { readStsToken, type StsBinding } from '@kilocode/worker-utils/sts-sender';
@@ -69,7 +73,7 @@ export async function hostedLeaseTransitionId(
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-type LifecycleOperation = 'precreate' | 'advance_lease' | 'metadata';
+type LifecycleOperation = 'precreate' | 'advance_lease' | 'metadata' | 'delete';
 
 /** One structured line per refusal or unavailable dependency: operation and stable code only. */
 function logFailure(operation: LifecycleOperation, code: string, identity?: HostedSessionIdentity) {
@@ -324,6 +328,7 @@ export async function updateHostedSessionMetadata(
   input: HostedSessionIdentity & {
     status?: string | null;
     activityAt?: number;
+    title?: string | null;
     generatedTitle?: string;
     timeoutMs?: number;
   }
@@ -331,6 +336,7 @@ export async function updateHostedSessionMetadata(
   if (
     input.status === undefined &&
     input.activityAt === undefined &&
+    input.title === undefined &&
     input.generatedTitle === undefined
   ) {
     return true;
@@ -342,10 +348,94 @@ export async function updateHostedSessionMetadata(
     principal: hostedPrincipal(input.userId, input.organizationId),
     ...(input.status === undefined ? {} : { status: input.status }),
     ...(input.activityAt === undefined ? {} : { activityAt: input.activityAt }),
+    ...(input.title === undefined ? {} : { title: input.title }),
     ...(input.generatedTitle === undefined ? {} : { generatedTitle: input.generatedTitle }),
   });
   if (result.ok) return true;
   if (result.code === 'session_not_found' || result.code === 'session_type_conflict') return false;
   logFailure('metadata', failureCode(result), input);
   return false;
+}
+
+/**
+ * Tombstones one hosted session through the ownership-bound journal cleanup: the stored Cloud
+ * Agent binding must still equal `cloudAgentSessionId`, so a session whose organization membership
+ * ended since the deletion was authorized still finishes. `missing` is a session that never
+ * reached Session Sync and therefore has no hosted state to remove.
+ */
+export type HostedDeleteOutcome = 'deleted' | 'missing' | 'unavailable' | 'failed';
+
+export async function deleteHostedSession(
+  env: HostedLifecycleEnv,
+  ctx: SecretsExecutionContext | undefined,
+  input: HostedSessionIdentity
+): Promise<HostedDeleteOutcome> {
+  const sync = await lifecycleClient(env, 'delete', ctx, input);
+  if (sync.kind === 'unconfigured') return 'unavailable';
+  if (sync.kind === 'failed') return 'failed';
+  const result = await sync.client.deleteHostedSession(input.kiloSessionId, {
+    version: 1,
+    principal: hostedPrincipal(input.userId, input.organizationId),
+    cleanup: { mode: 'authorized_journal', cloudAgentSessionId: input.cloudAgentSessionId },
+  });
+  if (result.ok) return 'deleted';
+  if (result.code === 'session_not_found') return 'missing';
+  logFailure('delete', failureCode(result), input);
+  return 'failed';
+}
+
+/**
+ * The hosted summary behind one Kilo session or Cloud Agent session, read through the per-user
+ * summary index. Access is decided by Session Sync's tenant check for the caller's current
+ * organization membership; a confirmed missing membership reads as absent.
+ */
+export async function lookupHostedSession(
+  env: HostedLifecycleEnv,
+  ctx: SecretsExecutionContext | undefined,
+  params: {
+    userId: string;
+    sessionId?: string;
+    cloudAgentSessionId?: string;
+  }
+): Promise<
+  { ok: true; summary: SessionSummary | null } | { ok: false; code: string; transient: boolean }
+> {
+  const binding = env.SESSION_SYNC;
+  if (binding === undefined || env.STS === undefined) {
+    return { ok: false, code: 'binding_missing', transient: false };
+  }
+  const read = await readStsToken(
+    env.STS,
+    {
+      audience: STS_SESSION_SYNC_SUMMARIES_READ.audience,
+      scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
+    },
+    ctx
+  );
+  if (read.kind !== 'token') return { ok: false, code: read.reason, transient: true };
+  const client = createSessionSyncInternalClient({
+    origin: SESSION_SYNC_ORIGIN,
+    token: read.token,
+    fetch: (input, init) => binding.fetch(input, init),
+  });
+  const result = await client.lookupSession(params.userId, {
+    version: 1,
+    ...(params.sessionId === undefined ? {} : { sessionID: params.sessionId }),
+    ...(params.cloudAgentSessionId === undefined
+      ? {}
+      : { cloudAgentSessionId: params.cloudAgentSessionId }),
+  });
+  if (result.ok) return { ok: true, summary: result.value };
+  logger
+    .withFields({
+      logTag: 'session_sync_hosted_lifecycle',
+      operation: 'lookup',
+      code: failureCode(result),
+    })
+    .warn('Session Sync hosted session lookup failed');
+  return {
+    ok: false,
+    code: failureCode(result),
+    transient: result.status !== null && result.status >= 500,
+  };
 }

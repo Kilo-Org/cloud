@@ -3,13 +3,20 @@ import type { CanDestroyCloudAgentWorktreeSandboxResult } from '@kilocode/sessio
 import type { Env } from '../types';
 import { reconcileSandboxReferences } from './worktree-ownership';
 
+const destroyVerdict = vi.hoisted(() => ({
+  value: null as unknown as CanDestroyCloudAgentWorktreeSandboxResult,
+}));
+vi.mock('../persistence/hosted-worktree-deletion.js', () => ({
+  canDestroyWorktreeSandbox: async () => destroyVerdict.value,
+}));
+
 const kiloUserId = 'user_1';
 const controlSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 
 function envFor(verdict: CanDestroyCloudAgentWorktreeSandboxResult) {
   const idFromName = vi.fn((name: string) => name);
+  destroyVerdict.value = verdict;
   const env = {
-    SESSION_INGEST: { canDestroyCloudAgentWorktreeSandbox: vi.fn(async () => verdict) },
     SANDBOX_SESSION: { idFromName, get: vi.fn(() => ({ getMetadata: async () => null })) },
   } as unknown as Env;
   return { env, idFromName };

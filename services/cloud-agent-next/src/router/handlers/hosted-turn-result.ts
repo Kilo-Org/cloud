@@ -9,11 +9,12 @@
  */
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import {
-  sessionIdSchema as kiloSessionIdSchema,
-  type ResolveCloudAgentRootSessionForKiloSessionResult,
-} from '@kilocode/session-ingest-contracts';
+import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { logger, withLogTags } from '../../logger.js';
+import {
+  resolveHostedRootSessionForKiloSession,
+  type HostedRootSessionResolution,
+} from '../../session-sync-root-sessions.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { TurnResultRPCResponse } from '../../session/message-result.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
@@ -59,23 +60,36 @@ async function resolveCloudAgentSessionId(
   organizationId: string | null
 ): Promise<string> {
   if (isControlSession(sessionId)) return sessionId;
-  let resolved: ResolveCloudAgentRootSessionForKiloSessionResult;
+  let resolved: HostedRootSessionResolution;
   try {
-    resolved = await ctx.env.SESSION_INGEST.resolveTenantCloudAgentRootSession(organizationId, {
-      kiloUserId: ctx.userId,
+    resolved = await resolveHostedRootSessionForKiloSession(ctx.env, undefined, {
+      userId: ctx.userId,
       kiloSessionId: sessionId,
+      organizationId,
     });
-  } catch (error) {
+  } catch {
     logger
       .withFields({ event: FAILED_EVENT, reason: 'session_resolution_unavailable' })
       .warn('Hosted turn result could not resolve its session');
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Turn result is temporarily unavailable',
-      cause: error,
     });
   }
-  if (!resolved) {
+  if (resolved.kind === 'unavailable') {
+    logger
+      .withFields({
+        event: FAILED_EVENT,
+        reason: 'session_resolution_unavailable',
+        code: resolved.code,
+      })
+      .warn('Hosted turn result could not resolve its session');
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Turn result is temporarily unavailable',
+    });
+  }
+  if (resolved.kind === 'missing') {
     logRefusal('session_not_found');
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

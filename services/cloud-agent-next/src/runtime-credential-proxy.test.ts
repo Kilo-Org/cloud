@@ -8,7 +8,6 @@ import {
   sameRuntimeProxyGrantFence,
   runtimeProxyGrantSchema,
   runtimeCredentialProxyBaseUrl,
-  runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
   verifyRuntimeCredentialProxyHandle,
   type RuntimeProxyFence,
@@ -18,13 +17,8 @@ import {
   EXA_PROXY_PATHS,
   inferRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyRoute,
-  resolveRuntimeCredentialProxyScopedIngestRoute,
   type RuntimeCredentialProxyRoute,
 } from './kilo/runtime-credential-proxy-routes.js';
-import {
-  buildVercelCredentialNetworkPolicy,
-  findMatchingCredentialInjectionRule,
-} from './sandbox-control/vercel-network-policy.js';
 
 type ControlFence = Extract<RuntimeProxyFence, { plane: 'control' }>;
 
@@ -407,7 +401,7 @@ describe('runtime credential proxy', () => {
     }
   });
 
-  it('maps only exact method-scoped provider, backend, and ingest routes', () => {
+  it('maps only exact method-scoped provider and backend routes', () => {
     expect(runtimeCredentialProxyBaseUrl('https://worker.example.test/root/')).toBe(
       'https://worker.example.test/root/api/runtime-credential-proxy'
     );
@@ -432,28 +426,32 @@ describe('runtime credential proxy', () => {
       )?.toString()
     ).toBe('https://backend.example.test/base/api/user');
     expect(
-      runtimeCredentialProxyUpstream(
-        targets,
-        'ingest',
-        'POST',
-        'api/session/agent_1/ingest',
-        '',
-        'agent_1'
-      )?.toString()
-    ).toBe('https://ingest.example.test/api/session/agent_1/ingest');
-    expect(
       runtimeCredentialProxyUpstream(targets, 'backend', 'GET', 'trpc/admin', '', 'agent_1')
     ).toBeNull();
+  });
+
+  it('forwards only the v1 restore export read to the ingest target', () => {
     expect(
       runtimeCredentialProxyUpstream(
         targets,
         'ingest',
-        'POST',
-        'api/session/other/ingest',
-        '',
+        'GET',
+        'api/session/agent_1/export',
+        '?upToMessageId=msg_1',
         'agent_1'
-      )
-    ).toBeNull();
+      )?.toString()
+    ).toBe('https://ingest.example.test/api/session/agent_1/export?upToMessageId=msg_1');
+    for (const [method, path, kiloSessionId] of [
+      ['GET', 'api/session/agent_2/export', 'agent_1'],
+      ['POST', 'api/session/agent_1/export', 'agent_1'],
+      ['GET', 'api/session/agent_1/ingest', 'agent_1'],
+      ['POST', 'api/session/agent_1/title', 'agent_1'],
+      ['POST', 'api/session', 'agent_1'],
+    ] as const) {
+      expect(
+        runtimeCredentialProxyUpstream(targets, 'ingest', method, path, '', kiloSessionId)
+      ).toBeNull();
+    }
   });
 
   it('forwards only allowlisted Exa POST routes through the backend target', () => {
@@ -485,167 +483,6 @@ describe('runtime credential proxy', () => {
           pathname: path,
           search: '',
           kiloSessionId: 'kilo_1',
-        })
-      ).toBeNull();
-    }
-  });
-
-  it.each([
-    ['origin', 'https://worker.example.test', 'https://worker.example.test'],
-    ['safe prefix', 'https://worker.example.test/runtime', 'https://worker.example.test/runtime'],
-    [
-      'trailing slash',
-      'https://worker.example.test/runtime/',
-      'https://worker.example.test/runtime',
-    ],
-    ['api prefix', 'https://worker.example.test/runtime/api', null],
-    ['non-default port', 'https://worker.example.test:8443/runtime', null],
-    ['HTTP', 'http://worker.example.test/runtime', null],
-    [
-      'local docker host with port',
-      'http://host.docker.internal:11694',
-      'http://host.docker.internal:11694',
-    ],
-    ['local loopback with port', 'http://localhost:8794', 'http://localhost:8794'],
-    ['local loopback https with port', 'https://127.0.0.1:8794', 'https://127.0.0.1:8794'],
-    ['local credentials', 'http://user@localhost:8794', null],
-    ['credentials', 'https://user@worker.example.test/runtime', null],
-    ['query', 'https://worker.example.test/runtime?next=x', null],
-    ['fragment', 'https://worker.example.test/runtime#next', null],
-    ['traversal', 'https://worker.example.test/runtime/../other', null],
-    ['encoded traversal', 'https://worker.example.test/runtime/%252e%252e/other', null],
-  ])('accepts only a safe facade %s', (_name, workerUrl, expected) => {
-    expect(runtimeCredentialProxyFacadeBaseUrl(workerUrl)).toBe(expected);
-  });
-
-  it('keeps raw credentials root-only while allowing exact scoped descendant POST routes', () => {
-    const root = 'ses_12345678901234567890123456';
-    const child = 'ses_abcdefghijklmnopqrstuvwxyz';
-    const input = {
-      targets,
-      route: 'ingest' as const,
-      method: 'POST',
-      pathname: `/api/session/${child}/ingest`,
-      search: '?v=2',
-      kiloSessionId: root,
-      contentType: 'application/json',
-    };
-    expect(resolveRuntimeCredentialProxyRoute(input)).toBeNull();
-    expect(resolveRuntimeCredentialProxyScopedIngestRoute(input)?.toString()).toBe(
-      `https://ingest.example.test/api/session/${child}/ingest?v=2`
-    );
-    for (const parentSessionId of [undefined, root, child]) {
-      const bootstrap = {
-        ...input,
-        pathname: '/api/session',
-        bodyText: JSON.stringify({ sessionId: child, parentSessionId }),
-      };
-      expect(resolveRuntimeCredentialProxyRoute(bootstrap)).toBeNull();
-      expect(resolveRuntimeCredentialProxyScopedIngestRoute(bootstrap)).not.toBeNull();
-    }
-    for (const pathname of [
-      `/api/session/${child}/export`,
-      `/api/session/${child}/title`,
-      `/api/session/${child}/ingest/`,
-      `/api/session/${child}%2fother/ingest`,
-      `/api/session/${child}%252fother/ingest`,
-      `/api/session/${child}/../ingest`,
-      `/api/session/${child}\\other/ingest`,
-      '/internal/cloud-agent/v1/session',
-      '/api/session/other/ingest',
-      `/api/session/${root}/ingest`,
-    ]) {
-      expect(resolveRuntimeCredentialProxyScopedIngestRoute({ ...input, pathname })).toBeNull();
-    }
-    for (const method of ['GET', 'PUT', 'PATCH', 'DELETE', 'HEAD']) {
-      expect(resolveRuntimeCredentialProxyScopedIngestRoute({ ...input, method })).toBeNull();
-    }
-    for (const bodyText of [
-      JSON.stringify({ sessionId: root }),
-      JSON.stringify({ sessionId: child, extra: true }),
-      JSON.stringify({ sessionId: child, parentSessionId: 'unrelated' }),
-      JSON.stringify({ sessionId: 'other' }),
-      '{}',
-      '[]',
-      '{',
-      ' '.repeat(8193),
-    ]) {
-      expect(
-        resolveRuntimeCredentialProxyScopedIngestRoute({
-          ...input,
-          pathname: '/api/session',
-          bodyText,
-        })
-      ).toBeNull();
-    }
-  });
-
-  it('mediates descendant POSTs in Vercel without injecting a raw bearer or expanding child reads', () => {
-    const root = 'ses_12345678901234567890123456';
-    const child = 'ses_abcdefghijklmnopqrstuvwxyz';
-    const base = 'https://worker.example.test/runtime';
-    const handle = 'opaque-handle';
-    const policy = buildVercelCredentialNetworkPolicy({
-      rootSessionIds: [root],
-      runtimeProxy: {
-        targets: { backendBaseUrl: base, providerBaseUrl: base, sessionIngestBaseUrl: base },
-        members: [{ sessionId: 'agent_proxy', kiloSessionId: root, handle }],
-      },
-    });
-    const rules = policy.injectionRules ?? [];
-    for (const path of ['/api/session', `/api/session/${child}/ingest`]) {
-      const rule = findMatchingCredentialInjectionRule(rules, {
-        url: new URL(`${base}${path}`),
-        method: 'POST',
-        headers: new Headers({ Authorization: `Bearer ${handle}` }),
-      });
-      expect(rule?.headers.authorization).toBe(`Bearer ${handle}`);
-    }
-    for (const [method, path] of [
-      ['GET', `/api/session/${child}/export`],
-      ['GET', `/api/session/${child}/ingest`],
-      ['PUT', `/api/session/${child}/ingest`],
-      ['POST', '/internal/cloud-agent/v1/session'],
-    ]) {
-      expect(
-        findMatchingCredentialInjectionRule(rules, {
-          url: new URL(`${base}${path}`),
-          method,
-          headers: new Headers({ Authorization: `Bearer ${handle}` }),
-        })
-      ).toBeUndefined();
-    }
-  });
-
-  it('requires exact identity and strict JSON for session creation', () => {
-    expect(
-      resolveRuntimeCredentialProxyRoute({
-        targets,
-        route: 'ingest',
-        method: 'POST',
-        pathname: '/api/session',
-        search: '',
-        kiloSessionId: 'kilo_1',
-        contentType: 'application/json; charset=utf-8',
-        bodyText: '{"sessionId":"kilo_1"}',
-      })?.toString()
-    ).toBe('https://ingest.example.test/api/session');
-    for (const body of [
-      '{}',
-      '{"sessionId":"other"}',
-      '{"sessionId":"kilo_1","extra":true}',
-      '[]',
-    ]) {
-      expect(
-        resolveRuntimeCredentialProxyRoute({
-          targets,
-          route: 'ingest',
-          method: 'POST',
-          pathname: '/api/session',
-          search: '',
-          kiloSessionId: 'kilo_1',
-          contentType: 'application/json',
-          bodyText: body,
         })
       ).toBeNull();
     }

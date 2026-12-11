@@ -35,6 +35,24 @@ vi.mock('../../sandbox-control/stub', () => ({
 }));
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
 
+const journal = vi.hoisted(() => ({
+  begin: vi.fn(),
+  inspect: vi.fn(),
+  record: vi.fn(),
+  deleteContent: vi.fn(),
+  complete: vi.fn(),
+}));
+vi.mock('../../persistence/hosted-worktree-deletion.js', () => ({
+  beginWorktreeDeletion: (_env: unknown, params: unknown) => journal.begin(params),
+  inspectWorktreeDeletion: (_env: unknown, params: unknown) => journal.inspect(params),
+  recordWorktreeCleanup: (_env: unknown, params: unknown) => journal.record(params),
+  deleteWorktreeContent: (_env: unknown, _ctx: unknown, params: unknown) =>
+    journal.deleteContent(params),
+  completeWorktreeDeletion: (_env: unknown, _ctx: unknown, params: unknown) =>
+    journal.complete(params),
+  canDestroyWorktreeSandbox: vi.fn(),
+}));
+
 const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
 const organizationId = '22222222-2222-4222-8222-222222222222';
 const userId = 'oauth/google:worktree-owner';
@@ -151,16 +169,13 @@ function fixture(rootCount = 1, childCount = 0) {
     request: new Request('https://worker.test/trpc/deleteWorktree', {
       headers: { 'x-skip-balance-check': 'true' },
     }),
-    env: {
-      SESSION_INGEST: {
-        beginCloudAgentWorktreeDeletion: begin,
-        inspectCloudAgentWorktreeDeletion: inspect,
-        recordCloudAgentWorktreeCleanup: record,
-        deleteCloudAgentWorktreeContent: deleteContent,
-        completeCloudAgentWorktreeDeletion: complete,
-      },
-    } as never,
+    env: {} as never,
   };
+  journal.begin = begin;
+  journal.inspect = inspect;
+  journal.record = record;
+  journal.deleteContent = deleteContent;
+  journal.complete = complete;
   return {
     caller: router({ deleteWorktree }).createCaller(ctx),
     ctx,

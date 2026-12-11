@@ -3215,6 +3215,99 @@ describe('cli-sessions-v2-router', () => {
       mockGetSessionIfPresent.mockImplementation(readSessionIfPresent);
     });
 
+    it('shows the current runtime total over a frozen stored cost', async () => {
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+        total_cost_microdollars: 500_000,
+        cloud_agent_session_id: 'workspace_11111111-1111-4111-8111-111111111111',
+      });
+      mockGetSession.mockResolvedValue({
+        sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        userId: regularUser.id,
+        execution: null,
+        timestamp: 1,
+        version: 1,
+        totalCostMicrodollars: 900_000,
+      });
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
+
+      expect(result.total_cost_microdollars).toBe(900_000);
+    });
+
+    it('keeps a larger stored total while the runtime total backfills', async () => {
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+        total_cost_microdollars: 900_000,
+        cloud_agent_session_id: 'workspace_11111111-1111-4111-8111-111111111111',
+      });
+      mockGetSession.mockResolvedValue({
+        sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        userId: regularUser.id,
+        execution: null,
+        timestamp: 1,
+        version: 1,
+        totalCostMicrodollars: 400_000,
+      });
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
+
+      expect(result.total_cost_microdollars).toBe(900_000);
+    });
+
+    it('falls back to the stored total when the runtime state is unavailable', async () => {
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+        total_cost_microdollars: 500_000,
+        cloud_agent_session_id: 'agent_legacy',
+      });
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
+
+      expect(result.runtimeState).toBeNull();
+      expect(result.total_cost_microdollars).toBe(500_000);
+    });
+
+    it('keeps a manual rename when runtime state carries an older native title', async () => {
+      await db.insert(cli_sessions_v2).values({
+        session_id: sessionId,
+        kilo_user_id: regularUser.id,
+        title: 'Manual rename',
+        created_on_platform: 'cloud-agent',
+        cloud_agent_session_id: 'workspace_11111111-1111-4111-8111-111111111111',
+      });
+      mockGetSession.mockResolvedValue({
+        sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        userId: regularUser.id,
+        title: 'Native old title',
+        execution: {
+          id: 'exec-1',
+          status: 'completed',
+          startedAt: 1,
+          lastHeartbeat: null,
+          processId: null,
+          error: null,
+          health: 'healthy',
+        },
+        timestamp: 1,
+        version: 1,
+      });
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
+
+      expect(result.title).toBe('Manual rename');
+    });
+
     it.each([
       '11111111-1111-4111-8111-111111111111',
       'agent_legacy',

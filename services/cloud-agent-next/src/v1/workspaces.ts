@@ -1,5 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { readWorktreeSessionManifest } from '@kilocode/worker-utils/cloud-agent-hosted-common';
+import { registerCloudAgentWorkspace } from '@kilocode/worker-utils/cloud-agent-worktree-db';
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { cloud_agent_worktrees, cli_sessions_v2 } from '@kilocode/db/schema';
 import { hashToSandboxId } from '../sandbox-id.js';
@@ -466,7 +468,7 @@ export async function createSandbox(
         ...(input.repositories === undefined ? {} : { repositories: input.repositories }),
       })
     );
-    const registered = await env.SESSION_INGEST.registerCloudAgentWorkspace({
+    const registered = await registerCloudAgentWorkspace(getPgDb(env), {
       worktreeId,
       kiloUserId: owner.userId,
       ...(owner.orgId === null ? {} : { organizationId: owner.orgId }),
@@ -1102,17 +1104,42 @@ async function deletionIntentRecorded(
   }
 }
 
-/** The chats of one workspace, oldest first, read from the ownership table. */
+/** The chats of one workspace, oldest first: the manifest, then historical rows not in it. */
 export async function listWorkspaceChats(
   env: Env,
   auth: V1Auth,
   worktreeId: string
 ): Promise<Array<{ sessionId: string; cloudAgentSessionId: string }>> {
   const db = getPgDb(env);
+  const organizationId = auth.principal.orgId;
+  const [workspace] = await db
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.worktree_id, worktreeId),
+        eq(cloud_agent_worktrees.kilo_user_id, auth.principal.userId),
+        organizationId === null
+          ? isNull(cloud_agent_worktrees.organization_id)
+          : eq(cloud_agent_worktrees.organization_id, organizationId),
+        isNull(cloud_agent_worktrees.deletion_completed_at)
+      )
+    )
+    .limit(1);
+  const manifest =
+    workspace === undefined
+      ? []
+      : readWorktreeSessionManifest(workspace.sessionManifest).entries.map(entry => ({
+          sessionId: entry.sessionId,
+          cloudAgentSessionId: entry.cloudAgentSessionId,
+          created: Date.parse(entry.createdAt),
+        }));
+  const listed = new Set(manifest.map(entry => entry.sessionId));
   const rows = await db
     .select({
       sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      created: cli_sessions_v2.created_at,
     })
     .from(cli_sessions_v2)
     .where(
@@ -1120,19 +1147,27 @@ export async function listWorkspaceChats(
         eq(cli_sessions_v2.kilo_user_id, auth.principal.userId),
         eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId),
         isNull(cli_sessions_v2.parent_session_id),
-        auth.principal.orgId === null
+        organizationId === null
           ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, auth.principal.orgId)
+          : eq(cli_sessions_v2.organization_id, organizationId)
       )
     )
     .orderBy(cli_sessions_v2.created_at);
-  return rows.map(row => ({
-    sessionId: row.sessionId,
-    cloudAgentSessionId: row.cloudAgentSessionId ?? '',
-  }));
+  const historical = rows
+    .filter(row => !listed.has(row.sessionId))
+    .map(row => ({
+      sessionId: row.sessionId,
+      cloudAgentSessionId: row.cloudAgentSessionId ?? '',
+      created: Date.parse(row.created),
+    }));
+  return [...manifest, ...historical]
+    .sort(
+      (left, right) => left.created - right.created || left.sessionId.localeCompare(right.sessionId)
+    )
+    .map(({ sessionId, cloudAgentSessionId }) => ({ sessionId, cloudAgentSessionId }));
 }
 
-/** One chat row, only for its exact owner and tenant. */
+/** One chat, from the workspace manifest first and a historical ownership row second. */
 export async function loadChat(
   env: Env,
   auth: V1Auth,
@@ -1144,6 +1179,41 @@ export async function loadChat(
   orgId: string | null;
 } | null> {
   const db = getPgDb(env);
+  const organizationId = auth.principal.orgId;
+  const [workspace] = await db
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      orgId: cloud_agent_worktrees.organization_id,
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.kilo_user_id, auth.principal.userId),
+        organizationId === null
+          ? isNull(cloud_agent_worktrees.organization_id)
+          : eq(cloud_agent_worktrees.organization_id, organizationId),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+          WHERE entry->>'sessionId' = ${id} OR entry->>'cloudAgentSessionId' = ${id}
+        )`
+      )
+    )
+    .limit(1);
+  if (workspace !== undefined) {
+    const entry = readWorktreeSessionManifest(workspace.sessionManifest).entries.find(
+      item => item.sessionId === id || item.cloudAgentSessionId === id
+    );
+    if (entry !== undefined) {
+      return {
+        sessionId: entry.sessionId,
+        cloudAgentSessionId: entry.cloudAgentSessionId,
+        worktreeId: workspace.worktreeId,
+        orgId: workspace.orgId,
+      };
+    }
+  }
   const rows = await db
     .select({
       sessionId: cli_sessions_v2.session_id,
@@ -1167,9 +1237,9 @@ export async function loadChat(
         isNull(cli_sessions_v2.parent_session_id),
         or(eq(cli_sessions_v2.session_id, id), eq(cli_sessions_v2.cloud_agent_session_id, id)),
         eq(cli_sessions_v2.kilo_user_id, auth.principal.userId),
-        auth.principal.orgId === null
+        organizationId === null
           ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, auth.principal.orgId)
+          : eq(cli_sessions_v2.organization_id, organizationId)
       )
     )
     .limit(1);

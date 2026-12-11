@@ -15,6 +15,8 @@ import {
   workspaceAnchorSessionId,
   cloudAgentWorktreeIdSchema,
 } from '@kilocode/session-ingest-contracts';
+import { getPgDb } from '../db/pg.js';
+import { createHostedSessionOwnership } from '../persistence/hosted-session-ownership.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { readPendingInteractions } from '../sandbox-session/session-rpc.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
@@ -45,7 +47,6 @@ import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import type { SessionProfileBundle } from '../session-profile.js';
 import { SessionProfileBundleSchema } from '../persistence/schemas.js';
-import { getPgDb } from '../db/pg.js';
 import {
   mergeExplicitProfileConfiguration,
   ProfileNotFoundError,
@@ -305,6 +306,8 @@ export async function createChat(
     uid === null
       ? generateSessionId()
       : `workspace_${uid.slice(0, 8)}-${uid.slice(8, 12)}-4${uid.slice(13, 16)}-8${uid.slice(17, 20)}-${uid.slice(20, 32)}`;
+  // The anchor DO probe is only a hint. The ownership write selects and persists the Sandbox v1
+  // chat id under the workspace row lock, so two concurrent creates cannot choose one Session DO.
   const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
   const preferWorkspaceAnchor =
     anchor !== undefined &&
@@ -315,29 +318,29 @@ export async function createChat(
   );
   if (secret === null)
     throw unavailable('authentication_unavailable', 'Authentication unavailable', 2);
-  const ownership = await env.SESSION_INGEST.createSessionForCloudAgent({
-    sessionId: kiloSessionId,
-    kiloUserId: auth.principal.userId,
-    cloudAgentSessionId: proposedId,
-    preferWorkspaceAnchor,
-    cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
-    cloudAgentWorktreeLocation: {
-      sandboxId: handle.sandboxId,
-      provider: internalWorktreeProvider(spec.provider),
+  const ownership = await createHostedSessionOwnership(
+    getPgDb(env),
+    {
+      sessionId: kiloSessionId,
+      kiloUserId: auth.principal.userId,
+      cloudAgentSessionId: proposedId,
+      cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
+      cloudAgentWorktreeLocation: {
+        sandboxId: handle.sandboxId,
+        provider: internalWorktreeProvider(spec.provider),
+      },
+      ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
+      createdOnPlatform: 'sandbox-v1',
+      ...(handle.row.gitUrl === null ? {} : { gitUrl: handle.row.gitUrl }),
+      ...(handle.row.gitBranch === null ? {} : { gitBranch: handle.row.gitBranch }),
     },
-    ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
-    createdOnPlatform: 'sandbox-v1',
-    ...(handle.row.gitUrl === null ? {} : { gitUrl: handle.row.gitUrl }),
-    ...(handle.row.gitBranch === null ? {} : { gitBranch: handle.row.gitBranch }),
-  });
-  if (ownership.status !== 'ready') {
+    { preferWorkspaceAnchor }
+  );
+  if (ownership.status === 'rejected') {
     throw invalid('chat_not_created', 'The chat ownership row was refused');
   }
-
   const cloudAgentSessionId = ownership.cloudAgentSessionId;
-  if (cloudAgentSessionId === undefined) {
-    throw unavailable('chat_registration_unavailable', 'Chat registration is unavailable', 2);
-  }
+
   const runtime = await createRuntimeAuthorization({
     token: auth.token,
     secret,

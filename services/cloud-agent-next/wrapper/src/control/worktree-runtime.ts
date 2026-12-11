@@ -235,7 +235,6 @@ export function buildWorktreeKiloEnvironment(
     GH_STACK_NO_UPDATE_NOTIFIER: '1',
     KILO_DISABLE_CODEBASE_INDEXING: 'vscode-no-workspace',
     KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS: 'false',
-    KILO_DEBUG_SESSION_INGEST: '1',
     ...kiloServerEnvForOrigin(runtimeConfig?.createdOnPlatform),
     KILOCODE_TOKEN: kilo.token,
     ...(kilo.organizationId ? { KILOCODE_ORGANIZATION_ID: kilo.organizationId } : {}),
@@ -243,6 +242,9 @@ export function buildWorktreeKiloEnvironment(
     KILOCODE_BACKEND_BASE_URL: kilo.targets.backendBaseUrl,
     KILO_API_URL: kilo.targets.backendBaseUrl,
     KILO_OPENROUTER_BASE: kilo.targets.providerBaseUrl,
+    // The v1 harness restore reads this target for its `/api/session/:id/export` download. The
+    // CLI's legacy ingest writer stays off because `KILO_DEBUG_SESSION_INGEST` is never set.
+    // Removing the target belongs to the v1 harness retirement (T-274).
     KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
     KILO_CONFIG_CONTENT: config,
     OPENCODE_CONFIG_CONTENT: config,

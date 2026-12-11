@@ -17,6 +17,8 @@ import {
   CreateHostedWorkspaceOutput,
   DeleteHostedWorkspaceSessionInput,
   DeleteHostedWorkspaceSessionOutput,
+  RenameHostedWorkspaceSessionInput,
+  RenameHostedWorkspaceSessionOutput,
 } from '../../src/router/handlers/hosted-workspace-mutations.js';
 import {
   ContinueHostedWorkspaceOutput,
@@ -151,6 +153,7 @@ const requestSchemas: Record<string, unknown> = {
   createHostedWorkspaceSession: CreateHostedWorkspaceSessionInput,
   continueHostedWorkspace: ContinueHostedWorkspaceRequestSchema,
   deleteHostedWorkspaceSession: DeleteHostedWorkspaceSessionInput,
+  renameHostedWorkspaceSession: RenameHostedWorkspaceSessionInput,
   listHostedWorkspaceProfiles: listHostedWorkspaceProfilesInput,
   setHostedWorkspacePersonalDefaultProfile: setHostedWorkspacePersonalDefaultProfileInput,
   clearHostedWorkspacePersonalDefaultProfile: clearHostedWorkspacePersonalDefaultProfileInput,
@@ -172,6 +175,7 @@ const responseSchemas: Record<string, unknown> = {
   createHostedWorkspaceSession: CreateHostedWorkspaceSessionOutput,
   continueHostedWorkspace: ContinueHostedWorkspaceOutput,
   deleteHostedWorkspaceSession: DeleteHostedWorkspaceSessionOutput,
+  renameHostedWorkspaceSession: RenameHostedWorkspaceSessionOutput,
   listHostedWorkspaceProfiles: listHostedWorkspaceProfilesOutput,
   setHostedWorkspacePersonalDefaultProfile: setHostedWorkspacePersonalDefaultProfileOutput,
   clearHostedWorkspacePersonalDefaultProfile: clearHostedWorkspacePersonalDefaultProfileOutput,

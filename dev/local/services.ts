@@ -162,7 +162,6 @@ const serviceMeta: Record<string, ServiceMeta> = {
     dependsOn: [
       'postgres',
       'nextjs',
-      'cloudflare-session-ingest',
       'cloudflare-git-token-service',
       'cloudflare-session-sync',
       'sts',
@@ -205,7 +204,6 @@ const serviceMeta: Record<string, ServiceMeta> = {
     dependsOn: [
       'postgres',
       'nextjs',
-      'cloudflare-session-ingest',
       'cloudflare-git-token-service',
       'container-usage-meter',
       'notifications',

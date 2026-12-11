@@ -97,20 +97,12 @@ import {
   classifyRuntimeCredentialProxyPath,
   runtimeProxyGatewayInferencePath,
   inferRuntimeCredentialProxyRoute,
-  resolveRuntimeCredentialProxyScopeIngestRoute,
-  resolveRuntimeCredentialProxyScopedIngestRoute,
   type RuntimeCredentialProxyRoute,
 } from './kilo/runtime-credential-proxy-routes.js';
 import { runtimeTokenFitsDestination } from './session/runtime-authorization-persistence.js';
-import { readBoundedBody } from './utils/read-bounded-body.js';
 import { consumeBoundedRequestBodyBytes } from './bounded-request-body.js';
 import { validateGitCommitForSigning } from '@kilocode/encryption';
 import type { SessionGitCommitSigningAuthorization } from './control-plane/session/session-do.js';
-import {
-  encodeCloudAgentSessionScopeV2ViewHeaders,
-  forwardCloudAgentSessionScopeRequest,
-  forwardCloudAgentSessionScopeV2Request,
-} from './cloud-agent-session-scope-proxy.js';
 import type { RuntimeProxyGrantResolution } from './runtime-credential-proxy-rpc.js';
 import {
   issueRuntimeProxyAttestation,
@@ -743,6 +735,22 @@ async function handleGitCommitSigning(
   });
 }
 
+/**
+ * One structured line for a request to the retired Session Ingest runtime route. The path is
+ * classified, never echoed: it can carry a session identifier.
+ */
+function logRetiredIngestRoute(method: string, pathname: string): void {
+  const shape =
+    pathname === '/api/session'
+      ? 'create'
+      : /^\/api\/session\/[^/]+\/export$/.test(pathname)
+        ? 'export'
+        : 'other';
+  logger
+    .withFields({ logTag: 'runtime_ingest_route_retired', method, pathShape: shape })
+    .warn('A sandbox requested the retired Session Ingest runtime route');
+}
+
 async function verifyRuntimeProxyIngress(
   c: Context<HonoContext>,
   handle: string,
@@ -778,7 +786,20 @@ async function routeRuntimeCredentialProxy(c: Context<HonoContext>): Promise<Res
   const requestPath = new URL(c.req.url).pathname;
   if (!requestPath.startsWith(prefix)) return c.text('Not found', 404);
   const path = `/${requestPath.slice(prefix.length).replace(/^\/+/, '')}`;
-  if (route !== 'backend' && route !== 'provider' && route !== 'ingest' && route !== 'exa')
+  if (route === 'ingest') {
+    // The v1 harness restore keeps exactly one ingest read, on both ingress forms. Every other
+    // retired ingest route is an unexpected straggler; answer it and record it.
+    const allowedExport =
+      c.req.method === 'GET' &&
+      path === `/api/session/${claims.kiloSessionId}/export` &&
+      new URL(c.req.url).search === '';
+    if (!allowedExport) {
+      logRetiredIngestRoute(c.req.method, new URL(c.req.url).pathname);
+      return c.text('Gone', 410, { 'Cache-Control': 'no-store' });
+    }
+    return forwardRuntimeCredentialProxy(c, handle, claims, route, path);
+  }
+  if (route !== 'backend' && route !== 'provider' && route !== 'exa')
     return c.text('Not found', 404);
   return forwardRuntimeCredentialProxy(c, handle, claims, route, path);
 }
@@ -816,18 +837,6 @@ async function forwardRuntimeCredentialProxy(
   if (!classified) return rejectRoute(undefined);
   const { path, audience: destination } = classified;
   const inferencePath = runtimeProxyGatewayInferencePath(route, c.req.method, path);
-  const rootExport =
-    route === 'ingest' &&
-    c.req.method === 'GET' &&
-    path === `/api/session/${claims.kiloSessionId}/export` &&
-    new URL(c.req.url).search === '';
-  let bodyText: string | undefined;
-  // Session creation reads its body only on the literal path, as before. An
-  // encoded alias gets no body, so every create allowlist refuses it.
-  if (route === 'ingest' && pathname === '/api/session' && c.req.method === 'POST') {
-    bodyText = (await readBoundedBody(c.req.raw, 8192)) ?? undefined;
-    if (bodyText === undefined) return rejectRoute(undefined);
-  }
   let credential: RuntimeProxyGrantResolution;
   try {
     credential = await getSandboxSessionStub(
@@ -837,7 +846,7 @@ async function forwardRuntimeCredentialProxy(
     ).resolveRuntimeCredentialProxyGrant(
       handle,
       parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-      rootExport ? 'ingest-binding' : destination,
+      destination,
       ...(inferencePath === null ? [] : ([true] as const))
     );
   } catch {
@@ -863,27 +872,10 @@ async function forwardRuntimeCredentialProxy(
     headers.delete(RUNTIME_PROXY_ATTESTATION_HEADER);
     try {
       return sanitizeRuntimeProxyResponse(
-        await fetch(createSanitizedForwardRequest(c.req.raw, upstream, headers, bodyText), {
+        await fetch(createSanitizedForwardRequest(c.req.raw, upstream, headers), {
           redirect: 'manual',
         })
       );
-    } catch {
-      return c.text('Upstream unavailable', 502);
-    }
-  }
-  if (rootExport && credential.botRuntime === true) {
-    // The wrapper restores this exact root over the trusted binding, not with a Gateway bearer.
-    try {
-      const response = await c.env.SESSION_INGEST.fetch(
-        new Request(
-          `https://session-ingest/internal/session/${encodeURIComponent(claims.kiloSessionId)}/export`,
-          {
-            headers: { 'X-Kilo-User-Id': credential.runtimeAuthorization.userId },
-            redirect: 'manual',
-          }
-        )
-      );
-      return sanitizeRuntimeProxyResponse(response);
     } catch {
       return c.text('Upstream unavailable', 502);
     }
@@ -904,56 +896,16 @@ async function forwardRuntimeCredentialProxy(
   if (!targets) return c.text('Not found', 404);
 
   const search = new URL(c.req.url).search;
-  const scopeView = route === 'ingest' ? credential.scopeView : undefined;
-  let scopedV1 = false;
-  let scopedV2Headers: Record<string, string> | null = null;
-  let upstream: URL | null;
-  if (scopeView !== undefined) {
-    const adopted = resolveRuntimeCredentialProxyScopeIngestRoute({
-      targets: targets,
-      route,
-      method: c.req.method,
-      pathname: path,
-      search,
-      memberRootKiloSessionIds: scopeView.memberRootKiloSessionIds,
-      organizationId: credential.organizationId,
-      contentType: c.req.header('content-type'),
-      bodyText,
-    });
-    if (adopted === null) return rejectRoute(credential.organizationId);
-    upstream = adopted.upstream;
-    if (adopted.kind === 'scoped') {
-      const v2Headers = encodeCloudAgentSessionScopeV2ViewHeaders(scopeView);
-      if (v2Headers === null) return c.text('Credential unavailable', 503);
-      scopedV2Headers = v2Headers;
-    }
-  } else {
-    const scopedUpstream = resolveRuntimeCredentialProxyScopedIngestRoute({
-      targets: targets,
-      route,
-      method: c.req.method,
-      pathname: path,
-      search,
-      kiloSessionId: claims.kiloSessionId,
-      organizationId: credential.organizationId,
-      contentType: c.req.header('content-type'),
-      bodyText,
-    });
-    scopedV1 = scopedUpstream !== null;
-    upstream =
-      scopedUpstream ??
-      runtimeCredentialProxyUpstream(
-        targets,
-        route,
-        c.req.method,
-        path,
-        search,
-        claims.kiloSessionId,
-        credential.organizationId,
-        c.req.header('content-type'),
-        bodyText
-      );
-  }
+  const upstream = runtimeCredentialProxyUpstream(
+    targets,
+    route,
+    c.req.method,
+    path,
+    search,
+    claims.kiloSessionId,
+    credential.organizationId,
+    c.req.header('content-type')
+  );
   if (!upstream) return rejectRoute(credential.organizationId);
   try {
     // The route allowlist is resolved above before a proof is issued.
@@ -971,24 +923,8 @@ async function forwardRuntimeCredentialProxy(
     });
     const headers = runtimeProxyHeaders(c.req.raw, credential.token, credential.organizationId);
     headers.set(RUNTIME_PROXY_ATTESTATION_HEADER, proof);
-    const request = createSanitizedForwardRequest(c.req.raw, upstream, headers, bodyText);
-    const response =
-      scopedV2Headers !== null
-        ? await forwardCloudAgentSessionScopeV2Request(request, c.env, {
-            authorization: `Bearer ${credential.token}`,
-            scopeHeaders: scopedV2Headers,
-            runtimeProxyAttestation: proof,
-          })
-        : scopedV1
-          ? await forwardCloudAgentSessionScopeRequest(request, c.env, {
-              authorization: `Bearer ${credential.token}`,
-              sessionIngestScope: {
-                cloudAgentSessionId: claims.sessionId,
-                rootKiloSessionId: claims.kiloSessionId,
-              },
-              runtimeProxyAttestation: proof,
-            })
-          : await fetch(request, { redirect: 'manual' });
+    const request = createSanitizedForwardRequest(c.req.raw, upstream, headers);
+    const response = await fetch(request, { redirect: 'manual' });
     if (!response.ok) {
       logRuntimeProxyRequestFailed({
         upstreamAttempted: true,

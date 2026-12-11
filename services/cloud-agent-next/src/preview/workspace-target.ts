@@ -13,6 +13,7 @@ import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
+import { getHostedWorkspace } from '../persistence/hosted-workspace-read.js';
 
 type WorkspacePreviewRequest = {
   env: Env;
@@ -28,11 +29,16 @@ export async function requireCurrentWorkspaceAccess(
   const worktreeId = cloudAgentWorktreeIdSchema.parse(request.worktreeId);
   let workspace: CloudAgentWorkspaceSummary | null;
   try {
-    workspace = await request.env.SESSION_INGEST.getCloudAgentWorkspace({
-      kiloUserId: request.kiloUserId,
-      workspaceId: worktreeId,
-      sessionLimit: 1,
-    });
+    workspace = await getHostedWorkspace(
+      request.env,
+      undefined,
+      {
+        kiloUserId: request.kiloUserId,
+        workspaceId: worktreeId,
+        sessionLimit: 1,
+      },
+      request.expectedOrganizationId
+    );
   } catch {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',

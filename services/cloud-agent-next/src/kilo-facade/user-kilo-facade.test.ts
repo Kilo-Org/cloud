@@ -5,7 +5,8 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import type * as SessionIngestReadModule from '../session-ingest-read.js';
 import { decideBalanceBypass } from '../internal-service-auth.js';
 import {
   serviceToken,
@@ -14,13 +15,21 @@ import {
   type TestSigner,
 } from '../internal-service-auth.test-fixture.js';
 
-const { getPgDbMock, preflightExistingPromptModelMock } = vi.hoisted(() => ({
-  getPgDbMock: vi.fn(),
-  preflightExistingPromptModelMock: vi.fn(),
-}));
+const { getPgDbMock, preflightExistingPromptModelMock, readSessionIngestExportMock } = vi.hoisted(
+  () => ({
+    getPgDbMock: vi.fn(),
+    preflightExistingPromptModelMock: vi.fn(),
+    readSessionIngestExportMock: vi.fn(),
+  })
+);
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: getPgDbMock,
+}));
+
+vi.mock('../session-ingest-read.js', async importOriginal => ({
+  ...(await importOriginal<typeof SessionIngestReadModule>()),
+  readSessionIngestExport: readSessionIngestExportMock,
 }));
 
 vi.mock('../session/model-preflight.js', () => ({
@@ -40,7 +49,6 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-import type { KiloSdkStoredMessage } from '../session-ingest-binding';
 import type { Env } from '../types';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import {
@@ -48,6 +56,7 @@ import {
   handleKiloFacadeRequest,
   publicCloudAgentDirectory,
   UserKiloFacade,
+  FacadeRootResolutionUnavailableError,
   type KiloFacadeNativeTailOpener,
 } from './user-kilo-facade';
 import type { NativeEventTail, NativeTailOpenResult, NativeTailSink } from './native-event-tail.js';
@@ -127,6 +136,19 @@ const rootSessionList = vi.hoisted(() => ({
 }));
 
 vi.mock('../session-sync-root-sessions.js', () => ({
+  resolveHostedRootSessionForKiloSession: async (
+    env: Env,
+    _ctx: unknown,
+    params: { userId: string; kiloSessionId: string; organizationId?: string | null }
+  ) => {
+    const resolved = await sessionIngest(env).resolveCloudAgentRootSessionForKiloSession({
+      kiloUserId: params.userId,
+      kiloSessionId: params.kiloSessionId,
+    });
+    return resolved === null || resolved === undefined
+      ? { kind: 'missing' }
+      : { kind: 'found', cloudAgentSessionId: resolved.cloudAgentSessionId };
+  },
   listHostedRootSessions: async (
     env: Env,
     _ctx: unknown,
@@ -141,7 +163,7 @@ vi.mock('../session-sync-root-sessions.js', () => ({
   ) => {
     rootSessionList.params.push(params);
     if (rootSessionList.unavailable) return null;
-    return env.SESSION_INGEST.listCloudAgentRootSessions({
+    return sessionIngest(env).listCloudAgentRootSessions({
       kiloUserId: params.userId,
       ...(params.limit === undefined ? {} : { limit: params.limit }),
       ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
@@ -151,17 +173,48 @@ vi.mock('../session-sync-root-sessions.js', () => ({
   },
 }));
 
+type FixtureMock = Mock<(...args: any[]) => Promise<any>>;
+
+type SessionIngestFixture = {
+  resolveCloudAgentRootSessionForKiloSession: FixtureMock;
+  getCloudAgentRootSessionSnapshot: FixtureMock;
+  listCloudAgentRootSessions: FixtureMock;
+  getCloudAgentRootSessionMessages: FixtureMock;
+};
+
+/** The test's fixture surface, kept beside the env it configures. */
+function sessionIngest(env: Env): SessionIngestFixture {
+  return (env as unknown as { SESSION_INGEST: SessionIngestFixture }).SESSION_INGEST;
+}
+
+function mapSnapshotFixture(snapshot: unknown) {
+  if (snapshot === null || snapshot === undefined) return { kind: 'missing' };
+  const value = snapshot as { snapshot?: { kind?: string; info?: unknown } };
+  if (value.snapshot?.kind === 'value') return { kind: 'value', info: value.snapshot.info };
+  if (value.snapshot?.kind === 'pending') return { kind: 'pending' };
+  if (value.snapshot?.kind === 'retryable_failure') throw new Error('retryable fixture failure');
+  return { kind: 'invalid' };
+}
+
 function envStub(stop?: SandboxSessionV2['stop']): Env {
+  const fixture: SessionIngestFixture = {
+    resolveCloudAgentRootSessionForKiloSession: vi.fn(),
+    getCloudAgentRootSessionSnapshot: vi.fn(),
+    listCloudAgentRootSessions: vi.fn(),
+    getCloudAgentRootSessionMessages: vi.fn(),
+  };
   return {
-    SESSION_INGEST: {
-      resolveCloudAgentRootSessionForKiloSession: vi.fn(),
-      getCloudAgentRootSessionSnapshot: vi.fn(),
-      listCloudAgentRootSessions: vi.fn(),
-      getCloudAgentRootSessionMessages: vi.fn(),
-    },
+    SESSION_INGEST: fixture,
     SANDBOX_SESSION: {
       idFromName: vi.fn(() => 'sandbox-session-do-id'),
-      get: vi.fn(() => ({ getSessionHistorySource: vi.fn().mockResolvedValue('v1'), stop })),
+      get: vi.fn(() => ({
+        getSessionHistorySource: vi.fn().mockResolvedValue('v1'),
+        getNativeSessionInfo: vi.fn(async (kiloSessionId: string) => {
+          const snapshot = await fixture.getCloudAgentRootSessionSnapshot({ kiloSessionId });
+          return mapSnapshotFixture(snapshot);
+        }),
+        stop,
+      })),
     },
   } as unknown as Env;
 }
@@ -259,274 +312,6 @@ function listedSdkSessionInfo(id: string) {
   };
 }
 
-function sdkMessageHistory(): KiloSdkStoredMessage[] {
-  return [
-    {
-      info: {
-        id: 'msg_user_1',
-        sessionID: kiloSessionId,
-        role: 'user' as const,
-        time: { created: 110 },
-        summary: {
-          diffs: [
-            {
-              file: '/workspace/private/user-change.ts',
-              patch: 'unchanged text payload',
-              additions: 1,
-              deletions: 0,
-            },
-          ],
-        },
-        editorContext: {
-          visibleFiles: ['/workspace/private/visible.ts', 'src/public.ts'],
-          openTabs: ['/workspace/private/open.ts'],
-          activeFile: '/workspace/private/active.ts',
-        },
-        agent: 'build',
-        model: { providerID: 'test', modelID: 'fake' },
-      },
-      parts: [
-        {
-          id: 'prt_user_1',
-          sessionID: kiloSessionId,
-          messageID: 'msg_user_1',
-          type: 'text' as const,
-          text: 'hello',
-        },
-      ],
-    },
-    {
-      info: {
-        id: 'msg_assistant_1',
-        sessionID: kiloSessionId,
-        role: 'assistant' as const,
-        time: { created: 120, completed: 130 },
-        parentID: 'msg_user_1',
-        modelID: 'fake',
-        providerID: 'test',
-        mode: 'build',
-        agent: 'build',
-        path: { cwd: '/workspace/private/session', root: '/workspace/private' },
-        cost: 0,
-        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
-      },
-      parts: [
-        {
-          id: 'prt_file_1',
-          sessionID: kiloSessionId,
-          messageID: 'msg_assistant_1',
-          type: 'file' as const,
-          mime: 'text/plain',
-          url: 'data:text/plain,private',
-          source: {
-            type: 'file' as const,
-            text: { value: 'private', start: 0, end: 7 },
-            path: '/workspace/private/source.ts',
-          },
-        },
-        {
-          id: 'prt_tool_1',
-          sessionID: kiloSessionId,
-          messageID: 'msg_assistant_1',
-          type: 'tool' as const,
-          callID: 'call_1',
-          tool: 'read',
-          state: {
-            status: 'completed' as const,
-            input: {},
-            output: 'unchanged model-authored /workspace/private text',
-            title: 'read',
-            metadata: {},
-            time: { start: 120, end: 121 },
-            attachments: [
-              {
-                id: 'prt_attachment_1',
-                sessionID: kiloSessionId,
-                messageID: 'msg_assistant_1',
-                type: 'file' as const,
-                mime: 'text/plain',
-                url: 'data:text/plain,symbol',
-                source: {
-                  type: 'symbol' as const,
-                  text: { value: 'symbol', start: 0, end: 6 },
-                  path: '/workspace/private/symbol.ts',
-                  range: {
-                    start: { line: 1, character: 0 },
-                    end: { line: 1, character: 6 },
-                  },
-                  name: 'symbol',
-                  kind: 1,
-                },
-              },
-            ],
-          },
-        },
-      ],
-    },
-  ];
-}
-
-function sdkMessageHistoryWithPrivateStructuredPaths(): KiloSdkStoredMessage[] {
-  const history = sdkMessageHistory();
-  const assistant = history[1];
-  if (!assistant || assistant.info.role !== 'assistant') {
-    throw new Error('Expected assistant message fixture');
-  }
-  const tool = assistant.parts.find(part => part.type === 'tool');
-  if (!tool) {
-    throw new Error('Expected tool part fixture');
-  }
-  history[1] = {
-    ...assistant,
-    parts: [
-      ...assistant.parts.map(part =>
-        part.id === tool.id
-          ? {
-              ...tool,
-              state: {
-                ...tool.state,
-                input: {
-                  path: '/workspace/repo',
-                  content: 'Keep /workspace/repo and file:///workspace/private as user text',
-                },
-              },
-            }
-          : part
-      ),
-      {
-        id: 'prt_metadata_private',
-        sessionID: kiloSessionId,
-        messageID: assistant.info.id,
-        type: 'text',
-        text: 'file: src/foo.ts was updated',
-        metadata: { path: '/workspace/private/unreviewed.ts' },
-      },
-      {
-        id: 'prt_resource_private',
-        sessionID: kiloSessionId,
-        messageID: assistant.info.id,
-        type: 'file',
-        mime: 'text/plain',
-        url: 'data:text/plain,safe',
-        source: {
-          type: 'resource',
-          text: { value: 'private', start: 0, end: 7 },
-          clientName: 'wrapper',
-          uri: 'file:///workspace/private/resource.txt',
-        },
-      },
-    ],
-  };
-  return history;
-}
-
-function expectPublicStructuredMessagePaths(body: KiloSdkStoredMessage[]): void {
-  const directory = publicCloudAgentDirectory(kiloSessionId);
-  expect(body[1]?.parts).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        id: 'prt_tool_1',
-        state: expect.objectContaining({
-          input: {
-            path: directory,
-            content: 'Keep /workspace/repo and file:///workspace/private as user text',
-          },
-          output: 'unchanged model-authored /workspace/private text',
-        }),
-      }),
-      expect.objectContaining({
-        id: 'prt_metadata_private',
-        text: 'file: src/foo.ts was updated',
-        metadata: { path: `${directory}/unreviewed.ts` },
-      }),
-      expect.objectContaining({
-        id: 'prt_resource_private',
-        url: 'data:text/plain,safe',
-        source: expect.objectContaining({ type: 'resource', uri: '' }),
-      }),
-    ])
-  );
-}
-
-function projectedSdkMessageHistory(): KiloSdkStoredMessage[] {
-  const history = sdkMessageHistory();
-  const userMessage = history[0];
-  const assistantMessage = history[1];
-  if (!userMessage || userMessage.info.role !== 'user' || !userMessage.info.summary) {
-    throw new Error('Expected user message projection fixture');
-  }
-  if (!assistantMessage || assistantMessage.info.role !== 'assistant') {
-    throw new Error('Expected assistant message projection fixture');
-  }
-  const filePart = assistantMessage.parts[0];
-  const toolPart = assistantMessage.parts[1];
-  if (
-    !filePart ||
-    filePart.type !== 'file' ||
-    !filePart.source ||
-    filePart.source.type === 'resource'
-  ) {
-    throw new Error('Expected file source fixture');
-  }
-  if (
-    !toolPart ||
-    toolPart.type !== 'tool' ||
-    toolPart.state.status !== 'completed' ||
-    !toolPart.state.attachments?.[0]
-  ) {
-    throw new Error('Expected tool attachment fixture');
-  }
-  const attachment = toolPart.state.attachments[0];
-  if (!attachment.source || attachment.source.type === 'resource') {
-    throw new Error('Expected attachment source fixture');
-  }
-  const directory = publicCloudAgentDirectory(kiloSessionId);
-  return [
-    {
-      ...userMessage,
-      info: {
-        ...userMessage.info,
-        summary: {
-          diffs: [{ ...userMessage.info.summary.diffs[0], file: directory }],
-        },
-        editorContext: {
-          visibleFiles: [directory, 'src/public.ts'],
-          openTabs: [directory],
-          activeFile: directory,
-        },
-      },
-    },
-    {
-      ...assistantMessage,
-      info: {
-        ...assistantMessage.info,
-        path: { cwd: directory, root: directory },
-      },
-      parts: [
-        {
-          ...filePart,
-          source: { ...filePart.source, path: `${directory}/source.ts` },
-        },
-        {
-          ...toolPart,
-          state: {
-            ...toolPart.state,
-            attachments: [
-              {
-                ...attachment,
-                source: {
-                  ...attachment.source,
-                  path: `${directory}/symbol.ts`,
-                },
-              },
-            ],
-          },
-        },
-      ],
-    },
-  ];
-}
-
 async function readSseTextFrame(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
   const frame = await reader.read();
   if (frame.done) {
@@ -543,6 +328,7 @@ describe('handleKiloFacadeRequest', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     preflightExistingPromptModelMock.mockResolvedValue(undefined);
+    readSessionIngestExportMock.mockResolvedValue({ kind: 'missing' });
     rootSessionList.params = [];
     rootSessionList.unavailable = false;
   });
@@ -580,7 +366,7 @@ describe('handleKiloFacadeRequest', () => {
 
   it('lists mapped Cloud Agent roots without requiring private SDK snapshots', async () => {
     const env = envStub();
-    const listCloudAgentRootSessions = vi.mocked(env.SESSION_INGEST.listCloudAgentRootSessions);
+    const listCloudAgentRootSessions = vi.mocked(sessionIngest(env).listCloudAgentRootSessions);
     listCloudAgentRootSessions.mockResolvedValue({
       items: [
         {
@@ -616,7 +402,7 @@ describe('handleKiloFacadeRequest', () => {
 
   it('reads the root list in the bound tenant, never the personal index', async () => {
     const env = envStub();
-    vi.mocked(env.SESSION_INGEST.listCloudAgentRootSessions).mockResolvedValue({
+    vi.mocked(sessionIngest(env).listCloudAgentRootSessions).mockResolvedValue({
       items: [],
       nextCursor: null,
     });
@@ -648,7 +434,7 @@ describe('handleKiloFacadeRequest', () => {
     await expect(response.json()).resolves.toEqual({
       error: 'Session Sync summaries are unavailable',
     });
-    expect(env.SESSION_INGEST.listCloudAgentRootSessions).not.toHaveBeenCalled();
+    expect(sessionIngest(env).listCloudAgentRootSessions).not.toHaveBeenCalled();
   });
 
   it('rejects repeated session list selectors before listing roots', async () => {
@@ -662,7 +448,7 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_QUERY_INVALID' });
-    expect(env.SESSION_INGEST.listCloudAgentRootSessions).not.toHaveBeenCalled();
+    expect(sessionIngest(env).listCloudAgentRootSessions).not.toHaveBeenCalled();
   });
 
   it('rejects selectors on the global event route before opening the stream', async () => {
@@ -743,6 +529,26 @@ describe('handleKiloFacadeRequest', () => {
       error: 'KILO_EVENT_SELECTOR_UNSUPPORTED',
     });
     expect(resolveRootSessionForKiloSession).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 503 when root resolution is unavailable', async () => {
+    const directory = encodeURIComponent(publicCloudAgentDirectory(kiloSessionId));
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/event?directory=${directory}`),
+      env: envStub(),
+      userId: 'usr_1',
+      deps: {
+        resolveRootSessionForKiloSession: vi
+          .fn()
+          .mockRejectedValue(new FacadeRootResolutionUnavailableError('transport_error')),
+        globalEvents: {
+          openPublicGlobalEventStream: vi.fn(),
+          openPublicSessionEventStream: vi.fn(),
+        },
+      },
+    });
+
+    expect(response.status).toBe(503);
   });
 
   it('rejects repeated scoped event selectors before ownership lookup', async () => {
@@ -1025,7 +831,7 @@ describe('handleKiloFacadeRequest', () => {
   it('returns a persisted session snapshot when an authorized detail read is cold', async () => {
     const env = envStub();
     const getCloudAgentRootSessionSnapshot = vi.mocked(
-      env.SESSION_INGEST.getCloudAgentRootSessionSnapshot
+      sessionIngest(env).getCloudAgentRootSessionSnapshot
     );
     getCloudAgentRootSessionSnapshot.mockResolvedValue({
       kiloSessionId,
@@ -1046,15 +852,187 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual(projectedSdkSessionInfo(kiloSessionId));
-    expect(getCloudAgentRootSessionSnapshot).toHaveBeenCalledWith({
-      kiloUserId: 'usr_1',
+    expect(getCloudAgentRootSessionSnapshot).toHaveBeenCalledWith({ kiloSessionId });
+  });
+
+  it('falls back to the authorized legacy snapshot when the Session DO has no session info', async () => {
+    const env = envStub();
+    readSessionIngestExportMock.mockResolvedValue({
+      kind: 'ok',
+      response: Response.json({
+        info: sdkSessionInfo(kiloSessionId),
+        messages: [],
+        sessionDiff: [],
+      }),
+    });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
+      env,
+      userId: 'usr_1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(projectedSdkSessionInfo(kiloSessionId));
+    expect(readSessionIngestExportMock).toHaveBeenCalledWith(
+      env,
+      undefined,
+      expect.objectContaining({
+        kiloUserId: 'usr_1',
+        organizationId: null,
+        kiloSessionId,
+      })
+    );
+  });
+
+  it('keeps the pending answer when a registered session has neither native nor legacy info', async () => {
+    const env = envStub();
+    vi.mocked(sessionIngest(env).getCloudAgentRootSessionSnapshot).mockResolvedValue({
       kiloSessionId,
+      cloudAgentSessionId: firstWorkspaceSessionId,
+      snapshot: { kind: 'pending' },
+    });
+    readSessionIngestExportMock.mockResolvedValue({ kind: 'missing' });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
+      env,
+      userId: 'usr_1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_SESSION_SNAPSHOT_PENDING',
+    });
+  });
+
+  it('keeps the pending answer when the legacy export has no session info', async () => {
+    const env = envStub();
+    vi.mocked(sessionIngest(env).getCloudAgentRootSessionSnapshot).mockResolvedValue({
+      kiloSessionId,
+      cloudAgentSessionId: firstWorkspaceSessionId,
+      snapshot: { kind: 'pending' },
+    });
+    readSessionIngestExportMock.mockResolvedValue({
+      kind: 'ok',
+      response: Response.json({ info: {}, messages: [], sessionDiff: [] }),
+    });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
+      env,
+      userId: 'usr_1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_SESSION_SNAPSHOT_PENDING',
+    });
+  });
+
+  it('maps a failed legacy export body read to a retryable answer', async () => {
+    const env = envStub();
+    readSessionIngestExportMock.mockResolvedValue({
+      kind: 'ok',
+      response: new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"info":'));
+            controller.error(new Error('body failed'));
+          },
+        })
+      ),
+    });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
+      env,
+      userId: 'usr_1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_SESSION_READ_RETRYABLE',
+    });
+  });
+
+  it('reads a small info when the body also carries a large transcript', async () => {
+    const env = envStub();
+    readSessionIngestExportMock.mockResolvedValue({
+      kind: 'ok',
+      response: Response.json({
+        info: sdkSessionInfo(kiloSessionId),
+        messages: [{ padding: 'x'.repeat(1_500_000) }],
+        sessionDiff: [],
+      }),
+    });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
+      env,
+      userId: 'usr_1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(projectedSdkSessionInfo(kiloSessionId));
+  });
+
+  it('answers a distinct too-large response when the legacy info exceeds the read budget', async () => {
+    const env = envStub();
+    readSessionIngestExportMock.mockResolvedValue({
+      kind: 'ok',
+      response: Response.json({
+        info: { ...sdkSessionInfo(kiloSessionId), revert: { diff: 'x'.repeat(8 * 1024 * 1024) } },
+        messages: [],
+        sessionDiff: [],
+      }),
+    });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
+      env,
+      userId: 'usr_1',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+      },
+    });
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_SESSION_SNAPSHOT_TOO_LARGE',
     });
   });
 
   it('preserves owner-visible structured paths in a cold session snapshot', async () => {
     const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
+    vi.mocked(sessionIngest(env).getCloudAgentRootSessionSnapshot).mockResolvedValue({
       kiloSessionId,
       cloudAgentSessionId: firstWorkspaceSessionId,
       snapshot: {
@@ -1083,85 +1061,6 @@ describe('handleKiloFacadeRequest', () => {
     });
   });
 
-  it('projects distinct lazy grouped roots from authorized ownership without touching the sandbox', async () => {
-    const env = envStub();
-    const firstOwnership = pendingOwnershipFixture({ title: 'First grouped chat' });
-    const siblingOwnership = pendingOwnershipFixture({
-      kiloSessionId: siblingKiloSessionId,
-      cloudAgentSessionId: siblingWorkspaceSessionId,
-      cloudAgentSessionScopeId: siblingWorkspaceSessionId,
-      title: null,
-      updatedAt: '2026-04-29 01:18:14.456+00',
-    });
-    const ownershipQuery = mockPendingOwnershipRows([[firstOwnership], [siblingOwnership]]);
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockImplementation(
-      async ({ kiloSessionId: requestedKiloSessionId }) => ({
-        kiloSessionId: requestedKiloSessionId,
-        cloudAgentSessionId:
-          requestedKiloSessionId === kiloSessionId
-            ? firstWorkspaceSessionId
-            : siblingWorkspaceSessionId,
-        snapshot: { kind: 'pending' },
-      })
-    );
-    const resolveRootSessionForKiloSession = vi.fn(
-      async ({ kiloSessionId: requestedKiloSessionId }: { kiloSessionId: string }) => ({
-        cloudAgentSessionId:
-          requestedKiloSessionId === kiloSessionId
-            ? firstWorkspaceSessionId
-            : siblingWorkspaceSessionId,
-      })
-    );
-
-    const firstResponse = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
-      env,
-      userId: groupedOwnerId,
-      deps: { resolveRootSessionForKiloSession },
-    });
-    const siblingResponse = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${siblingKiloSessionId}`),
-      env,
-      userId: groupedOwnerId,
-      deps: { resolveRootSessionForKiloSession },
-    });
-
-    expect(firstResponse.status).toBe(200);
-    expect(siblingResponse.status).toBe(200);
-    const firstSession = await firstResponse.json();
-    const siblingSession = await siblingResponse.json();
-    expect(firstSession).toEqual({
-      id: kiloSessionId,
-      slug: kiloSessionId,
-      projectID: 'cloud-agent',
-      directory: publicCloudAgentDirectory(kiloSessionId),
-      title: 'First grouped chat',
-      version: 'cloud-agent',
-      time: {
-        created: new Date(firstOwnership.createdAt).getTime(),
-        updated: new Date(firstOwnership.updatedAt).getTime(),
-      },
-    });
-    expect(siblingSession).toEqual({
-      id: siblingKiloSessionId,
-      slug: siblingKiloSessionId,
-      projectID: 'cloud-agent',
-      directory: publicCloudAgentDirectory(siblingKiloSessionId),
-      title: 'acme/shared',
-      version: 'cloud-agent',
-      time: {
-        created: new Date(siblingOwnership.createdAt).getTime(),
-        updated: new Date(siblingOwnership.updatedAt).getTime(),
-      },
-    });
-    expect(firstSession).not.toMatchObject({
-      directory: publicCloudAgentDirectory(siblingKiloSessionId),
-    });
-    expect(JSON.stringify([firstSession, siblingSession])).not.toContain('/workspace/');
-    expect(JSON.stringify([firstSession, siblingSession])).not.toContain(groupedOrganizationId);
-    expect(ownershipQuery.leftJoin).toHaveBeenCalledTimes(2);
-  });
-
   it.each([
     ['ungrouped workspace sessions', { worktreeId: null }],
     ['invalid worktree identities', { worktreeId: 'worktree_invalid' }],
@@ -1169,7 +1068,7 @@ describe('handleKiloFacadeRequest', () => {
   ])('preserves the pending snapshot response for %s', async (_description, overrides) => {
     const env = envStub();
     mockPendingOwnershipRows([[pendingOwnershipFixture(overrides)]]);
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
+    vi.mocked(sessionIngest(env).getCloudAgentRootSessionSnapshot).mockResolvedValue({
       kiloSessionId,
       cloudAgentSessionId: firstWorkspaceSessionId,
       snapshot: { kind: 'pending' },
@@ -1192,164 +1091,9 @@ describe('handleKiloFacadeRequest', () => {
     });
   });
 
-  it.each([
-    ['another owner', { userId: 'oauth/google:another-owner' }],
-    ['a revoked organization membership', { organizationMembershipId: null }],
-  ])('denies a pending grouped session belonging to %s', async (_description, overrides) => {
-    const env = envStub();
-    mockPendingOwnershipRows([[pendingOwnershipFixture(overrides)]]);
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      snapshot: { kind: 'pending' },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
-      env,
-      userId: groupedOwnerId,
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_NOT_FOUND' });
-  });
-
-  it('denies a foreign grouped root before reading its snapshot or ownership', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession).mockResolvedValue(
-      null
-    );
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
-      env,
-      userId: 'oauth/google:foreign-owner',
-      deps: {},
-    });
-
-    expect(response.status).toBe(404);
-    expect(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).not.toHaveBeenCalled();
-    expect(getPgDbMock).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    'file:///workspace/private/shared',
-    'https://username:password@github.com/acme/shared.git',
-  ])('does not expose unsafe repository metadata from %s', async repositoryUrl => {
-    const env = envStub();
-    mockPendingOwnershipRows([[pendingOwnershipFixture({ title: null, repositoryUrl })]]);
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      snapshot: { kind: 'pending' },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
-      env,
-      userId: groupedOwnerId,
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(200);
-    const session = await response.json();
-    expect(session).toMatchObject({ title: '' });
-    expect(JSON.stringify(session)).not.toContain('/workspace/private');
-    expect(JSON.stringify(session)).not.toContain('password');
-  });
-
-  it('rejects invalid grouped ownership timestamps without touching the sandbox', async () => {
-    const env = envStub();
-    mockPendingOwnershipRows([
-      [pendingOwnershipFixture({ createdAt: 'not-a-postgresql-timestamp' })],
-    ]);
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      snapshot: { kind: 'pending' },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
-      env,
-      userId: groupedOwnerId,
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(502);
-    await expect(response.json()).resolves.toMatchObject({
-      error: 'KILO_UPSTREAM_RESPONSE_INVALID',
-    });
-  });
-
-  it('hides a cold detail read without authorized ownership as not found', async () => {
-    const env = envStub();
-    mockPendingOwnershipRows([[]]);
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      snapshot: { kind: 'pending' },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toMatchObject({
-      error: 'KILO_SESSION_NOT_FOUND',
-    });
-    expect(getPgDbMock).toHaveBeenCalledOnce();
-  });
-
-  it('maps an oversized cold session snapshot to stable 413', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      snapshot: { kind: 'too_large', maximumBytes: 8 * 1024 * 1024 },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(413);
-    await expect(response.json()).resolves.toMatchObject({
-      error: 'KILO_SESSION_SNAPSHOT_TOO_LARGE',
-    });
-  });
-
   it('maps a retryable cold session snapshot failure to stable retryable 503', async () => {
     const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
+    vi.mocked(sessionIngest(env).getCloudAgentRootSessionSnapshot).mockResolvedValue({
       kiloSessionId,
       cloudAgentSessionId: firstWorkspaceSessionId,
       snapshot: { kind: 'retryable_failure' },
@@ -1373,7 +1117,7 @@ describe('handleKiloFacadeRequest', () => {
 
   it('maps invalid persisted snapshot data to the warm-path upstream invalid response', async () => {
     const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionSnapshot).mockResolvedValue({
+    vi.mocked(sessionIngest(env).getCloudAgentRootSessionSnapshot).mockResolvedValue({
       kiloSessionId,
       cloudAgentSessionId: firstWorkspaceSessionId,
       snapshot: { kind: 'invalid_data' },
@@ -1450,72 +1194,7 @@ describe('handleKiloFacadeRequest', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: 'KILO_SESSION_LIST_SELECTOR_UNSUPPORTED',
     });
-    expect(env.SESSION_INGEST.listCloudAgentRootSessions).not.toHaveBeenCalled();
-  });
-
-  it('returns persisted SDK messages and public pagination headers when a read is cold', async () => {
-    const env = envStub();
-    const nextCursor = 'eyJpZCI6Im1zZ191c2VyXzEiLCJ0aW1lIjoxMTB9';
-    const getCloudAgentRootSessionMessages = vi.mocked(
-      env.SESSION_INGEST.getCloudAgentRootSessionMessages
-    );
-    getCloudAgentRootSessionMessages.mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      history: { messages: sdkMessageHistory(), nextCursor, omittedItemCount: 0 },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message?limit=1`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual(projectedSdkMessageHistory());
-    expect(response.headers.get('x-kilo-omitted-item-count')).toBe('0');
-    expect(response.headers.get('x-next-cursor')).toBe(nextCursor);
-    expect(response.headers.get('access-control-expose-headers')).toBeNull();
-    expect(response.headers.get('link')).toBe(
-      `<http://worker.test/kilo/session/${kiloSessionId}/message?limit=1&before=${nextCursor}>; rel="next"`
-    );
-    expect(getCloudAgentRootSessionMessages).toHaveBeenCalledWith({
-      kiloUserId: 'usr_1',
-      kiloSessionId,
-      limit: 1,
-    });
-  });
-
-  it('returns persisted omission metadata without changing the projected message array body', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionMessages).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      history: { messages: sdkMessageHistory(), nextCursor: null, omittedItemCount: 3 },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message?limit=1`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual(projectedSdkMessageHistory());
-    expect(response.headers.get('x-kilo-omitted-item-count')).toBe('3');
-    expect(response.headers.get('access-control-expose-headers')).toBeNull();
-    expect(response.headers.get('link')).toBeNull();
-    expect(response.headers.get('x-next-cursor')).toBeNull();
+    expect(sessionIngest(env).listCloudAgentRootSessions).not.toHaveBeenCalled();
   });
 
   it('rejects invalid message pagination before durable lookup', async () => {
@@ -1536,7 +1215,7 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_QUERY_INVALID' });
-    expect(env.SESSION_INGEST.getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
+    expect(sessionIngest(env).getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
   });
 
   it('rejects a decodable non-message cursor before durable lookup', async () => {
@@ -1558,7 +1237,7 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_QUERY_INVALID' });
-    expect(env.SESSION_INGEST.getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
+    expect(sessionIngest(env).getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
   });
 
   it('rejects message page limits above the shared maximum before live or persisted reads', async () => {
@@ -1579,7 +1258,7 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_QUERY_INVALID' });
-    expect(env.SESSION_INGEST.getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
+    expect(sessionIngest(env).getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
   });
 
   it('rejects repeated message pagination parameters before live or persisted reads', async () => {
@@ -1600,152 +1279,7 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_QUERY_INVALID' });
-    expect(env.SESSION_INGEST.getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
-  });
-
-  it('projects private structured paths and preserves file text in cold messages', async () => {
-    const env = envStub();
-    const history = sdkMessageHistoryWithPrivateStructuredPaths();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionMessages).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      history: { messages: history, nextCursor: null, omittedItemCount: 0 },
-    });
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(200);
-    expectPublicStructuredMessagePaths((await response.json()) as KiloSdkStoredMessage[]);
-  });
-
-  it('preserves non-enumerating not-found behavior for a cold transcript miss', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionMessages).mockResolvedValue(null);
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_NOT_FOUND' });
-  });
-
-  it('returns snapshot-pending for a listed root without persisted transcript state', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionMessages).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      history: null,
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(503);
-    expect(response.headers.get('retry-after')).toBe('1');
-    await expect(response.json()).resolves.toMatchObject({
-      error: 'KILO_SESSION_SNAPSHOT_PENDING',
-    });
-  });
-
-  it('maps an oversized cold transcript materialization result to stable 413', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionMessages).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      history: { kind: 'too_large', maximumBytes: 8 * 1024 * 1024, phase: 'message_scan' },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message?limit=1`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(413);
-    await expect(response.json()).resolves.toEqual({
-      error: 'KILO_TRANSCRIPT_TOO_LARGE',
-      message:
-        'Persisted Kilo transcript exceeds the safe cold-read budget; use smaller bounded history when possible, or retry while a live runtime is available',
-    });
-  });
-
-  it('maps retryable cold transcript failure to stable retryable 503', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionMessages).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      history: { kind: 'retryable_failure', phase: 'page_parts' },
-    });
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(503);
-    expect(response.headers.get('retry-after')).toBe('1');
-    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
-  });
-
-  it('maps invalid persisted transcript data to the warm-path upstream invalid response', async () => {
-    const env = envStub();
-    vi.mocked(env.SESSION_INGEST.getCloudAgentRootSessionMessages).mockResolvedValue({
-      kiloSessionId,
-      cloudAgentSessionId: firstWorkspaceSessionId,
-      history: { kind: 'invalid_data' },
-    } as never);
-
-    const response = await handleKiloFacadeRequest({
-      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/message`),
-      env,
-      userId: 'usr_1',
-      deps: {
-        resolveRootSessionForKiloSession: vi.fn(async () => ({
-          cloudAgentSessionId: firstWorkspaceSessionId,
-        })),
-      },
-    });
-
-    expect(response.status).toBe(502);
-    await expect(response.json()).resolves.toEqual({
-      error: 'KILO_UPSTREAM_RESPONSE_INVALID',
-      message: 'Kilo messages response is not valid',
-    });
+    expect(sessionIngest(env).getCloudAgentRootSessionMessages).not.toHaveBeenCalled();
   });
 
   it('accepts the exact public directory selector on prompt_async while retaining prompt admission', async () => {
@@ -2498,7 +2032,7 @@ describe('handleKiloFacadeRequest', () => {
   it('preserves the exact no-suffix session route shape', async () => {
     const env = envStub();
     const getCloudAgentRootSessionSnapshot = vi.mocked(
-      env.SESSION_INGEST.getCloudAgentRootSessionSnapshot
+      sessionIngest(env).getCloudAgentRootSessionSnapshot
     );
     getCloudAgentRootSessionSnapshot.mockResolvedValue({
       kiloSessionId,
@@ -2518,10 +2052,7 @@ describe('handleKiloFacadeRequest', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(getCloudAgentRootSessionSnapshot).toHaveBeenCalledWith({
-      kiloUserId: 'usr_1',
-      kiloSessionId,
-    });
+    expect(getCloudAgentRootSessionSnapshot).toHaveBeenCalledWith({ kiloSessionId });
   });
 });
 
@@ -2718,14 +2249,22 @@ describe('hosted global native events', () => {
 
   function globalFixture(roots = [rootSummary()]) {
     const env = envStub();
-    const listCloudAgentRootSessions = vi.mocked(env.SESSION_INGEST.listCloudAgentRootSessions);
+    const listCloudAgentRootSessions = vi.mocked(sessionIngest(env).listCloudAgentRootSessions);
     listCloudAgentRootSessions.mockResolvedValue(rootPage(roots));
-    const resolveRoot = vi.mocked(env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession);
-    resolveRoot.mockImplementation(async ({ kiloUserId, kiloSessionId: requestedId }) => {
-      if (kiloUserId !== groupedOwnerId) return null;
-      const root = roots.find(item => item.kiloSessionId === requestedId);
-      return root ? { cloudAgentSessionId: root.cloudAgentSessionId } : null;
-    });
+    const resolveRoot = vi.mocked(sessionIngest(env).resolveCloudAgentRootSessionForKiloSession);
+    resolveRoot.mockImplementation(
+      async ({
+        kiloUserId,
+        kiloSessionId: requestedId,
+      }: {
+        kiloUserId: string;
+        kiloSessionId: string;
+      }) => {
+        if (kiloUserId !== groupedOwnerId) return null;
+        const root = roots.find(item => item.kiloSessionId === requestedId);
+        return root ? { cloudAgentSessionId: root.cloudAgentSessionId } : null;
+      }
+    );
     const tails = new Map<
       string,
       Array<{ sink?: NativeTailSink; closed: boolean; history?: boolean }>

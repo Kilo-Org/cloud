@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
-import type { DeleteHostedWorkspaceSessionParams } from '@kilocode/session-ingest-contracts';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { createDrizzleClient } from '@kilocode/db/client';
 import {
@@ -17,6 +16,8 @@ import {
 } from '@kilocode/db/schema';
 import type { WorkspaceSpecRecord } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type * as DiagnosticsModule from '../../src/sandbox-control/diagnostics.js';
+import type * as HostedSessionDeletionModule from '../../src/persistence/hosted-session-deletion.js';
+import type * as WorkerUtilsWorktreeModule from '@kilocode/worker-utils/cloud-agent-worktree-db';
 import type { HonoContext } from '../../src/hono-context.js';
 import type { Env } from '../../src/types.js';
 import { resolvePlacement } from '../../src/v1/admission.js';
@@ -26,8 +27,6 @@ import { claimIdempotency } from '../../src/v1/idempotency.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
 import { loadChat, publicSandboxId, sandboxIdForWorktree } from '../../src/v1/workspaces.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/workspace-peer.js';
-import { deleteHostedWorkspaceSessionRows } from '../../../session-ingest/src/services/hosted-workspace-session';
-import { registerCloudAgentWorkspace } from '../../../session-ingest/src/services/workspace-registration';
 
 vi.mock('../../src/v1/auth.js', () => ({
   authenticateV1: async () => auth,
@@ -42,6 +41,18 @@ vi.mock('../../src/sandbox-control/diagnostics.js', async importOriginal => ({
   ...(await importOriginal<typeof DiagnosticsModule>()),
   logControlDiagnostic: diagnostics.log,
 }));
+
+const sharedWrites = vi.hoisted(() => ({ register: vi.fn(), deleteHosted: vi.fn() }));
+vi.mock('@kilocode/worker-utils/cloud-agent-worktree-db', async importOriginal => {
+  const original = await importOriginal<typeof WorkerUtilsWorktreeModule>();
+  sharedWrites.register.mockImplementation(original.registerCloudAgentWorkspace);
+  return { ...original, registerCloudAgentWorkspace: sharedWrites.register };
+});
+vi.mock('../../src/persistence/hosted-session-deletion.js', async importOriginal => {
+  const original = await importOriginal<typeof HostedSessionDeletionModule>();
+  sharedWrites.deleteHosted.mockImplementation(original.deleteHostedWorkspaceSession);
+  return { ...original, deleteHostedWorkspaceSession: sharedWrites.deleteHosted };
+});
 
 const connectionString = process.env.POSTGRES_URL;
 if (
@@ -69,9 +80,6 @@ const readSummary = vi.fn(
     summaries.get(sandboxId) ?? { workspace: null, status: 'unknown' as const }
 );
 const establishFromWorkspace = vi.fn(async () => 'ready');
-const register = vi.fn((input: Parameters<typeof registerCloudAgentWorkspace>[1]) =>
-  registerCloudAgentWorkspace(env as never, input)
-);
 const exec = vi.fn(async ({ processId }: { processId: string }) => ({
   processId,
   ok: true,
@@ -137,10 +145,6 @@ const wake =
       input: Parameters<V1WorkspaceControl['wakeWorkspaceSandbox']>[0]
     ) => ReturnType<V1WorkspaceControl['wakeWorkspaceSandbox']>
   >();
-const deleteHosted = vi.fn(async (input: DeleteHostedWorkspaceSessionParams) => {
-  await deleteHostedWorkspaceSessionRows(client.db, input);
-  return { hostedCleanupPending: false };
-});
 const prepareDelete = vi.fn(async (identity: object) => ({
   kind: 'live',
   receipt: { ...identity, generation: randomUUID() },
@@ -151,10 +155,6 @@ const env = {
   HYPERDRIVE: { connectionString },
   SANDBOX_V1_ENABLED_IDS: userId,
   SANDBOX_V1_MANAGED_COMPUTE_IDS: userId,
-  SESSION_INGEST: {
-    registerCloudAgentWorkspace: register,
-    deleteHostedWorkspaceSession: deleteHosted,
-  },
   GIT_TOKEN_SERVICE: { getTokenForRepo: freshGitCredential },
   SANDBOX_SESSION: {
     idFromName: (id: string) => id,
@@ -348,7 +348,7 @@ it('resumes POST create from the adopted placement when a default changes within
   });
   expect(summaries.get(sandboxId)?.workspace?.spec.allocation).toBe(managed.allocation);
   expect(resolvePlacement).toHaveBeenCalledOnce();
-  expect(register).toHaveBeenCalledOnce();
+  expect(sharedWrites.register).toHaveBeenCalledOnce();
   expect(adopt).toHaveBeenCalledOnce();
   expect(prepare).toHaveBeenCalledOnce();
   const replayed = await request();
@@ -386,7 +386,7 @@ it('answers a retryable 503 when the default branch lookup fails', async () => {
   expect(await response.json()).toMatchObject({
     error: { code: 'repository_default_branch_unavailable', retryable: true },
   });
-  expect(register).not.toHaveBeenCalled();
+  expect(sharedWrites.register).not.toHaveBeenCalled();
 });
 
 it('refuses a managed container quota failure and lets the same key retry', async () => {
@@ -398,7 +398,7 @@ it('refuses a managed container quota failure and lets the same key retry', asyn
   expect(refused.status).toBe(403);
   expect(await refused.json()).toMatchObject({ error: { code: 'quota_exceeded' } });
   expect((await create()).status).toBe(201);
-  expect(register).toHaveBeenCalledOnce();
+  expect(sharedWrites.register).toHaveBeenCalledOnce();
   expect(adopt).toHaveBeenCalledOnce();
 });
 
@@ -453,7 +453,7 @@ it('replays a large environment create receipt from R2 without a second create',
     expect(replay.status).toBe(201);
     expect(replay.headers.get('idempotent-replayed')).toBe('true');
     expect(await replay.json()).toEqual(body);
-    expect(register).toHaveBeenCalledOnce();
+    expect(sharedWrites.register).toHaveBeenCalledOnce();
     expect(putArtifact).toHaveBeenCalledOnce();
 
     const [ledger] = await client.db.select().from(operation_ledgers).where(ledgers());
@@ -472,7 +472,7 @@ it('replays a large environment create receipt from R2 without a second create',
     artifacts.clear();
     const deleted = await create();
     expect(deleted.status).toBe(404);
-    expect(register).toHaveBeenCalledOnce();
+    expect(sharedWrites.register).toHaveBeenCalledOnce();
     expect(putArtifact).toHaveBeenCalledOnce();
   } finally {
     await client.db
@@ -693,7 +693,7 @@ it('checks environment and profile ownership before claiming an operation', asyn
       'warn'
     );
     expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
-    expect(register).not.toHaveBeenCalled();
+    expect(sharedWrites.register).not.toHaveBeenCalled();
   } finally {
     auth.principal.orgId = null;
     await client.db
@@ -740,7 +740,7 @@ it('refuses an environment owned by another organization', async () => {
       'warn'
     );
     expect(await client.db.select().from(operation_ledgers).where(ledgers())).toEqual([]);
-    expect(register).not.toHaveBeenCalled();
+    expect(sharedWrites.register).not.toHaveBeenCalled();
   } finally {
     auth.principal.orgId = null;
     await client.db
@@ -902,7 +902,8 @@ it('deletes the canonical chat and its descendants, leaves its sibling, and repl
     .where(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
   expect(rows).toEqual([{ id: sibling }]);
   expect(await client.db.select().from(cloud_agent_worktrees).where(worktrees())).toHaveLength(1);
-  expect(deleteHosted).toHaveBeenCalledExactlyOnceWith({
+  expect(sharedWrites.deleteHosted).toHaveBeenCalledTimes(1);
+  expect(sharedWrites.deleteHosted.mock.calls[0]?.[2]).toMatchObject({
     kiloUserId: userId,
     workspaceId: worktreeId,
     sessionId,
@@ -921,6 +922,6 @@ it('deletes the canonical chat and its descendants, leaves its sibling, and repl
   expect(replay.status).toBe(200);
   expect(replay.headers.get('idempotent-replayed')).toBe('true');
   expect(await replay.json()).toEqual({ deleted: true, cleanup: 'complete' });
-  expect(deleteHosted).toHaveBeenCalledTimes(1);
+  expect(sharedWrites.deleteHosted).toHaveBeenCalledTimes(1);
   expect(teardownDelete).toHaveBeenCalledTimes(1);
 });

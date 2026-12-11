@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { and, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -20,6 +20,13 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
+import {
+  beginWorktreeDeletion,
+  completeWorktreeDeletion,
+  deleteWorktreeContent,
+  inspectWorktreeDeletion,
+  recordWorktreeCleanup,
+} from '../../persistence/hosted-worktree-deletion.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub';
 import { getSandboxControlStub } from '../../sandbox-control/stub';
@@ -247,14 +254,14 @@ async function deleteWorktreeResourcesForOwner(
     let state: CloudAgentWorktreeDeletionState;
     try {
       state = cloudAgentWorktreeDeletionStateSchema.parse(
-        await env.SESSION_INGEST.beginCloudAgentWorktreeDeletion(beginParams)
+        await beginWorktreeDeletion(env, beginParams)
       );
     } catch (error) {
       if (!(error instanceof Error && error.message.includes(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE)))
         throw error;
       setStage('inspect_runtime_history');
       const inspected = cloudAgentWorktreeDeletionStateSchema.parse(
-        await env.SESSION_INGEST.inspectCloudAgentWorktreeDeletion(beginParams)
+        await inspectWorktreeDeletion(env, beginParams)
       );
       const inspectedRuntimeLocations = needsRuntimeInspection(inspected)
         ? await inspectRuntimeLocations(env, beginParams, inspected)
@@ -262,7 +269,7 @@ async function deleteWorktreeResourcesForOwner(
       if (inspectedRuntimeLocations?.length === 0) throw error;
       setStage('begin_deletion');
       state = cloudAgentWorktreeDeletionStateSchema.parse(
-        await env.SESSION_INGEST.beginCloudAgentWorktreeDeletion({
+        await beginWorktreeDeletion(env, {
           ...beginParams,
           ...(inspectedRuntimeLocations && { inspectedRuntimeLocations }),
         })
@@ -340,7 +347,7 @@ async function deleteWorktreeResourcesForOwner(
     }
     setStage('record_manifest');
     state = cloudAgentWorktreeDeletionStateSchema.parse(
-      await env.SESSION_INGEST.recordCloudAgentWorktreeCleanup({
+      await recordWorktreeCleanup(env, {
         ...params,
         runtimeLocations,
         ...(childSessions.length > 0 ? { childSessions } : {}),
@@ -350,7 +357,7 @@ async function deleteWorktreeResourcesForOwner(
     locationCount = state.runtimeLocations.length;
 
     setStage('content_deletion');
-    const content = await env.SESSION_INGEST.deleteCloudAgentWorktreeContent(params);
+    const content = await deleteWorktreeContent(env, undefined, params);
     sessionCount = content.deletedSessionIds.length;
 
     let runtimeComplete = state.runtimeLocations.length > 0;
@@ -400,7 +407,7 @@ async function deleteWorktreeResourcesForOwner(
       setStage('record_cleanup');
       try {
         state = cloudAgentWorktreeDeletionStateSchema.parse(
-          await env.SESSION_INGEST.recordCloudAgentWorktreeCleanup({
+          await recordWorktreeCleanup(env, {
             ...params,
             sessionIds: cleanup.sessionIds,
             completedRuntimeLocation: location,
@@ -485,9 +492,7 @@ async function deleteWorktreeResourcesForOwner(
     setStage('complete_deletion');
     let output: z.infer<typeof DeleteWorktreeOutput>;
     try {
-      output = DeleteWorktreeOutput.parse(
-        await env.SESSION_INGEST.completeCloudAgentWorktreeDeletion(params)
-      );
+      output = DeleteWorktreeOutput.parse(await completeWorktreeDeletion(env, undefined, params));
     } catch (error) {
       if (isHardDeletionError(error)) throw error;
       logControlDiagnostic(
@@ -628,12 +633,14 @@ const WORKTREE_DELETION_RETRY_BATCH = 8;
  * provider stopped async never finishes (control-plane.md, "Billing,
  * credentials and deletion").
  *
- * The ingest journal is the queue, but only a deletion whose content removal
- * already committed is selected: no session row may still exist for the
- * worktree. Before that commit the deletion is not logically final, and a
- * rejected request must keep the workspace instead of being deleted later by a
- * sweep. Every step after that commit is idempotent, so a retry resumes the
- * recorded manifest and skips a location already confirmed.
+ * The journal is the queue, but only a deletion whose content removal already
+ * committed is selected: every session the deletion manifest names is in
+ * `deleted_session_ids`. The manifest stays non-empty until runtime cleanup
+ * finishes, so an empty manifest is not the signal. Before the content commit
+ * the deletion is not logically final, and a rejected request must keep the
+ * workspace instead of being deleted later by a sweep. Every step after that
+ * commit is idempotent, so a retry resumes the recorded manifest and skips a
+ * location already confirmed.
  */
 export async function resumePendingWorktreeDeletions(env: Env): Promise<void> {
   const db = getPgDb(env);
@@ -649,9 +656,11 @@ export async function resumePendingWorktreeDeletions(env: Env): Promise<void> {
         isNotNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at),
         sql`NOT EXISTS (
-          SELECT 1 FROM ${cli_sessions_v2}
-          WHERE ${cli_sessions_v2.kilo_user_id} = ${cloud_agent_worktrees.kilo_user_id}
-            AND ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
+          SELECT 1
+          FROM jsonb_array_elements(
+            COALESCE(${cloud_agent_worktrees.deletion_manifest}->'sessions', '[]'::jsonb)
+          ) AS entry
+          WHERE NOT (entry->>'sessionId' = ANY(${cloud_agent_worktrees.deleted_session_ids}))
         )`,
         sql`jsonb_array_length(${cloud_agent_worktrees.runtime_locations}) > 0`,
         sql`${cloud_agent_worktrees.deletion_started_at} <= now() - make_interval(secs => ${WORKTREE_DELETION_RETRY_QUIET_MS / 1000})`,

@@ -22,13 +22,24 @@ import {
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
+  sessionTitleSchema,
   type CloudAgentWorktreeId,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { readWorktreeSessionManifest } from '@kilocode/worker-utils/cloud-agent-hosted-common';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import {
+  confirmManagedPersonalSessionTeardown,
+  deleteHostedWorkspaceSession,
+  eraseManagedPersonalSession,
+} from '../../persistence/hosted-session-deletion.js';
+import {
+  lookupHostedSession,
+  updateHostedSessionMetadata,
+} from '../../session-sync-hosted-lifecycle.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
@@ -37,6 +48,7 @@ import {
   effectiveHostedTenant,
   type HostedTenant,
 } from '../../hosted-tenant.js';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import {
   assertSessionOperationIdentity,
   createSessionWithLedger,
@@ -184,6 +196,8 @@ export async function verifyWorkspaceIdentity(
   kiloSessionId: string,
   workspaceId: CloudAgentWorktreeId
 ): Promise<void> {
+  // A historical chat keeps its ownership row; a chat created after the row retirement is
+  // resolved from the workspace manifest.
   const [row] = await db
     .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
     .from(cli_sessions_v2)
@@ -191,12 +205,30 @@ export async function verifyWorkspaceIdentity(
       and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, kiloSessionId))
     )
     .limit(1);
-  if (!row || row.worktreeId !== workspaceId) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: WORKSPACE_IDENTITY_CONFLICT,
-    });
+  if (row && row.worktreeId === workspaceId) return;
+  const [workspace] = await db
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.worktree_id, workspaceId),
+        eq(cloud_agent_worktrees.kilo_user_id, userId),
+        isNull(cloud_agent_worktrees.deletion_completed_at)
+      )
+    )
+    .limit(1);
+  if (
+    workspace !== undefined &&
+    readWorktreeSessionManifest(workspace.sessionManifest).entries.some(
+      entry => entry.sessionId === kiloSessionId
+    )
+  ) {
+    return;
   }
+  throw new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: WORKSPACE_IDENTITY_CONFLICT,
+  });
 }
 
 const createHostedWorkspaceHandler = protectedProcedure
@@ -290,8 +322,40 @@ async function findHostedWorkspaceSession(
       )
     )
     .limit(1);
-  if (!row || row.cloudAgentSessionId === null) return null;
-  return { ...row, cloudAgentSessionId: row.cloudAgentSessionId };
+  if (row?.cloudAgentSessionId != null) {
+    return { ...row, cloudAgentSessionId: row.cloudAgentSessionId };
+  }
+  // A rowless chat lives only in the workspace manifest.
+  const [workspace] = await db
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      organizationId: cloud_agent_worktrees.organization_id,
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.kilo_user_id, userId),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+          WHERE entry->>'cloudAgentSessionId' = ${cloudAgentSessionId}
+        )`
+      )
+    )
+    .limit(1);
+  if (workspace === undefined) return null;
+  const entry = readWorktreeSessionManifest(workspace.sessionManifest).entries.find(
+    item => item.cloudAgentSessionId === cloudAgentSessionId
+  );
+  if (entry === undefined) return null;
+  return {
+    sessionId: entry.sessionId,
+    cloudAgentSessionId: entry.cloudAgentSessionId,
+    organizationId: workspace.organizationId,
+    worktreeId: workspace.worktreeId,
+    parentSessionId: null,
+  };
 }
 
 function deletionConflict(code: string | null | undefined): TRPCError {
@@ -363,7 +427,7 @@ function hardTeardownFailure(error: unknown): TRPCError | null {
   return null;
 }
 
-async function deleteHostedWorkspaceSessionInIngest(input: {
+async function deleteHostedWorkspaceSessionOwnership(input: {
   db: WorkerDb;
   env: Env;
   rowId: string;
@@ -375,7 +439,7 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
   personalOnly?: true;
 }): Promise<{ hostedCleanupPending: boolean }> {
   try {
-    const result = await input.env.SESSION_INGEST.deleteHostedWorkspaceSession({
+    const result = await deleteHostedWorkspaceSession(input.env, undefined, {
       kiloUserId: input.userId,
       workspaceId: input.workspaceId,
       sessionId: input.kiloSessionId,
@@ -633,7 +697,7 @@ async function resumeMissingSessionDeletion(input: {
 async function finishHostedWorkspaceDeletion(
   input: Parameters<typeof teardownHostedWorkspaceSession>[0]
 ) {
-  const ingest = await deleteHostedWorkspaceSessionInIngest({
+  const ingest = await deleteHostedWorkspaceSessionOwnership({
     ...input,
     personalOnly: input.generation === undefined ? undefined : true,
   });
@@ -720,8 +784,8 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         });
         if (acknowledged === 'revocation-pending') throw new Error('Session deletion is retryable');
         if (!acknowledged) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
-        await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(parsed.data);
-        await env.SESSION_INGEST.eraseManagedPersonalSession({
+        await confirmManagedPersonalSessionTeardown(env, parsed.data);
+        await eraseManagedPersonalSession(env, undefined, {
           kiloUserId,
           sessionId,
           cloudAgentSessionId,
@@ -785,12 +849,12 @@ export async function deleteSandboxV1Chat(target: {
       operationKey,
     };
   }
-  return deleteHostedWorkspaceSession(input, env, userId, organizationId === null, {
+  return deleteHostedWorkspaceSessionWithAdmission(input, env, userId, organizationId === null, {
     organizationId,
   });
 }
 
-async function deleteHostedWorkspaceSession(
+async function deleteHostedWorkspaceSessionWithAdmission(
   input: z.infer<typeof DeleteHostedWorkspaceSessionInput>,
   env: Env,
   userId: string,
@@ -1022,7 +1086,7 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
     const scopedUserId = ctx.utsHostedWorkspaceDeleteUserId;
-    return deleteHostedWorkspaceSession(
+    return deleteHostedWorkspaceSessionWithAdmission(
       input,
       ctx.env,
       scopedUserId ?? ctx.userId,
@@ -1031,12 +1095,73 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
     );
   });
 
+export const RenameHostedWorkspaceSessionInput = z
+  .object({
+    kiloSessionId: kiloSessionIdSchema,
+    title: sessionTitleSchema,
+  })
+  .strict();
+
+export const RenameHostedWorkspaceSessionOutput = z.object({ title: sessionTitleSchema }).strict();
+
+/**
+ * A user rename of a hosted chat. The title is a Session Sync hosted-metadata override, so a
+ * chat with no PostgreSQL ownership row renames without creating one. The lookup enforces the
+ * caller's live tenant membership; a hosted CLI token may rename only its own tenant.
+ */
+const renameHostedWorkspaceSessionHandler = protectedProcedure
+  .input(RenameHostedWorkspaceSessionInput)
+  .output(RenameHostedWorkspaceSessionOutput)
+  .mutation(async ({ input, ctx }) => {
+    if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+    const lookup = await lookupHostedSession(ctx.env, undefined, {
+      userId: ctx.userId,
+      sessionId: input.kiloSessionId,
+    });
+    if (!lookup.ok) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_rename_unavailable' });
+    }
+    const summary = lookup.summary;
+    if (summary === null || summary.cloudAgentSessionId === null) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+    }
+    const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+    const tenant = effectiveHostedTenant(ctx);
+    if (tenant !== undefined && tenant.organizationId !== organizationId) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+    if (
+      organizationId !== null &&
+      !(await hasOrganizationAccess(getPgDb(ctx.env), {
+        kiloUserId: ctx.userId,
+        organizationId,
+      }))
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+    const updated = await updateHostedSessionMetadata(ctx.env, undefined, {
+      userId: ctx.userId,
+      kiloSessionId: input.kiloSessionId,
+      cloudAgentSessionId: summary.cloudAgentSessionId,
+      organizationId,
+      title: input.title,
+    });
+    if (!updated) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_rename_unavailable' });
+    }
+    return { title: input.title };
+  });
+
 export function createHostedWorkspaceMutationHandlers(): {
   createHostedWorkspace: typeof createHostedWorkspaceHandler;
   deleteHostedWorkspaceSession: typeof deleteHostedWorkspaceSessionHandler;
+  renameHostedWorkspaceSession: typeof renameHostedWorkspaceSessionHandler;
 } {
   return {
     createHostedWorkspace: createHostedWorkspaceHandler,
     deleteHostedWorkspaceSession: deleteHostedWorkspaceSessionHandler,
+    renameHostedWorkspaceSession: renameHostedWorkspaceSessionHandler,
   };
 }

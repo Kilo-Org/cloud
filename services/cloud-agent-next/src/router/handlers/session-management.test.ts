@@ -24,6 +24,21 @@ const {
   fetchByocVercelEnrollmentForUser: vi.fn(),
 }));
 vi.mock('@cloudflare/sandbox', () => ({ getSandbox: vi.fn() }));
+
+const deletion = vi.hoisted(() => ({ ingest: undefined as unknown }));
+vi.mock('../../persistence/hosted-session-deletion.js', () => ({
+  prepareManagedPersonalSessionDelete: (_env: unknown, params: unknown) =>
+    (
+      deletion.ingest as { prepareManagedPersonalSessionDelete: (p: unknown) => Promise<unknown> }
+    ).prepareManagedPersonalSessionDelete(params),
+  confirmManagedPersonalSessionTeardown: (_env: unknown, params: unknown) =>
+    (
+      deletion.ingest as { confirmManagedPersonalSessionTeardown: (p: unknown) => Promise<void> }
+    ).confirmManagedPersonalSessionTeardown(params),
+  assertHostedWorkspaceSessionDeletable: async () => ({ workspaceId: null }),
+  deleteHostedWorkspaceSession: async () => ({ success: true, deletedSessionIds: [] }),
+  eraseManagedPersonalSession: async () => undefined,
+}));
 vi.mock('../../session-access.js', () => ({ requireCurrentSessionAccess: access }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
 vi.mock('../../sandbox-selection.js', async importOriginal => ({
@@ -145,11 +160,12 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     })),
     confirmManagedPersonalSessionTeardown: vi.fn().mockResolvedValue(undefined),
   };
+  deletion.ingest = ingest;
   const context = {
     userId,
     authToken: 'test-token',
     request: new Request('https://worker.test/trpc'),
-    env: { SANDBOX_SESSION: session, CLOUD_AGENT_SESSION: session, SESSION_INGEST: ingest },
+    env: { SANDBOX_SESSION: session, CLOUD_AGENT_SESSION: session },
   } as unknown as TRPCContext;
   const caller = router(createSessionManagementHandlers()).createCaller(context);
   return { stub, session, ingest, caller, context };

@@ -144,6 +144,25 @@ describe('session-list status outbox', () => {
     expect(values.get('session_list_status')).toMatchObject({ dueAt: null });
   });
 
+  it('keeps the retry when the sole summary publish reports no delivery until it succeeds', async () => {
+    const { storage, values } = fixture();
+    const publishMetadata = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const outbox = createSessionListStatusOutbox({ storage, publishMetadata });
+    outbox.record(identity, 'failed', 1000);
+    await outbox.repair(1000);
+    expect(publishMetadata).toHaveBeenCalledTimes(1);
+    expect(values.get('session_list_status')).toMatchObject({
+      dueAt: 1000 + LIST_STATUS_RETRY_MS,
+      update: { status: 'failed' },
+    });
+    await outbox.repair(1000 + LIST_STATUS_RETRY_MS);
+    expect(publishMetadata).toHaveBeenCalledTimes(2);
+    expect(values.get('session_list_status')).toMatchObject({ dueAt: null });
+  });
+
   it('does not persist or publish an invalid session identity', async () => {
     const { outbox, values, publish } = fixture();
     outbox.record({ ...identity, sessionId: 'legacy-session-id' }, 'busy', 1000);

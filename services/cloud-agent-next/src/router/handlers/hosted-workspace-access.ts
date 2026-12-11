@@ -9,6 +9,7 @@ import { TRPCError } from '@trpc/server';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import type { TRPCContext } from '../../types.js';
+import { getHostedWorkspace } from '../../persistence/hosted-workspace-read.js';
 
 type WorkspaceAccessContext = Pick<
   TRPCContext,
@@ -21,9 +22,12 @@ export function getCloudAgentWorkspace(
   params: GetCloudAgentWorkspaceParams
 ): Promise<GetCloudAgentWorkspaceResult> {
   const tenant = effectiveHostedTenant(ctx);
-  return tenant
-    ? ctx.env.SESSION_INGEST.getTenantCloudAgentWorkspace(tenant.organizationId, params)
-    : ctx.env.SESSION_INGEST.getCloudAgentWorkspace(params);
+  return getHostedWorkspace(
+    ctx.env,
+    undefined,
+    { ...params, sessionLimit: params.sessionLimit ?? 100 },
+    tenant?.organizationId
+  );
 }
 
 /**

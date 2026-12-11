@@ -37,6 +37,8 @@ export type GroupedDataResponse = {
   data: GroupedData[];
   /** True when the groups exceeded the server cap and only the first ones were returned. */
   truncated: boolean;
+  /** Exclusive end, as an ISO string, of the built usage the groups cover; null when nothing is built. */
+  usageThrough: string | null;
   classificationPerformed?: boolean;
 };
 

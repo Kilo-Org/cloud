@@ -394,6 +394,14 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       </div>
       {!showRawData && timeGroupingControls}
       {!showRawData && otherGroupingControls}
+      {!showRawData && data && 'usageThrough' in data && (
+        <p className="text-muted-foreground text-sm">
+          {data.usageThrough
+            ? `Grouped usage is up to date until ${new Date(data.usageThrough).toISOString()}; newer usage appears only in the raw data.`
+            : 'Grouped usage has not been built yet; recent usage appears only in the raw data.'}{' '}
+          Usage in sales demo organizations is not included.
+        </p>
+      )}
 
       <div className="mt-2">
         {isLoading ? (

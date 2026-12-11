@@ -261,6 +261,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
             data: expected,
           });
           expect(actual.truncated).toBe(false);
+          expect(actual.usageThrough).toBe(iso(builtUntil));
           compared++;
         }
       }
@@ -335,6 +336,10 @@ describe('GET /admin/api/users/heuristic-analysis/grouped over the usage rollups
     await db.execute(sql`DELETE FROM usage_hourly_hours`);
     clearUsageCoverageCacheForTest();
 
-    expect(await routeGroups(userId, 'day,model', 'all')).toEqual({ data: [], truncated: false });
+    expect(await routeGroups(userId, 'day,model', 'all')).toEqual({
+      data: [],
+      truncated: false,
+      usageThrough: null,
+    });
   });
 });

@@ -29,9 +29,9 @@ function isOtherDimension(dimension: string): dimension is OtherDimension {
   return (OTHER_DIMENSIONS as readonly string[]).includes(dimension);
 }
 
-function capGroups(groups: GroupedData[]): GroupedDataResponse {
+function capGroups(groups: GroupedData[], usageThrough: string | null): GroupedDataResponse {
   const truncated = groups.length > MAX_GROUPS;
-  return { data: truncated ? groups.slice(0, MAX_GROUPS) : groups, truncated };
+  return { data: truncated ? groups.slice(0, MAX_GROUPS) : groups, truncated, usageThrough };
 }
 
 /** A `YYYY-MM-DD` UTC day, or a `DATE` the driver parsed as local midnight. */
@@ -74,7 +74,7 @@ async function readGroups({
   timeDimension: TimeDimension;
   otherDimensions: readonly OtherDimension[];
   since: string | null;
-}): Promise<GroupedData[]> {
+}): Promise<{ groups: GroupedData[]; usageThrough: string | null }> {
   // This screen is used to handle support tickets, which take days to resolve, so it reads only
   // the usage rollups and never raw `microdollar_usage`. The newest few hours, which the rollups
   // have not built yet, are missing. That lag is acceptable here, and in exchange the read puts
@@ -128,7 +128,7 @@ async function readGroups({
     group.outputTokens += day.total_output_tokens;
   }
 
-  return [...groups.values()]
+  const sorted = [...groups.values()]
     .map(({ costMicrodollars, ...group }) => ({
       ...group,
       costDollars: costMicrodollars / 1_000_000,
@@ -142,6 +142,7 @@ async function readGroups({
           0
         )
     );
+  return { groups: sorted, usageThrough: coverage?.endDate ?? null };
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {
@@ -176,16 +177,13 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
       );
     }
 
-    return NextResponse.json(
-      capGroups(
-        await readGroups({
-          userId,
-          timeDimension,
-          otherDimensions,
-          since: timeWindowSince(timeWindow, Date.now()),
-        })
-      )
-    );
+    const { groups, usageThrough } = await readGroups({
+      userId,
+      timeDimension,
+      otherDimensions,
+      since: timeWindowSince(timeWindow, Date.now()),
+    });
+    return NextResponse.json(capGroups(groups, usageThrough));
   } catch (error) {
     console.error('Error in grouped heuristic analysis:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

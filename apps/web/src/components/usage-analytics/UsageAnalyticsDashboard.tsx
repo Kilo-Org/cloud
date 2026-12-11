@@ -109,6 +109,8 @@ type UsageAnalyticsDashboardProps =
        * "My Usage / Entire Organization" toggle.
        */
       callerRole?: OrganizationRole;
+      /** The server admitted a support grant rather than an organization member. */
+      isSupport?: boolean;
       organizationPlan?: Organization['plan'];
       /** Renders the populated sales-demo default view and trims demo-only panels. */
       isSalesDemo?: boolean;
@@ -156,6 +158,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const organizationId = org?.organizationId ?? null;
   const organizationName = org?.organizationName;
   const callerRole = org?.callerRole;
+  const isSupport = org?.isSupport === true;
   const isSalesDemo = org?.isSalesDemo === true;
 
   const trpc = useTRPC();
@@ -168,8 +171,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     organizationId && searchParams.get('scope') == null && searchParams.get('viewAs') === 'org-wide'
       ? organizationId
       : undefined;
-  const salesDemoDefaults =
-    isSalesDemo && organizationId
+  const orgWideDefaults =
+    (isSalesDemo || isSupport) && organizationId
       ? {
           usageView: 'ai-usage' as const,
           period: '30d' as const,
@@ -178,7 +181,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
         }
       : undefined;
   const { state, setState } = useUsageDashboardState(
-    salesDemoDefaults ?? (legacyOrgWideScope ? { orgScope: legacyOrgWideScope } : undefined)
+    orgWideDefaults ?? (legacyOrgWideScope ? { orgScope: legacyOrgWideScope } : undefined)
   );
   const {
     period,
@@ -199,7 +202,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // carries the concrete `organizationId`; downstream org-admin queries then
   // read a guaranteed string id without re-checking it for null.
   const adminOrg =
-    org && (org.callerRole === 'owner' || org.callerRole === 'billing_manager') ? org : null;
+    org && !isSupport && (org.callerRole === 'owner' || org.callerRole === 'billing_manager')
+      ? org
+      : null;
   const isOrgAdmin = adminOrg !== null;
   // Enterprise orgs get the dedicated feature-adoption / AI-usage views. Same
   // pattern as `adminOrg`: a non-null `enterpriseOrg` carries the concrete org
@@ -210,8 +215,14 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // cannot manage billing.
   const canManageSpendAlerts = callerRole === undefined || canManageOrganizationBilling(callerRole);
   const tabs = useMemo(
-    () => usageViewTabs({ hasEnterpriseUsageViews, isSalesDemo, canManageSpendAlerts }),
-    [hasEnterpriseUsageViews, isSalesDemo, canManageSpendAlerts]
+    () =>
+      usageViewTabs({
+        hasEnterpriseUsageViews,
+        isSalesDemo,
+        canManageSpendAlerts,
+        isSupport,
+      }),
+    [hasEnterpriseUsageViews, isSalesDemo, canManageSpendAlerts, isSupport]
   );
   const activeView = resolveUsageView(usageView, tabs);
   const showDetailedUsage = activeView === (hasEnterpriseUsageViews ? 'ai-usage' : 'overview');
@@ -280,11 +291,13 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // again for the final list, so they wait. A failed fetch ends the wait and
   // falls back to clamping the scope.
   const awaitingScopeOrgs = scopeListPending && isOrgContext && orgScope === ORG_SCOPE_ALL_ORGS;
-  const resolvedOrgScope = !isOrgAdmin
-    ? ORG_SCOPE_SELF
-    : scopeListPending || validOrgScopeValues.has(orgScope)
-      ? orgScope
-      : ORG_SCOPE_SELF;
+  // A grant applies to the page organization, regardless of bookmarked scope.
+  const resolvedOrgScope =
+    isSupport && organizationId
+      ? organizationId
+      : isOrgAdmin && (scopeListPending || validOrgScopeValues.has(orgScope))
+        ? orgScope
+        : ORG_SCOPE_SELF;
   const isAllOrgsScope = isOrgContext && resolvedOrgScope === ORG_SCOPE_ALL_ORGS;
   const isSelfOrgScope = resolvedOrgScope === ORG_SCOPE_SELF;
 
@@ -347,7 +360,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
    * tile, and the `user` dimension in filters / groupBy. When the caller is
    * viewing only their own usage ('self' mode), none of that makes sense.
    */
-  const isOrgWideView = canViewAllOrgUsers && effectiveViewAs === 'org-wide';
+  const isOrgWideView = (canViewAllOrgUsers || isSupport) && effectiveViewAs === 'org-wide';
 
   // Orgs to resolve user ids against for display labels. For the all-orgs
   // aggregate this spans the parent and its children.
@@ -871,7 +884,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                   <div>
                     <h1 className="text-2xl font-bold">Usage</h1>
                     <p className="text-muted-foreground mt-1 text-sm">
-                      {isSalesDemo
+                      {isSalesDemo || isSupport
                         ? `Track AI usage across ${organizationName}.`
                         : `Track feature adoption and AI assisted work across ${organizationName}.`}
                     </p>
@@ -1034,15 +1047,17 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                         sortable
                         defaultSort={{ key: 'datetime', direction: 'desc' }}
                         headerActions={
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={handleExportCsv}
-                            disabled={tableLoading || (tableData?.rows.length ?? 0) === 0}
-                          >
-                            <Download className="mr-1.5 h-3.5 w-3.5" />
-                            Download CSV
-                          </Button>
+                          !isSupport && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={handleExportCsv}
+                              disabled={tableLoading || (tableData?.rows.length ?? 0) === 0}
+                            >
+                              <Download className="mr-1.5 h-3.5 w-3.5" />
+                              Download CSV
+                            </Button>
+                          )
                         }
                       />
 

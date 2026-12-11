@@ -42,7 +42,7 @@ export default async function OrganizationByIdPage({
   return (
     <OrganizationByPageLayout
       params={params}
-      supportRead
+      supportRead="/organizations/[id]"
       render={({ role, organization }) => {
         const dashboard = (
           <OrganizationDashboard

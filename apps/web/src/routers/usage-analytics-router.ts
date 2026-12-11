@@ -19,6 +19,7 @@ import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationScope,
+  assertOrganizationsSso,
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
   getOrganizationsAccessRoles,
@@ -1125,8 +1126,13 @@ export const usageAnalyticsRouter = createTRPCRouter({
       // The same organization may arrive in either UUID case: one canonical spelling drives the
       // tenant check, the role map and the visibility query, so a spelled-up id resolves exactly
       // as the lowercase id it names.
-      const organizationIds = input.organizationIds.map(id => id.toLowerCase());
-      const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds);
+      const organizationIds = [...new Set(input.organizationIds.map(id => id.toLowerCase()))];
+      // A support grant can authorize labels for one organization. Aggregate
+      // lookups still require membership in every organization with grants enabled.
+      const accessByOrg =
+        organizationIds.length === 1
+          ? new Map([[organizationIds[0], await ensureOrganizationAccess(ctx, organizationIds[0])]])
+          : await getOrganizationsAccessRoles(ctx, organizationIds);
 
       // Require access to every requested org. Roles come from memberships,
       // plus the platform-admin elevation the helper documents.
@@ -1137,6 +1143,8 @@ export const usageAnalyticsRouter = createTRPCRouter({
           message: 'You do not have access to this organization',
         });
       }
+
+      if (organizationIds.length > 1) await assertOrganizationsSso(ctx, organizationIds);
 
       // Only owner/billing_manager of *every* requested org may resolve other
       // members; anyone else can resolve only their own id.

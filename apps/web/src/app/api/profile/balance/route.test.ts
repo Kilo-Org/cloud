@@ -94,9 +94,7 @@ describe('GET /api/profile/balance', () => {
     });
 
     const response = await GET(
-      new NextRequest(
-        `http://localhost:3000/api/profile/balance?organizationId=${requestedOrgId}`
-      )
+      new NextRequest(`http://localhost:3000/api/profile/balance?organizationId=${requestedOrgId}`)
     );
 
     expect(response.status).toBe(403);

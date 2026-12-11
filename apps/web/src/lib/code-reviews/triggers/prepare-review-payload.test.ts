@@ -38,15 +38,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   getMRDiffRefs: (...args: unknown[]) => mockGetMRDiffRefs(...args),
   fetchGitLabRootTextFileAtRef: (...args: unknown[]) => mockFetchGitLabRootTextFileAtRef(...args),
   fetchGitLabRepositorySize: (...args: unknown[]) => mockFetchGitLabRepositorySize(...args),
-  GitLabProjectAccessTokenPermissionError: class GitLabProjectAccessTokenPermissionError extends Error {
-    constructor(
-      public projectId: string | number,
-      public statusCode: number,
-      message: string
-    ) {
-      super(message);
-    }
-  },
+  GitLabProjectAccessTokenPermissionError: class GitLabProjectAccessTokenPermissionError extends Error {},
   GitLabAuthenticationError: class GitLabAuthenticationError extends Error {},
 }));
 
@@ -974,7 +966,7 @@ describe('prepareReviewPayload', () => {
     expect(captureException).toHaveBeenCalledTimes(1);
   });
 
-  it('points a create refusal after the role check at the group plan and settings', async () => {
+  it('preserves the wrapped service guidance for a create refusal', async () => {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
       .values(
@@ -985,12 +977,13 @@ describe('prepareReviewPayload', () => {
         })
       )
       .returning();
+    // The service wraps the adapter refusal in a TRPCError before the trigger sees it.
     mockGetOrCreateProjectAccessToken.mockRejectedValueOnce(
-      new GitLabProjectAccessTokenPermissionError(
-        456,
-        400,
-        'Insufficient permissions to create Project Access Token for project 456. Check that the group plan and settings allow project access tokens.'
-      )
+      new TRPCError({
+        code: 'FORBIDDEN',
+        message:
+          'Cannot create bot token for project 456. Check that the group plan and settings allow project access tokens.',
+      })
     );
 
     const request = prepareReviewPayload({
@@ -1001,7 +994,7 @@ describe('prepareReviewPayload', () => {
     });
 
     await expect(request).rejects.toThrow(
-      'Check that the group plan and settings allow project access tokens on project'
+      'Check that the group plan and settings allow project access tokens.'
     );
     await expect(request).rejects.not.toThrow('You need Maintainer role or higher');
     // A permission refusal is not the reconnect case, so it stays reported.

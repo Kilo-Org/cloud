@@ -40,10 +40,7 @@ export function sessionCacheDigest(parts: ReadonlyArray<string>): string {
 // operation reports once per window, so an outage cannot add log lines to every inference.
 function warn(cache: string, operation: 'read' | 'write', error: unknown): void {
   if (!claimReportWindow(`${cache}:${operation}`, Date.now())) return;
-  console.warn(
-    `[${cache}] ${operation} failed`,
-    error instanceof Error ? error.name : 'unknown'
-  );
+  console.warn(`[${cache}] ${operation} failed`, error instanceof Error ? error.name : 'unknown');
 }
 
 function readTimeoutError(cache: string): DOMException {

@@ -436,7 +436,7 @@ describe('token exchange per environment', () => {
       access_token: accessToken(
         production,
         production.environment,
-        { sso_org: organizationId, future_claim: 'v2' },
+        { future_claim: 'v2', sso_org: organizationId },
         scope
       ),
       audience: audienceOf(scope),
@@ -444,13 +444,12 @@ describe('token exchange per environment', () => {
       scope,
       token_type: 'Bearer' as const,
     }));
-    const [first] = issued;
-    if (first === undefined) throw new Error('expected requested scopes');
+    const first = issued.at(0);
     const body = {
-      access_token: first.access_token,
+      access_token: first?.access_token,
       expires_in: 600,
       issued_tokens: issued,
-      scope: first.scope,
+      scope: first?.scope,
       token_type: 'Bearer',
     };
     vi.stubGlobal('fetch', () => Promise.resolve(Response.json(body)));

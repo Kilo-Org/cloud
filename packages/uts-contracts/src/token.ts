@@ -158,44 +158,51 @@ const UtsAccessTokenClaimShape = {
   ...BotRuntimeClaimFields,
 };
 
-export const UtsAccessTokenClaimsSchema = z
-  .strictObject(UtsAccessTokenClaimShape)
-  .refine(
-    claims => audienceOfScope(claims.scope) === claims.aud,
-    'scope must belong to the audience'
-  )
-  .refine(
-    claims =>
-      claims.workflow_root === undefined ||
-      (claims.workflow_grant === true &&
-        claims.sid !== undefined &&
-        claims.sid !== claims.workflow_root),
-    'a workflow root must accompany a distinct child SID'
-  )
-  .refine(
-    claims =>
-      claims.workflow_source === undefined ||
-      (claims.workflow_root !== undefined &&
-        claims.workflow_source !== claims.workflow_root &&
-        claims.workflow_source !== claims.sid &&
-        claims.aud === 'kilo-gateway' &&
-        claims.scope === 'kilo-gateway:inference' &&
-        claims.act?.sub === 'cloud-agent-next' &&
-        claims.req === 'cloud-agent-next'),
-    'a runtime lease names a distinct source and root'
-  )
-  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
-  .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
-  .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
-  .refine(
-    claims =>
-      (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
-    'a decision binding belongs exactly to the secret-crud approve scope'
-  )
-  .refine(
-    isValidRuntimeDelegationClaim,
-    'a delegation id belongs to a personal runtime lease token'
-  );
+function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTokenClaimShape>>(
+  schema: T
+) {
+  return schema
+    .refine(
+      claims => audienceOfScope(claims.scope) === claims.aud,
+      'scope must belong to the audience'
+    )
+    .refine(
+      claims =>
+        claims.workflow_root === undefined ||
+        (claims.workflow_grant === true &&
+          claims.sid !== undefined &&
+          claims.sid !== claims.workflow_root),
+      'a workflow root must accompany a distinct child SID'
+    )
+    .refine(
+      claims =>
+        claims.workflow_source === undefined ||
+        (claims.workflow_root !== undefined &&
+          claims.workflow_source !== claims.workflow_root &&
+          claims.workflow_source !== claims.sid &&
+          claims.aud === 'kilo-gateway' &&
+          claims.scope === 'kilo-gateway:inference' &&
+          claims.act?.sub === 'cloud-agent-next' &&
+          claims.req === 'cloud-agent-next'),
+      'a runtime lease names a distinct source and root'
+    )
+    .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
+    .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
+    .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
+    .refine(
+      claims =>
+        (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
+      'a decision binding belongs exactly to the secret-crud approve scope'
+    )
+    .refine(
+      isValidRuntimeDelegationClaim,
+      'a delegation id belongs to a personal runtime lease token'
+    );
+}
+
+export const UtsAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
+  z.strictObject(UtsAccessTokenClaimShape)
+);
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
 
 /**
@@ -204,13 +211,9 @@ export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
  * `sso_org` or later issuer additions) so shipping a new claim on UTS does not break older client
  * builds during rollout. Server-side minting and signing keep strict `UtsAccessTokenClaimsSchema`.
  */
-export const UtsClientAccessTokenClaimsSchema = z
-  .looseObject(UtsAccessTokenClaimShape)
-  .refine(
-    claims => audienceOfScope(claims.scope) === claims.aud,
-    'scope must belong to the audience'
-  )
-  .refine(claims => claims.exp > claims.iat, 'exp must be after iat');
+export const UtsClientAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
+  z.looseObject(UtsAccessTokenClaimShape)
+);
 /**
  * The claims that mark a non-interactive grant. A delegated, bot, CI, benchmark, workflow,
  * sandbox or automation token carries at least one of them; an interactive user token carries

@@ -1,0 +1,182 @@
+import {
+  INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
+  INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+  INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
+  InternalReadProxyAxiomAplRequestSchema,
+  type InternalReadProxyAxiomAplResult,
+} from '@kilocode/sts-contracts';
+import { z } from 'zod';
+import type { ProxyRouteDefinition, RouteExecutionOutput } from '../routes';
+import { sha256Hex } from '../token-ledger';
+import {
+  mapUpstreamStatus,
+  readBoundedResponse,
+  readProxySecret,
+  redactLiteralPreview,
+  redactSensitive,
+  redactSensitiveDeep,
+} from '../upstream';
+import { guardApl } from './apl-guard';
+
+const AXIOM_QUERY_URL = 'https://us-east-1.aws.edge.axiom.co/v1/query/_apl?format=tabular';
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_FUTURE_MS = 5 * 60 * 1000;
+const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 10 } as const;
+
+const PreparedRequestSchema = InternalReadProxyAxiomAplRequestSchema.transform(body => {
+  const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
+  return {
+    ...body,
+    maxRows,
+    timeoutMs: body.timeoutMs ?? 15_000,
+    guarded: guardApl(body.apl, maxRows),
+  };
+});
+type PreparedRequest = z.output<typeof PreparedRequestSchema>;
+
+const UpstreamResponseSchema = z.object({
+  datasetNames: z.array(z.enum(INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS)).optional(),
+  status: z.object({ rowsMatched: z.number().nonnegative(), isPartial: z.boolean() }),
+  tables: z.array(z.unknown()),
+});
+const UpstreamTableSchema = z.object({
+  fields: z.array(z.object({ name: z.string(), type: z.string() })),
+  columns: z.array(z.array(z.unknown())).optional(),
+});
+
+function boundedResult(result: InternalReadProxyAxiomAplResult): RouteExecutionOutput {
+  const bytesOut = new TextEncoder().encode(JSON.stringify(result)).byteLength;
+  if (bytesOut > MAX_RESPONSE_BYTES) return boundedResult({ status: 'response_too_large' });
+  return { result, bytesOut };
+}
+
+async function executeAxiomApl({
+  fetchImpl,
+  token,
+  body,
+  apl,
+  hardDeadlineMs,
+}: {
+  fetchImpl: typeof fetch;
+  token: string;
+  body: PreparedRequest;
+  apl: string;
+  hardDeadlineMs: number;
+}): Promise<RouteExecutionOutput> {
+  const startedAtMs = Date.now();
+  const timeoutMs = Math.min(body.timeoutMs, hardDeadlineMs - startedAtMs - 1);
+  if (timeoutMs <= 0) return boundedResult({ status: 'timeout' });
+  const signal = AbortSignal.timeout(timeoutMs);
+  let response: Response;
+  try {
+    response = await fetchImpl(AXIOM_QUERY_URL, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'user-agent': 'kilo-internal-read-proxy/1.0',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ apl, startTime: body.startTime, endTime: body.endTime }),
+      signal,
+    });
+  } catch {
+    return boundedResult(signal.aborted ? { status: 'timeout' } : UNAVAILABLE);
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return boundedResult(mapUpstreamStatus(response.status, response.headers.get('retry-after')));
+  }
+  const read = await readBoundedResponse(response, MAX_RESPONSE_BYTES, hardDeadlineMs);
+  if (!read.ok) {
+    return boundedResult(
+      signal.aborted || read.kind === 'timeout'
+        ? { status: 'timeout' }
+        : read.kind === 'unavailable'
+          ? UNAVAILABLE
+          : { status: 'response_too_large' }
+    );
+  }
+
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder().decode(read.bytes));
+  } catch {
+    return boundedResult(UNAVAILABLE);
+  }
+  const parsed = UpstreamResponseSchema.safeParse(json);
+  if (!parsed.success) return boundedResult(UNAVAILABLE);
+  const { tables, status } = parsed.data;
+  const table = tables.length === 0 ? null : UpstreamTableSchema.safeParse(tables[0]);
+  if (table !== null && !table.success) return boundedResult(UNAVAILABLE);
+  const fields = table?.data.fields ?? [];
+  const sourceColumns = table?.data.columns;
+  const sourceRowCount = sourceColumns?.[0]?.length ?? 0;
+  if (
+    sourceColumns !== undefined &&
+    (sourceColumns.length !== fields.length || sourceColumns.some(c => c.length !== sourceRowCount))
+  ) {
+    return boundedResult(UNAVAILABLE);
+  }
+  const rowCount = Math.min(sourceRowCount, body.maxRows);
+  const rows: unknown[][] = [];
+  if (sourceColumns !== undefined) {
+    for (let i = 0; i < rowCount; i++) {
+      rows.push(sourceColumns.map(column => redactSensitiveDeep(column[i])));
+    }
+  }
+  const result = boundedResult({
+    status: 'ok',
+    columns: fields.map(({ name, type }) => ({
+      name: redactSensitive(name),
+      type: redactSensitive(type),
+    })),
+    rows,
+    rowCount,
+    truncated: sourceRowCount > body.maxRows || status.rowsMatched > body.maxRows,
+    isPartial: status.isPartial,
+    durationMs: Date.now() - startedAtMs,
+  });
+  return Date.now() >= hardDeadlineMs ? boundedResult({ status: 'timeout' }) : result;
+}
+
+export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
+  service: 'axiom',
+  operation: 'apl',
+  bodySchema: PreparedRequestSchema,
+  invalidBodyMessage: 'invalid Axiom APL query body or time range (maximum 7 days)',
+  async buildAuditMetadata({ apl, startTime, endTime, guarded }) {
+    const timeRange = `${startTime}..${endTime} `;
+    return {
+      requestSha256: await sha256Hex(apl),
+      requestLength: apl.length,
+      requestPreview: (
+        timeRange + (guarded.status === 'ok' ? redactLiteralPreview(guarded.preview) : '')
+      ).slice(0, INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS),
+      ...(guarded.status === 'ok' ? { target: guarded.target } : {}),
+    };
+  },
+  async connect(env, deps, body, ctx) {
+    const { guarded } = body;
+    if (guarded.status !== 'ok') return guarded;
+    const end = Date.parse(body.endTime);
+    const spanMs = end - Date.parse(body.startTime);
+    if (!(spanMs > 0) || spanMs > INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS) {
+      return { status: 'invalid_request', message: 'Axiom time range must be at most 7 days' };
+    }
+    if (end > Date.now() + MAX_FUTURE_MS) {
+      return { status: 'invalid_request', message: 'Axiom endTime cannot be over 5 minutes ahead' };
+    }
+    let token: string | null;
+    try {
+      token = await readProxySecret(env, 'IRP_AXIOM_QUERY_TOKEN', ctx);
+    } catch {
+      return UNAVAILABLE;
+    }
+    if (token === null) return { status: 'not_configured' };
+    const fetchImpl = deps.fetch ?? fetch;
+    return async ({ hardDeadlineMs }) =>
+      await executeAxiomApl({ fetchImpl, token, body, apl: guarded.apl, hardDeadlineMs });
+  },
+};

@@ -1,6 +1,8 @@
 import {
   AuditEventSchema,
+  INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_PATHS,
+  INTERNAL_READ_PROXY_SERVICES,
   InternalReadProxyManageResultSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   type AuditEvent,
@@ -162,18 +164,21 @@ describe('internal-read-proxy multi-service ledgers', () => {
     ).toBe('axiom');
   });
 
-  it('refuses to mint a known service that is not enabled', async () => {
-    const res = await post(INTERNAL_READ_PROXY_PATHS.tokensMint, {
-      service: 'axiom',
-      name: 'Too early',
-      permissionGeneration: 1,
+  for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
+    if (INTERNAL_READ_PROXY_SERVICES.some(enabled => enabled === service)) continue;
+    it(`refuses to mint a token when ${service} is not enabled`, async () => {
+      const res = await post(INTERNAL_READ_PROXY_PATHS.tokensMint, {
+        service,
+        name: 'Too early',
+        permissionGeneration: 1,
+      });
+      expect(res).toEqual({
+        status: 403,
+        body: { status: 'forbidden', reason: 'service_not_enabled' },
+      });
+      expect(await listFor(service, 'admin-1')).toEqual([]);
     });
-    expect(res).toEqual({
-      status: 403,
-      body: { status: 'forbidden', reason: 'service_not_enabled' },
-    });
-    expect(await listFor('axiom', 'admin-1')).toEqual([]);
-  });
+  }
 
   it('lists across every service newest first, or one service when named', async () => {
     const subject = 'admin-list';

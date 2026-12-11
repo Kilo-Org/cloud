@@ -1,0 +1,294 @@
+import {
+  AuditEventSchema,
+  INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyAxiomAplResultSchema,
+  InternalReadProxyManageResultSchema,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+  isInternalReadProxyAuditEvent,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { handleRequest } from '../../src/index';
+import { sha256Hex } from '../../src/token-ledger';
+import { fakeAuthDeps } from './fake-auth';
+
+const APL_PATH = INTERNAL_READ_PROXY_PATHS.axiomApl;
+const TEST_TOKEN = ['xaat', '-fixture'].join('');
+const BODY = {
+  apl: "['vercel'] | project message",
+  startTime: '2025-01-01T00:00:00.000Z',
+  endTime: '2025-01-01T01:00:00.000Z',
+};
+
+function binding(hasSecret: boolean): NonNullable<Env['STS']> {
+  return {
+    mintTokens: vi.fn(),
+    async getBundle() {
+      const secrets: Record<string, { value: string; version: number }> = {};
+      if (hasSecret) secrets.IRP_AXIOM_QUERY_TOKEN = { value: TEST_TOKEN, version: 1 };
+      return {
+        status: 'ok',
+        workload: 'internal-read-proxy-local',
+        environment: 'development',
+        stale: false,
+        etag: '"0123456789abcdef"',
+        fetchedAt: new Date().toISOString(),
+        secrets,
+        missing: hasSecret ? [] : ['IRP_AXIOM_QUERY_TOKEN'],
+      };
+    },
+  };
+}
+
+async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true) {
+  const testEnv = { ...env, STS: binding(hasSecret) };
+  const authDeps = fakeAuthDeps({}, `axiom-${crypto.randomUUID()}`);
+  const ctx = createExecutionContext();
+  const mintResponse = await handleRequest(
+    new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer fixture-sts',
+        [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fixture-uts',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ service: 'axiom', name: 'Axiom test', permissionGeneration: 1 }),
+    }),
+    testEnv,
+    ctx,
+    { authDeps: () => authDeps }
+  );
+  const minted = InternalReadProxyManageResultSchema.parse(await mintResponse.json());
+  if (minted.status !== 'minted') throw new Error(`expected minted, got ${minted.status}`);
+  const response = await handleRequest(
+    new Request(`https://internal-read-proxy.test${APL_PATH}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${minted.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }),
+    testEnv,
+    ctx,
+    { authDeps: () => authDeps, fetch: fetchImpl }
+  );
+  const text = await response.text();
+  await waitOnExecutionContext(ctx);
+  return {
+    status: response.status,
+    result: InternalReadProxyAxiomAplResultSchema.parse(JSON.parse(text)),
+    bytes: new TextEncoder().encode(text).byteLength,
+    tokenId: minted.summary.tokenId,
+  };
+}
+
+async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
+  const config = readConfig(env);
+  const events: AuditEvent[] = [];
+  for (const shard of [0, 1, 2, 3] as const) {
+    const rows = await runInDurableObject(auditShardStub(env, config, shard), (_instance, state) =>
+      state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+    );
+    for (const row of rows) {
+      const event = AuditEventSchema.parse(JSON.parse(row.event));
+      if (event.data.attributes.tokenId === tokenId) events.push(event);
+    }
+  }
+  return events;
+}
+
+describe('Axiom APL query route', () => {
+  it('strips comments, queries allowed datasets, transposes and redacts cells, and audits the result', async () => {
+    const apl = [
+      '/* audit comment body */ vercel',
+      "| union withsource=source (['cloudflare-logpush'] | project id, message), ['kilo-audit']",
+      "| join kind=inner (['vercel'] | project id) on id",
+      "| where message == @'externaldata | union * // text ''inside''' // comment",
+      '| project id, message',
+    ].join('\n');
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel', 'cloudflare-logpush', 'kilo-audit'],
+        status: { rowsMatched: 3, isPartial: true },
+        tables: [
+          {
+            fields: [{ name: 'id', type: 'int' }, { name: 'message', type: 'dynamic' }],
+            columns: [
+              [1, 2, 3],
+              [
+                `seen ${TEST_TOKEN} from 203.0.113.1`,
+                { context: ['2001:db8::1', ['sntryu', '_fixture'].join('')] },
+                'extra row',
+              ],
+            ],
+          },
+        ],
+      })
+    );
+    const { status, result, tokenId, bytes } = await postApl({ ...BODY, apl, maxRows: 2 }, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      columns: [{ name: 'id', type: 'int' }, { name: 'message', type: 'dynamic' }],
+      rows: [[1, 'seen [secret] from [ip]'], [2, { context: ['[ip]', '[secret]'] }]],
+      rowCount: 2,
+      truncated: true,
+      isPartial: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(url).toBe('https://us-east-1.aws.edge.axiom.co/v1/query/_apl?format=tabular');
+    expect(init).toMatchObject({
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        authorization: `Bearer ${TEST_TOKEN}`,
+        'content-type': 'application/json',
+        'user-agent': 'kilo-internal-read-proxy/1.0',
+      },
+      signal: expect.any(AbortSignal),
+    });
+    const upstreamBody: unknown = JSON.parse(String(init?.body));
+    expect(upstreamBody).toMatchObject({
+      startTime: BODY.startTime,
+      endTime: BODY.endTime,
+      apl: expect.stringMatching(/\| take 3$/),
+    });
+    expect(String(init?.body)).not.toContain('audit comment body');
+    expect(String(init?.body)).toContain('externaldata | union * // text');
+
+    const events = await auditEvents(tokenId);
+    expect(events.map(event => event.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+    const metadata = {
+      tokenId,
+      service: 'axiom',
+      operation: 'apl',
+      target: 'vercel',
+      requestSha256: await sha256Hex(apl),
+      requestLength: apl.length,
+      requestPreview: `${BODY.startTime}..${BODY.endTime} vercel | union withsource=source ([?] | project id, message), [?] | join kind=inner ([?] | project id) on id | where message == ? | project id, message`,
+    };
+    for (const event of events) {
+      expect(isInternalReadProxyAuditEvent(event)).toBe(true);
+      expect(event.data.attributes).toMatchObject(metadata);
+    }
+    expect(events[1]?.data.attributes).toMatchObject({ bytesOut: bytes, truncated: true, rowCount: 2 });
+  });
+
+  it.each([
+    "['vercel'] | join (externaldata(id:string)[]) on id",
+    "['supabase-production'] | count",
+    "['vercel'] | union ['cloudflare-logpush'], ['supabase-production']",
+    "['vercel'] | join kind=inner (['supabase-production'] | project id) on id",
+    "['vercel'] | lookup ['supabase-production'] on id",
+    "['vercel'] | union (['kilo-audit'] | union ['supabase-production'])",
+    "['*'] | count",
+    "['vercel'] | union *",
+    "['vercel'] | union withsource=source vercel*",
+    "['vercel'] | where id in (['supabase-production'])",
+    "['vercel'] | count; ['supabase-production'] | count",
+    `['vercel'] | count // ${TEST_TOKEN}`,
+  ])('refuses disallowed query syntax before contacting Axiom (case %#)', async apl => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+    expect(status).toBe(400);
+    expect(result.status).toBe('invalid_request');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['over seven days', BODY.startTime, '2025-01-08T00:00:00.001Z'],
+    ['ending in the future', new Date().toISOString(), new Date(Date.now() + 3_600_000).toISOString()],
+  ])('refuses a range %s', async (_label, startTime, endTime) => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl({ ...BODY, startTime, endTime }, fetchImpl);
+    expect(status).toBe(400);
+    expect(result.status).toBe('invalid_request');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('marks fewer returned rows as truncated when rowsMatched exceeds maxRows', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        status: { rowsMatched: 4, isPartial: false },
+        tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a']] }],
+      })
+    );
+    const { result } = await postApl({ ...BODY, maxRows: 2 }, fetchImpl);
+    expect(result).toMatchObject({ status: 'ok', rowCount: 1, truncated: true, isPartial: false });
+  });
+
+  it('keeps the schema for a successful empty result without column data', async () => {
+    const columns = [{ name: 'message', type: 'string' }];
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        status: { rowsMatched: 0, isPartial: false },
+        tables: [{ fields: columns }],
+      })
+    );
+    const { result } = await postApl(BODY, fetchImpl);
+    expect(result).toMatchObject({ status: 'ok', columns, rows: [], rowCount: 0, truncated: false });
+  });
+
+  it('refuses a malformed upstream table instead of returning misaligned rows', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        status: { rowsMatched: 1, isPartial: false },
+        tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a'], ['b']] }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(503);
+    expect(result.status).toBe('unavailable');
+  });
+
+  it('returns not_configured when the STS bundle lacks the Axiom token', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(BODY, fetchImpl, false);
+    expect(status).toBe(503);
+    expect(result).toEqual({ status: 'not_configured' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('cancels the upstream stream when it crosses 2 MiB without Content-Length', async () => {
+    const chunk = new Uint8Array(256 * 1024);
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) =>
+      controller.enqueue(chunk)
+    );
+    const cancel = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      new Response(new ReadableStream({ pull, cancel }))
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(413);
+    expect(result).toEqual({ status: 'response_too_large' });
+    expect(pull.mock.calls.length).toBeLessThan(11);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a result whose JSON exceeds 2 MiB after redaction', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        status: { rowsMatched: 1, isPartial: false },
+        tables: [{
+          fields: [{ name: 'message', type: 'string' }],
+          columns: [['Bearer a '.repeat(150_000)]],
+        }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(413);
+    expect(result).toEqual({ status: 'response_too_large' });
+  });
+});

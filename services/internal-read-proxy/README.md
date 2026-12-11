@@ -19,12 +19,13 @@ then Axiom, Sentry, R2, and Analytics Engine through read-only upstream credenti
   UTS feed sweep cover every known service, so disabling a service never strands a live token.
 - **Routes:** `src/routes.ts` maps each data-plane path to its service, operation, body schema,
   audit metadata, and backend. A request must carry a `kilo_irp_<service>_` token of the route's
-  service. Upstream services read their credentials (`IRP_*`, granted by
-  `services/sts/policy/internal-read-proxy.yaml`) through `readProxySecret`; a missing value
-  answers `503 not_configured`.
+  service. Follow-up service PRs will read their upstream credentials (`IRP_*`, granted by
+  `services/sts/policy/internal-read-proxy.yaml`) through `readProxySecret` and answer
+  `503 not_configured` when a secret is missing.
 - **CLI:** `scripts/kilo-read.mjs` reads `KILO_READ_<SERVICE>_TOKEN` (`KILO_READ_TOKEN` still serves
   `db`) or the token saved by `kilo-read login --service <service>`, and refuses a token of another
-  service. Service commands live in `scripts/kilo-read/<service>.mjs` and register in `COMMANDS`.
+  service. Follow-up service PRs will add `scripts/kilo-read/<service>.mjs` modules and spread them
+  into `COMMANDS`.
 
 ## Security model
 

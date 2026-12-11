@@ -403,12 +403,38 @@ describe('internal-read-proxy contracts', () => {
             attributes: {
               ...sampleEvent().data.attributes,
               sqlPreview:
-                'SELECT 1 AS Bearer, 2 AS Basic, t.authorization = basic FROM (VALUES (1)) AS v(n)',
+                'SELECT 1 AS Bearer, 2 AS Basic, t.authorization = basic, (ARRAY[1,2])[t$authorization:basic + 1] FROM v',
             },
           },
         })
       )
     ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview: 'Authorization: Basic dXNlcjpwYXNz',
+            },
+          },
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview: ['Authorization: Bearer ', 'null', '.longopaquetoken'].join(''),
+            },
+          },
+        })
+      )
+    ).toBe(false);
   });
 
   it('maps upstream service refusals to HTTP statuses', () => {

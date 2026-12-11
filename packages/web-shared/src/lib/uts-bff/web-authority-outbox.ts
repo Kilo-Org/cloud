@@ -347,7 +347,8 @@ export async function revokeInternalReadProxyForSubjects(
 ): Promise<Array<{ userId: string; generation: number; operationId: string }>> {
   if (subjects.length === 0) return [];
   const existing = readProxyRevokedInTx.get(tx);
-  const pending = existing ? subjects.filter(s => !existing.has(s)) : [...subjects];
+  const pending =
+    options?.unconditional || !existing ? [...subjects] : subjects.filter(s => !existing.has(s));
   if (pending.length === 0) return [];
   const bumped = await tx
     .update(kilocode_users)
@@ -386,10 +387,12 @@ export async function revokeInternalReadProxyForSubjects(
             operationId: internal_read_proxy_revocations.id,
           })
       : [];
-  const seen = existing ?? new Set<string>();
-  if (!existing) readProxyRevokedInTx.set(tx, seen);
-  for (const subject of pending) {
-    seen.add(subject);
+  if (bumped.length > 0) {
+    const seen = existing ?? new Set<string>();
+    if (!existing) readProxyRevokedInTx.set(tx, seen);
+    for (const row of bumped) {
+      seen.add(row.id);
+    }
   }
   return result;
 }

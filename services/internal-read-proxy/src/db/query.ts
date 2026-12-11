@@ -455,12 +455,13 @@ export async function executeReadOnlyExplain(
     timeoutMs,
     hardBudgetMs,
     maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
-    run: async ({ client }) => {
+    run: async ({ client, remainingMs }) => {
       const explained = await client.query<Record<string, unknown>>({
         name: 'irp_explain_stmt',
         text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
         values: [...(input.params ?? [])],
       });
+      if (remainingMs() === null) return { status: 'timeout' };
       const firstRow = explained.rows[0];
       const plan: unknown = firstRow === undefined ? null : (firstRow['QUERY PLAN'] ?? null);
       return {

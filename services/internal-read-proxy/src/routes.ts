@@ -28,7 +28,10 @@ export type RouteResult = RouteOkResult | InternalReadProxyServiceError;
 export type RouteExecutionOutput = {
   result: RouteResult;
   bytesOut: number;
-  /** Pre-encoded JSON body; when set, the handler returns it verbatim without re-stringifying. */
+  /**
+   * Pre-encoded UTF-8 JSON body for `result.status === 'ok'` whose byte length equals `bytesOut`.
+   * Handler falls back to JSON-encoding `result` if either invariant does not hold.
+   */
   encodedBody?: Uint8Array | string;
 };
 

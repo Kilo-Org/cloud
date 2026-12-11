@@ -29,6 +29,12 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       "SELECT query_to_xml('SELECT 1', true, false, '')",
       'SELECT * FROM pg_catalog.pg_tables',
       'SELECT * FROM information_schema.tables',
+      'SELECT * FROM pg_tables',
+      'SELECT * FROM pg_views',
+      'SELECT * FROM pg_proc',
+      'SELECT * FROM pg_roles',
+      'SELECT * FROM pg_stats',
+      'SELECT * FROM pg_indexes',
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
     }
@@ -43,6 +49,9 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       'EXPLAIN (VERBOSE) SELECT 1',
       'EXPLAIN (ANALYZE) SELECT 1',
       'EXPLAIN ANALYZE SELECT 1',
+      'EXPLAIN (SETTINGS) SELECT 1',
+      'EXPLAIN VERBOSE SELECT 1',
+      'EXPLAIN SETTINGS SELECT 1',
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
     }

@@ -7,8 +7,22 @@ import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contrac
 //   `pg_locks`, `pg_lock_status`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`,
 //   `pg_file_settings`, `pg_hba_file_rules`),
 // - signal backends, hold advisory locks, sleep, touch server files/large objects, or mutate config.
+// Harmless `pg_*` scalar/size helpers a read query may use; every other `pg_*` identifier
+// (catalog views/functions such as `pg_tables`, `pg_stat_get_activity`, `pg_get_viewdef`,
+// `pg_sleep`, `pg_prepared_statement`) is rejected by the allowlist check in
+// `normalizeSingleStatementSql`, so new catalog surface is denied by default.
+const ALLOWED_PG_HELPERS = new Set([
+  'pg_typeof',
+  'pg_size_pretty',
+  'pg_column_size',
+  'pg_table_size',
+  'pg_indexes_size',
+  'pg_total_relation_size',
+  'pg_relation_size',
+  'pg_database_size',
+]);
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:pg_stat_|pg_get_|pg_advisory_|pg_try_advisory_|pg_terminate_|pg_cancel_|pg_sleep|pg_read_|pg_ls_|pg_show_|pg_hba_|pg_file_|pg_reload_|pg_rotate_|pg_export_|pg_switch_|pg_create_restore_|pg_log_backend_|pg_prepared_|pg_backend_pid$|pg_my_temp_schema$|pg_is_other_temp_schema$|pg_options_to_table$|pg_tablespace_|pg_relation_filepath$|pg_filenode_relation$|pg_describe_object$|pg_identify_object|pg_extension_config_dump$|pg_mcv_list_items$|pg_stats_ext_exprs$|pg_collation_actual_version$|pg_import_system_collations$|pg_timezone_names$|pg_timezone_abbrevs$|pg_config$|pg_cursor$|pg_cursors$|pg_locks$|pg_lock_status$|pg_settings$|current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
+  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
@@ -385,7 +399,10 @@ export function normalizeSingleStatementSql(
   for (let idx = 0; idx < effectiveTokens.length; idx += 1) {
     const name = identLower(effectiveTokens[idx]);
     if (name === null) continue;
-    if (FORBIDDEN_IDENT_PATTERN.test(name)) {
+    if (
+      (name.startsWith('pg_') && !ALLOWED_PG_HELPERS.has(name)) ||
+      FORBIDDEN_IDENT_PATTERN.test(name)
+    ) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
     }
     // Schema-qualified catalog calls (`pg_catalog.…`, `information_schema.…`) reach the same
@@ -411,6 +428,7 @@ export function normalizeSingleStatementSql(
           if (
             option === 'generic_plan' ||
             option === 'verbose' ||
+            option === 'settings' ||
             option === 'analyze' ||
             option === 'analyse'
           ) {
@@ -418,9 +436,18 @@ export function normalizeSingleStatementSql(
           }
         }
       } else {
-        const option = keywordLower(next);
-        if (option === 'analyze' || option === 'analyse') {
-          return { ok: false, message: `Forbidden EXPLAIN option: ${option}` };
+        for (let j = idx + 1; j < effectiveTokens.length; j += 1) {
+          const option = keywordLower(effectiveTokens[j]);
+          if (
+            option === 'analyze' ||
+            option === 'analyse' ||
+            option === 'verbose' ||
+            option === 'settings' ||
+            option === 'generic_plan'
+          ) {
+            return { ok: false, message: `Forbidden EXPLAIN option: ${option}` };
+          }
+          break;
         }
       }
     }

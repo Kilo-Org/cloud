@@ -785,7 +785,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'acquired', leaseId, expiresAtMs };
     });
     if (revokedForGap) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+      try {
+        await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+      } catch {
+        // Revocation is already committed; the sweep cron/alarm will flush the audit outbox.
+      }
     }
     return outcome;
   }

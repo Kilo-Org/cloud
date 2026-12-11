@@ -86,9 +86,11 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     // nested option objects (e.g. `timestamp({ withTimezone: true })`) are never skipped.
     const tableHeader = /pgTable\(\s*'([^']+)'\s*,\s*\{/g;
     const unexcluded: string[] = [];
+    const schemaTables = new Set<string>();
     let sawKilocodeUsersPepper = false;
     for (const match of schemaText.matchAll(tableHeader)) {
       const table = match[1];
+      schemaTables.add(table);
       let pos = (match.index ?? 0) + match[0].length;
       let depth = 1;
       while (pos < schemaText.length && depth > 0) {
@@ -156,6 +158,9 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'user_deletion_activity',
       'internal_read_proxy_revocations',
     ]) {
+      expect(schemaTables.has(pinnedTable), `schema.ts missing pinned table ${pinnedTable}`).toBe(
+        true
+      );
       expect(excludedTables.has(pinnedTable)).toBe(true);
     }
   });

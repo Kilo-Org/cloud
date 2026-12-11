@@ -106,7 +106,10 @@ describe('GET /api/profile/balance', () => {
     const orgId = randomUUID();
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,
-      authFailedResponse: NextResponse.json({ error: 'org_mismatch' }, { status: 403 }),
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'org_mismatch' },
+        { status: 403 }
+      ),
     });
 
     const response = await GET(
@@ -114,7 +117,7 @@ describe('GET /api/profile/balance', () => {
     );
 
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'org_mismatch' });
+    expect(await response.json()).toEqual({ success: false, error: 'org_mismatch' });
     expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
   });
 });

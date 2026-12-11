@@ -784,7 +784,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       result: {
         status: 'completed',
         assistant: { messageId: 'msg_assistant', text: 'Answer for m2' },
-        branch: 'main',
+        branch: 'kilo/test-branch',
       },
     });
   });
@@ -1172,7 +1172,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       messageId: promptId,
       status: 'completed',
       lastAssistantMessageText: 'Final answer',
-      lastSeenBranch: 'main',
+      lastSeenBranch: 'kilo/test-branch',
       gateResult: 'pass',
     });
     const firstResult = await stub.getMessageResult(promptId);
@@ -1213,7 +1213,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       messageId: followUpId,
       status: 'completed',
       lastAssistantMessageText: 'Follow-up answer',
-      lastSeenBranch: 'main',
+      lastSeenBranch: 'kilo/test-branch',
     });
     const followUpResult = await stub.getMessageResult(followUpId);
     expect(followUpResult).toMatchObject({

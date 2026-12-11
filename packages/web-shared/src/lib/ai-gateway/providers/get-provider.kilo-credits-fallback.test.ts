@@ -116,6 +116,8 @@ function request(apiKind: GatewayChatApiKind): GatewayRequest {
       return { kind: apiKind, body: { model: MODEL, input: 'hello' } };
     case 'messages':
       return { kind: apiKind, body: { model: MODEL, messages: [], max_tokens: 16 } };
+    case 'generate_content':
+      return { kind: apiKind, body: { model: MODEL, contents: [] } };
   }
 }
 
@@ -380,6 +382,20 @@ describe('a catalog key that cannot serve', () => {
       expect(fallbackSteps(routed)).toEqual([
         { step: 'kilo-credits-fallback', outcome: 'refused', reasons },
       ]);
+    });
+
+    test('keeps the key’s API refusal when Kilo’s gateways cannot serve the API either', async () => {
+      const routed = await run({
+        fallback: true,
+        api: 'generate_content',
+        keys: [{ providerId: 'synthetic', catalogMode: true }],
+      });
+
+      expect(routed.result).toMatchObject({
+        kind: 'direct-byok-unsupported-api-kind',
+        providerId: 'synthetic',
+        supportedApiKinds: ['chat_completions'],
+      });
     });
 
     test('takes Kilo’s route when falling back is on', async () => {
@@ -1760,6 +1776,12 @@ describe('previewByokRouting and the Kilo-credits fallback setting', () => {
     return { steps: result.steps, kilo };
   }
 
+  test('marks Kilo’s route as unable to serve generateContent when no BYOK route is configured', async () => {
+    const { kilo } = await preview([], true, 'generate_content');
+
+    expect(kilo).toMatchObject({ outcome: 'skipped', byokFallback: 'none', servesApiKind: false });
+  });
+
   test.each([false, true])(
     'marks Kilo’s route as the ordinary one when no BYOK route is configured (falling back %s)',
     async fallback => {
@@ -1882,6 +1904,19 @@ describe('previewByokRouting and the Kilo-credits fallback setting', () => {
         outcome: 'used',
       });
       expect(kilo).toMatchObject({ outcome: 'skipped', byokFallback: 'refused' });
+    });
+
+    test('shows the API error as used when Kilo’s gateways cannot serve the API either', async () => {
+      const { steps, kilo } = await preview(
+        [{ providerId: 'synthetic', catalogMode: true }],
+        true,
+        'generate_content'
+      );
+
+      expect(steps.find(step => step.route === 'unsupported-api-kind')).toMatchObject({
+        outcome: 'used',
+      });
+      expect(kilo).toMatchObject({ outcome: 'skipped', servesApiKind: false });
     });
 
     test('shows the API error as skipped and Kilo’s route as used when falling back is on', async () => {

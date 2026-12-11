@@ -142,6 +142,8 @@ function request(model: string, apiKind: GatewayChatApiKind = 'chat_completions'
       return { kind: apiKind, body: { model, input: 'hello' } };
     case 'messages':
       return { kind: apiKind, body: { model, messages: [], max_tokens: 16 } };
+    case 'generate_content':
+      return { kind: apiKind, body: { model: model, contents: [] } };
   }
 }
 
@@ -581,9 +583,10 @@ describe('getProvider for a private provider model id', () => {
         provider: {
           type: 'direct-byok',
           apiUrl: `${locationUrl}/endpoints/openapi`,
+          apiUrlOverrides: { generate_content: locationUrl },
           disableUrlSuffix: false,
           apiKey: 'vertex-access-token',
-          supportedChatApis: ['chat_completions'],
+          supportedChatApis: ['chat_completions', 'generate_content'],
         },
       });
       jest.mocked(getGoogleServiceAccountAccessToken).mockReset();

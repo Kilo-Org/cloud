@@ -137,6 +137,8 @@ function request(apiKind: GatewayChatApiKind, ignore?: string[]): GatewayRequest
       return { kind: apiKind, body: { model: MODEL, input: 'hello', provider } };
     case 'messages':
       return { kind: apiKind, body: { model: MODEL, messages: [], max_tokens: 16, provider } };
+    case 'generate_content':
+      return { kind: apiKind, body: { model: MODEL, contents: [] } };
   }
 }
 

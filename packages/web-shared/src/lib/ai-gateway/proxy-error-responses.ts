@@ -9,7 +9,7 @@ export function invalidPathResponse() {
       error: 'Invalid path',
       error_type: ProxyErrorType.invalid_path,
       message:
-        'This endpoint only accepts the paths `/chat/completions`, `/responses` and `/messages`.',
+        'This endpoint only accepts the paths `/chat/completions`, `/responses`, `/messages`, `/models/<model>:generateContent` and `/models/<model>:streamGenerateContent?alt=sse`.',
     },
     { status: 400 }
   );
@@ -22,6 +22,15 @@ export function invalidRequestResponse() {
       error_type: ProxyErrorType.invalid_request,
       message: 'Could not parse request body. Please ensure it is valid JSON.',
     },
+    { status: 400 }
+  );
+}
+
+export function invalidGenerateContentBodyResponse() {
+  const message =
+    'A generateContent request needs `contents` as a list of Content objects, and its parts, system instruction, tools and generation config in the shapes Gemini declares.';
+  return NextResponse.json(
+    { error: 'Invalid request', error_type: ProxyErrorType.invalid_request, message },
     { status: 400 }
   );
 }
@@ -104,6 +113,14 @@ export function paidModelAuthRequiredResponse() {
       error_type: ProxyErrorType.paid_model_auth_required,
     },
     { status: 401 }
+  );
+}
+
+export function cachedContentIsNotSupported() {
+  const error = 'The cachedContent field is not supported.';
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.unsupported_field, message: error },
+    { status: 400 }
   );
 }
 

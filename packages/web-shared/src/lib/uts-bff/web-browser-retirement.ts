@@ -6,6 +6,7 @@ import { web_browser_authorities, web_browser_continuations } from '@kilocode/db
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { BrowserSessionSetup } from './browser-session';
+import { MAX_RETIRED_HANDLES } from './browser-session-config';
 import { readBrowserCohortKeyring } from './web-browser-cohort-key';
 
 const RETIREMENT_PREFIX = 'uts-session-retirement:';
@@ -17,10 +18,11 @@ const sealedSchema = z.strictObject({
   tag: z.string().length(22),
   ciphertext: z.string().min(1).max(1024),
 });
+export { MAX_RETIRED_HANDLES };
 const handlesSchema = z
   .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
   .min(1)
-  .max(8);
+  .max(MAX_RETIRED_HANDLES);
 
 export type BrowserSessionRetirement = {
   environment: BrowserSessionSetup['environment'];
@@ -50,7 +52,7 @@ export async function prepareBrowserSessionRetirement(
   const cipher = createCipheriv('aes-256-gcm', retirementKey(active), iv);
   cipher.setAAD(authenticatedContext(environment, receiptId(generation)));
   const ciphertext = Buffer.concat([
-    cipher.update(JSON.stringify(handles), 'utf8'),
+    cipher.update(JSON.stringify(handlesSchema.parse(handles)), 'utf8'),
     cipher.final(),
   ]);
   return {
@@ -96,26 +98,37 @@ const retirementFacts = z.strictObject({
   retryAt: z.iso.datetime(),
 });
 
+/** The sealed handles, or null for a receipt that opens but can never be reconciled. */
 function openRetirement(
   facts: z.infer<typeof retirementFacts>,
   id: string,
   keys: readonly Buffer[]
-) {
+): string[] | null {
   const { environment, sealed } = facts;
   const context = authenticatedContext(environment, id);
   const iv = Buffer.from(sealed.iv, 'base64url');
   const tag = Buffer.from(sealed.tag, 'base64url');
   const ciphertext = Buffer.from(sealed.ciphertext, 'base64url');
   for (const key of keys) {
+    let plain: string;
     try {
       const decipher = createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAAD(context);
       decipher.setAuthTag(tag);
-      const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-      return handlesSchema.parse(JSON.parse(plain));
+      plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
     } catch {
       // The other retained key may have sealed this receipt.
+      continue;
     }
+    // An authentic receipt whose plaintext is not JSON can never be reconciled; it is discarded
+    // rather than leased again forever.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(plain);
+    } catch {
+      return null;
+    }
+    return handlesSchema.safeParse(parsed).data ?? null;
   }
   throw new Error('Retirement receipt could not be opened');
 }
@@ -167,9 +180,12 @@ export async function reconcileBrowserSessionRetirements(
       : [retirementKey(active), retirementKey(previous)];
   for (const { id, facts } of rows) {
     try {
-      const handles = openRetirement(retirementFacts.parse(facts), id, keys);
+      const parsed = retirementFacts.safeParse(facts);
+      const handles = parsed.success ? openRetirement(parsed.data, id, keys) : null;
       let retired = true;
-      for (const handle of handles) {
+      // A malformed receipt can never end a session; re-leasing it would only crowd out the
+      // receipts that can, every run until it expires.
+      for (const handle of handles ?? []) {
         const outcome = await setup.client.endSession(handle);
         if (outcome.kind !== 'ok' && outcome.kind !== 'invalid_session') retired = false;
       }

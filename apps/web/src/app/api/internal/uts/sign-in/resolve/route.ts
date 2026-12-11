@@ -1,7 +1,12 @@
 import { verifyInternalServiceCall, type WebStsDeployment } from '@/lib/internal-api-auth';
 import { persistUtsSignInProof } from '@/lib/auth/uts-account-import';
 import { lookupSso } from '@/lib/organizations/workos-authority';
-import { announceWorkosSettlement, createOrUpdateUser, settleWorkosMethod } from '@/lib/user';
+import {
+  announceWorkosSettlement,
+  createOrUpdateUser,
+  releaseWorkosSettlement,
+  settleWorkosMethod,
+} from '@/lib/user';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
 import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { pendingAuthority, settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
@@ -179,6 +184,10 @@ async function enrollMailbox(
       hasPendingDeletionRequest(owner)
     )
       return refused;
+    // An enqueued deletion request sets no column on the user row; only the fence sees it.
+    const fence = await deletionFenceVerdict({ email: owner.email, userId: id, executor: tx });
+    if (fence === 'unavailable') return retry;
+    if (fence === 'active') return refused;
     // One read of the authority row answers its deletion, unconfirmed-mailbox and hold state; the
     // hold answers only a new method, after the existing-method exemption below.
     const version = await tx.query.uts_web_authority_versions.findFirst({
@@ -548,11 +557,13 @@ async function reconcileWorkosSignIn(
     });
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
-    if (settled.linked)
+    if (settled.linked) {
+      await releaseWorkosSettlement(settled.linked);
       await announceWorkosSettlement(
         { google_user_email: settled.linked.user.google_user_email, display_name: null },
         settled.linked
       );
+    }
     return { outcome: 'account', id: settled.id };
   } catch (error) {
     if (error instanceof WorkosMembershipMissingError)
@@ -609,6 +620,13 @@ async function persistLiveMailboxProof(
       .for('update');
     if (!account || isBlockedAccount(account) || hasPendingDeletionRequest(account))
       return 'refused';
+    const deletion = await deletionFenceVerdict({
+      email: account.email,
+      userId: accountId,
+      executor: tx,
+    });
+    if (deletion === 'unavailable') return 'retry';
+    if (deletion === 'active') return 'refused';
     const fence = await mailboxWriteFence(tx, accountId);
     if (fence !== null) return fence;
     if (getDeliveredEmailAddress(account.email) !== mailbox) return 'skipped';

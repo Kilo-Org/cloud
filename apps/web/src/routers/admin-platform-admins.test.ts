@@ -747,6 +747,61 @@ describe('admin.users.setAdminPermissions', () => {
     expect(revoked?.status).toBe('revoked');
   });
 
+  test('revoking superadmin access revokes its emergency grants and keeps standard ones', async () => {
+    const superadmin = await insertQualifyingAdmin();
+    const target = await insertQualifyingAdmin();
+    const owner = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `support-superadmin-demotion-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    const now = new Date();
+    const live = {
+      requested_duration_seconds: 600,
+      status: 'active' as const,
+      issued_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+    };
+    const [emergency] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        grant_kind: 'emergency',
+        review_required: true,
+        reason: 'production incident mitigation',
+      })
+      .returning();
+    const [standard] = await db
+      .insert(support_access_grants)
+      .values({
+        ...live,
+        actor_kilo_user_id: target.id,
+        organization_id: organization.id,
+        action_class: 'support_read',
+        reason: 'investigating a customer report',
+      })
+      .returning();
+
+    const caller = await createSessionCallerForUser(superadmin.id);
+    await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { isSuperadmin: false },
+    });
+
+    const statusOf = async (id: string) =>
+      (
+        await db.query.support_access_grants.findFirst({
+          where: eq(support_access_grants.id, id),
+        })
+      )?.status;
+    expect(await statusOf(emergency!.id)).toBe('revoked');
+    expect(await statusOf(standard!.id)).toBe('active');
+  });
+
   test('rejects targets that are not platform admins', async () => {
     const admin = await insertQualifyingAdmin();
     const target = await insertEligibleCandidate();

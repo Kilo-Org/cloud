@@ -2,7 +2,11 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
-import { getUserFromAuth, refreshUtsPasskeyVerifiedAt } from '@kilocode/web-shared/lib/user/server';
+import {
+  freshStaffSessionRefusal,
+  getUserFromAuth,
+  refreshUtsPasskeyVerifiedAt,
+} from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -41,6 +45,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   actionClassForAdminProcedure,
+  derivedTargetForAdminProcedure,
   markPrivilegedGuard,
   resolvesOwnStepUp,
   targetIdFieldForAdminProcedure,
@@ -851,6 +856,7 @@ export async function requireStaffAuthority(
   }
 
   const admit = async () => {
+    const headersList = ctx.headersList ?? new Headers();
     const run = (passkeyAt: Date | undefined) =>
       admitStaff({
         user: ctx.user,
@@ -859,12 +865,19 @@ export async function requireStaffAuthority(
         webSessionId: ctx.webSessionId,
         webSessionPepper: ctx.webSessionPepper,
         utsPasskeyVerifiedAt: passkeyAt,
-        headers: ctx.headersList ?? new Headers(),
+        headers: headersList,
         surface,
         route,
         method,
         actionClass: params.actionClass,
         proof: { kind: 'request', target: params.target, authorize: params.authorize },
+        freshSession: readOnly =>
+          freshStaffSessionRefusal({
+            userId: ctx.user.id,
+            credential: ctx.credential,
+            headers: headersList,
+            readOnly,
+          }),
       });
     let result = await run(ctx.utsPasskeyVerifiedAt);
     if (
@@ -939,6 +952,11 @@ function adminProcedureProof(params: {
     target: async () => {
       const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
       if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+      const derived = derivedTargetForAdminProcedure(params.path);
+      if (derived !== null) {
+        const id = derived.id(await params.getRawInput());
+        return id === null ? unbound : { kind: derived.kind, id };
+      }
       const field = targetIdFieldForAdminProcedure(params.path);
       if (field === null) return unbound;
       const id = targetIdFromInput(field, await params.getRawInput());
@@ -1007,6 +1025,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         getRawInput,
         authorize: async current => markStaffSession(current),
       });
+      const headersList = ctx.headersList ?? new Headers();
       const run = (passkeyAt: Date | undefined) =>
         admitStaff({
           user: ctx.user,
@@ -1014,12 +1033,22 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
           webSessionId: ctx.webSessionId,
           webSessionPepper: ctx.webSessionPepper,
           utsPasskeyVerifiedAt: passkeyAt,
-          headers: ctx.headersList ?? new Headers(),
+          headers: headersList,
           surface: 'trpc',
           route: path,
+          // The procedure type: a mutation needs origin proof whatever HTTP method was stamped.
           method: type,
           actionClass: attribution.actionClass,
           proof,
+          // The context reused the shared UTS session read, which can trail the issuer by its
+          // cache window; every admission of this HTTP request shares one fresh issuer read.
+          freshSession: readOnly =>
+            freshStaffSessionRefusal({
+              userId: ctx.user.id,
+              credential: ctx.credential,
+              headers: headersList,
+              readOnly,
+            }),
         });
       let result = await run(ctx.utsPasskeyVerifiedAt);
       if (

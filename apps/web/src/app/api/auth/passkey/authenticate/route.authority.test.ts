@@ -164,6 +164,7 @@ test('current requires the original generation and its one-time receipt', async 
       ...expected,
       ...init,
     });
+    return true;
   });
   jest.mocked(consumeBrowserContinuation).mockImplementation(async (proof, expected, kind) => {
     const found = proofs.get(proof);

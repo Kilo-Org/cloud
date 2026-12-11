@@ -13,6 +13,7 @@ import { webAccountCopyEnabled } from './account-import-config';
 import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
+  fencedWebAuthorityWriters,
   invalidatesWebAccountCopy,
   legacyWebAuthorityEnabled,
   webAuthorityEnabled,
@@ -60,14 +61,14 @@ export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
   { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
 ): Promise<T> {
-  const legacy = legacyWebAuthorityEnabled();
+  const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
-  if (!legacy && !copy) return database.transaction(work);
+  if (!fenced && !copy) return database.transaction(work);
   const deadline = signal ?? AbortSignal.timeout(30_000);
   for (;;) {
     deadline.throwIfAborted();
     const attempt = await database.transaction(async tx => {
-      if (legacy) {
+      if (fenced) {
         const waitMs = await writerFenceWaitMs(tx);
         if (waitMs > 0) return { kind: 'wait' as const, waitMs };
         deadline.throwIfAborted();
@@ -182,19 +183,18 @@ export async function enqueueUserAuthority(
   subject: string,
   ...events: (UserAuthorityEvent | undefined)[]
 ): Promise<void> {
-  if (!webAuthorityEnabled()) return;
-  await enqueue(
-    tx,
-    events.flatMap(event => (event ? [{ subject, ...event }] : []))
-  );
+  const input = events.flatMap(event => (event ? [{ subject, ...event }] : []));
+  // A read-proxy token outlives the UTS feed window, so its revocation never waits for the switch.
+  if (webAuthorityEnabled()) await enqueue(tx, input);
+  else await revokeInternalReadProxyOnAuthorityEvents(tx, input);
 }
 
 export async function enqueueUserAuthorities(
   tx: DrizzleTransaction,
   events: readonly UserAuthorityInput[]
 ): Promise<void> {
-  if (!webAuthorityEnabled()) return;
-  await enqueue(tx, events);
+  if (webAuthorityEnabled()) await enqueue(tx, events);
+  else await revokeInternalReadProxyOnAuthorityEvents(tx, events);
 }
 
 export async function advanceUserAuthorityVersion(
@@ -204,7 +204,7 @@ export async function advanceUserAuthorityVersion(
 ) {
   if (!webAuthorityEnabled()) return;
   const legacy = legacyWebAuthorityEnabled();
-  if (legacy) requireWebAuthorityWriter(tx);
+  if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const updated = await tx.execute<{
     subject: string;
@@ -266,7 +266,10 @@ export async function captureDeletedUserAuthority(
   actor: string
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
-  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') return;
+  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') {
+    await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
+    return;
+  }
   await enqueue(tx, [event]);
 }
 
@@ -366,7 +369,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
   await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
   const legacy = legacyWebAuthorityEnabled();
-  if (legacy) requireWebAuthorityWriter(tx);
+  if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const rows = events.map(event => ({
     ...event,

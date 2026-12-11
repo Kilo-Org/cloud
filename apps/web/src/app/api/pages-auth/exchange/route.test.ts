@@ -203,7 +203,9 @@ beforeEach(() => {
   } as never);
   mockedIsUserBlacklistedByDomain.mockResolvedValue(false);
   mockedGetProfileOrganizations.mockResolvedValue(organizations as never);
-  mockedGetUserAuthProviders.mockResolvedValue(providerRows(['google', 'ada@kilo.test']));
+  mockedGetUserAuthProviders.mockResolvedValue(
+    providerRows(['google', 'ada@kilo.test', 'kilo.test'])
+  );
 });
 
 afterEach(() => {
@@ -304,10 +306,10 @@ describe('POST /api/pages-auth/exchange', () => {
 
     describe.each(exchanges)('for %s', (_kind, send) => {
       test.each([
-        ['a Google row', providerRows(['google', 'ada@kilo.test'])],
+        ['a domain-verified Google row', providerRows(['google', 'ada@kilo.test', 'kilo.test'])],
         ['an Anaconda row', providerRows(['anaconda', 'ada@kilo.test'])],
         ['an email row', providerRows(['email', 'ada@kilo.test'])],
-        ['a row that differs only in case', providerRows(['google', 'Ada@Kilo.TEST'])],
+        ['a row that differs only in case', providerRows(['google', 'Ada@Kilo.TEST', 'kilo.test'])],
         [
           'a verified row beside unverified ones',
           providerRows(['github', 'ada@kilo.test'], ['email', 'ada@kilo.test']),
@@ -338,6 +340,10 @@ describe('POST /api/pages-auth/exchange', () => {
         [
           'only providers that do not verify addresses',
           providerRows(['github', 'ada@kilo.test'], ['apple', 'ada@kilo.test']),
+        ],
+        [
+          'a consumer Google row on a custom domain (null hosted_domain)',
+          providerRows(['google', 'ada@kilo.test', null]),
         ],
         [
           'a SCIM-only WorkOS row with null hosted_domain',

@@ -228,6 +228,7 @@ beforeEach(() => {
       ...init,
     };
     continuations.set(key, continuation);
+    return true;
   });
   browser.readBrowserContinuation.mockImplementation(async (key, kind) => {
     const row = continuations.get(key);

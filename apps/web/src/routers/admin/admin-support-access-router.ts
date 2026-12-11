@@ -166,6 +166,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
       assertSupportAccessEnabled();
+      let durationSeconds = input.durationSeconds;
       if (isSupportAccessEnabled()) {
         // The organization is a property of the grant, and the proof must name
         // it, so read it before the proof is claimed. A missing grant refuses
@@ -177,6 +178,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
             status: support_access_grants.status,
             action_class: support_access_grants.action_class,
             request_expires_at: support_access_grants.request_expires_at,
+            requested_duration_seconds: support_access_grants.requested_duration_seconds,
           })
           .from(support_access_grants)
           .where(eq(support_access_grants.id, input.grantId))
@@ -204,11 +206,19 @@ export const adminSupportAccessRouter = createTRPCRouter({
           throw new TRPCError({ code: 'CONFLICT', message: 'Grant is not pending' });
         }
         await assertSupportOrganizationLive(grant.organization_id);
+        // The proof names this grant and the window this approval issues, and the approval
+        // issues exactly that window, so a proof confirmed for one grant or duration approves
+        // no other.
+        durationSeconds = Math.min(
+          input.durationSeconds ?? grant.requested_duration_seconds,
+          SUPPORT_WRITE_MAX_DURATION_SECONDS
+        );
         await supportStepUpPort.requireFresh({
           userId: ctx.user.id,
           action: 'support_approval',
           actionClass: 'support_write',
           organizationId: grant.organization_id,
+          approval: { grantId: input.grantId, durationSeconds },
           credential: ctx.credential,
           webSessionId: ctx.webSessionId ?? null,
           utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
@@ -220,7 +230,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
       const approved = await approveSupportGrant({
         approverKiloUserId: ctx.user.id,
         grantId: input.grantId,
-        durationSeconds: input.durationSeconds,
+        durationSeconds,
       });
       await recordAdminAction(ctx, {
         action: 'support_access.approve',

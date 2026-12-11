@@ -1677,7 +1677,10 @@ describe('AdminSecretsPage production creation guidance', () => {
     Object.defineProperty(window, 'sessionStorage', {
       configurable: true,
       value: {
-        getItem: (name: string) => (name === 'secret-crud-nonce:req-1' ? 'nonce-value' : null),
+        getItem: (name: string) =>
+          name === 'secret-crud-nonce:req-1'
+            ? JSON.stringify({ nonce: 'nonce-value', decision: 'approve' })
+            : null,
         removeItem: () => undefined,
       },
     });
@@ -1686,6 +1689,57 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('no longer pending'));
     expect(mockToastError).not.toHaveBeenCalledWith('request_not_pending');
+  });
+
+  function returnFromConfirmation(decision: string, stored: { decision: string }) {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        hash: `#confirm_code=code123&request_id=req-1&decision=${decision}`,
+        search: '',
+        pathname: '/admin/secrets',
+      },
+    });
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: { replaceState: jest.fn() },
+    });
+    const removeItem = jest.fn();
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: {
+        getItem: (name: string) =>
+          name === 'secret-crud-nonce:req-1'
+            ? JSON.stringify({ nonce: 'nonce-value', decision: stored.decision })
+            : null,
+        removeItem,
+      },
+    });
+    return removeItem;
+  }
+
+  it('ignores a returned confirmation for a decision this tab did not start, keeping its nonce', () => {
+    const removeItem = returnFromConfirmation('reject', { decision: 'approve' });
+    renderPage();
+
+    expect(
+      mockMutateCalls.filter(call => call.kind === 'approve' || call.kind === 'reject')
+    ).toEqual([]);
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('does not match the decision')
+    );
+  });
+
+  it('redeems a matching return with the stored nonce and keeps it until redemption settles', () => {
+    const removeItem = returnFromConfirmation('approve', { decision: 'approve' });
+    renderPage();
+
+    expect(mockMutateCalls).toContainEqual({
+      kind: 'approve',
+      variables: { requestId: 'req-1', approvalNonce: 'nonce-value', confirmationCode: 'code123' },
+    });
+    expect(removeItem).not.toHaveBeenCalled();
   });
 
   it('offers direct UTS passkey verification on step-up error and hides it on reauth_required return', () => {

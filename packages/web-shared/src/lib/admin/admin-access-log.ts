@@ -842,15 +842,16 @@ export function userAgentProductFromHeaders(headersList: Headers): string | null
 /**
  * Extract the client IP from request headers.
  *
- * `x-vercel-forwarded-for` is the address the platform observed, so it is read
- * first: `x-forwarded-for` can be rewritten by a proxy in front of the platform.
- * `x-forwarded-for` is the fallback for a request the platform did not label
- * (local development, a direct origin hit). Null when neither header carries a
- * usable hop, so the event records an explicitly unavailable address.
+ * `x-vercel-forwarded-for` is the address the platform observed. On Vercel it is the only source:
+ * the client can set `x-forwarded-for`, so an audit row must never record it there.
+ * `x-forwarded-for` is the fallback only off the platform (local development). Null when no
+ * trusted header carries a usable hop, so the event records an explicitly unavailable address.
  */
-export function clientIpFromHeaders(headersList: Headers): string | null {
-  return (
-    firstForwardedHop(headersList.get('x-vercel-forwarded-for')) ??
-    firstForwardedHop(headersList.get('x-forwarded-for'))
-  );
+export function clientIpFromHeaders(
+  headersList: Headers,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): string | null {
+  const observed = firstForwardedHop(headersList.get('x-vercel-forwarded-for'));
+  if (observed !== null || runtime.VERCEL !== undefined) return observed;
+  return firstForwardedHop(headersList.get('x-forwarded-for'));
 }

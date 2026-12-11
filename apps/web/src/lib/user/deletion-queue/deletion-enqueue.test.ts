@@ -3,6 +3,8 @@ import {
   user_deletion_audit_events,
   user_deletion_requests,
   user_deletion_steps,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   UserDeletionAuditEventType,
@@ -339,6 +341,43 @@ describe('enqueueUserDeletionTargets', () => {
     expect(request?.requested_by_email).toBeNull();
     expect(request?.user_id).toBeNull();
     expect(request?.cancelled_at).toBeTruthy();
+  });
+
+  it('cancels a pending request for a hold-enrolled account without throwing on outbox enqueue', async () => {
+    const previousCopy = process.env.UTS_WEB_ACCOUNT_COPY;
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    try {
+      const admin = await insertTestUser({
+        is_admin: true,
+        google_user_email: 'cancel-hold-actor@example.com',
+      });
+      const user = await insertTestUser({ google_user_email: 'cancel-hold-me@example.com' });
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'user',
+        subject: user.id,
+        source_version: 1,
+        hold_required: true,
+      });
+      const [enqueued] = await enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id, email: admin.google_user_email },
+        targets: [{ email: user.google_user_email, trustedUserId: user.id }],
+      });
+      expect(enqueued.status).toBe('enqueued');
+      if (enqueued.status !== 'enqueued') return;
+      const cancelled = await cancelPendingDeletionRequest({
+        requestId: enqueued.requestId,
+        actorKiloUserId: admin.id,
+      });
+      expect(cancelled).toEqual({ cancelled: true });
+      const outbox = await db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id));
+      expect(outbox).toEqual([]);
+    } finally {
+      if (previousCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = previousCopy;
+    }
   });
 });
 

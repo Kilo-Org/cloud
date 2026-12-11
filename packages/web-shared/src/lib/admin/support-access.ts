@@ -386,6 +386,12 @@ export type SupportStepUpPort = {
     actionClass: SupportActionClass;
     /** The organization the action acts on. A write proof is bound to it. */
     organizationId: string;
+    /**
+     * What a `support_approval` proof is bound to beside the organization: the grant it
+     * approves and the window it issues, so a proof confirmed for one grant or duration
+     * covers no other. Required for `support_approval`.
+     */
+    approval?: { grantId: string; durationSeconds: number };
     credential?: SupportStepUpCredential;
     webSessionId?: string | null;
     utsPasskeyVerifiedAt?: Date | null;

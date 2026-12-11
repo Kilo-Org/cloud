@@ -86,3 +86,24 @@ it('waits for a live row of the same subject', async () => {
   ).resolves.toBe(false);
   expect(heartbeat).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['credential_recovery_required', true],
+  ['invalid_event', false],
+] as const)('treats a %s dead row as settled: %s', async (deadReason, ready) => {
+  const subject = await seedUser();
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject,
+    source_version: 6,
+    kind: 'credential-removal',
+    body: { actor, credential: { kind: 'passkey', credential_id: 'readiness-fixture' } },
+    dead_reason: deadReason,
+  });
+  const heartbeat = jest.fn(async () => 'accepted' as const);
+
+  await expect(
+    renewWebAuthorityReadiness(AbortSignal.timeout(5_000), async () => undefined, heartbeat)
+  ).resolves.toBe(ready);
+});

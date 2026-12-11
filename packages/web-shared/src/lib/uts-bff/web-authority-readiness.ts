@@ -66,6 +66,8 @@ export async function withWebAuthorityReadiness<T>(
     // Start the monotonic budget before reading the primary clock. The DB floors
     // that clock to milliseconds, so subtract one millisecond conservatively.
     const deadlineAt = performance.now() + heartbeatWindowMs - 1;
+    // UTS already recorded a removal that ended in credential recovery, so that dead row fences
+    // only its own subject; an `invalid_event` row UTS never applied still blocks everyone.
     const { rows } = await tx.execute<{
       settled: boolean;
       generation: string;
@@ -75,6 +77,7 @@ export async function withWebAuthorityReadiness<T>(
         EXISTS (
           SELECT 1 FROM ${uts_web_authority_outbox} q
           WHERE NOT ${retiredWebAuthorityRow('q')}
+            AND q.dead_reason IS DISTINCT FROM 'credential_recovery_required'
         ) OR
         EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude})
       ) AS settled, txid_current()::text AS generation,

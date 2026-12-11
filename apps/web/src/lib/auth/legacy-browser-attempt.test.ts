@@ -100,6 +100,7 @@ beforeEach(() => {
         expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
         ...init,
       });
+      return true;
     });
   jest.mocked(readBrowserContinuation).mockImplementation(async (key, kind) => {
     const pending = stored.get(key);

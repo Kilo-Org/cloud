@@ -287,6 +287,43 @@ it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and 
   expect(providers).toEqual([{ provider: 'email' }, { provider: 'linkedin' }]);
 });
 
+it('refuses an email sign-in for an account with an active deletion request', async () => {
+  const fixture = await seed('google');
+  await db.insert(user_deletion_requests).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    status: UserDeletionRequestStatus.Pending,
+    target_email: fixture.email,
+    target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+    cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+  });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+  const providers = await db
+    .select({ provider: user_auth_provider.provider })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(providers).toEqual([{ provider: 'google' }]);
+});
+
+it('refuses an exact provider sign-in for an account with an active deletion request', async () => {
+  const fixture = await seed('google');
+  await db.insert(user_deletion_requests).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    status: UserDeletionRequestStatus.Pending,
+    target_email: fixture.email,
+    target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+    cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('does not enroll an unconfirmed primary, even when the proof address matches it exactly', async () => {
   const fixture = await seed('linkedin');
   await db
@@ -376,6 +413,40 @@ it('commits Web proof and a pending copy before calling UTS, and leaves them on 
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
     outcome: 'ready',
     accountId: fixture.id,
+  });
+});
+
+it('refuses a sign-in whose deletion request lands while UTS imports the copy', async () => {
+  const fixture = await seed('google');
+  mockSend.mockImplementationOnce(async snapshot => {
+    // The request sets no column on the user row: only the post-delivery fence can see it.
+    await db.insert(user_deletion_requests).values({
+      id: randomUUID(),
+      user_id: fixture.id,
+      status: UserDeletionRequestStatus.Pending,
+      target_email: fixture.email,
+      target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+      cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+    });
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).toHaveBeenCalledTimes(1);
+  // The copy already landed active in UTS, so Web blocks it there before refusing.
+  expect(
+    await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, fixture.id))
+  ).toContainEqual({
+    kind: 'revoke',
+    body: expect.objectContaining({ actor: 'system:account-deletion', reason: 'access_block' }),
   });
 });
 

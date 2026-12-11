@@ -13,6 +13,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { IncomingMessage, ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
 import { Socket } from 'node:net';
 import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
@@ -1298,6 +1299,75 @@ export async function getUserFromSessionForCredentialIssuance(
   return resolveSessionOnly({ adminOnly: false }, options);
 }
 
+/** One fresh issuer read per HTTP request, keyed on its headers: a tRPC batch shares it. */
+const freshStaffSessionReads = new WeakMap<Headers, Promise<GetAuthResponse>>();
+
+/**
+ * How long a confirmed staff session answers a read-only staff request without asking the issuer
+ * again. A polling admin page then spends at most twelve of the handle's sixty reads a minute; a
+ * write and every operation proof always ask.
+ */
+const FRESH_STAFF_READ_REUSE_MS = 5_000;
+const FRESH_STAFF_READ_REUSE_LIMIT = 10_000;
+/** Each confirmed session (by its user and the hashed cookie that carried it) until it expires. */
+const confirmedStaffSessions = new Map<string, number>();
+
+/**
+ * Whether the issuer still holds the UTS browser session a staff request authenticated with, as
+ * `admitStaff`'s `freshSession`. The request's own session read can trail the issuer by its cache
+ * window, so every staff admission asks the issuer, and every admission of one HTTP request shares
+ * that one read instead of spending the issuer's per-handle allowance once per procedure. A failed
+ * read is not shared, so another procedure of the request asks again. Only a UTS session has an
+ * issuer to ask, and a request without a cookie has no browser session behind it.
+ */
+export async function freshStaffSessionRefusal(params: {
+  userId: string;
+  credential: PrivilegedCredentialKind | undefined;
+  headers: Headers;
+  readOnly?: boolean;
+}): Promise<StaffRefusal | null> {
+  const { headers } = params;
+  const cookie = headers.get('cookie');
+  if (params.credential !== 'uts_session' || cookie === null) return null;
+  const confirmation = createHash('sha256').update(`${params.userId}\0${cookie}`).digest('base64');
+  const confirmedUntil = confirmedStaffSessions.get(confirmation);
+  if (confirmedUntil !== undefined) {
+    if (confirmedUntil > Date.now()) {
+      if (params.readOnly) return null;
+    } else {
+      confirmedStaffSessions.delete(confirmation);
+    }
+  }
+  let read = freshStaffSessionReads.get(headers);
+  if (read === undefined) {
+    const started = getUserFromSessionForCredentialIssuance({ requestHeaders: headers });
+    freshStaffSessionReads.set(headers, started);
+    started.catch(() => {
+      if (freshStaffSessionReads.get(headers) === started) freshStaffSessionReads.delete(headers);
+    });
+    read = started;
+  }
+  const fresh = await read;
+  if (fresh.sessionCheckUnavailable) {
+    return {
+      kind: 'session_unavailable',
+      retryAfterSeconds: fresh.sessionCheckUnavailable.retryAfterSeconds,
+    };
+  }
+  if (!fresh.user) {
+    confirmedStaffSessions.delete(confirmation);
+    return { kind: 'session_ended' };
+  }
+  if (fresh.user.id !== params.userId) return { kind: 'reauth' };
+  if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
+  confirmedStaffSessions.set(confirmation, Date.now() + FRESH_STAFF_READ_REUSE_MS);
+  return null;
+}
+
+export function resetFreshStaffSessionReadsForTest(): void {
+  confirmedStaffSessions.clear();
+}
+
 /**
  * Session-only read for MFA step-up. It refuses any bearer credential and
  * reads the primary so a proof minted a moment ago is usable immediately. The
@@ -1373,6 +1443,14 @@ export async function requireStaffAuthorityForRequest(
       method: methodFromHeaders(headersList, params.requestMethod),
       actionClass: params.actionClass,
       proof: { kind: 'request', target: params.target, authorize: params.authorize },
+      // `auth` came from the request's shared session read; staff authority asks the issuer.
+      freshSession: readOnly =>
+        freshStaffSessionRefusal({
+          userId: auth.user.id,
+          credential: auth.credential,
+          headers: headersList,
+          readOnly,
+        }),
     });
   let activePasskeyAt = auth.utsPasskeyVerifiedAt;
   let admitted = await run(activePasskeyAt);
@@ -1420,7 +1498,12 @@ function staffRefusalAuthFailure(
     case 'network':
       return adminNetworkAuthFailure(admin, refusal.denial);
     case 'reauth':
+    case 'session_ended':
       return authError(401, 'Reauthentication required', admin.user.id);
+    case 'session_unavailable':
+      return browserSessionCheckUnavailable(refusal.retryAfterSeconds);
+    case 'cross_origin':
+      return authError(403, 'Cross-origin request refused', admin.user.id);
     case 'step_up':
       return authError(403, refusal.cause.code, admin.user.id, {
         stepUp: stepUpRefusalPayload(refusal.cause),
@@ -2279,11 +2362,13 @@ async function resolveUserFromAuth(
   }
 
   // Administrative requests start on primary; verified sessions may retry only their account read.
+  // They also ask the issuer for the session instead of reusing a cached read, so a session UTS
+  // ended a moment ago never acts with staff authority.
   const cookieHeader = headersList.get('cookie');
   return resolveUserFromSession(opts, opts.adminOnly ? db : readDb, cookieHeader, {
     discoveryCookieHeader:
       opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined,
-    ...(freshIssuerRead ? { freshIssuerRead: true } : {}),
+    ...((opts.adminOnly === true || freshIssuerRead) && { freshIssuerRead: true as const }),
   });
 }
 

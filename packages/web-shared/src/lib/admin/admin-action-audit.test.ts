@@ -142,6 +142,98 @@ describe('recordAdminAction', () => {
     ).resolves.toBe(true);
   });
 
+  test('stores a reason carrying a NUL character instead of losing the row', async () => {
+    const ctx = ctxFor();
+
+    await expect(
+      recordAdminAction(ctx, {
+        action: 'user.api_key.reset',
+        target: userActionTarget('target-user'),
+        message: 'Reset API key\u0000',
+        metadata: { reason: 'a\u0000b', nested: { note: '\u0000c' } },
+      })
+    ).resolves.toBe(true);
+
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, ctx.user.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        message: 'Reset API key',
+        metadata: { reason: 'ab', nested: { note: 'c' } },
+      }),
+    ]);
+  });
+
+  test('stores a Date as its ISO string and records cyclic metadata instead of failing', async () => {
+    const ctx = ctxFor();
+    const at = new Date('2026-01-02T03:04:05.000Z');
+    const cyclic: Record<string, unknown> = { note: 'x\u0000y' };
+    cyclic.self = cyclic;
+
+    await expect(
+      recordAdminAction(ctx, {
+        action: 'user.api_key.reset',
+        target: userActionTarget('target-user'),
+        message: 'Reset API key',
+        metadata: { at, cyclic },
+      })
+    ).resolves.toBe(true);
+
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, ctx.user.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        metadata: { at: at.toISOString(), cyclic: { note: 'xy', self: '[circular]' } },
+      }),
+    ]);
+    expect(events[0]?.metadata).toEqual({
+      at: at.toISOString(),
+      cyclic: { note: 'xy', self: '[circular]' },
+    });
+  });
+
+  test('records a bulk action whose metadata holds a bigint and a throwing toJSON', async () => {
+    class Opaque {
+      toJSON(): never {
+        throw new Error('not serializable');
+      }
+    }
+    const ctx = ctxFor();
+
+    await expect(
+      recordAdminActions(ctx, [
+        {
+          action: 'user.api_key.reset',
+          target: userActionTarget('target-user-1'),
+          message: 'Reset API key',
+          metadata: { credits: BigInt('12345678901234567890'), opaque: new Opaque() },
+        },
+        {
+          action: 'user.api_key.reset',
+          target: userActionTarget('target-user-2'),
+          message: 'Reset API key',
+          metadata: { credits: BigInt(1) },
+        },
+      ])
+    ).resolves.toBe(true);
+
+    const rows = await db
+      .select({ metadata: admin_action_audit_logs.metadata })
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, ctx.user.id));
+    expect(rows.map(row => row.metadata)).toEqual(
+      expect.arrayContaining([
+        { credits: '12345678901234567890', opaque: '[unserializable]' },
+        { credits: '1' },
+      ])
+    );
+    expect(events).not.toHaveLength(0);
+  });
+
   test('still emits the log event, flagged unpersisted, when the insert fails', async () => {
     const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
       throw new Error('database unavailable');

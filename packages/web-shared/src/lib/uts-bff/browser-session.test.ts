@@ -342,6 +342,7 @@ describe('completeBrowserSignIn', () => {
     expect(pending.location.searchParams.has('fresh_after')).toBe(false);
     expect(pending.location.searchParams.has('login_hint')).toBe(false);
     expect(JSON.stringify(checked.payload)).not.toContain(SUBJECT);
+    const endSession = jest.spyOn(setup.client, 'endSession');
     const outcome = await completeBrowserSignIn(
       setup,
       callbackRequest({
@@ -360,7 +361,13 @@ describe('completeBrowserSignIn', () => {
         reauthSubject: SUBJECT,
       })
     );
-    expect(outcome).toMatchObject({ kind: 'failed', code: 'reauth_not_confirmed' });
+    expect(outcome).toMatchObject({
+      kind: 'failed',
+      code: 'reauth_not_confirmed',
+      userId: SUBJECT,
+    });
+    // The other account's fresh session ends at once; only the prior session stays live.
+    expect(endSession).toHaveBeenCalledTimes(1);
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
@@ -389,6 +396,18 @@ describe('completeBrowserSignIn', () => {
     expect(outcome.priorHandlesToEnd).toEqual([priorHandle]);
     // Publication has not happened yet; the old session is still the live one.
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
+  test('names at most eight distinct prior handles, however often the cookie repeats', async () => {
+    const binding = browserSessionPepperBinding('pepper-1');
+    const handles = Array.from({ length: 10 }, (_, index) =>
+      String.fromCharCode(65 + index).repeat(43)
+    );
+    const repeated = [...handles, ...handles]
+      .map(handle => `${setup.cookies.session}=${handle}.${binding}`)
+      .join('; ');
+    const { outcome } = await signIn(SUBJECT, repeated);
+    expect(outcome.priorHandlesToEnd).toEqual(handles.slice(0, 8));
   });
 
   test('exchanges the code and returns the session credential to publish with cleanup cookies only', async () => {

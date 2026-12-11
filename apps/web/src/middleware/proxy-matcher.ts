@@ -4,13 +4,16 @@
  * `proxy.ts`, so `config.matcher` repeats these entries as a literal array
  * there; `proxy-matcher.test.ts` pins the two together.
  *
- * Every API path is included unconditionally: a tRPC batch can end in an image
- * extension (`/api/trpc/foo,admin.users.list`), and the asset exclusion must
- * never let an admin spelling through it. Static assets keep the exclusion so
- * the proxy does not run for them.
+ * Every API and admin path is included unconditionally: a tRPC batch can end in
+ * an image extension (`/api/trpc/foo,admin.users.list`), an admin page or route
+ * can be named with one (`/admin/users/x.png`), and the asset exclusion must
+ * never let either through without the proxy's request stamps, admin edge
+ * guard and security headers. Static assets keep the exclusion so the proxy
+ * does not run for them.
  */
 export const PROXY_MATCHER = [
   '/api/:path*',
+  '/admin/:path*',
   '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
 ] as const;
 
@@ -19,6 +22,7 @@ const ASSET_SUFFIX = /\.(?:svg|png|jpg|jpeg|gif|webp)$/;
 /** Whether the proxy matcher above runs for a request path. */
 export function proxyMatcherMatches(pathname: string): boolean {
   if (pathname === '/api' || pathname.startsWith('/api/')) return true;
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) return true;
   if (pathname.startsWith('/_next/static') || pathname.startsWith('/_next/image')) return false;
   return pathname !== '/favicon.ico' && !ASSET_SUFFIX.test(pathname);
 }

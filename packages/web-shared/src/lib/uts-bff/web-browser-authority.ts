@@ -45,6 +45,7 @@ const BINDING_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-binding(?=[-=;\s]|$)/i;
 const SESSION_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
+const MAX_LIVE_SIGN_OUT_CONTINUATIONS = 4;
 // A deletion has no ordinary end receipt, whose SHA-256 hash is always hex.
 const ACCOUNT_DELETION_SETTLED = 'account-deleted';
 const BROWSER_START_RECOVERY = 'browser-start-recovery';
@@ -270,20 +271,26 @@ export async function createLegacyBrowserBinding(
 }
 
 function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
-  if (cookieHeader.length > MAX_COOKIE_HEADER_LENGTH) return null;
-
   const hostPrefix = secure ? '__Host-' : '';
   const bindingPrefix = `${hostPrefix}${BINDING_COOKIE_PREFIX}`;
   const sessionPrefix = `${hostPrefix}${SESSION_COOKIE_PREFIX}`;
   const bindings = new Map<string, string>();
   let bootstraps: Map<string, string> | undefined;
   const credentials = new Map<string, string>();
+  // Only the pairs this parser reads count toward its limit, so unrelated cookies never make the
+  // authority unreadable.
+  let recognizedLength = 0;
   for (const pair of cookieHeader.split(';')) {
     const isBinding = BINDING_MARKER.test(pair);
     if (!isBinding && !SESSION_MARKER.test(pair)) continue;
+    // On HTTPS only a `__Host-` cookie is this origin's own; a sibling subdomain can plant the
+    // bare name, which must neither select nor spoil the authority.
+    if (secure && !pair.trimStart().startsWith(hostPrefix)) continue;
     const separator = pair.indexOf('=');
     if (separator === -1) return null;
     const name = pair.slice(0, separator).trim();
+    recognizedLength += pair.length + 1;
+    if (recognizedLength > MAX_COOKIE_HEADER_LENGTH) return null;
     const value = pair.slice(separator + 1).trim();
     if (isBinding) {
       if (!SECRET.test(value)) return null;
@@ -469,22 +476,13 @@ export async function endInitialBrowserSession(
   return copy ? withWebAuthorityWriter(end) : db.transaction(end);
 }
 
+/** Answers false when the generation already holds its limit of live sign-out receipts. */
 export async function storeBrowserContinuation(
   proof: string,
   authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
   init: Pick<BrowserContinuation, 'kind'> &
     Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
   lifetimeSeconds = PROOF_LIFETIME_SECONDS
-): Promise<void> {
-  await storeContinuation(proof, authority, init, lifetimeSeconds);
-}
-
-async function storeContinuation(
-  proof: string,
-  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  init: Pick<BrowserContinuation, 'kind'> &
-    Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
-  lifetimeSeconds: number
 ): Promise<boolean> {
   return db.transaction(async tx => {
     if (
@@ -492,6 +490,21 @@ async function storeContinuation(
       !(await lockContinuationAuthority(tx, authority))
     ) {
       throw new Error('Browser continuation authority is no longer current');
+    }
+    if (init.kind === 'sign_out') {
+      // The generation lock above serializes this count with every concurrent prepare.
+      const [live] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(web_browser_continuations)
+        .where(
+          and(
+            eq(web_browser_continuations.binding_hash, authority.binding_hash),
+            eq(web_browser_continuations.generation, authority.generation),
+            eq(web_browser_continuations.kind, 'sign_out'),
+            gt(web_browser_continuations.expires_at, sql`now()`)
+          )
+        );
+      if ((live?.count ?? 0) >= MAX_LIVE_SIGN_OUT_CONTINUATIONS) return false;
     }
     const common = {
       binding_hash: authority.binding_hash,
@@ -690,13 +703,18 @@ export function browserReservationIsLive(authority: BrowserAuthority): boolean {
   );
 }
 
-function claimableReservation(action: BrowserAuthorityAction) {
+function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndAll = true) {
   return or(
     isNull(web_browser_authorities.reservation_hash),
     and(
       lte(web_browser_authorities.reservation_expires_at, sql`now()`),
+      // A sign-out everywhere that already rotated the pepper has not been confirmed by UTS, so
+      // only another end-all may continue it; a plain end would erase it. Outside production Web
+      // has no subject-end grant, so callers may opt out to let a this-browser sign-out finish.
       action === 'end'
-        ? undefined
+        ? protectRotatedEndAll
+          ? eq(web_browser_authorities.reservation_rotated, false)
+          : undefined
         : or(
             eq(web_browser_authorities.reservation_action, 'issue'),
             action === 'end_all'
@@ -815,7 +833,8 @@ export async function reserveBrowserAuthority(
   action: BrowserAuthorityAction,
   connection: DrizzleConnection = db,
   expiresAt = deadline(ISSUE_LEASE_SECONDS),
-  replaceOperation?: string
+  replaceOperation?: string,
+  protectRotatedEndAll = true
 ): Promise<boolean> {
   const [reserved] = await connection
     .update(web_browser_authorities)
@@ -834,9 +853,9 @@ export async function reserveBrowserAuthority(
         eq(web_browser_authorities.binding_hash, binding),
         eq(web_browser_authorities.generation, generation),
         replaceOperation === undefined
-          ? claimableReservation(action)
+          ? claimableReservation(action, protectRotatedEndAll)
           : or(
-              claimableReservation(action),
+              claimableReservation(action, protectRotatedEndAll),
               and(
                 eq(web_browser_authorities.reservation_hash, hash(replaceOperation)),
                 eq(web_browser_authorities.reservation_action, 'issue'),
@@ -939,7 +958,8 @@ export async function consumeBrowserContinuation(
   operation:
     | string
     | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
-  replaceOperation?: string
+  replaceOperation?: string,
+  protectRotatedEndAll = true
 ): Promise<BrowserContinuation | undefined> {
   // Match deletion's user → authority → continuation lock order for owned conversions.
   const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
@@ -953,7 +973,8 @@ export async function consumeBrowserContinuation(
           action ?? 'issue',
           tx,
           undefined,
-          replaceOperation
+          replaceOperation,
+          protectRotatedEndAll
         ))
       )
         return undefined;
@@ -1285,10 +1306,18 @@ export async function retireBrowserAuthority(
 export async function cleanupExpiredBrowserAuthorityRows(now: Date): Promise<void> {
   const cutoff = now.toISOString();
   await db.transaction(async tx => {
+    // An expired binding names no browser that could still continue its sign-out, so an expired
+    // reservation of any kind goes with it, a rotated sign-out everywhere included.
     await tx
       .delete(web_browser_authorities)
       .where(
-        and(claimableReservation('end'), lt(web_browser_authorities.binding_expires_at, cutoff))
+        and(
+          or(
+            isNull(web_browser_authorities.reservation_hash),
+            lte(web_browser_authorities.reservation_expires_at, sql`now()`)
+          ),
+          lt(web_browser_authorities.binding_expires_at, cutoff)
+        )
       );
     await tx
       .delete(web_browser_continuations)

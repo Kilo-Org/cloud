@@ -19,10 +19,10 @@ const row = (
 
 describe('hasPagesVerifiedPrimaryAddress', () => {
   test.each([
-    ['Google', [row('google', 'ada@kilo.test', '@@personal@@')]],
+    ['Workspace Google', [row('google', 'ada@kilo.test', 'kilo.test')]],
     ['Anaconda', [row('anaconda', 'ada@kilo.test', '@@anaconda@@')]],
     ['Email', [row('email', 'ada@kilo.test', '@@email@@')]],
-    ['Google differing only in case', [row('google', 'Ada@Kilo.TEST', '@@personal@@')]],
+    ['Workspace Google differing only in case', [row('google', 'Ada@Kilo.TEST', 'kilo.test')]],
     ['domain-verified WorkOS SSO', [row('workos', 'ada@kilo.test', 'kilo.test')]],
     [
       'domain-verified WorkOS SSO with mixed-case provider email',
@@ -38,6 +38,14 @@ describe('hasPagesVerifiedPrimaryAddress', () => {
     ],
   ])('returns true for %s', (_label, providers) => {
     expect(hasPagesVerifiedPrimaryAddress('ada@kilo.test', providers)).toBe(true);
+  });
+
+  test('returns true for a consumer Google row on a Gmail address', () => {
+    expect(
+      hasPagesVerifiedPrimaryAddress('ada@gmail.com', [
+        row('google', 'ada@gmail.com', '@@personal@@'),
+      ])
+    ).toBe(true);
   });
 
   test('matches domain-verified WorkOS SSO when primaryEmail has mixed case', () => {
@@ -59,6 +67,11 @@ describe('hasPagesVerifiedPrimaryAddress', () => {
       'WorkOS row for a different address on the same domain',
       [row('workos', 'grace@kilo.test', 'kilo.test')],
     ],
+    [
+      'consumer Google row for an address Google does not own',
+      [row('google', 'ada@kilo.test', '@@personal@@')],
+    ],
+    ['Google row with no hosted domain', [row('google', 'ada@kilo.test', null)]],
     [
       'unverified providers even when hosted_domain matches primary domain',
       [row('github', 'ada@kilo.test', 'kilo.test'), row('apple', 'ada@kilo.test', 'kilo.test')],

@@ -23,7 +23,14 @@ import {
   loadWebAccountMirror,
   type WebMirrorSnapshotResult,
 } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { readUserAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  enqueueUserAuthority,
+  holdsWebAuthority,
+  readUserAuthorityVersion,
+  userAuthorityActor,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
 export type MirrorSettlement =
@@ -141,9 +148,12 @@ export async function deliverSnapshot(
     )
   )
     return { outcome: 'refused', reason: 'method_not_in_snapshot' };
+  // Each check reads in one snapshot: the account, its authority, its SSO policy, and the deletion
+  // fence (an enqueued deletion request sets no column on the user row; only the fence sees it), so
+  // a deletion requested while UTS imports the copy refuses the post-delivery check as well.
   const ready = () =>
     db.transaction(
-      async tx => {
+      async (tx): Promise<'ready' | 'retry' | 'deletion_requested'> => {
         const user = await tx.query.kilocode_users.findFirst({
           where: and(eq(users.id, subject), webCopySubject(users.id, users.is_bot)),
           columns: {
@@ -153,7 +163,14 @@ export async function deliverSnapshot(
             account_deletion_requested_at: true,
           },
         });
-        if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return false;
+        if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return 'retry';
+        const fence = await deletionFenceVerdict({
+          email: snapshot.primary_email,
+          userId: subject,
+          executor: tx,
+        });
+        if (fence === 'unavailable') return 'retry';
+        if (fence === 'active') return 'deletion_requested';
         const version = await readUserAuthorityVersion(tx, subject);
         if (
           version?.deleted ||
@@ -161,14 +178,15 @@ export async function deliverSnapshot(
           (version?.version ?? Date.parse(user.updated_at)) !== snapshot.source_version ||
           (await pendingAuthority(tx, subject))
         )
-          return false;
+          return 'retry';
         const domain = getLowerDomainFromEmail(snapshot.primary_email);
-        if (domain === null) return false;
+        if (domain === null) return 'retry';
         const policy = await resolveSsoAuthorityForDomain(domain, tx);
-        if (snapshot.sso_authority === null) return policy.status === 'not_required';
+        if (snapshot.sso_authority === null)
+          return policy.status === 'not_required' ? 'ready' : 'retry';
         const sso = snapshot.sso_authority;
         if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
-          return false;
+          return 'retry';
         const members = organization_memberships;
         const membership = await tx.query.organization_memberships.findFirst({
           where: and(
@@ -177,15 +195,20 @@ export async function deliverSnapshot(
           ),
           columns: { role: true },
         });
-        return membership?.role === sso.role;
+        return membership?.role === sso.role ? 'ready' : 'retry';
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' }
     );
+  const settle = (state: 'retry' | 'deletion_requested'): MirrorSettlement =>
+    state === 'deletion_requested'
+      ? { outcome: 'refused', reason: 'account_deletion_requested' }
+      : { outcome: 'retry' };
   const operator = webMirrorAccountOperator();
   if (!operator) return { outcome: 'retry' };
-  // A sign-out or authority change between the snapshot and the copy must refuse the delivery
-  // before it lands; the same check after it confirms nothing moved under the delivery.
-  if (!(await ready())) return { outcome: 'retry' };
+  // A sign-out, deletion request, or authority change between the snapshot and the copy must
+  // refuse the delivery before it lands; the same check after it confirms nothing moved under it.
+  const before = await ready();
+  if (before !== 'ready') return settle(before);
   const { result } = await operator.deliverAccountImport(snapshot);
   if (
     result.outcome === 'unavailable' ||
@@ -199,5 +222,27 @@ export async function deliverSnapshot(
       outcome: 'refused',
       reason: result.outcome === 'refused' ? result.error : result.outcome,
     };
-  return (await ready()) ? { outcome: 'ready', accountId: subject } : { outcome: 'retry' };
+  const after = await ready();
+  if (after === 'deletion_requested') {
+    // The copy already landed active in UTS, which would let the next sign-in resolve there
+    // without asking Web. Serialize on the user row with cancelPendingDeletionRequest and re-check
+    // the deletion fence before enqueuing the block, so a concurrent cancellation cannot be
+    // overtaken by a late block.
+    await withWebAuthorityWriter(async tx => {
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, subject)).for('update');
+      const stillActive =
+        (await deletionFenceVerdict({
+          email: snapshot.primary_email,
+          userId: subject,
+          executor: tx,
+        })) === 'active';
+      if (stillActive && !(await holdsWebAuthority(tx, subject))) {
+        await enqueueUserAuthority(tx, subject, {
+          kind: 'revoke',
+          body: { actor: userAuthorityActor(null, 'account-deletion'), reason: 'access_block' },
+        });
+      }
+    });
+  }
+  return after === 'ready' ? { outcome: 'ready', accountId: subject } : settle(after);
 }

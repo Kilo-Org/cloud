@@ -29,6 +29,7 @@ import {
   type CreateOrUpdateUserResult,
 } from '@/lib/user';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
@@ -628,8 +629,12 @@ async function runNativeTokenExchange(
       provider_account_id: verified.sub,
       display_name: null,
     };
-    // Verified id token enforces email_verified, so the credential proves the email.
-    autoLinkToExistingUser = true;
+    // A verified id token proves the address only where Google is authoritative for it: a Gmail
+    // address or a Workspace account (`hd`).
+    autoLinkToExistingUser = googleEmailIsAuthoritative(
+      getDeliveredEmailAddress(verified.email),
+      !!verified.hd
+    );
   } else {
     // Email sign-in code path: reserve → settle → commit.
     // The code is bound to the address it was delivered to, so the account is

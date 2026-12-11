@@ -128,7 +128,9 @@ test('documentation and unchecked root paths select nothing', () => {
 });
 
 test('a root path read by a workspace selects its reader', () => {
-  assert.deepEqual(select(['tools/shared/setup.ts']).packages, ['leaf']);
+  const result = select(['tools/shared/setup.ts']);
+  assert.deepEqual(result.packages, ['leaf']);
+  assert.deepEqual(result.deploy_dirs, ['services/leaf']);
 });
 
 test('the shared tool helpers are attributed to the app that runs them', () => {

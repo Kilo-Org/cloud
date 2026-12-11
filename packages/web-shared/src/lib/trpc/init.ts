@@ -23,9 +23,12 @@ import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-
 import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentAuthorityProcedures,
+  cloudAgentNextProcedurePrefix,
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
+import { countArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   authViaTokenFromHeaders,
   clientIpFromHeaders,
@@ -706,6 +709,7 @@ export const createCallerFactory = t.createCallerFactory;
 const cloudAgentAuthorityMiddleware = t.middleware(
   async ({ ctx, path, type, getRawInput, next }) => {
     if (ctx.cloudAgentAuthority === undefined) return next();
+    const rawInput = await getRawInput();
     try {
       if (ctx.cloudAgentAuthority.ownerId !== ctx.user.id) {
         throw new Error('Invalid scoped caller');
@@ -716,9 +720,25 @@ const cloudAgentAuthorityMiddleware = t.middleware(
       if (cloudAgentAuthorityProcedureKind(path) !== type) {
         throw new Error('Cloud Agent authority procedure kind mismatch');
       }
-      validateCloudAgentAuthorityRequest(ctx.cloudAgentAuthority, path, await getRawInput());
+      validateCloudAgentAuthorityRequest(ctx.cloudAgentAuthority, path, rawInput);
     } catch {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent authority denied' });
+    }
+    // The scope checks above already ran. A malformed artifact path is refused
+    // here, before the organization membership lookup and before the procedure
+    // input parser; every other procedure keeps its input parsing order.
+    if (
+      path ===
+      `${cloudAgentNextProcedurePrefix(ctx.cloudAgentAuthority)}.getWorkspaceArtifactDownloadUrl`
+    ) {
+      const reason = workspaceArtifactDownloadPathError(rawInput);
+      if (reason !== undefined) {
+        countArtifactPathRefusal(reason);
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Invalid workspace artifact path (${reason})`,
+        });
+      }
     }
     return next();
   }

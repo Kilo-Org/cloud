@@ -10136,8 +10136,7 @@
           "minLength": 1
         },
         "relativePath": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         }
       },
       "required": [
@@ -24139,8 +24138,7 @@
               "minLength": 1
             },
             "relativePath": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "organizationId": {
               "type": "string",

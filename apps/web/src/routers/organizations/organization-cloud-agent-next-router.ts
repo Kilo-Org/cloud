@@ -164,7 +164,13 @@ import {
   WORKER_CALL_REPLAY_DEADLINE_MS,
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
-import { sessionReadNotRegisteredError, sessionReadTrpcError } from '@/lib/session-trpc-errors';
+import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
+import {
+  sessionItemNotFoundError,
+  sessionReadNotRegisteredError,
+  sessionReadTrpcError,
+} from '@/lib/session-trpc-errors';
 
 /**
  * Retryable copy for a cloud-agent read that did not settle inside the mobile
@@ -175,7 +181,8 @@ const SESSION_MESSAGES_UNAVAILABLE_MESSAGE =
   'Session messages are temporarily unavailable. Try again.';
 const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
   'Workspace artifacts are temporarily unavailable. Try again.';
-const SESSION_NOT_FOUND_MESSAGE = 'Session not found';
+const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
+const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
 const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
 
 function buildTerminalUrl(params: {
@@ -380,6 +387,12 @@ const ListGitLabRepositoriesInput = z.object({
 const ListBitbucketRepositoriesInput = z.object({
   organizationId: z.uuid(),
   forceRefresh: z.boolean().optional().default(false),
+});
+
+/** Counts a path refusal from the raw request, then lets the input parse refuse it. */
+const artifactProcedure = organizationMemberProcedure.use(async ({ getRawInput, next }) => {
+  observeArtifactPathRefusal(await getRawInput());
+  return next();
 });
 
 /**
@@ -1106,7 +1119,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  getWorkspaceArtifactDownloadUrl: organizationMemberProcedure
+  getWorkspaceArtifactDownloadUrl: artifactProcedure
     .input(WorkspaceArtifactDownloadInput)
     .output(getWorkspaceArtifactDownloadUrlOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1121,14 +1134,38 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.getWorkspaceArtifactDownloadUrl(
-        input.cloudAgentSessionId,
-        input.relativePath,
-        ctx.cloudAgentAuthority ? input.organizationId : undefined
-      );
+      const readStartedAt = performance.now();
+      try {
+        return await client.getWorkspaceArtifactDownloadUrl(
+          input.cloudAgentSessionId,
+          input.relativePath,
+          ctx.cloudAgentAuthority ? input.organizationId : undefined
+        );
+      } catch (error) {
+        const record = { path: ctx.trpcPath, startedAt: readStartedAt };
+        // A NOT_FOUND here is the Worker's session-absence answer for a session
+        // that is still registering, or a permanent refusal such as a missing
+        // artifact or a retired workspace. Only the session state is retryable;
+        // the others keep the Worker's own message with a 404.
+        throw (
+          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, record, {
+            workerMessage: WORKER_SESSION_NOT_FOUND_MESSAGE,
+          }) ??
+          sessionItemNotFoundError(error) ??
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE,
+              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+            },
+            record
+          ) ??
+          error
+        );
+      }
     }),
 
-  deleteWorkspaceArtifact: organizationMemberProcedure
+  deleteWorkspaceArtifact: artifactProcedure
     .input(WorkspaceArtifactDeleteInput)
     .output(deleteWorkspaceArtifactOutputSchema)
     .mutation(async ({ ctx, input }) => {

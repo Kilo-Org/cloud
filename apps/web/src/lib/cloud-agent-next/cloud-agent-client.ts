@@ -108,6 +108,7 @@ import {
   isUnconfirmedInitialAdmission,
   isRetryableSessionAuthorizationUnavailable,
   SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
@@ -997,7 +998,7 @@ function isMissingWorkerSession(error: unknown): boolean {
   return (
     error instanceof TRPCClientError &&
     readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
-    error.message === 'Session not found'
+    error.message === WORKER_SESSION_NOT_FOUND_MESSAGE
   );
 }
 

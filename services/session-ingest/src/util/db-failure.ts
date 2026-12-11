@@ -1,0 +1,198 @@
+import { errorClass, type ErrorClass } from './error-class';
+
+/**
+ * A fixed label for why a PostgreSQL operation failed. It is safe to log: it is
+ * derived from a driver code or one of a few fixed driver messages, never from a
+ * query message, so no SQL, parameter or identifier can reach it.
+ */
+export type DbFailureReason =
+  | 'connection_lost'
+  | 'connection_timeout'
+  | 'cannot_connect'
+  | 'connection_limit'
+  | 'server_shutdown'
+  | 'statement_timeout'
+  | 'lock_timeout'
+  | 'deadlock'
+  | 'serialization'
+  | 'driver_error'
+  | 'unknown';
+
+export type DbFailure = {
+  errorClass: ErrorClass;
+  sqlState: string | null;
+  reason: DbFailureReason;
+};
+
+/**
+ * The fixed operation labels reported with a failed database operation. One
+ * label per call site, so a burst is attributable without logging SQL or IDs.
+ */
+export type DbOperation =
+  | 'session_retirement_read'
+  | 'personal_diff_provenance_read'
+  | 'metadata_projection_write'
+  | 'partial_metadata_flush_write';
+
+/** PostgreSQL SQLSTATE class 08: connection exception. Every code in it retries. */
+const CONNECTION_STATES = new Set(['08000', '08001', '08003', '08004', '08006', '08007', '08P01']);
+
+const SERVER_SHUTDOWN_STATES = new Set(['57P01', '57P02']);
+
+/**
+ * Socket and DNS errno codes. A terminated backend socket reports one of these
+ * instead of a SQLSTATE.
+ */
+const CONNECTION_ERRNOS = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+]);
+
+/**
+ * Fixed driver messages that carry no request data. `pg` reports a dropped
+ * socket as a message only, and `pg-pool` reports its own connect timeout this
+ * way. The comparison is exact, so a wrapped query message never matches.
+ */
+const CONNECTION_LOST_MESSAGES = new Set([
+  'Connection terminated unexpectedly',
+  'Network connection lost.',
+  'socket hang up',
+  'Client has encountered a connection error and is not queryable',
+]);
+
+const CONNECTION_TIMEOUT_MESSAGES = new Set([
+  'timeout exceeded when trying to connect',
+  'Connection terminated due to connection timeout',
+]);
+
+/** `pg` reports a socket read failure as `read <ERRNO>` when the error carries no code. */
+const SOCKET_READ_FAILURE = /^read ([A-Z]+)$/;
+
+const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+
+function causeOf(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null) return undefined;
+  if ('cause' in error) return error.cause;
+  if ('originalError' in error) return error.originalError;
+  return undefined;
+}
+
+/**
+ * The first non-empty string `code` or `constraint` on the error or one of its
+ * wrapped causes. Drizzle wraps the driver error, so the SQLSTATE and errno are
+ * always one level down.
+ */
+export function driverField(error: unknown, field: 'code' | 'constraint'): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (typeof current !== 'object' || current === null) return undefined;
+    const value =
+      field === 'code'
+        ? 'code' in current
+          ? current.code
+          : undefined
+        : 'constraint' in current
+          ? current.constraint
+          : undefined;
+    if (typeof value === 'string' && value.length > 0) return value;
+    current = causeOf(current);
+  }
+  return undefined;
+}
+
+/** The PostgreSQL SQLSTATE, when the failure is a database error rather than a socket error. */
+export function sqlStateOf(error: unknown): string | null {
+  const code = driverField(error, 'code');
+  return code !== undefined && SQLSTATE_PATTERN.test(code) ? code : null;
+}
+
+function connectionFailureReason(error: unknown): DbFailureReason | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (typeof current !== 'object' || current === null) return null;
+    const code = 'code' in current && typeof current.code === 'string' ? current.code : undefined;
+    if (code !== undefined) {
+      if (CONNECTION_STATES.has(code) || code === '57P03') return 'connection_lost';
+      if (SERVER_SHUTDOWN_STATES.has(code)) return 'server_shutdown';
+      if (code === '53300') return 'connection_limit';
+      if (CONNECTION_ERRNOS.has(code)) {
+        if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+          return 'cannot_connect';
+        }
+        return code === 'ETIMEDOUT' ? 'connection_timeout' : 'connection_lost';
+      }
+    }
+    const message =
+      'message' in current && typeof current.message === 'string' ? current.message : '';
+    if (CONNECTION_LOST_MESSAGES.has(message)) return 'connection_lost';
+    if (CONNECTION_TIMEOUT_MESSAGES.has(message)) return 'connection_timeout';
+    const readFailure = SOCKET_READ_FAILURE.exec(message);
+    if (readFailure !== null && CONNECTION_ERRNOS.has(readFailure[1])) {
+      return readFailure[1] === 'ETIMEDOUT' ? 'connection_timeout' : 'connection_lost';
+    }
+    current = causeOf(current);
+  }
+  return null;
+}
+
+/**
+ * Whether a failed statement may be repeated on a fresh connection. The caller
+ * decides that its own operation is idempotent; this answers only whether the
+ * failure is a connection fault rather than a query or data fault.
+ */
+export function isTransientConnectionFailure(error: unknown): boolean {
+  return connectionFailureReason(error) !== null;
+}
+
+/**
+ * The redacted description of a failed database operation: a fixed error class,
+ * the SQLSTATE and a fixed reason.
+ */
+export function describeDbFailure(error: unknown): DbFailure {
+  return {
+    errorClass: errorClass(error),
+    sqlState: sqlStateOf(error),
+    reason: reasonOf(error),
+  };
+}
+
+function reasonOf(error: unknown): DbFailureReason {
+  const connectionReason = connectionFailureReason(error);
+  if (connectionReason !== null) return connectionReason;
+
+  switch (sqlStateOf(error)) {
+    case '57014':
+      return 'statement_timeout';
+    case '55P03':
+      return 'lock_timeout';
+    case '40P01':
+      return 'deadlock';
+    case '40001':
+      return 'serialization';
+    default: {
+      const code = driverField(error, 'code');
+      return code === undefined ? 'unknown' : 'driver_error';
+    }
+  }
+}
+
+/**
+ * The redacted fields for a failed database operation: a fixed operation label,
+ * the error class, the SQLSTATE and a fixed reason. The message, SQL text, bound
+ * parameters and stack stay out — Drizzle's wrapper quotes all of them. Callers
+ * own the event name and any correlation fields.
+ */
+export function dbFailureFields(
+  operation: DbOperation,
+  error: unknown
+): DbFailure & { operation: DbOperation } {
+  return { operation, ...describeDbFailure(error) };
+}

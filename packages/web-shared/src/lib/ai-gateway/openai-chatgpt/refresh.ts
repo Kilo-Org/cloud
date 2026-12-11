@@ -427,8 +427,9 @@ async function resolveInsideLock(
   }
   const { connection } = read;
   if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
-  // A sibling already recorded the terminal failure and cleared the tokens; the row stays enabled.
-  if (connection.status === 'error') return { kind: 'terminal' };
+  // A sibling recorded a terminal failure after routing read the row. Like a row that vanished,
+  // it lets a later candidate be tried; the next request reports the reconnect from its first read.
+  if (connection.status === 'error') return { kind: 'no_connection' };
 
   if (isUsableWithoutRefresh(connection, nowSeconds())) {
     return {
@@ -485,8 +486,9 @@ async function resolveOpenAiChatGptAccessTokenUncached(
       return { kind: 'kms_unavailable' };
     }
     const current = read.connection;
-    // A terminal failure clears the tokens and leaves the row enabled, so nothing can refresh it.
-    if (current?.status === 'error') return { kind: 'terminal' };
+    // A terminal failure clears the tokens and leaves the row enabled: nothing can refresh it, and
+    // rewriting it would only spend another KMS round trip. See `resolveInsideLock`.
+    if (current?.status === 'error') return { kind: 'no_connection' };
     const currentKeyId = row?.encrypted_connection_envelope?.key_id;
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
       return {

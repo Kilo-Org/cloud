@@ -607,7 +607,6 @@ describe('resolveOpenAiChatGptAccessToken', () => {
         access_token: '',
         refresh_token: undefined,
         expires_at: 0,
-        status: 'error',
       })
     );
 
@@ -618,19 +617,32 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('reports an enabled errored row as terminal without calling OpenAI or rewriting it', async () => {
-    storedRow = encryptedRow(
-      buildConnection({
-        access_token: '',
-        refresh_token: undefined,
-        expires_at: 0,
-        status: 'error',
-        error_message: OPENAI_CHATGPT_RECONNECT_MESSAGE,
-      })
-    );
+  const erroredConnection = () =>
+    buildConnection({
+      access_token: '',
+      refresh_token: undefined,
+      expires_at: 0,
+      status: 'error',
+      error_message: OPENAI_CHATGPT_RECONNECT_MESSAGE,
+    });
+
+  it('reports an enabled errored row as no connection without calling OpenAI or rewriting it', async () => {
+    storedRow = encryptedRow(erroredConnection());
 
     await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
-      kind: 'terminal',
+      kind: 'no_connection',
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(txUpdateSetCalls).toHaveLength(0);
+  });
+
+  it('reports a row a sibling errored after the replica read as no connection, so a later candidate is tried', async () => {
+    replicaOverride = encryptedRow(buildConnection());
+    storedRow = encryptedRow(erroredConnection());
+
+    await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+      kind: 'no_connection',
     });
 
     expect(fetchMock).not.toHaveBeenCalled();

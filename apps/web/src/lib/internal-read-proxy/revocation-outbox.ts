@@ -26,7 +26,10 @@ function toRevocationReason(raw: string): ReadProxyRevocationReason {
  * a failing row never starves newer revocations. Sends `maxGeneration = target_generation - 1`
  * so tokens issued at the new bumped generation remain valid.
  */
-export async function drainPendingReadProxyRevocations(limit = 20): Promise<{
+export async function drainPendingReadProxyRevocations(
+  limit = 20,
+  options: { deadlineMs?: number } = {}
+): Promise<{
   attempted: number;
   delivered: number;
   failed: number;
@@ -42,11 +45,16 @@ export async function drainPendingReadProxyRevocations(limit = 20): Promise<{
     )
     .limit(limit);
 
+  let attempted = 0;
   let delivered = 0;
   let failed = 0;
   const deliveredOperationIds: string[] = [];
 
   for (const row of pending) {
+    if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+      break;
+    }
+    attempted += 1;
     try {
       const result = await revokeInternalReadProxySubject({
         operationId: row.id,
@@ -87,5 +95,5 @@ export async function drainPendingReadProxyRevocations(limit = 20): Promise<{
       failed += 1;
     }
   }
-  return { attempted: pending.length, delivered, failed, deliveredOperationIds };
+  return { attempted, delivered, failed, deliveredOperationIds };
 }

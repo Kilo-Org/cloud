@@ -14,7 +14,6 @@ import {
 } from '@simplewebauthn/server';
 import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
-  internal_read_proxy_revocations,
   kilocode_users,
   passkey_challenges,
   passkey_credentials,
@@ -23,6 +22,7 @@ import {
   type PasskeyCredential,
   type PasskeySignInTicket,
 } from '@kilocode/db/schema';
+
 import assetLinks from '../../../public/.well-known/assetlinks.json';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
@@ -35,6 +35,7 @@ import {
   advanceUserAuthorityVersion,
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -821,27 +822,16 @@ export async function deletePasskey(
   credentialId: string,
   fromDb: DrizzleConnection = db
 ): Promise<{ id: string; name: string | null } | null> {
-  async function remove(executor: DrizzleConnection) {
+  async function remove(executor: DrizzleTransaction) {
+    // Lock the account row BEFORE deleting passkeys to match account-recovery.ts lock order.
+    await executor
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, kiloUserId))
+      .for('update');
     const deleted = await deletePasskeyRow(executor, kiloUserId, credentialId);
     if (deleted) {
-      const [bumped] = await executor
-        .update(kilocode_users)
-        .set({
-          internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
-        })
-        .where(eq(kilocode_users.id, kiloUserId))
-        .returning({
-          canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
-          generation: kilocode_users.internal_read_proxy_generation,
-        });
-      if (bumped && (bumped.canUseReadProxy || bumped.generation > 2)) {
-        await executor.insert(internal_read_proxy_revocations).values({
-          user_id: kiloUserId,
-          target_generation: bumped.generation,
-          reason: 'permission_revoked',
-        });
-      }
-      if ('rollback' in executor) {
+      if (webAuthorityEnabled()) {
         await enqueueUserAuthority(
           executor,
           kiloUserId,
@@ -850,13 +840,18 @@ export async function deletePasskey(
             `user:${kiloUserId}`
           )
         );
+      } else {
+        await revokeInternalReadProxyForSubjects(executor, [kiloUserId], 'permission_revoked');
       }
     }
     return deleted ?? null;
   }
-  return webAuthorityEnabled() && !('rollback' in fromDb)
+  if ('rollback' in fromDb) {
+    return remove(fromDb);
+  }
+  return webAuthorityEnabled()
     ? withWebAuthorityWriter(remove, { database: fromDb })
-    : remove(fromDb);
+    : fromDb.transaction(remove);
 }
 
 async function deletePasskeyRow(tx: DrizzleConnection, userId: string, credentialId: string) {
@@ -905,25 +900,6 @@ export async function removeHeldPasskey(params: {
     async apply(tx) {
       if (!(await params.authorize(tx, true))) throw new WebAuthorityHoldUnavailable();
       const row = await deletePasskeyRow(tx, userId, credentialId);
-      if (row) {
-        const [bumped] = await tx
-          .update(kilocode_users)
-          .set({
-            internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
-          })
-          .where(eq(kilocode_users.id, userId))
-          .returning({
-            canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
-            generation: kilocode_users.internal_read_proxy_generation,
-          });
-        if (bumped && (bumped.canUseReadProxy || bumped.generation > 2)) {
-          await tx.insert(internal_read_proxy_revocations).values({
-            user_id: userId,
-            target_generation: bumped.generation,
-            reason: 'permission_revoked',
-          });
-        }
-      }
       return { value: row, effects: row ? effects : [] };
     },
   });

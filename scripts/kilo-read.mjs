@@ -20,7 +20,17 @@ import { pathToFileURL } from 'node:url';
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const SUPPORTED_SERVICES = new Set(['db']);
 const TOKEN_PATTERN = /^kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]{43,}$/;
+
+export function validateService(service) {
+  if (!SUPPORTED_SERVICES.has(service)) {
+    throw new Error(
+      `Unsupported service "${service}". Supported services: ${[...SUPPORTED_SERVICES].join(', ')}.`
+    );
+  }
+  return service;
+}
 
 export function validateOrigin(rawOrigin) {
   let parsed;
@@ -45,8 +55,9 @@ export function validateOrigin(rawOrigin) {
 }
 
 function configPath(service, scope = 'prod') {
+  const safeService = validateService(service);
   const base = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
-  const suffix = scope === 'local' ? `${service}.local` : service;
+  const suffix = scope === 'local' ? `${safeService}.local` : safeService;
   return join(base, 'kilo-read', `token-${suffix}`);
 }
 
@@ -72,10 +83,14 @@ function assertPrivatePath(targetPath, { isDir }) {
 }
 
 export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = process.env } = {}) {
+  const safeService = validateService(service);
   const { scope } = validateOrigin(origin);
-  const fromEnv = (env.KILO_READ_TOKEN || '').trim();
+  // Keep production and local loopback environment overrides strictly isolated so an exported
+  // production KILO_READ_TOKEN is never sent to a loopback listener.
+  const envVar = scope === 'local' ? 'KILO_READ_LOCAL_TOKEN' : 'KILO_READ_TOKEN';
+  const fromEnv = (env[envVar] || '').trim();
   if (fromEnv) return fromEnv;
-  const file = configPath(service, scope);
+  const file = configPath(safeService, scope);
   if (existsSync(file)) {
     assertPrivatePath(dirname(file), { isDir: true });
     assertPrivatePath(file, { isDir: false });
@@ -85,20 +100,26 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
 }
 
 export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {}) {
+  const safeService = validateService(service);
   const { scope } = validateOrigin(origin);
   const trimmed = token.trim();
   if (!TOKEN_PATTERN.test(trimmed)) {
     throw new Error('Invalid token format. Expected kilo_irp_<service>_<token>.');
   }
-  const file = configPath(service, scope);
+  const file = configPath(safeService, scope);
   const dir = dirname(file);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  assertPrivatePath(dir, { isDir: true });
+  if (existsSync(dir)) {
+    // Reject symlinks, wrong owners, or loose permissions BEFORE modifying anything on disk.
+    assertPrivatePath(dir, { isDir: true });
+  } else {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    assertPrivatePath(dir, { isDir: true });
+  }
   if (existsSync(file) && lstatSync(file).isSymbolicLink()) {
     throw new Error(`Refusing to overwrite symlink: ${file}`);
   }
-  const tmpFile = join(dir, `.token-${service}-${randomBytes(8).toString('hex')}.tmp`);
+  const tmpFile = join(dir, `.token-${safeService}-${randomBytes(8).toString('hex')}.tmp`);
   const fd = openSync(tmpFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
   try {
     writeSync(fd, `${trimmed}\n`, 0, 'utf8');
@@ -115,9 +136,18 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
   renameSync(tmpFile, file);
   return file;
 }
+const ANSI_ESCAPE_RE =
+  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+const FORMULA_TRIGGER_RE = /^[\s\u0000-\u001f]*[=+\-@]/;
+
 export function formatCsvCell(value) {
   if (value === null || value === undefined) return '';
-  const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  // Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, or leading tab/CR).
+  if (FORMULA_TRIGGER_RE.test(text) || text.startsWith('\t') || text.startsWith('\r')) {
+    text = `'${text}`;
+  }
   if (/[",\n\r]/.test(text)) {
     return `"${text.replaceAll('"', '""')}"`;
   }
@@ -130,11 +160,17 @@ export function formatCsv(columns, rows) {
   return [header, ...body].join('\n');
 }
 
+function sanitizeTerminalText(raw) {
+  return raw.replace(ANSI_ESCAPE_RE, '').replace(CONTROL_CHARS_RE, ' ');
+}
+
 export function formatTable(columns, rows) {
-  const names = columns.map(c => c.name);
+  const names = columns.map(c => sanitizeTerminalText(String(c.name)));
   const strRows = rows.map(r =>
     r.map(v =>
-      v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+      v === null || v === undefined
+        ? 'NULL'
+        : sanitizeTerminalText(typeof v === 'object' ? JSON.stringify(v) : String(v))
     )
   );
   const widths = names.map((name, i) =>

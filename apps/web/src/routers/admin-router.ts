@@ -2560,9 +2560,13 @@ export const adminRouter = createTRPCRouter({
           });
         }
         if (attempt.result.changed && 'revokedReadProxy' in attempt && attempt.revokedReadProxy) {
-          after(async () => {
-            await drainPendingReadProxyRevocations(20).catch(() => undefined);
-          });
+          try {
+            after(async () => {
+              await drainPendingReadProxyRevocations(20).catch(() => undefined);
+            });
+          } catch {
+            // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
+          }
         }
         // user_admin_notes can be deleted by any admin, so the audit row is the
         // durable record of role changes.
@@ -2742,9 +2746,13 @@ export const adminRouter = createTRPCRouter({
           outcome.result.changed &&
           outcome.audit?.changes.can_use_internal_read_proxy === false
         ) {
-          after(async () => {
-            await drainPendingReadProxyRevocations(20).catch(() => undefined);
-          });
+          try {
+            after(async () => {
+              await drainPendingReadProxyRevocations(20).catch(() => undefined);
+            });
+          } catch {
+            // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
+          }
         }
         await recordAdminAction(ctx, {
           action: 'admin.permissions.set',

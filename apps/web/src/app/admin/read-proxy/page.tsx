@@ -233,7 +233,16 @@ export default function AdminReadProxyPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {!permissions.isPermissionResolved || isLoading ? (
+          {permissions.isError ? (
+            <div className="py-8 text-center space-y-3">
+              <p className="text-sm text-destructive">
+                Could not verify admin permissions. Please retry.
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void permissions.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : !permissions.isPermissionResolved || isLoading ? (
             <p className="text-sm text-muted-foreground py-6 text-center">Loading tokens…</p>
           ) : isError ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
@@ -380,7 +389,10 @@ export default function AdminReadProxyPage() {
       <Dialog
         open={revealedToken !== null}
         onOpenChange={open => {
-          if (!open) setRevealedToken(null);
+          if (!open) {
+            setRevealedToken(null);
+            mintMutation.reset();
+          }
         }}
       >
         <DialogContent className="max-w-2xl">
@@ -425,7 +437,14 @@ export default function AdminReadProxyPage() {
             </div>
           )}
           <DialogFooter>
-            <Button onClick={() => setRevealedToken(null)}>I Saved It</Button>
+            <Button
+              onClick={() => {
+                setRevealedToken(null);
+                mintMutation.reset();
+              }}
+            >
+              I Saved It
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -1,5 +1,5 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
-import { internal_read_proxy_revocations, kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   closeBlockedAccounts,
@@ -8,6 +8,7 @@ import {
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   enqueueUserAuthorities,
+  revokeInternalReadProxyForSubjects,
   userAuthorityActor,
   webAuthorityEnabled,
   withWebAuthorityWriter,
@@ -16,7 +17,6 @@ import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
 
@@ -106,27 +106,18 @@ async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
       blocked_at: params.blockedAt ?? new Date().toISOString(),
       blocked_by_kilo_user_id: params.blockedByKiloUserId ?? null,
       api_token_pepper: sql`gen_random_uuid()::text`,
-      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
     })
     .where(and(params.where, unblockedUserCondition))
-    .returning({
-      id: kilocode_users.id,
-      canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
-      generation: kilocode_users.internal_read_proxy_generation,
-    });
+    .returning({ id: kilocode_users.id });
   const ids = rows.map(row => row.id);
-  const readProxyRows = rows.filter(row => row.canUseReadProxy || row.generation > 2);
-  if (readProxyRows.length > 0) {
-    await tx.insert(internal_read_proxy_revocations).values(
-      readProxyRows.map(row => ({
-        user_id: row.id,
-        target_generation: row.generation,
-        reason: 'account_blocked',
-      }))
-    );
-  }
-  if (ids.length > 0)
+  if (ids.length > 0) {
     await revokeUserSessions(tx, ids, { stepUp: 'blocked', deviceSession: 'user_blocked' });
+    // When webAuthorityEnabled() is true, enqueueUserAuthorities/runHeldWebAuthorityMutation invokes
+    // revokeInternalReadProxyOnAuthorityEvents once; when disabled, revoke directly here.
+    if (!webAuthorityEnabled()) {
+      await revokeInternalReadProxyForSubjects(tx, ids, 'account_blocked');
+    }
+  }
   return ids;
 }
 

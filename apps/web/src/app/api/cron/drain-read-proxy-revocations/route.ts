@@ -26,8 +26,10 @@ export async function GET(request: Request) {
     );
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-
-  const summary = await drainPendingReadProxyRevocations(DRAIN_LIMIT);
+  // Stop claiming new outbox rows after 40s so this 60s route always finishes and reports cleanly.
+  const summary = await drainPendingReadProxyRevocations(DRAIN_LIMIT, {
+    deadlineMs: Date.now() + 40_000,
+  });
   const hasFailures = summary.failed > 0;
   if (hasFailures) {
     sentryLogger('cron', 'error')('Read proxy revocation drain completed with failures', {

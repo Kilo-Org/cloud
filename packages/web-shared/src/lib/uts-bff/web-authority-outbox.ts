@@ -241,6 +241,9 @@ export async function advanceUserAuthorityVersion(
       tx,
       updated.rows.filter(row => row.copy_subject)
     );
+  if (invalidates) {
+    await revokeInternalReadProxyForSubjects(tx, [subject], 'permission_revoked');
+  }
 }
 
 /**
@@ -287,34 +290,16 @@ export async function captureDeletedUserAuthority(
 }
 
 /**
- * Atomically advances `internal_read_proxy_generation` and enqueues durable revocation rows
- * whenever any UTS subject-wide revocation, credential removal (provider unlink / passkey delete),
- * or primary mailbox move is committed for a user who holds (or previously held) read-proxy access.
- * This guarantees dormant 7d/30d proxy tokens stay revoked past the 70-minute UTS feed window.
+ * Atomically advances `internal_read_proxy_generation` and enqueues durable revocation rows ONLY
+ * for accounts that hold (or previously held) read-proxy access (`can_use_internal_read_proxy` or
+ * `internal_read_proxy_generation > 1`). Safe for 1,000-user bulk blocks (zero work for non-proxy users).
  */
-export async function revokeInternalReadProxyOnAuthorityEvents(
+export async function revokeInternalReadProxyForSubjects(
   tx: DrizzleTransaction,
-  events: readonly UserAuthorityInput[]
+  subjects: readonly string[],
+  reason: 'account_blocked' | 'account_deleted' | 'permission_revoked'
 ): Promise<void> {
-  const reasonBySubject = new Map<
-    string,
-    'account_blocked' | 'account_deleted' | 'permission_revoked'
-  >();
-  for (const ev of events) {
-    if (ev.kind !== 'revoke' && ev.kind !== 'credential-removal' && ev.kind !== 'email') continue;
-    const reason =
-      ev.kind === 'revoke' && ev.body.reason === 'account_deleted'
-        ? 'account_deleted'
-        : ev.kind === 'revoke' && ev.body.reason === 'access_block'
-          ? 'account_blocked'
-          : 'permission_revoked';
-    const prev = reasonBySubject.get(ev.subject);
-    if (prev === undefined || reason === 'account_deleted') {
-      reasonBySubject.set(ev.subject, reason);
-    }
-  }
-  if (reasonBySubject.size === 0) return;
-  const subjects = [...reasonBySubject.keys()];
+  if (subjects.length === 0) return;
   const bumped = await tx
     .update(kilocode_users)
     .set({
@@ -338,9 +323,50 @@ export async function revokeInternalReadProxyOnAuthorityEvents(
     bumped.map(row => ({
       user_id: row.id,
       target_generation: row.generation,
-      reason: reasonBySubject.get(row.id) ?? 'permission_revoked',
+      reason,
     }))
   );
+}
+
+/**
+ * Atomically advances `internal_read_proxy_generation` and enqueues durable revocation rows
+ * whenever any UTS subject-wide revocation, credential removal (provider unlink / passkey delete),
+ * or primary mailbox move is committed for a user who holds (or previously held) read-proxy access.
+ * This guarantees dormant 7d/30d proxy tokens stay revoked past the 70-minute UTS feed window.
+ */
+export async function revokeInternalReadProxyOnAuthorityEvents(
+  tx: DrizzleTransaction,
+  events: readonly UserAuthorityInput[]
+): Promise<void> {
+  const byReason = new Map<
+    'account_blocked' | 'account_deleted' | 'permission_revoked',
+    Set<string>
+  >();
+  const seenReason = new Map<
+    string,
+    'account_blocked' | 'account_deleted' | 'permission_revoked'
+  >();
+  for (const ev of events) {
+    if (ev.kind !== 'revoke' && ev.kind !== 'credential-removal' && ev.kind !== 'email') continue;
+    const reason =
+      ev.kind === 'revoke' && ev.body.reason === 'account_deleted'
+        ? 'account_deleted'
+        : ev.kind === 'revoke' && ev.body.reason === 'access_block'
+          ? 'account_blocked'
+          : 'permission_revoked';
+    const prev = seenReason.get(ev.subject);
+    if (prev === undefined || reason === 'account_deleted') {
+      seenReason.set(ev.subject, reason);
+    }
+  }
+  for (const [subject, reason] of seenReason) {
+    const set = byReason.get(reason) ?? new Set<string>();
+    set.add(subject);
+    byReason.set(reason, set);
+  }
+  for (const [reason, subjectSet] of byReason) {
+    await revokeInternalReadProxyForSubjects(tx, [...subjectSet], reason);
+  }
 }
 
 async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInput[]) {

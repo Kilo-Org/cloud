@@ -3753,6 +3753,35 @@ describe('GitLab encrypted credential persistence', () => {
     });
   });
 
+  it('reports a create refusal after the role check as a group plan or setting problem', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockCreateProjectAccessToken.mockRejectedValueOnce(
+      new GitLabProjectAccessTokenPermissionError(
+        42,
+        400,
+        'Insufficient permissions to create Project Access Token for project 42. Check that the group plan and settings allow project access tokens.'
+      )
+    );
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'Cannot create bot token for project 42. Check that the group plan and settings allow project access tokens.',
+    });
+  });
+
   it('revokes the replaced project token before creating its replacement', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(

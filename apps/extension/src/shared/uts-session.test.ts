@@ -241,6 +241,25 @@ describe('extension account session commitment', () => {
     expect(sessions.has('production')).toBe(false);
   });
 
+  it('checks a grant it already read without reading the store again', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await signInUts(dev, identity, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+    expect(urls).toStrictEqual([`${dev.issuer}/token`, `${dev.resource}/api/profile`]);
+  });
+
   it('serves the profile read the sign-in minted', async context => {
     setup(context);
     const network = installNetwork();

@@ -11,7 +11,7 @@ import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, readStoredValue, writeStoredValue } from './secure-store-value';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
-import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { MOBILE_SCOPES, MOBILE_STARTUP_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   exchangeHomeWidgetGrant,
@@ -185,9 +185,9 @@ async function clearRevokedRecord(refreshToken: string, key?: string): Promise<b
   return deleteRetiredRecord(refreshToken);
 }
 
-async function refresh(input: { key: string; refreshToken: string; scope: string }) {
-  const { key, refreshToken, scope } = input;
-  const params = tokenSelection([scope]);
+async function refresh(input: { key: string; refreshToken: string; scopes: readonly string[] }) {
+  const { key, refreshToken, scopes } = input;
+  const params = tokenSelection(scopes);
   // The grant is personal: the issuer binds a token to an organization only for a
   // grant issued for that organization, never from an `org` refresh parameter.
   // Organization procedures admit the personal token and decide by membership.
@@ -197,7 +197,25 @@ async function refresh(input: { key: string; refreshToken: string; scope: string
   if (response.refresh_token !== undefined) {
     throw new MobileUtsError('invalid_response');
   }
-  return readScopedTokens(response, [scope]);
+  return readScopedTokens(response, scopes);
+}
+
+/**
+ * The stored grant's startup tokens in one `POST /token` call. A grant issued before one of those
+ * scopes existed refuses the whole batch `invalid_scope`; the profile token is the one restore
+ * needs, so a batch refusal retries with it alone and never retires the grant. Every other
+ * refusal, including `invalid_scope` on the profile scope alone, reaches the restore's own
+ * refusal handling.
+ */
+async function refreshStoredGrant(key: string, refreshToken: string) {
+  try {
+    return await refresh({ key, refreshToken, scopes: MOBILE_STARTUP_SCOPES });
+  } catch (error) {
+    if (!(error instanceof MobileUtsError) || error.code !== 'invalid_scope') {
+      throw error;
+    }
+    return refresh({ key, refreshToken, scopes: [PROFILE_SCOPE] });
+  }
 }
 
 /**
@@ -311,11 +329,7 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refresh({
-      key,
-      refreshToken,
-      scope: PROFILE_SCOPE,
-    });
+    const { subject, tokens } = await refreshStoredGrant(key, refreshToken);
     await rememberGrantIdLocked(refreshToken, subject.grantId);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
@@ -568,7 +582,7 @@ async function renewAccess(input: {
     const { subject, tokens } = await refresh({
       key: session.key,
       refreshToken: session.refreshToken,
-      scope,
+      scopes: [scope],
     });
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');

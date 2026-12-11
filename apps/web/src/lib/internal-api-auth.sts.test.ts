@@ -43,6 +43,7 @@ import {
   authorizeInternalApiRequest,
   authorizeInternalServiceRequest,
   SECURITY_NOTIFICATIONS_SCOPES,
+  verifyServiceToken,
   type InternalServiceEdge,
 } from './internal-api-auth';
 
@@ -923,6 +924,58 @@ describe('per-edge scopes and workloads', () => {
     const legacy = await authorize('models_health', { authorization: 'Bearer old-probe' });
     await expectRefused(legacy, 401);
     expect(legacy.legacyCalls).toBe(0);
+  });
+});
+
+describe('scope-hinted grant selection', () => {
+  const DEPLOYMENT = {
+    environment: 'development',
+    issuer: LOCAL_STS_ISSUER,
+    origin: ORIGIN,
+  } as const;
+  const METADATA = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
+  const GRANTS = [
+    { scope: 'web:scim.sync', workload: 'cloudflare-scim-sync', caller: 'scim-sync' },
+    { scope: 'web:glanceable-snapshot.read', workload: 'notifications', caller: 'notifications' },
+  ] as const;
+  const call = async (scope: string, workload: string) =>
+    new Request(`${ORIGIN}/api/internal/test`, {
+      method: 'POST',
+      headers: await bearer({ scope, workload }),
+    });
+
+  it('verifies the grant the bearer names when it is not the first', async () => {
+    await expect(
+      verifyServiceToken(
+        await call('web:glanceable-snapshot.read', 'notifications'),
+        DEPLOYMENT,
+        GRANTS,
+        METADATA
+      )
+    ).resolves.toMatchObject({
+      ok: true,
+      grant: { scope: 'web:glanceable-snapshot.read', workload: 'notifications' },
+    });
+  });
+
+  it('keeps the first grant refusal for a bearer naming another scope', async () => {
+    const outcome = await verifyServiceToken(
+      await call('web:usage.receipts.read', 'cloudflare-scim-sync'),
+      DEPLOYMENT,
+      GRANTS,
+      METADATA
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      status: 403,
+      error: 'insufficient_scope',
+      reason: 'scope_mismatch',
+    });
+    if (outcome.ok) throw new Error('expected a refusal');
+    expect(await outcome.response.json()).toEqual({
+      error: 'insufficient_scope',
+      scope: 'web:scim.sync',
+    });
   });
 });
 

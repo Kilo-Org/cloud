@@ -20,7 +20,8 @@ production releases per day.
 ## 2. Network calls per request
 
 Per verifier, that is per isolate or process. "Merged" means concurrent requests in the isolate
-share one call (owner and pollers).
+share one call (owner and pollers). Verifiers built from the same UTS sources share their key-set,
+feed and bootstrap caches, so a Worker with several of them still makes each call below once.
 
 | Path | Warm cache | Cache miss | Cold instance |
 |---|---|---|---|

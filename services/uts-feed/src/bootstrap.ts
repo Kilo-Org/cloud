@@ -1,5 +1,4 @@
 import type { KeySetAges } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import type { Env, FeedConfig } from './env';
 import { serveKeySet } from './jwks';
 import { serveHead, serveList, type FeedUnavailable, type HttpsReadOptions } from './revocation';
@@ -24,9 +23,6 @@ export type BootstrapRead =
     }
   | FeedUnavailable
   | { status: 'misconfigured' };
-
-/** The key-set body this Worker serialized itself, read back as a JSON object. */
-const KeySetBodySchema = z.record(z.string(), z.unknown());
 
 export async function serveBootstrap(
   env: Env,
@@ -56,7 +52,7 @@ export async function serveBootstrap(
   if (list.status !== 'ok') return list;
   return {
     status: 'ok',
-    jwks: KeySetBodySchema.parse(JSON.parse(keySet.body)),
+    jwks: keySet.jwks,
     keyAges: {
       newest: Math.floor(keySet.ageMs / 1000),
       oldest: Math.floor(keySet.oldestAgeMs / 1000),

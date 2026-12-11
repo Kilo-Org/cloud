@@ -9,7 +9,7 @@ import {
 import { staffFailure, type StaffCheck } from '../operator/staff';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import type { ServiceTokenCheck, ServiceTokenVerifier } from '../subjects/service-tokens';
+import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { ClearCredentialRecoveryOutcome } from './store';
 
 /**
@@ -56,19 +56,6 @@ export type ClearRecoveryDeps = {
 
 const retryLater = (seconds: number) =>
   jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': String(seconds) });
-
-function callerFailure(caller: Exclude<ServiceTokenCheck, { status: 'verified' }>): Response {
-  switch (caller.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
-    case 'unavailable':
-      return retryLater(caller.retryAfterSeconds);
-    case 'insufficient_scope':
-    case 'workload_refused':
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-}
 
 function logFailure(event: string, fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ event, ...fields }));

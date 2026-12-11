@@ -10,6 +10,7 @@ import {
   resourceOriginOf,
   UTS_ENDPOINTS,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
+  UTS_MAX_TOKENS_PER_CALL,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
 
@@ -62,6 +63,22 @@ export const MOBILE_SCOPES: readonly string[] = [
     KILO_MCP_CATALOG_INVOKE_SCOPE,
   ]),
 ];
+
+/**
+ * The scopes a cold launch reads before the first screen settles: the restore's profile token and
+ * the service reads startup screens make. Their restore mints them in one `POST /token` call, so
+ * the grant's remaining scopes stay lazy. One call carries at most `UTS_MAX_TOKENS_PER_CALL`
+ * tokens.
+ */
+export const MOBILE_STARTUP_SCOPES: readonly string[] = [
+  KILO_API_PROFILE_READ_SCOPE,
+  ORGANIZATIONS_SCOPE,
+  CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  SESSION_SYNC_SCOPE,
+  EVENT_SCOPE,
+  GATEWAY_SCOPE,
+  LATENCY_INGEST_SCOPE,
+].slice(0, UTS_MAX_TOKENS_PER_CALL);
 
 /**
  * A development origin on the local network. A phone on the LAN reaches the dev server by its

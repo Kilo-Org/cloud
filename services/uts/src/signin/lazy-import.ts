@@ -1,5 +1,4 @@
 import {
-  resourceOriginOf,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
   UTS_SIGN_IN_RESOLVE_PATH,
@@ -11,9 +10,8 @@ import {
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
-import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { Env, UtsConfig } from '../env';
-import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
+import { postWeb } from '../web-internal';
 
 /**
  * What this Worker can tell Web about the sign-in it just completed, beside the strict request
@@ -33,10 +31,6 @@ export type SignInResolver = (
 
 /** The Web create's caller: UTS asks Web to make the account a proven identity signs in to. */
 export type SignInCreator = (input: UtsSignInCreateRequest) => Promise<UtsSignInCreateResponse>;
-
-function canMint(binding: Env['STS']): binding is NonNullable<Env['STS']> & PrincipalMintBinding {
-  return typeof binding?.mintTokens === 'function';
-}
 
 /** The step of the resolve call that refused it; ids and outcomes only, never a token or input. */
 type LazyImportStage = 'unavailable' | 'token' | 'request' | 'http' | 'response' | 'outcome';
@@ -81,76 +75,42 @@ export function signInResolver(
   config: UtsConfig,
   context: ExecutionContext
 ): SignInResolver {
-  const origin = resourceOriginOf(config.environment, 'kilo-api');
   return async (input, signIn) => {
     const startedAt = Date.now();
     const elapsed = () => Date.now() - startedAt;
-    if (origin === null || !canMint(binding)) {
-      logLazyImportFailed({
-        stage: 'unavailable',
-        reason: origin === null ? 'no_origin' : 'no_binding',
-        elapsedMs: elapsed(),
-      });
-      return { outcome: 'retry' };
-    }
-    let read;
-    try {
-      read = await readStsToken(
-        binding,
-        { audience: 'web', scope: UTS_SIGN_IN_RESOLVE_SCOPE },
-        context
+    const posted = await postWeb(binding, config, context, {
+      scope: UTS_SIGN_IN_RESOLVE_SCOPE,
+      path: UTS_SIGN_IN_RESOLVE_PATH,
+      body: input,
+      headers: {
+        // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
+        // before that answer would parse it as invalid and retry.
+        'x-uts-resolve-capabilities': 'mailbox_unverified',
+        ...(signIn?.providerClientId === undefined
+          ? {}
+          : { 'x-uts-provider-client': signIn.providerClientId }),
+        ...(signIn?.observedAt === undefined
+          ? {}
+          : { 'x-uts-provider-observed-at': signIn.observedAt }),
+      },
+    });
+    if (posted.status !== 'sent') {
+      logLazyImportFailed(
+        posted.status === 'request_failed'
+          ? { stage: 'request', reason: 'failed', elapsedMs: elapsed(), error: posted.reason }
+          : posted.status === 'token_failed'
+            ? {
+                stage: 'token',
+                reason: posted.reason,
+                elapsedMs: elapsed(),
+                ...(posted.deniedReason === undefined ? {} : { deniedReason: posted.deniedReason }),
+                ...(posted.reason === 'threw' ? { error: 'threw' } : {}),
+              }
+            : { stage: 'unavailable', reason: posted.reason, elapsedMs: elapsed() }
       );
-    } catch {
-      logLazyImportFailed({
-        stage: 'token',
-        reason: 'threw',
-        elapsedMs: elapsed(),
-        error: 'threw',
-      });
       return { outcome: 'retry' };
     }
-    if (read.kind !== 'token') {
-      logLazyImportFailed({
-        stage: 'token',
-        reason: read.reason,
-        elapsedMs: elapsed(),
-        ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
-      });
-      return { outcome: 'retry' };
-    }
-    let response: Response;
-    try {
-      response = await fetch(new URL(UTS_SIGN_IN_RESOLVE_PATH, origin), {
-        method: 'POST',
-        body: JSON.stringify(input),
-        headers: {
-          authorization: `Bearer ${read.token}`,
-          'content-type': 'application/json',
-          // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
-          // before that answer would parse it as invalid and retry.
-          'x-uts-resolve-capabilities': 'mailbox_unverified',
-          ...(signIn?.providerClientId === undefined
-            ? {}
-            : { 'x-uts-provider-client': signIn.providerClientId }),
-          ...(signIn?.observedAt === undefined
-            ? {}
-            : { 'x-uts-provider-observed-at': signIn.observedAt }),
-        },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(8_000),
-      });
-    } catch (error) {
-      logLazyImportFailed({
-        stage: 'request',
-        reason: 'failed',
-        elapsedMs: elapsed(),
-        error:
-          error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-            ? 'timeout'
-            : 'network',
-      });
-      return { outcome: 'retry' };
-    }
+    const response = posted.response;
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       logLazyImportFailed({
@@ -216,7 +176,6 @@ export function signUpCreator(
   config: UtsConfig,
   context: ExecutionContext
 ): SignInCreator {
-  const origin = resourceOriginOf(config.environment, 'kilo-api');
   return async input => {
     const startedAt = Date.now();
     const failed = (stage: LazyImportStage, reason: string) => {
@@ -230,37 +189,16 @@ export function signUpCreator(
       );
       return { outcome: 'retry' as const };
     };
-    if (origin === null || !canMint(binding)) {
-      return failed('unavailable', origin === null ? 'no_origin' : 'no_binding');
-    }
-    let read;
-    try {
-      read = await readStsToken(
-        binding,
-        { audience: 'web', scope: UTS_SIGN_IN_CREATE_SCOPE },
-        context
-      );
-    } catch {
-      return failed('token', 'threw');
-    }
-    if (read.kind !== 'token') return failed('token', read.reason);
-    let response: Response;
-    try {
-      response = await fetch(new URL(UTS_SIGN_IN_CREATE_PATH, origin), {
-        method: 'POST',
-        body: JSON.stringify(input),
-        headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(10_000),
-      });
-    } catch (error) {
-      return failed(
-        'request',
-        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-          ? 'timeout'
-          : 'network'
-      );
-    }
+    const posted = await postWeb(binding, config, context, {
+      scope: UTS_SIGN_IN_CREATE_SCOPE,
+      path: UTS_SIGN_IN_CREATE_PATH,
+      body: input,
+      timeoutMs: 10_000,
+    });
+    if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
+    if (posted.status === 'token_failed') return failed('token', posted.reason);
+    if (posted.status === 'request_failed') return failed('request', posted.reason);
+    const response = posted.response;
     if (!response.ok) {
       await response.body?.cancel();
       return failed('http', `status_${response.status}`);

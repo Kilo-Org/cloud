@@ -3493,24 +3493,18 @@ export const ReasoningDetailsTransformSchema = z.enum(ReasoningDetailsTransform)
 
 export type ReasoningDetailsTransform = z.infer<typeof ReasoningDetailsTransformSchema>;
 
-export const CustomLlmApiKindSchema = z.enum(['chat_completions', 'messages', 'responses']);
-
-export type CustomLlmApiKind = z.infer<typeof CustomLlmApiKindSchema>;
-
 /**
- * The APIs a standard private provider can serve: the custom LLM ones, plus Gemini's
- * `generateContent`, which Kilo clients do not call, so it is never the client API.
+ * Every gateway API. Kilo clients do not call Gemini's `generate_content`, so it is never the API
+ * clients use, only one more an upstream serves.
  */
-export const ByokPrivateProviderApiKindSchema = z.enum([
-  ...CustomLlmApiKindSchema.options,
+export const CustomLlmApiKindSchema = z.enum([
+  'chat_completions',
+  'messages',
+  'responses',
   'generate_content',
 ]);
 
-export type ByokPrivateProviderApiKind = z.infer<typeof ByokPrivateProviderApiKindSchema>;
-
-export function isCustomLlmApiKind(value: string): value is CustomLlmApiKind {
-  return CustomLlmApiKindSchema.safeParse(value).success;
-}
+export type CustomLlmApiKind = z.infer<typeof CustomLlmApiKindSchema>;
 
 /** The API that clients use for a custom LLM, given its `opencode_settings.ai_sdk_provider`. */
 export function getCustomLlmClientApiKind(
@@ -4031,7 +4025,7 @@ export const ByokPrivateProviderConnectionSchemas = {
     credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
     base_url: ByokPrivateProviderBaseUrlSchema,
     /** The APIs the upstream serves. */
-    api_kinds: z.array(ByokPrivateProviderApiKindSchema).min(1),
+    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
     /** The API clients use; one of `api_kinds`. */
     client_api: CustomLlmApiKindSchema,
     /**
@@ -4137,19 +4131,25 @@ export const ByokPrivateProviderDefinitionSchema =
       }
     }
     if (definition.type === 'standard') {
-      const apiKinds: readonly ByokPrivateProviderApiKind[] = definition.api_kinds;
+      const apiKinds: readonly CustomLlmApiKind[] = definition.api_kinds;
       if (new Set(apiKinds).size !== apiKinds.length) {
         ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
       }
+      if (apiKinds.every(apiKind => apiKind === 'generate_content')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['api_kinds'],
+          message:
+            'Kilo clients do not call Gemini generateContent; select another supported API too',
+        });
+      } else if (definition.client_api === 'generate_content') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['client_api'],
+          message: 'Kilo clients do not call Gemini generateContent; choose another client API',
+        });
+      }
       if (apiKinds.includes('generate_content')) {
-        if (apiKinds.every(apiKind => apiKind === 'generate_content')) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['api_kinds'],
-            message:
-              'Kilo clients do not call Gemini generateContent; select another supported API too',
-          });
-        }
         // The gateway sends generateContent requests without a query, and its path names the model.
         if (definition.base_url.includes('?')) {
           ctx.addIssue({
@@ -4353,6 +4353,23 @@ export const CustomLlmDefinitionSchema = z
         path: ['api_kinds'],
         message: `api_kinds must include ${clientApiKind}, the API clients use for this ai_sdk_provider`,
       });
+    }
+    if (definition.api_kinds?.includes('generate_content')) {
+      // generateContent names the model and the streaming mode in the request path.
+      if (definition.internal_id === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['internal_id'],
+          message: 'api_kinds with generate_content needs internal_id, the upstream model',
+        });
+      }
+      if (definition.disable_url_suffix) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['disable_url_suffix'],
+          message: 'api_kinds with generate_content cannot use disable_url_suffix',
+        });
+      }
     }
     if (definition.may_train_on_prompts !== undefined && !definition.pricing) {
       ctx.addIssue({

@@ -5,7 +5,9 @@ import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import type { OpenAiChatGptOwner } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  CustomLlmApiKindSchema,
   ReasoningDetailsTransform,
+  type CustomLlmApiKind,
   type CustomLlmAwsBedrockCredentials,
   type GatewayAiSdkProvider,
   type DirectByokModel,
@@ -55,12 +57,19 @@ export type TransformRequestContext = {
 
 export type GatewayChatApiKind = GatewayRequest['kind'];
 
-export const GatewayChatApiKindSchema = z.enum([
-  'chat_completions',
-  'responses',
-  'messages',
-  'generate_content',
-]) satisfies z.ZodType<GatewayChatApiKind>;
+export const GatewayChatApiKindSchema = CustomLlmApiKindSchema;
+
+/** The APIs custom LLMs and private providers name are exactly the gateway's request kinds. */
+export type GatewayChatApiKindMatchesCustomLlmApiKind = [GatewayChatApiKind] extends [
+  CustomLlmApiKind,
+]
+  ? [CustomLlmApiKind] extends [GatewayChatApiKind]
+    ? true
+    : never
+  : never;
+
+const _gatewayChatApiKindIsExact: GatewayChatApiKindMatchesCustomLlmApiKind = true;
+void _gatewayChatApiKindIsExact;
 
 /**
  * The `opencode.ai_sdk_provider` that tells clients to use each API. Clients that do not know a

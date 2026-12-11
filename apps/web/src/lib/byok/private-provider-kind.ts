@@ -1,11 +1,9 @@
 import {
   BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   ByokPrivateProviderConnectionSchemas,
-  ByokPrivateProviderApiKindSchema,
+  CustomLlmApiKindSchema,
   ByokPrivateProviderTypeSchema,
-  isCustomLlmApiKind,
   type ByokPrivateBedrockEndpoint,
-  type ByokPrivateProviderApiKind,
   type ByokPrivateProviderCredentialsType,
   type ByokPrivateProviderType,
   type ByokPrivateVertexModelFamily,
@@ -117,16 +115,14 @@ export function credentialsTypeForType(
 }
 
 /** The supported APIs Kilo clients can call; they do not call Gemini `generateContent`. */
-export function getClientApiKinds(
-  apiKinds: readonly ByokPrivateProviderApiKind[]
-): CustomLlmApiKind[] {
-  return apiKinds.filter(isCustomLlmApiKind);
+export function getClientApiKinds(apiKinds: readonly CustomLlmApiKind[]): CustomLlmApiKind[] {
+  return apiKinds.filter(apiKind => apiKind !== 'generate_content');
 }
 
 /** Sets the supported APIs, keeping the client API one of them. */
 export function withApiKinds(
   form: PrivateProviderForm,
-  apiKinds: ByokPrivateProviderApiKind[]
+  apiKinds: CustomLlmApiKind[]
 ): PrivateProviderForm {
   const clientApiKinds = getClientApiKinds(apiKinds);
   const clientApi = clientApiKinds.includes(form.client_api) ? form.client_api : clientApiKinds[0];
@@ -137,7 +133,7 @@ export function withApiKinds(
 export function getModelApiKinds(
   row: PrivateModelRow,
   form: Pick<PrivateProviderForm, 'type' | 'api_kinds'>
-): ByokPrivateProviderApiKind[] {
+): CustomLlmApiKind[] {
   switch (form.type) {
     case 'standard':
       return form.api_kinds;
@@ -151,7 +147,7 @@ export function getModelApiKinds(
 /** The extra headers that mean something to these APIs; Bedrock is no Google Cloud API. */
 export function getExtraHeaderNames(
   type: ByokPrivateProviderType,
-  apiKinds: readonly ByokPrivateProviderApiKind[]
+  apiKinds: readonly CustomLlmApiKind[]
 ): string[] {
   return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.filter(name => {
     if (name.startsWith('openai-')) {
@@ -186,7 +182,7 @@ export type ProviderFieldVisibility = {
   /** The Google Cloud project and Vertex AI location. */
   vertexLocation: boolean;
   /** The APIs to choose the supported ones from, when the type lets the user choose. */
-  apiKinds: readonly ByokPrivateProviderApiKind[] | null;
+  apiKinds: readonly CustomLlmApiKind[] | null;
   /** The credentials types to choose from, when there is a choice. */
   credentialsTypes: readonly ByokPrivateProviderCredentialsType[] | null;
   clientApi: boolean;
@@ -214,7 +210,7 @@ export function getProviderFieldVisibility(form: PrivateProviderForm): ProviderF
     baseUrl: standard,
     region: form.type === 'bedrock',
     vertexLocation: form.type === 'vertex',
-    apiKinds: standard ? ByokPrivateProviderApiKindSchema.options : null,
+    apiKinds: standard ? CustomLlmApiKindSchema.options : null,
     credentialsTypes: spec.credentialsTypes.length > 1 ? spec.credentialsTypes : null,
     clientApi: standard && getClientApiKinds(form.api_kinds).length > 1,
     reasoningFormat: chatCompletions,
@@ -230,7 +226,7 @@ export function getProviderFieldVisibility(form: PrivateProviderForm): ProviderF
 }
 
 /** Only Chat Completions and Responses requests carry a `prompt_cache_key`. */
-export function sendsPromptCacheKeyOver(apiKinds: readonly ByokPrivateProviderApiKind[]): boolean {
+export function sendsPromptCacheKeyOver(apiKinds: readonly CustomLlmApiKind[]): boolean {
   return apiKinds.some(apiKind => apiKind === 'chat_completions' || apiKind === 'responses');
 }
 

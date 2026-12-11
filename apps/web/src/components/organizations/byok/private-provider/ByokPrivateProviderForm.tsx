@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import type {
   ByokPrivateProviderDefinition,
   ByokPrivateProviderType,
-  ByokPrivateProviderApiKind,
+  CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -168,7 +168,7 @@ export function ByokPrivateProviderForm({
       credentialsForType(current, type, PRIVATE_PROVIDER_TYPE_SPECS[type].credentialsTypes[0])
     );
   };
-  const handleApiKindsChange = (apiKinds: ByokPrivateProviderApiKind[]) =>
+  const handleApiKindsChange = (apiKinds: CustomLlmApiKind[]) =>
     setForm(current => withApiKinds(current, apiKinds));
 
   const mutationOptions = {

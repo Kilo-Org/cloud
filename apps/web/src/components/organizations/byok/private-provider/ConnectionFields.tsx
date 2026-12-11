@@ -1,7 +1,7 @@
 'use client';
 
 import type {
-  ByokPrivateProviderApiKind,
+  CustomLlmApiKind,
   ByokPrivateProviderConnection,
   ByokPrivateProviderType,
 } from '@kilocode/db/schema-types';
@@ -27,7 +27,7 @@ const API_PATHS = {
   messages: '/messages',
   responses: '/responses',
   generate_content: '/models/<model ID>:generateContent',
-} as const satisfies Record<ByokPrivateProviderApiKind, string>;
+} as const satisfies Record<CustomLlmApiKind, string>;
 
 const TYPE_OPTIONS = PRIVATE_PROVIDER_TYPES.map(value => ({
   value,

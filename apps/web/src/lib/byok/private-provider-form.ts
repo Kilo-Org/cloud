@@ -1,7 +1,7 @@
 import {
   BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
-  ByokPrivateProviderApiKindSchema,
+  CustomLlmApiKindSchema,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderCredentialsSchema,
   ByokPrivateProviderDefinitionSchema,
@@ -41,7 +41,7 @@ import {
 
 export type { ByokPrivateProviderCredentialsType };
 
-export const PRIVATE_PROVIDER_API_KINDS = ByokPrivateProviderApiKindSchema.options;
+export const PRIVATE_PROVIDER_API_KINDS = CustomLlmApiKindSchema.options;
 
 export const PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES;
 

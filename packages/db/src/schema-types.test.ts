@@ -1284,6 +1284,44 @@ describe('CustomLlmDefinitionSchema partner', () => {
   });
 });
 
+describe('CustomLlmDefinitionSchema generate_content', () => {
+  const baseDefinition = {
+    internal_id: 'gemini-2.5-flash',
+    display_name: 'Gemini',
+    context_length: 1_000_000,
+    max_completion_tokens: 65_536,
+    base_url: 'https://llm.example.com/v1beta',
+  };
+
+  function issuePaths(definition: Record<string, unknown>) {
+    const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, ...definition });
+    return result.success ? null : result.error.issues.map(issue => issue.path.join('.'));
+  }
+
+  it('accepts generate_content next to the API clients use', () => {
+    expect(issuePaths({ api_kinds: ['chat_completions', 'generate_content'] })).toBeNull();
+  });
+
+  it('requires the API clients use', () => {
+    expect(issuePaths({ api_kinds: ['generate_content'] })).toEqual(['api_kinds']);
+  });
+
+  it('requires internal_id, which names the model in the request path', () => {
+    expect(
+      issuePaths({ internal_id: undefined, api_kinds: ['chat_completions', 'generate_content'] })
+    ).toEqual(['internal_id']);
+  });
+
+  it('refuses disable_url_suffix', () => {
+    expect(
+      issuePaths({
+        disable_url_suffix: true,
+        api_kinds: ['chat_completions', 'generate_content'],
+      })
+    ).toEqual(['disable_url_suffix']);
+  });
+});
+
 describe('ReasoningDetailsTransformSchema', () => {
   it('accepts mistral-thinking', () => {
     expect(ReasoningDetailsTransformSchema.parse('mistral-thinking')).toBe('mistral-thinking');

@@ -1,6 +1,5 @@
 import type {
   ByokPrivateBedrockEndpoint,
-  ByokPrivateProviderApiKind,
   ByokPrivateProviderReasoningFormat,
   ByokPrivateProviderType,
   ByokPrivateVertexModelFamily,
@@ -57,7 +56,7 @@ export type PrivateProviderForm = {
   /** Google Vertex AI. */
   project: string;
   location: string;
-  api_kinds: ByokPrivateProviderApiKind[];
+  api_kinds: CustomLlmApiKind[];
   client_api: CustomLlmApiKind;
   reasoning_format: ByokPrivateProviderReasoningFormat;
   send_prompt_cache_key: boolean;

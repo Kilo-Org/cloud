@@ -1,5 +1,4 @@
 import { openAsBlob } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import type { Client, RequestOptions } from './index.js';
 import { SandboxError } from './transport.js';
@@ -107,7 +106,19 @@ async function jsonInput<Schema extends z.ZodType>(
 ): Promise<z.output<Schema>> {
   const path = str(values, 'input');
   if (!path) usageError('Use --input FILE to supply JSON.');
-  const data = await readFile(path, 'utf8');
+  let file: Blob;
+  try {
+    file = await openAsBlob(path);
+  } catch {
+    usageError('Could not open the input file.');
+  }
+  if (file.size > 1024 * 1024) usageError('The input file must be at most 1 MiB.');
+  let data: string;
+  try {
+    data = await file.text();
+  } catch {
+    usageError('Could not read the input file.');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(data);
@@ -135,6 +146,12 @@ function getChat({ client, args, request }: CommandContext) {
 async function createSandbox(context: CommandContext) {
   const { client, values } = context;
   const repository = str(values, 'repo');
+  if (
+    str(values, 'input') !== undefined &&
+    ['provider', 'size', 'label', 'repo', 'branch'].some(name => name in values)
+  ) {
+    usageError('--input cannot be combined with --provider, --size, --label, --repo, or --branch.');
+  }
   const body =
     str(values, 'input') === undefined
       ? {
@@ -168,7 +185,11 @@ function commandOptions(context: CommandContext) {
   };
 }
 
-function terminalCode(exitCode: number | null, signal: string | null, timedOut: boolean): number {
+function terminalCode(
+  exitCode: number | null,
+  signal: string | null,
+  timedOut: boolean | null
+): number {
   if (timedOut) return 124;
   if (exitCode !== null) return exitCode >= 0 && exitCode <= 255 ? exitCode : 1;
   if (signal === 'TERM' || signal === 'SIGTERM') return 143;
@@ -210,7 +231,13 @@ async function readFileCommand(context: CommandContext): Promise<Outcome> {
   const path = operand(args, 1);
   const bytes = await sandbox.files.read(path, request);
   if (values.json)
-    return { value: { path, encoding: 'base64', data: Buffer.from(bytes).toString('base64') } };
+    return {
+      value: {
+        path,
+        encoding: 'base64',
+        data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+      },
+    };
   await io.stdout(bytes);
   return {};
 }
@@ -411,7 +438,7 @@ export const commands = {
             path,
             revision,
             encoding: 'base64',
-            data: Buffer.from(bytes).toString('base64'),
+            data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
           },
         };
       await context.io.stdout(bytes);

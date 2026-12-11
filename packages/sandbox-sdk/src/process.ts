@@ -30,6 +30,7 @@ const ndjson = 'application/x-ndjson';
 const maxOutputBytes = 1024 * 1024;
 const maxLineLength = 2 * maxOutputBytes;
 const maxGaps = 100;
+const maxEncodedChunkLength = 4 * Math.ceil(maxOutputBytes / 3);
 
 export function processCollection(
   transport: Transport,
@@ -38,7 +39,7 @@ export function processCollection(
 ) {
   const params = { sandboxId };
   return {
-    create(body: ProcessInput, options: WriteOptions = {}) {
+    async create(body: ProcessInput, options: WriteOptions = {}) {
       const json = validateInput(input.process, body);
       const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
       return within(options, op =>
@@ -154,6 +155,9 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
     if (record.seq > next) {
       await gap({ fromSeq: next, toSeq: record.seq - 1, reason: 'missing_output' });
     }
+    if (record.data.length > maxEncodedChunkLength) {
+      throw invalidResponse('The process output chunk is too large.');
+    }
     let bytes: Uint8Array<ArrayBuffer>;
     try {
       bytes = Uint8Array.from(atob(record.data), char => char.charCodeAt(0));
@@ -185,7 +189,7 @@ function outputAccumulator(onOutput: ExecOptions['onOutput']) {
       pid,
       exitCode: exit.exitCode,
       signal: exit.signal ?? null,
-      timedOut: exit.timedOut ?? false,
+      timedOut: exit.timedOut ?? null,
       stdout: channels.stdout.text,
       stderr: channels.stderr.text,
       truncated,
@@ -276,7 +280,7 @@ function terminalOrRecover(exit: ProcessExit | undefined): ProcessExit | undefin
   return exit;
 }
 
-export function execute(
+export async function execute(
   transport: Transport,
   sandboxId: string,
   argv: string[],
@@ -326,15 +330,13 @@ export function execute(
         const admittedPid = pid;
         if (exit && admittedPid !== undefined)
           return op.run(() => result.result(admittedPid, exit));
-        if (pid === undefined) await op.sleep(interval);
+        if (pid === undefined && attempt < 2) await op.sleep(interval);
       }
       if (pid === undefined) {
         throw new SandboxError(
           'The process stream ended before it returned a process ID.',
           'Unavailable',
-          'exec_result_missing',
-          null,
-          true
+          'exec_result_missing'
         );
       }
 

@@ -71,7 +71,7 @@ export function chatHandle(transport: Transport, initial: ChatInfo) {
       info = await within(options, op => transport.json(op, routes.chat, wire.chat, { params }));
       return info;
     },
-    send(text: string, options: MessageOptions & WriteOptions) {
+    async send(text: string, options: MessageOptions & WriteOptions) {
       const json = validateInput(input.message, { ...options, prompt: text });
       const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
       const readiness = sandboxReadiness(transport, info.sandboxId);
@@ -146,14 +146,26 @@ export function chatHandle(transport: Transport, initial: ChatInfo) {
           if (page.hasMore && page.cursor === cursor) {
             throw invalidResponse('The chat event cursor did not advance.');
           }
-          cursor = page.cursor;
           for (const item of page.items) {
             op.signal.throwIfAborted();
             yield item;
           }
+          cursor = page.cursor;
+          op.signal.throwIfAborted();
           if (!page.hasMore && (!options.follow || page.chatStatus === 'idle')) return;
           wait = page.hasMore ? 0 : 25;
         }
+      } catch (error) {
+        if (!op.signal.aborted || error !== op.signal.reason) throw error;
+        const deadline = error instanceof SandboxError && error.code === 'deadline_exceeded';
+        throw new SandboxError(
+          deadline ? error.message : 'The chat event operation was aborted.',
+          deadline ? 'Timeout' : 'Aborted',
+          deadline ? error.code : 'aborted',
+          null,
+          false,
+          { cursor: cursor ?? null }
+        );
       } finally {
         op.dispose();
       }
@@ -187,7 +199,7 @@ export function chatCollection(
 ) {
   const params = { sandboxId };
   return {
-    create(body: CreateChatInput, options: WriteOptions = {}) {
+    async create(body: CreateChatInput, options: WriteOptions = {}) {
       const json = validateInput(input.message, body);
       const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
       return within(options, async op => {

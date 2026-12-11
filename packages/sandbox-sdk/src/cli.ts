@@ -16,8 +16,13 @@ import { SandboxError, within } from './transport.js';
 
 const loginUsage = 'login [--scope use|read|config]';
 function help(prefix: string[]): string[] {
+  if (prefix[0] === 'login') return [loginUsage];
+  const selected = findCommand(prefix);
+  if (selected) return [selected.command.usage];
   const all = [loginUsage, ...Object.values(commands).map(command => command.usage)];
-  return prefix.length === 0 ? all : all.filter(command => command.startsWith(prefix.join(' ')));
+  return prefix.length === 0
+    ? all
+    : all.filter(command => command.startsWith(prefix.join(' ') + ' '));
 }
 
 function format(value: unknown): string {

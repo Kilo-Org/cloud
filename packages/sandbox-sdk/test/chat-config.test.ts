@@ -63,7 +63,7 @@ void test('chat creation replays a disconnected success response with the same k
   assert.ok(initial?.headers.get('idempotency-key'));
   assert.equal(replay?.headers.get('idempotency-key'), initial.headers.get('idempotency-key'));
   assert.equal(replay?.body, initial.body);
-  assert.equal(replay?.signal, initial.signal);
+  assert.equal(replay?.operationSignal, initial.operationSignal);
 });
 
 void test('chat send replays a disconnected accepted response with the same key', async () => {
@@ -77,7 +77,7 @@ void test('chat send replays a disconnected accepted response with the same key'
   assert.ok(initial?.headers.get('idempotency-key'));
   assert.equal(replay?.headers.get('idempotency-key'), initial.headers.get('idempotency-key'));
   assert.equal(replay?.body, initial.body);
-  assert.equal(replay?.signal, initial.signal);
+  assert.equal(replay?.operationSignal, initial.operationSignal);
 });
 
 const event = (type: string) => ({ entityId: 'message-1', type, timestamp: '1', data: {} });
@@ -122,6 +122,55 @@ void test('chat long-poll follows opaque cursors and drains backlog without wait
     calls.slice(1).map(call => call.url.searchParams.get('limit')),
     ['2', '2', '2']
   );
+});
+
+void test('chat events resume from the last fully consumed page after a caller abort', async () => {
+  const { client } = mock(call => {
+    if (call.url.pathname === chatPath) return Response.json(chat);
+    const cursor = call.url.searchParams.get('cursor');
+    return Response.json(
+      cursor === 'saved'
+        ? { items: [event('one')], cursor: 'first', hasMore: true, chatStatus: 'running' }
+        : {
+            items: [event('two'), event('three')],
+            cursor: 'second',
+            hasMore: false,
+            chatStatus: 'running',
+          }
+    );
+  });
+  const session = await client.chats.get('chat-1');
+  const controller = new AbortController();
+  const events = session.events({ cursor: 'saved', follow: true, signal: controller.signal });
+  try {
+    assert.equal((await events.next()).value?.type, 'one');
+    assert.equal((await events.next()).value?.type, 'two');
+    controller.abort();
+    await assert.rejects(events.next(), { code: 'aborted', details: { cursor: 'first' } });
+  } finally {
+    await events.return(undefined);
+  }
+});
+
+void test('strict config and async chat validation reject locally before sending requests', async () => {
+  const { client, calls } = mock(call =>
+    Response.json(call.url.pathname === chatPath ? chat : sandbox)
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  const session = await client.chats.get('chat-1');
+  const extra = { name: 'fixture', typo: true };
+  const secrets = Object.fromEntries(
+    Array.from({ length: 51 }, (_, index) => [`KEY_${index}`, 'fixture'])
+  );
+  await assert.rejects(client.environments.create(extra), { code: 'invalid_option' });
+  await assert.rejects(client.environments.create({ name: 'fixture', secrets }), {
+    code: 'invalid_option',
+  });
+  await assert.rejects(box.chats.create({ model: '', prompt: 'fixture' }), {
+    code: 'invalid_option',
+  });
+  await assert.rejects(session.send('fixture', { model: '' }), { code: 'invalid_option' });
+  assert.equal(calls.length, 2);
 });
 
 void test('an expired chat cursor returns a typed error with the replacement cursor before yielding items', async () => {
@@ -364,8 +413,8 @@ void test('message wake and replay uses the same key and the use scope to check 
   const key = calls[1]?.headers.get('idempotency-key');
   assert.ok(key);
   assert.equal(calls[3]?.headers.get('idempotency-key'), key);
-  assert.equal(calls[1]?.signal, calls[3]?.signal);
-  assert.equal(calls[2]?.signal, calls[3]?.signal);
+  assert.equal(calls[1]?.operationSignal, calls[3]?.operationSignal);
+  assert.equal(calls[2]?.operationSignal, calls[3]?.operationSignal);
   assert.ok(
     calls
       .slice(1)

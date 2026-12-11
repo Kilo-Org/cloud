@@ -42,7 +42,8 @@ void test('409 file read wakes the sandbox, polls and replays within the same si
       `GET ${sandboxPath}/files`,
     ]
   );
-  assert.ok(calls.slice(1).every(call => call.signal === calls[1]?.signal));
+  assert.ok(calls[1]?.operationSignal);
+  assert.ok(calls.slice(1).every(call => call.operationSignal === calls[1]?.operationSignal));
   assert.equal(calls.at(-1)?.url.searchParams.get('path'), 'tmp/sp ace+#.txt');
   assert.equal(box.info.status, 'running');
 });
@@ -85,6 +86,70 @@ void test('503 startup replays buffered streamed file uploads and never sends an
     ['append', 'append']
   );
   assert.ok(puts.every(call => call.headers.get('content-type') === 'application/octet-stream'));
+});
+
+void test('file and change-file downloads reject an oversized response without content-length', async () => {
+  let cancelled = 0;
+  const { client } = mock(call => {
+    if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          const part = new Uint8Array(6 * 1024 * 1024);
+          controller.enqueue(part);
+          controller.enqueue(part);
+        },
+        cancel() {
+          cancelled++;
+        },
+      })
+    );
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  for (const read of [
+    () => box.files.read('file.txt'),
+    () => box.files.readText('file.txt'),
+    () => box.changeFile('file.txt', 1),
+  ]) {
+    await assert.rejects(read(), { code: 'payload_too_large', retryable: false });
+  }
+  assert.equal(cancelled, 3);
+});
+
+void test('oversized JSON responses fail before a retry and oversized HTTP errors retain status', async () => {
+  for (const status of [200, 403]) {
+    const { client, calls } = mock(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              const part = new Uint8Array(6 * 1024 * 1024);
+              for (let index = 0; index < 3; index++) controller.enqueue(part);
+              controller.close();
+            },
+          }),
+          { status }
+        )
+    );
+    await assert.rejects(
+      client.me(),
+      status === 200 ? { code: 'payload_too_large' } : { code: 'http_error', status }
+    );
+    assert.equal(calls.length, 1);
+  }
+});
+
+void test('successful file removal ignores cancellation failures and stays within its deadline', async () => {
+  for (const cancel of [
+    () => Promise.reject(new Error('Connection closed')),
+    () => new Promise<void>(() => {}),
+  ]) {
+    const { client } = mock(call =>
+      call.method === 'GET' ? Response.json(sandbox) : new Response(new ReadableStream({ cancel }))
+    );
+    const box = await client.sandboxes.get(sandboxId);
+    await box.files.remove('file.txt', { timeoutMs: 100 });
+  }
 });
 
 void test('file lists retain fractional modification timestamps', async () => {
@@ -132,10 +197,8 @@ void test('startup never treats a mutation dispatched by the server as replayabl
 });
 
 void test('the same deadline aborts an in-flight readiness read and prevents a replay', async () => {
-  const observed: AbortSignal[] = [];
   let reads = 0;
   const { client, calls } = mock(call => {
-    if (call.signal) observed.push(call.signal);
     if (call.method === 'PUT') return fail(409, 'sandbox_not_running');
     if (++reads === 1) return Response.json(sandbox);
     return new Promise<Response>(() => undefined);
@@ -145,8 +208,10 @@ void test('the same deadline aborts an in-flight readiness read and prevents a r
     code: 'deadline_exceeded',
   });
   assert.equal(calls.length, 3);
-  assert.equal(observed[1], observed[2]);
-  assert.equal(observed[2]?.aborted, true);
+  assert.ok(calls[1]?.operationSignal);
+  assert.equal(calls[1].operationSignal, calls[2]?.operationSignal);
+  assert.equal(calls[2]?.signal.aborted, true);
+  assert.equal(calls[1].signal.reason, calls[2]?.signal.reason);
 });
 
 void test('caller abort interrupts readiness and preserves its reason', async () => {

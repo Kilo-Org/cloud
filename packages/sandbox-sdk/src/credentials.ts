@@ -12,6 +12,8 @@ import { z } from 'zod';
 import { createClient } from './index.js';
 import {
   apiOrigin,
+  bufferBody,
+  maxJsonBytes,
   defaultUrl,
   parseResponse,
   SandboxError,
@@ -159,7 +161,14 @@ async function form(
       signal: op.signal,
     })
   );
-  const json: unknown = await op.run(() => response.json());
+  let json: unknown;
+  try {
+    const body = await bufferBody(op, response.body, maxJsonBytes);
+    json = JSON.parse(await op.run(() => body.text()));
+  } catch {
+    op.signal.throwIfAborted();
+    throw loginError('invalid_oauth_response', response.status);
+  }
   return {
     json,
     failure: response.ok ? undefined : (oauthError.safeParse(json).data?.error ?? 'oauth_failed'),
@@ -285,6 +294,7 @@ export async function connect(config: Connection) {
     saved.scopes.includes(candidate)
   );
   const cache = new Map<SandboxV1Scope, { token: string; expiresAt: number }>();
+  const pending = new Map<SandboxV1Scope, Promise<string>>();
   return createClient({
     ...config,
     scope: preference,
@@ -307,12 +317,19 @@ export async function connect(config: Connection) {
       }
       const cached = cache.get(selected);
       if (cached && cached.expiresAt > Date.now()) return cached.token;
-      const token = await mint(config, saved, selected);
-      cache.set(selected, {
-        token: token.access_token,
-        expiresAt: Date.now() + (token.expires_in - 15) * 1_000,
-      });
-      return token.access_token;
+      const existing = pending.get(selected);
+      if (existing) return existing;
+      const request = mint(config, saved, selected)
+        .then(token => {
+          cache.set(selected, {
+            token: token.access_token,
+            expiresAt: Date.now() + (token.expires_in - 15) * 1_000,
+          });
+          return token.access_token;
+        })
+        .finally(() => pending.delete(selected));
+      pending.set(selected, request);
+      return request;
     },
   });
 }

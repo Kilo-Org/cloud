@@ -177,7 +177,7 @@ const execResult = z.object({
   signal: z.string().nullable(),
   stdout: z.string(),
   stderr: z.string(),
-  timedOut: z.boolean(),
+  timedOut: z.boolean().nullable(),
   truncated: z.boolean(),
   outputGaps: z.array(outputGap),
 });

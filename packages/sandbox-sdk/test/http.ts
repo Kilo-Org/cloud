@@ -89,7 +89,8 @@ export type Call = {
   url: URL;
   headers: Headers;
   body: string;
-  signal: AbortSignal | null | undefined;
+  signal: AbortSignal;
+  operationSignal: AbortSignal | null | undefined;
 };
 
 export function mock(
@@ -104,7 +105,8 @@ export function mock(
       url: new URL(request.url),
       headers: request.headers,
       body: await request.text(),
-      signal: init?.signal,
+      signal: request.signal,
+      operationSignal: init?.signal,
     };
     calls.push(call);
     return handler(call);
@@ -160,4 +162,4 @@ export function output(seq: number, text: string, target = 'stdout') {
 }
 
 export const startFrame = { type: 'start', pid: processId };
-export const exitFrame = { type: 'exit', exitCode: 7 };
+export const exitFrame = { type: 'exit', exitCode: 7, timedOut: false };

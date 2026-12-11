@@ -45,7 +45,7 @@ void test('exec resumes split UTF-8 after both the stream and the first recovery
     pid: processId,
     exitCode: 7,
     signal: null,
-    timedOut: false,
+    timedOut: null,
     stdout: '€',
     stderr: 'error',
     truncated: false,
@@ -62,7 +62,8 @@ void test('exec resumes split UTF-8 after both the stream and the first recovery
       .map(call => call.url.searchParams.get('from')),
     ['1', '1', '3']
   );
-  assert.ok(calls.slice(1).every(call => call.signal === calls[1]?.signal));
+  assert.ok(calls[1]?.operationSignal);
+  assert.ok(calls.slice(1).every(call => call.operationSignal === calls[1]?.operationSignal));
 });
 
 void test('an HTTP 200 without exit recovers via JSON output and confirmed terminal process status', async () => {
@@ -110,6 +111,41 @@ void test('exec retries admission with the same idempotency key when a 200 has n
   assert.equal((await box.exec(['test'], { pollIntervalMs: 1 })).exitCode, 7);
   assert.equal(calls[1]?.headers.get('idempotency-key'), calls[2]?.headers.get('idempotency-key'));
   assert.equal(calls[1]?.body, calls[2]?.body);
+});
+
+void test('exec rejects an oversized process chunk during JSON recovery', async () => {
+  const oversized = { ...chunk(0, ''), data: 'A'.repeat(4 * Math.ceil((1024 * 1024) / 3) + 4) };
+  const { client } = mock(call => {
+    if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+    if (call.method === 'POST') return stream([startFrame]);
+    return Response.json({ chunks: [oversized] });
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.exec(['test']), {
+    code: 'invalid_response',
+    message: 'The process output chunk is too large.',
+  });
+});
+
+void test('exec with no admission receipt stops replaying and reports a non-retryable error', async () => {
+  const { client, calls } = mock(call =>
+    call.method === 'GET' ? Response.json(sandbox) : stream([])
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.exec(['test'], { pollIntervalMs: 1 }), {
+    code: 'exec_result_missing',
+    retryable: false,
+  });
+  assert.equal(calls.length, 4);
+  assert.equal(new Set(calls.slice(1).map(call => call.headers.get('idempotency-key'))).size, 1);
+});
+
+void test('process input and poll interval errors reject asynchronously', async () => {
+  const { client, calls } = mock(() => Response.json(sandbox));
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.exec(['test'], { pollIntervalMs: 0 }), { code: 'invalid_option' });
+  await assert.rejects(box.processes.create({ argv: [] }), { code: 'invalid_option' });
+  assert.equal(calls.length, 1);
 });
 
 void test('an explicit null exit without a signal or timeout is an error', async () => {
@@ -171,7 +207,7 @@ void test('process creation replays the same request after the response body dis
   assert.ok(initial?.headers.get('idempotency-key'));
   assert.equal(replay?.headers.get('idempotency-key'), initial.headers.get('idempotency-key'));
   assert.equal(replay?.body, initial.body);
-  assert.equal(replay?.signal, initial.signal);
+  assert.equal(replay?.operationSignal, initial.operationSignal);
 });
 
 void test('process creation does not retry malformed JSON or a schema mismatch', async () => {

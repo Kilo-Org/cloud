@@ -4,6 +4,11 @@ import { z } from 'zod';
 import { runCli } from '../../../../packages/sandbox-sdk/src/cli.js';
 import { routes } from '../../../../packages/sandbox-sdk/src/endpoints.js';
 import {
+  bufferBody,
+  maxJsonBytes,
+  within,
+} from '../../../../packages/sandbox-sdk/src/transport.js';
+import {
   createClient,
   SandboxError,
   sandboxScopes,
@@ -29,9 +34,12 @@ function routeKey(method: string, path: string) {
 }
 
 async function verifyOpenApi(url: string, localFetch: typeof fetch) {
-  const response = await localFetch(new URL('/v1/openapi.json', url));
-  assert.equal(response.status, 200);
-  const document = documentSchema.parse(await response.json());
+  const document = await within({ timeoutMs: 15_000 }, async op => {
+    const response = await localFetch(new URL('/v1/openapi.json', url), { signal: op.signal });
+    assert.equal(response.status, 200);
+    const body = await bufferBody(op, response.body, maxJsonBytes);
+    return documentSchema.parse(JSON.parse(await op.run(() => body.text())));
+  });
   assert.equal(document.openapi, '3.1.0');
   const operations = new Map(
     Object.entries(document.paths).flatMap(([path, methods]) =>
@@ -81,11 +89,34 @@ async function waitForDeletion(getSandbox: () => Promise<unknown>) {
       await getSandbox();
     } catch (error) {
       if (isNotFound(error)) return;
-      if (!(error instanceof SandboxError) || error.code !== 'workspace_deleting') throw error;
+      if (
+        !(error instanceof SandboxError) ||
+        !(error.retryable || ['workspace_deleting', 'deadline_exceeded'].includes(error.code))
+      ) {
+        throw error;
+      }
     }
     assert.ok(Date.now() < deadline, 'Sandbox deletion did not complete.');
     await delay(1_000);
   }
+}
+
+async function withCleanup(
+  resource: string,
+  verify: () => Promise<void>,
+  cleanup: () => Promise<void>
+) {
+  const result = await verify().then(
+    () => ({ ok: true as const }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  try {
+    await cleanup();
+  } catch (error) {
+    console.error(`Local ${resource} cleanup failed.`);
+    if (result.ok) throw error;
+  }
+  if (!result.ok) throw result.error;
 }
 
 async function main() {
@@ -115,104 +146,131 @@ async function main() {
   assert.equal(identity.scope, sandboxScopes.use);
   assert.equal(identity.sandboxApiEnabled, true);
   const sandbox = await use.sandboxes.create({ provider: 'kilo-managed' }, { timeoutMs: 120_000 });
-  try {
-    await sandbox.waitReady({ timeoutMs: 120_000 });
-    const sentinel = 'sandbox sdk fixture\n';
-    await sandbox.files.write('factory-fixture.txt', sentinel);
-    assert.equal(await sandbox.files.readText('factory-fixture.txt'), sentinel);
-    assert.ok(
-      (await sandbox.files.list()).entries.some(file => file.name === 'factory-fixture.txt')
-    );
-    let streamed = '';
-    const result = await sandbox.exec(['cat', 'factory-fixture.txt'], {
-      onOutput(stream, text) {
-        if (stream === 'stdout') streamed += text;
-      },
-    });
-    assert.equal(result.exitCode, 0);
-    assert.equal(result.stdout, sentinel);
-    assert.equal(streamed, sentinel);
-    assert.deepEqual(result.outputGaps, []);
-    console.log(
-      'One use PAT created a sandbox, round-tripped a file and streamed exec output with exit 0.'
-    );
-
-    let stdout = '';
-    const cliExit = await runCli(
-      ['sandbox', 'files', 'get', sandbox.id, 'factory-fixture.txt', '--json'],
-      {
-        env: { KILO_SANDBOX_URL: url.href, KILO_SANDBOX_TOKEN: credentials[sandboxScopes.use] },
-        fetch: localFetch,
-        signal: AbortSignal.timeout(30_000),
-        stdout(value) {
-          stdout += value.toString();
-        },
-        stderr() {
-          throw new Error('The CLI wrote to stderr.');
-        },
-      }
-    );
-    assert.equal(cliExit, 0);
-    const returned = z
-      .object({ encoding: z.literal('base64'), data: z.string() })
-      .parse(JSON.parse(stdout));
-    assert.equal(Buffer.from(returned.data, 'base64').toString(), sentinel);
-    console.log('The CLI returned the same file bytes as base64 JSON.');
-
-    const model = 'kilo/fake-deterministic';
-    const { chat, initialTurn } = await sandbox.chats.create({
-      model,
-      prompt: 'hello from the sandbox SDK factory test',
-    });
-    assert.ok(initialTurn.messageId, 'The first turn must have a message ID.');
-    const turn = await chat.waitTurn(initialTurn.messageId, { timeoutMs: 180_000 });
-    assert.equal(turn.status, 'completed');
-    assert.ok(turn.assistant?.text?.includes('hello from the sandbox SDK factory test'));
-    assert.ok((await chat.digest(initialTurn.messageId)).text.includes(turn.assistant.text));
-    assert.ok((await sandbox.chats.list()).items.some(item => item.id === chat.id));
-    assert.ok((await use.chats.list()).items.some(item => item.id === chat.id));
-    const events = [];
-    for await (const item of chat.events({ limit: 2 })) events.push(item);
-    assert.ok(events.length > 0);
-    console.log('The fake-model turn completed. The SDK read its digest, events and chat lists.');
-
-    const seen = new Set<SandboxV1Scope>();
-    const scoped = createClient({
-      url: url.href,
-      fetch: localFetch,
-      token(scope) {
-        seen.add(scope);
-        return credentials[scope];
-      },
-    });
-    assert.equal((await scoped.me()).scope, sandboxScopes.read);
-    assert.equal(
-      await (await scoped.sandboxes.get(sandbox.id)).files.readText('factory-fixture.txt'),
-      sentinel
-    );
-    assert.ok(Array.isArray((await scoped.environments.list()).items));
-    const profile = await scoped.profiles.create({ name: 'Sandbox SDK Factory' });
-    try {
-      assert.ok((await scoped.profiles.list()).items.some(item => item.id === profile.id));
-      assert.equal((await scoped.profiles.get(profile.id)).name, 'Sandbox SDK Factory');
-      assert.equal(
-        (await scoped.profiles.update(profile.id, { description: 'local fixture' })).success,
-        true
+  await withCleanup(
+    'sandbox',
+    async () => {
+      await sandbox.waitReady({ timeoutMs: 120_000 });
+      const sentinel = 'sandbox sdk fixture\n';
+      await sandbox.files.write('factory-fixture.txt', sentinel);
+      assert.equal(await sandbox.files.readText('factory-fixture.txt'), sentinel);
+      assert.ok(
+        (await sandbox.files.list()).entries.some(file => file.name === 'factory-fixture.txt')
       );
-      assert.equal((await scoped.profiles.get(profile.id)).description, 'local fixture');
-    } finally {
-      assert.equal((await scoped.profiles.delete(profile.id)).success, true);
+      let streamed = '';
+      const result = await sandbox.exec(['cat', 'factory-fixture.txt'], {
+        onOutput(stream, text) {
+          if (stream === 'stdout') streamed += text;
+        },
+      });
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.stdout, sentinel);
+      assert.equal(streamed, sentinel);
+      assert.deepEqual(result.outputGaps, []);
+      console.log(
+        'One use PAT created a sandbox, round-tripped a file and streamed exec output with exit 0.'
+      );
+
+      let stdout = '';
+      const cliExit = await runCli(
+        ['sandbox', 'files', 'get', sandbox.id, 'factory-fixture.txt', '--json'],
+        {
+          env: { KILO_SANDBOX_URL: url.href, KILO_SANDBOX_TOKEN: credentials[sandboxScopes.use] },
+          fetch: localFetch,
+          signal: AbortSignal.timeout(30_000),
+          stdout(value) {
+            stdout += value.toString();
+          },
+          stderr() {
+            throw new Error('The CLI wrote to stderr.');
+          },
+        }
+      );
+      assert.equal(cliExit, 0);
+      const returned = z
+        .object({ encoding: z.literal('base64'), data: z.string() })
+        .parse(JSON.parse(stdout));
+      assert.equal(Buffer.from(returned.data, 'base64').toString(), sentinel);
+      console.log('The CLI returned the same file bytes as base64 JSON.');
+
+      const model = 'kilo/fake-deterministic';
+      const { chat, initialTurn } = await sandbox.chats.create({
+        model,
+        prompt: 'hello from the sandbox SDK factory test',
+      });
+      assert.ok(initialTurn.messageId, 'The first turn must have a message ID.');
+      const turn = await chat.waitTurn(initialTurn.messageId, { timeoutMs: 180_000 });
+      assert.equal(turn.status, 'completed');
+      assert.ok(turn.assistant?.text?.includes('hello from the sandbox SDK factory test'));
+      assert.ok((await chat.digest(initialTurn.messageId)).text.includes(turn.assistant.text));
+      assert.ok((await sandbox.chats.list()).items.some(item => item.id === chat.id));
+      assert.ok((await use.chats.list()).items.some(item => item.id === chat.id));
+      const events = [];
+      for await (const item of chat.events({ limit: 2, timeoutMs: 15_000 })) {
+        assert.ok(events.length < 256, 'The fixture returned too many events.');
+        events.push(item);
+      }
+      const completion = `terminal-message/${initialTurn.messageId}`;
+      const terminal = events.filter(item => item.entityId === completion);
+      assert.deepEqual(
+        terminal.map(item => item.type),
+        ['cloud.message.completed']
+      );
+      assert.equal(new Set(events.map(item => JSON.stringify(item))).size, events.length);
+      console.log('The fake-model turn completed. The SDK read its digest, events and chat lists.');
+
+      const seen = new Set<SandboxV1Scope>();
+      const scoped = createClient({
+        url: url.href,
+        fetch: localFetch,
+        token(scope) {
+          seen.add(scope);
+          return credentials[scope];
+        },
+      });
+      assert.equal((await scoped.me()).scope, sandboxScopes.read);
+      assert.equal(
+        await (await scoped.sandboxes.get(sandbox.id)).files.readText('factory-fixture.txt'),
+        sentinel
+      );
+      assert.ok(Array.isArray((await scoped.environments.list()).items));
+      const profile = await scoped.profiles.create({ name: 'Sandbox SDK Factory' });
+      await withCleanup(
+        'profile',
+        async () => {
+          assert.ok((await scoped.profiles.list()).items.some(item => item.id === profile.id));
+          assert.equal((await scoped.profiles.get(profile.id)).name, 'Sandbox SDK Factory');
+          assert.equal(
+            (await scoped.profiles.update(profile.id, { description: 'local fixture' })).success,
+            true
+          );
+          assert.equal((await scoped.profiles.get(profile.id)).description, 'local fixture');
+        },
+        async () => {
+          assert.equal(
+            (await scoped.profiles.delete(profile.id, { timeoutMs: 15_000 })).success,
+            true
+          );
+          await assert.rejects(scoped.profiles.get(profile.id, { timeoutMs: 5_000 }), isNotFound);
+        }
+      );
+      assert.deepEqual([...seen].sort(), Object.values(sandboxScopes).sort());
+      console.log('The resolver used read, use and config PATs and completed profile CRUD.');
+    },
+    async () => {
+      try {
+        await sandbox.delete({ timeoutMs: 15_000 });
+      } catch (error) {
+        if (
+          !(error instanceof SandboxError) ||
+          !['network_error', 'deadline_exceeded'].includes(error.code)
+        )
+          throw error;
+        console.error('Sandbox DELETE outcome is unknown. Checking whether deletion completed.');
+      }
+      await waitForDeletion(() => use.sandboxes.get(sandbox.id, { timeoutMs: 5_000 }));
+      console.log('The use PAT deleted the sandbox. A subsequent GET returned 404.');
     }
-    await assert.rejects(scoped.profiles.get(profile.id), isNotFound);
-    assert.deepEqual([...seen].sort(), Object.values(sandboxScopes).sort());
-    console.log(
-      'The resolver used read, use and config PATs for their scopes and completed profile CRUD.'
-    );
-  } finally {
-    await sandbox.delete();
-    await waitForDeletion(() => use.sandboxes.get(sandbox.id, { timeoutMs: 5_000 }));
-    console.log('The use PAT deleted the sandbox. A subsequent GET returned 404.');
-  }
+  );
 }
 
 try {

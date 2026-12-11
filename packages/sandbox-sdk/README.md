@@ -35,11 +35,16 @@ Most operations accept `signal` and `timeoutMs`. One deadline covers sandbox
 startup, polling, and the replay of a request that the API refused before
 dispatch. Uploads accept text, bytes, blobs, and streams up to 10 MiB. The SDK
 buffers streams before uploading so it can replay the same bytes after startup.
+File and change-file downloads are limited to 10 MiB. JSON API responses are
+limited to 16 MiB.
 
 Exec retries admission with the same idempotency key. If the response stream
 drops, it reads the durable JSON output page from the next output sequence. The result keeps up to 1 MiB
 each of stdout and stderr. Use `onOutput` to receive all available output.
 Check `truncated` and `outputGaps` to see what the returned result omits.
+If polling recovers the remote exit status after a disconnect, `timedOut` is
+`null` because the process record omits the timeout flag. When exec cannot
+confirm admission, reuse the original idempotency key to retry the same command.
 Canceling the SDK request stops the wait. Use `spawn` and the returned
 process handle to signal a durable process.
 
@@ -47,7 +52,10 @@ Supply a model when creating a chat or sending a message. Use
 `chat.waitTurn(messageId)` to wait for a turn result. Use `chat.events`
 to drain the event feed or follow it until the chat is idle. An expired cursor
 raises `SandboxError` with code `cursor_expired`. Its `details.cursor` is the
-server's replacement cursor.
+server's replacement cursor. An abort or deadline error carries the cursor of
+the last fully consumed page in `details.cursor`. Resuming at that cursor can
+repeat events from a partially consumed page. An early iterator break returns
+normally.
 
 Use `sandbox.changes()` to list captured file revisions. Pass a file's path,
 revision, and scope to `sandbox.changeFile(path, revision, { scope })`.

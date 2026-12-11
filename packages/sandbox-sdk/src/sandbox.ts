@@ -1,6 +1,6 @@
 import { chatCollection } from './chat.js';
 import { routes } from './endpoints.js';
-import { fileCollection } from './files.js';
+import { bufferFile, fileCollection } from './files.js';
 import { execute, processCollection, processHandle } from './process.js';
 import { sandboxReadiness } from './readiness.js';
 import { pollInterval, validateInput, within, type Transport } from './transport.js';
@@ -88,7 +88,8 @@ export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
           query: { path, revision, scope: options.scope },
           accept: 'application/octet-stream',
         });
-        return new Uint8Array(await op.run(() => response.arrayBuffer()));
+        const body = await bufferFile(op, response);
+        return new Uint8Array(await op.run(() => body.arrayBuffer()));
       });
     },
     audit(options: PageQuery & RequestOptions = {}) {

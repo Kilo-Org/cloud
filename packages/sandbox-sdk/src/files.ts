@@ -1,5 +1,5 @@
 import { routes } from './endpoints.js';
-import { SandboxError, within, type Operation, type Transport } from './transport.js';
+import { SandboxError, bufferBody, within, type Operation, type Transport } from './transport.js';
 import { wire, type FileListQuery, type FileWriteQuery, type RequestOptions } from './types.js';
 
 const maxFileBytes = 10 * 1024 * 1024;
@@ -14,24 +14,7 @@ function tooLarge(): never {
 }
 
 async function bufferUpload(op: Operation, content: FileContent): Promise<Blob> {
-  if (content instanceof ReadableStream) {
-    const reader = content.getReader();
-    const chunks: ArrayBuffer[] = [];
-    let length = 0;
-    try {
-      for (;;) {
-        const part = await op.run(() => reader.read());
-        if (part.done) break;
-        length += part.value.byteLength;
-        if (length > maxFileBytes) tooLarge();
-        chunks.push(Uint8Array.from(part.value).buffer);
-      }
-    } finally {
-      void reader.cancel().catch(() => undefined);
-      reader.releaseLock();
-    }
-    return new Blob(chunks);
-  }
+  if (content instanceof ReadableStream) return bufferBody(op, content, maxFileBytes);
   if (
     typeof content !== 'string' &&
     !(content instanceof Blob) &&
@@ -44,6 +27,10 @@ async function bufferUpload(op: Operation, content: FileContent): Promise<Blob> 
       : new Blob([content instanceof Uint8Array ? Uint8Array.from(content).buffer : content]);
   if (blob.size > maxFileBytes) tooLarge();
   return blob;
+}
+
+export function bufferFile(op: Operation, response: Response): Promise<Blob> {
+  return bufferBody(op, response.body, maxFileBytes);
 }
 
 export function fileCollection(
@@ -67,8 +54,9 @@ export function fileCollection(
           accept: 'application/octet-stream',
         })
       );
-      if (format === 'text') return op.run(() => response.text());
-      return new Uint8Array(await op.run(() => response.arrayBuffer()));
+      const body = await bufferFile(op, response);
+      if (format === 'text') return op.run(() => body.text());
+      return new Uint8Array(await op.run(() => body.arrayBuffer()));
     });
   }
   return {
@@ -101,7 +89,7 @@ export function fileCollection(
         const response = await ready(op, () =>
           transport.request(op, routes.fileRemove, { params, query: { path } })
         );
-        await response.body?.cancel();
+        await op.run(() => response.body?.cancel()).catch(() => undefined);
       });
     },
   };

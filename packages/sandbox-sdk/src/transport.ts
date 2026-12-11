@@ -137,6 +137,37 @@ export async function within<T>(
   }
 }
 
+export const maxJsonBytes = 16 * 1024 * 1024;
+
+export async function bufferBody(
+  op: Operation,
+  body: ReadableStream<Uint8Array> | null,
+  limit: number
+): Promise<Blob> {
+  if (!body) return new Blob();
+  const reader = body.getReader();
+  const parts: ArrayBuffer[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const part = await op.run(() => reader.read());
+      if (part.done) return new Blob(parts);
+      bytes += part.value.byteLength;
+      if (bytes > limit) {
+        throw new SandboxError(
+          'The body exceeds the size limit.',
+          'PayloadTooLarge',
+          'payload_too_large'
+        );
+      }
+      parts.push(Uint8Array.from(part.value).buffer);
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export function pollInterval(value = 1_000): number {
   if (!Number.isFinite(value) || value <= 0) invalidOption('pollIntervalMs must be positive.');
   return value;
@@ -186,7 +217,8 @@ function retryDelay(header: string | null): number | undefined {
 async function httpError(response: Response, op: Operation): Promise<SandboxError> {
   let value: unknown;
   try {
-    value = await op.run(() => response.json());
+    const body = await bufferBody(op, response.body, maxJsonBytes);
+    value = JSON.parse(await op.run(() => body.text()));
   } catch {
     op.signal.throwIfAborted();
   }
@@ -345,9 +377,11 @@ async function readJson<Schema extends z.ZodType>(
   if (response.status === 204) return parseResponse(schema, undefined);
   let text: string;
   try {
-    text = await op.run(() => response.text());
-  } catch {
+    const body = await bufferBody(op, response.body, maxJsonBytes);
+    text = await op.run(() => body.text());
+  } catch (error) {
     op.signal.throwIfAborted();
+    if (error instanceof SandboxError && error.code === 'payload_too_large') throw error;
     throw new SandboxError(
       'The sandbox API response body could not be read.',
       'Unavailable',

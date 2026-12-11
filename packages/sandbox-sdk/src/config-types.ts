@@ -36,7 +36,8 @@ const networkSecretStoredPolicySchema = z.object({
   allowedHosts: z.array(z.string().min(1).max(253)).min(1).max(NETWORK_SECRET_LIMITS.MAX_HOSTS),
   locations: z.array(z.literal('header')).length(1).default(['header']),
 });
-const networkSecretPolicySchema = networkSecretStoredPolicySchema.extend({
+const networkSecretPolicySchema = z.strictObject({
+  ...networkSecretStoredPolicySchema.shape,
   allowedHosts: z.array(egressDomainSchema).min(1).max(NETWORK_SECRET_LIMITS.MAX_HOSTS),
 });
 const networkSecretInputSchema = networkSecretPolicySchema.extend({
@@ -45,7 +46,7 @@ const networkSecretInputSchema = networkSecretPolicySchema.extend({
 });
 const networkSecretChangeSchema = z.union([
   networkSecretInputSchema,
-  z.object({ key: z.string().min(1).max(128), delete: z.literal(true) }),
+  z.strictObject({ key: z.string().min(1).max(128), delete: z.literal(true) }),
 ]);
 const repoFullName = z.string();
 const environmentRepositoryEntrySchema = z.discriminatedUnion('platform', [
@@ -59,10 +60,10 @@ const environmentRepositoryEntrySchema = z.discriminatedUnion('platform', [
   }),
 ]);
 
-const environmentEgressPolicySchema = z.object({
+const environmentEgressPolicy = {
   egressMode: egressModeSchema.optional(),
   egressAllowlist: z.array(egressDomainSchema).max(100).optional(),
-});
+};
 
 const environmentNameSchema = z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH);
 
@@ -77,10 +78,9 @@ const environmentPlainVarsSchema = z
     message: `Maximum ${ENVIRONMENT_LIMITS.MAX_VARS} variables and secrets allowed`,
   });
 
-const environmentSecretsSchema = z.record(
-  environmentKeySchema,
-  z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH)
-);
+const environmentSecretsSchema = z
+  .record(environmentKeySchema, z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH))
+  .refine(vars => Object.keys(vars).length <= ENVIRONMENT_LIMITS.MAX_VARS);
 
 const environmentCommandsSchema = z
   .array(setupScriptSchema.min(1))
@@ -90,11 +90,11 @@ const environmentCommandsSchema = z
 const environmentSecretChangesSchema = z
   .array(
     z.union([
-      z.object({
+      z.strictObject({
         key: environmentKeySchema,
         value: z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH),
       }),
-      z.object({ key: environmentKeySchema, delete: z.literal(true) }),
+      z.strictObject({ key: environmentKeySchema, delete: z.literal(true) }),
     ])
   )
   .max(2 * ENVIRONMENT_LIMITS.MAX_VARS);
@@ -105,9 +105,9 @@ const environmentRequiredHostsSchema = z.array(egressDomainSchema).max(ENVIRONME
 
 /** One repository selected by a caller. GitLab names a project path, not a clone URL. */
 const environmentRepositorySelectionSchema = z.discriminatedUnion('platform', [
-  z.object({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
-  z.object({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
-  z.object({
+  z.strictObject({ platform: z.literal('github'), fullName: z.string().min(1).max(500) }),
+  z.strictObject({ platform: z.literal('gitlab'), projectPath: z.string().min(1).max(500) }),
+  z.strictObject({
     platform: z.literal('bitbucket'),
     fullName: z.string().min(1).max(500),
     workspaceUuid: z.uuid(),
@@ -120,42 +120,40 @@ const environmentRepositorySelectionListSchema = z
   .min(1)
   .max(100);
 
-const createEnvironmentBodySchema = z
-  .object({
-    name: environmentNameSchema,
-    /** One repository: a V1 environment. */
-    repository: environmentRepositorySelectionSchema.optional(),
-    /** One or more repositories: a V2 environment. */
-    repositories: environmentRepositorySelectionListSchema.optional(),
-    plainVars: environmentPlainVarsSchema.optional(),
-    secrets: environmentSecretsSchema.optional(),
-    networkSecrets: z
-      .array(networkSecretInputSchema)
-      .max(NETWORK_SECRET_LIMITS.MAX_SECRETS)
-      .optional(),
-    commands: environmentCommandsSchema.optional(),
-    startCommands: environmentCommandsSchema.optional(),
-    sandboxAllocation: environmentSandboxAllocationSchema.optional(),
-  })
-  .and(environmentEgressPolicySchema);
+const createEnvironmentBodySchema = z.strictObject({
+  ...environmentEgressPolicy,
+  name: environmentNameSchema,
+  /** One repository: a V1 environment. */
+  repository: environmentRepositorySelectionSchema.optional(),
+  /** One or more repositories: a V2 environment. */
+  repositories: environmentRepositorySelectionListSchema.optional(),
+  plainVars: environmentPlainVarsSchema.optional(),
+  secrets: environmentSecretsSchema.optional(),
+  networkSecrets: z
+    .array(networkSecretInputSchema)
+    .max(NETWORK_SECRET_LIMITS.MAX_SECRETS)
+    .optional(),
+  commands: environmentCommandsSchema.optional(),
+  startCommands: environmentCommandsSchema.optional(),
+  sandboxAllocation: environmentSandboxAllocationSchema.optional(),
+});
 
-const updateEnvironmentBodySchema = z
-  .object({
-    name: environmentNameSchema.optional(),
-    /** Replaces repositories, converting older environments when needed. */
-    repositories: environmentRepositorySelectionListSchema.optional(),
-    plainVars: environmentPlainVarsSchema.optional(),
-    secrets: environmentSecretChangesSchema.optional(),
-    networkSecrets: z
-      .array(networkSecretChangeSchema)
-      .max(2 * NETWORK_SECRET_LIMITS.MAX_SECRETS)
-      .optional(),
-    commands: environmentCommandsSchema.optional(),
-    startCommands: environmentCommandsSchema.optional(),
-    sandboxAllocation: environmentSandboxAllocationSchema.optional(),
-    requiredHosts: environmentRequiredHostsSchema.optional(),
-  })
-  .and(environmentEgressPolicySchema);
+const updateEnvironmentBodySchema = z.strictObject({
+  ...environmentEgressPolicy,
+  name: environmentNameSchema.optional(),
+  /** Replaces repositories, converting older environments when needed. */
+  repositories: environmentRepositorySelectionListSchema.optional(),
+  plainVars: environmentPlainVarsSchema.optional(),
+  secrets: environmentSecretChangesSchema.optional(),
+  networkSecrets: z
+    .array(networkSecretChangeSchema)
+    .max(2 * NETWORK_SECRET_LIMITS.MAX_SECRETS)
+    .optional(),
+  commands: environmentCommandsSchema.optional(),
+  startCommands: environmentCommandsSchema.optional(),
+  sandboxAllocation: environmentSandboxAllocationSchema.optional(),
+  requiredHosts: environmentRequiredHostsSchema.optional(),
+});
 
 const environmentPlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']);
 
@@ -236,7 +234,7 @@ const updateEnvironmentResponseSchema = z.object({
 });
 
 /** A build request names the saved revision it was prepared from. */
-const requestEnvironmentBuildBodySchema = z.object({
+const requestEnvironmentBuildBodySchema = z.strictObject({
   expectedRevision: z.number().int().positive(),
 });
 
@@ -245,7 +243,7 @@ const requestEnvironmentBuildBodySchema = z.object({
 const profileNameSchema = z.string().min(1).max(100);
 const profileDescriptionSchema = z.string().max(500);
 
-const profileVarInputSchema = z.object({
+const profileVarInputSchema = z.strictObject({
   key: z.string().min(1).max(256),
   value: z.string().max(10000),
   isSecret: z.boolean(),
@@ -262,7 +260,7 @@ const profileCommandsInputSchema = z
     { message: `Profiles are limited to ${MAX_PROFILE_COMMANDS} setup commands` }
   );
 
-const createProfileBodySchema = z.object({
+const createProfileBodySchema = z.strictObject({
   name: profileNameSchema,
   description: profileDescriptionSchema.optional(),
   vars: z.array(profileVarInputSchema).max(MAX_PROFILE_VARS).optional(),
@@ -270,7 +268,7 @@ const createProfileBodySchema = z.object({
   setAsDefault: z.boolean().optional(),
 });
 
-const updateProfileBodySchema = z.object({
+const updateProfileBodySchema = z.strictObject({
   name: profileNameSchema.optional(),
   description: profileDescriptionSchema.optional(),
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createPublicKey, verify } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runCli } from '../src/cli.js';
+import { connect, connection } from '../src/credentials.js';
 import { sandboxScopes } from '../src/index.js';
 import {
   api,
@@ -89,6 +90,53 @@ void test('CLI puts typed JSON errors on stderr and uses separate usage and serv
   assert.deepEqual(invalid.stdout, []);
   assert.equal(JSON.parse(invalid.stderr.join('')).error.code, 'usage_error');
   assert.equal(calls.length, 1);
+});
+
+void test('CLI help accepts operands and leaves the API untouched', async () => {
+  const { fetch, calls } = mock(() => fail(400, 'unexpected'));
+  const command = cli(fetch);
+  assert.equal(await command.run(['exec', 'sandbox-1', '--help']), 0);
+  assert.match(command.stdout.join(''), /kilo sandbox exec/);
+  assert.equal(calls.length, 0);
+});
+
+void test('CLI reports local --input failures and rejects conflicting create flags', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'sandbox-sdk-test-'));
+  try {
+    const { fetch, calls } = mock(() => fail(400, 'unexpected'));
+    const large = join(home, 'large.json');
+    await writeFile(large, ' '.repeat(1024 * 1024 + 1));
+    for (const [flags, message] of [
+      [['--input', join(home, 'missing.json')], /Could not open/],
+      [['--input', large], /at most 1 MiB/],
+      [['--input', large, '--label', 'fixture'], /cannot be combined/],
+    ] as const) {
+      const command = cli(fetch);
+      assert.equal(await command.run(['create', ...flags]), 2);
+      assert.match(command.stderr.join(''), message);
+    }
+    assert.equal(calls.length, 0);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+void test('CLI login maps a non-JSON issuer response to a typed error', async () => {
+  const { fetch } = mock(() => new Response('<html>Fixture unavailable</html>', { status: 503 }));
+  const command = cli(fetch, { KILO_SANDBOX_ISSUER: 'https://login.example.com' });
+  assert.equal(await command.run(['login', '--json']), 1);
+  const result = JSON.parse(command.stderr.join(''));
+  assert.equal(result.error.code, 'invalid_oauth_response');
+  assert.equal(result.error.status, 503);
+});
+
+void test('human exec returns 124 for a streamed timeout', async () => {
+  const { fetch } = mock(call =>
+    call.url.pathname === sandboxPath
+      ? Response.json(sandbox)
+      : stream([startFrame, { type: 'exit', exitCode: null, signal: 'SIGKILL', timedOut: true }])
+  );
+  assert.equal(await cli(fetch).run(['exec', 'sandbox-1', '--', 'test']), 124);
 });
 
 void test('cleanup commands use the supplied ID even when metadata reads are refused', async t => {
@@ -245,7 +293,10 @@ void test('device login stores one private grant and refreshes separate use and 
       organizationId: null,
     });
     assert.match(login.stderr.join(''), /CODE-TEST/);
-    assert.doesNotMatch(login.stdout.join('') + login.stderr.join(''), /fixture-(device|refresh)/);
+    assert.doesNotMatch(
+      login.stdout.join('') + login.stderr.join(''),
+      /fixture-(device|refresh|cloud-agent-next:sandboxes\.v1\.)/
+    );
     const path = join(home, 'kilo', 'sandbox-credentials.json');
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     assert.equal(JSON.parse(await readFile(path, 'utf8')).refreshToken, 'fixture-refresh');
@@ -268,6 +319,12 @@ void test('device login stores one private grant and refreshes separate use and 
         .map(call => call.headers.get('authorization')),
       [`Bearer fixture-${sandboxScopes.use}`, `Bearer fixture-${sandboxScopes.config}`]
     );
+    const beforeConcurrent = oauth.length;
+    const client = await connect(
+      connection({ ...env, KILO_SANDBOX_URL: api }, { fetch, signal: new AbortController().signal })
+    );
+    await Promise.all([client.me(), client.me()]);
+    assert.equal(oauth.length - beforeConcurrent, 1);
     const proofIds = new Set<string>();
     const publicKeys = new Set<string>();
     for (const request of oauth.slice(1)) {
@@ -291,7 +348,7 @@ void test('device login stores one private grant and refreshes separate use and 
       proofIds.add(jti);
       publicKeys.add(JSON.stringify(jwk));
     }
-    assert.equal(proofIds.size, 3);
+    assert.equal(proofIds.size, 4);
     assert.equal(publicKeys.size, 1);
   } finally {
     await rm(home, { recursive: true, force: true });

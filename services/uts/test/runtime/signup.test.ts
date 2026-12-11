@@ -91,6 +91,7 @@ function methodsWith(
     ssoDispatchOf: unexpected,
     ssoConnectionCard: unexpected,
     readFlow: implementation.readFlow ?? unexpected,
+    consumeFlow: unexpected,
     completeFlow: unexpected,
     localSignInOwner: implementation.localSignInOwner ?? unexpected,
     startEmail: unexpected,
@@ -103,6 +104,9 @@ function methodsWith(
       calls.push({ method: 'readSignUp', input: { id, cookieHash } });
       if (implementation.readSignUp === undefined) throw new Error('unexpected readSignUp call');
       return await implementation.readSignUp(id, cookieHash);
+    },
+    consumeSignUp: async (id, cookieHash) => {
+      calls.push({ method: 'consumeSignUp', input: { id, cookieHash } });
     },
     completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };

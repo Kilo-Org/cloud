@@ -79,6 +79,7 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
     ssoDispatchOf: recorded('ssoDispatchOf', calls, implementation.ssoDispatchOf),
     ssoConnectionCard: recorded('ssoConnectionCard', calls, implementation.ssoConnectionCard),
     readFlow: recorded('readFlow', calls, implementation.readFlow),
+    consumeFlow: recorded('consumeFlow', calls, implementation.consumeFlow),
     completeFlow: recorded('completeFlow', calls, implementation.completeFlow),
     localSignInOwner: recorded('localSignInOwner', calls, implementation.localSignInOwner),
     startEmail: recorded('startEmail', calls, implementation.startEmail),
@@ -88,6 +89,7 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
     readEmailLink: recorded('readEmailLink', calls, implementation.readEmailLink),
     beginSignUp: recorded('beginSignUp', calls, implementation.beginSignUp),
     readSignUp: recorded('readSignUp', calls, implementation.readSignUp),
+    consumeSignUp: recorded('consumeSignUp', calls, implementation.consumeSignUp),
     completeSignUp: recorded('completeSignUp', calls, implementation.completeSignUp),
   };
   return { store: work => work(store), calls };

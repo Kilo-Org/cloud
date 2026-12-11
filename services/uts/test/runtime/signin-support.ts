@@ -120,6 +120,7 @@ export function ssoStartMethods(
     ssoDispatchOf: async () => 'none',
     ssoConnectionCard: unexpected,
     readFlow: unexpected,
+    consumeFlow: unexpected,
     completeFlow: unexpected,
     localSignInOwner: unexpected,
     startEmail: unexpected,
@@ -129,6 +130,7 @@ export function ssoStartMethods(
     readEmailLink: unexpected,
     beginSignUp: unexpected,
     readSignUp: unexpected,
+    consumeSignUp: unexpected,
     completeSignUp: unexpected,
   };
   return {

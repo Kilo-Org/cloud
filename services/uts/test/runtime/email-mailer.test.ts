@@ -66,6 +66,7 @@ function storeRecording(withCode = true) {
     ssoDispatchOf: unexpected,
     ssoConnectionCard: unexpected,
     readFlow: unexpected,
+    consumeFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,
     completeFlow: unexpected,
@@ -73,6 +74,7 @@ function storeRecording(withCode = true) {
     completeEmailLink: unexpected,
     beginSignUp: unexpected,
     readSignUp: unexpected,
+    consumeSignUp: unexpected,
     completeSignUp: unexpected,
     startEmail: async () => {
       calls.push('startEmail');

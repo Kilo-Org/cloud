@@ -357,6 +357,11 @@ function methodsWith(
       (async () => {
         throw new Error('unexpected readFlow call');
       }),
+    consumeFlow: async (stateHash, binderHash, provider) => {
+      calls.push({ method: 'consumeFlow', input: { stateHash, binderHash, provider } });
+      if (implementation.consumeFlow === undefined) throw new Error('unexpected consumeFlow call');
+      await implementation.consumeFlow(stateHash, binderHash, provider);
+    },
     // A callback compares a renewal's bound session with this read; the default finds none.
     readRenewalSession: implementation.readRenewalSession ?? (async () => null),
     completeFlow: record('completeFlow', implementation.completeFlow),
@@ -375,6 +380,9 @@ function methodsWith(
       calls.push({ method: 'readSignUp', input: { id, cookieHash } });
       if (implementation.readSignUp === undefined) throw new Error('unexpected readSignUp call');
       return await implementation.readSignUp(id, cookieHash);
+    },
+    consumeSignUp: async (id, cookieHash) => {
+      calls.push({ method: 'consumeSignUp', input: { id, cookieHash } });
     },
     completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };

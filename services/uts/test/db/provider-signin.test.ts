@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
+import { sendLimitAddress } from '../../src/signin/email/address';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { ssoConnectionOf } from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
@@ -73,6 +74,10 @@ const network: NetworkContext = {
   city: 'Berlin',
 };
 const address = () => `${randomBytes(5).toString('hex')}@example.com`;
+/** The send-limit hash of an address: its `+tag`-free mailbox under the address label. */
+const limitKey = (email: string) => keyed('kilo-uts-email', sendLimitAddress(email));
+/** Where a code typed without its start's binder returns in these cases. */
+const UNBOUND_RETURN = '/unbound';
 
 beforeEach(async () => {
   // Every case starts with its own per-network start window; the cap has a test of its own.
@@ -1166,6 +1171,7 @@ describe('WorkOS SSO', () => {
         environment,
         email,
         emailHash: keyed('kilo-uts-email', email),
+        sendLimitHash: limitKey(email),
         linkHash: sha256(token()),
         codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
         binderHash: sha256(token()),
@@ -1717,6 +1723,7 @@ describe('email sign-in', () => {
       environment,
       email,
       emailHash: keyed('kilo-uts-email', email),
+      sendLimitHash: limitKey(email),
       linkHash: sha256(link),
       codeHash: keyed('kilo-uts-email-code', `${email}:${code}`),
       binderHash: sha256(binder),
@@ -1727,14 +1734,26 @@ describe('email sign-in', () => {
     return { link, result };
   }
 
-  async function enter(email: string, code: string, from: NetworkContext = network) {
+  /**
+   * Enters a code in the browser that started every email so far (`binders`), or in another
+   * browser that holds none of their binder cookies.
+   */
+  async function enter(
+    email: string,
+    code: string,
+    from: NetworkContext = network,
+    browser: 'same' | 'other' = 'same'
+  ) {
     const sessionToken = token();
     const result = await store.verifyEmailCode({
       environment,
       emailHash: keyed('kilo-uts-email', email),
+      sendLimitHash: limitKey(email),
       codeHash: keyed('kilo-uts-email-code', `${email}:${code}`),
       sessionTokenHash: sha256(sessionToken),
       network: from,
+      binderHashes: browser === 'same' ? [...binders.values()].map(binder => sha256(binder)) : [],
+      unboundReturnTo: UNBOUND_RETURN,
     });
     return { result, sessionToken };
   }
@@ -1768,9 +1787,12 @@ describe('email sign-in', () => {
     const pending = store.verifyEmailCode({
       environment,
       emailHash,
+      sendLimitHash: emailHash,
       codeHash: keyed('kilo-uts-email-code', `${email}:654321`),
       sessionTokenHash: sha256(token()),
       network: isolated,
+      binderHashes: [],
+      unboundReturnTo: UNBOUND_RETURN,
     });
     try {
       await waitForLockWaiters(owner, pid, 1);
@@ -1870,6 +1892,7 @@ describe('email sign-in', () => {
         environment,
         email,
         emailHash: keyed('kilo-uts-email', email),
+        sendLimitHash: limitKey(email),
         linkHash: sha256(token()),
         codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
         binderHash: sha256(token()),
@@ -1884,9 +1907,12 @@ describe('email sign-in', () => {
       await live.verifyEmailCode({
         environment,
         emailHash: keyed('kilo-uts-email', email),
+        sendLimitHash: limitKey(email),
         codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
         sessionTokenHash: sha256(token()),
         network,
+        binderHashes: [],
+        unboundReturnTo: UNBOUND_RETURN,
       })
     ).toMatchObject({ outcome: 'sso_required' });
   });
@@ -1925,6 +1951,7 @@ describe('email sign-in', () => {
       if (result.outcome !== 'stored') return;
       await store.settleEmailStart?.({
         emailHash: keyed('kilo-uts-email', email),
+        sendLimitHash: limitKey(email),
         id: result.id,
         delivered,
       });
@@ -1973,7 +2000,12 @@ describe('email sign-in', () => {
       throw new Error('expected both starts stored');
     }
     const settle = (id: string) =>
-      store.settleEmailStart?.({ emailHash: keyed('kilo-uts-email', email), id, delivered: true });
+      store.settleEmailStart?.({
+        emailHash: keyed('kilo-uts-email', email),
+        sendLimitHash: limitKey(email),
+        id,
+        delivered: true,
+      });
     // The newer start settles first, then the older start's late settlement lands: the newer
     // code must survive, because a settlement supersedes only starts older than itself.
     await settle(second.result.id);
@@ -2000,6 +2032,7 @@ describe('email sign-in', () => {
       outcome: 'invalid_code',
       entriesLeft: 0,
       returnTo: null,
+      bound: false,
     });
   });
 
@@ -2012,9 +2045,12 @@ describe('email sign-in', () => {
         await store.verifyEmailCode({
           environment,
           emailHash: keyed('kilo-uts-email', email),
+          sendLimitHash: limitKey(email),
           codeHash: keyed('kilo-uts-email-code', `${email}:123456`),
           sessionTokenHash: sha256(token()),
           network,
+          binderHashes: [],
+          unboundReturnTo: UNBOUND_RETURN,
           redeemOnly: true,
         })
       ).toMatchObject({ outcome: 'redeemed_email', turnstilePassed });
@@ -2037,6 +2073,7 @@ describe('email sign-in', () => {
     if (second.result.outcome !== 'stored') throw new Error('expected a stored start');
     await store.settleEmailStart?.({
       emailHash: keyed('kilo-uts-email', email),
+      sendLimitHash: limitKey(email),
       id: second.result.id,
       delivered: true,
     });
@@ -2047,6 +2084,7 @@ describe('email sign-in', () => {
       outcome: 'invalid_code',
       entriesLeft: 0,
       returnTo: null,
+      bound: false,
     });
     // The older email's link still works.
     expect(await follow(first.link)).toMatchObject({ outcome: 'signed_in' });
@@ -2099,10 +2137,10 @@ describe('email sign-in', () => {
     const outcomes = [];
     for (let entry = 0; entry < 5; entry += 1) outcomes.push((await enter(email, '000000')).result);
     expect(outcomes).toEqual([
-      { outcome: 'invalid_code', entriesLeft: 4, returnTo: '/signin/done' },
-      { outcome: 'invalid_code', entriesLeft: 3, returnTo: '/signin/done' },
-      { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done' },
-      { outcome: 'invalid_code', entriesLeft: 1, returnTo: '/signin/done' },
+      { outcome: 'invalid_code', entriesLeft: 4, returnTo: '/signin/done', bound: true },
+      { outcome: 'invalid_code', entriesLeft: 3, returnTo: '/signin/done', bound: true },
+      { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done', bound: true },
+      { outcome: 'invalid_code', entriesLeft: 1, returnTo: '/signin/done', bound: true },
       { outcome: 'code_locked', returnTo: '/signin/done' },
     ]);
     // The right code no longer works.
@@ -2110,6 +2148,7 @@ describe('email sign-in', () => {
       outcome: 'invalid_code',
       entriesLeft: 0,
       returnTo: null,
+      bound: false,
     });
     const rows = await auditRows(accountId);
     expect(rows.map(row => row.event.data.outcomeDetail)).toEqual([
@@ -2261,11 +2300,11 @@ describe('email sign-in', () => {
     });
   });
 
-  it('caps the project-wide daily Play Integrity budget and keeps its count one-way', async () => {
+  it('caps the project-wide daily Play Integrity budget on the Pacific day and keeps its count one-way', async () => {
     const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
     await owner.query(
       `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
-       VALUES ((now() at time zone 'utc')::date, 4999)`
+       VALUES ((now() at time zone 'America/Los_Angeles')::date, 4999)`
     );
     expect(await countDecode()).toBe(true);
     expect(await countDecode()).toBe(false);
@@ -2275,20 +2314,40 @@ describe('email sign-in', () => {
     await expect(
       app.query('UPDATE uts.email_start_play_decode_budget SET decodes = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'email_start_play_budget' });
-    // A new UTC day begins its own row at one.
+    // A new Pacific day begins its own row at one.
     await owner.query(
       `UPDATE uts.email_start_play_decode_budget
-         SET budget_day = (now() at time zone 'utc')::date - 8`
+         SET budget_day = (now() at time zone 'America/Los_Angeles')::date - 8`
     );
     expect(await countDecode()).toBe(true);
     expect(
       (
         await owner.query(
           `SELECT decodes FROM uts.email_start_play_decode_budget
-           WHERE budget_day = (now() at time zone 'utc')::date`
+           WHERE budget_day = (now() at time zone 'America/Los_Angeles')::date`
         )
       ).rows
     ).toEqual([{ decodes: 1 }]);
+  });
+
+  it('keys the decode budget on the Pacific date, so two UTC dates of one Google day share a row', async () => {
+    const countDecode = () => new IdentityStore(app).drizzle(tx => countEmailStartPlayDecode(tx));
+    // 23:30 and 00:30 UTC on consecutive UTC dates fall inside one Pacific day.
+    const pacificDays = await owner.query<{ late: string; early: string }>(
+      `SELECT (timestamptz '2026-12-10 23:30:00+00' at time zone 'America/Los_Angeles')::date::text AS late,
+              (timestamptz '2026-12-11 00:30:00+00' at time zone 'America/Los_Angeles')::date::text AS early`
+    );
+    expect(pacificDays.rows).toEqual([{ late: '2026-12-10', early: '2026-12-10' }]);
+    await owner.query(
+      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+       VALUES ((now() at time zone 'America/Los_Angeles')::date, 4999)`
+    );
+    expect(await countDecode()).toBe(true);
+    expect(await countDecode()).toBe(false);
+    expect(
+      (await owner.query('SELECT count(*)::int AS rows FROM uts.email_start_play_decode_budget'))
+        .rows
+    ).toEqual([{ rows: 1 }]);
   });
 
   it('answers a capped network before it touches the address, so no limit row or code stop is written', async () => {
@@ -2418,6 +2477,7 @@ describe('email sign-in', () => {
     expect((await enter(email, '000000', elsewhere)).result).toMatchObject({
       outcome: 'invalid_code',
       entriesLeft: 4,
+      bound: true,
     });
     expect(await follow(link)).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
 
@@ -2454,9 +2514,12 @@ describe('email sign-in', () => {
     const held = await holdingStore.verifyEmailCode({
       environment,
       emailHash: keyed('kilo-uts-email', first),
+      sendLimitHash: limitKey(first),
       codeHash: keyed('kilo-uts-email-code', `${first}:000000`),
       sessionTokenHash: sha256(token()),
       network,
+      binderHashes: [],
+      unboundReturnTo: UNBOUND_RETURN,
     });
     expect(held).toMatchObject({ outcome: 'invalid_code' });
     // The other entry passed the probe (it saw 29) and waits on the row in the upsert.
@@ -2499,6 +2562,7 @@ describe('privileges and maintenance', () => {
       environment,
       email,
       emailHash: hash,
+      sendLimitHash: hash,
       codeHash: sha256(token()),
       linkHash: sha256(token()),
       binderHash: sha256(token()),

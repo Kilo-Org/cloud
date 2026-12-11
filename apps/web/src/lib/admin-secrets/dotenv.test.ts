@@ -164,7 +164,9 @@ describe('buildDotenvExport', () => {
     expect(result.count).toBe(1);
     expect(result.conflicts).toEqual([]);
     expect(result.text).toContain('TOKEN=api-secret');
-    expect(result.text).toContain('# SHADOWED (using /workloads/api; also in /workloads/web): TOKEN');
+    expect(result.text).toContain(
+      '# SHADOWED (using /workloads/api; also in /workloads/web): TOKEN'
+    );
     expect(result.text).not.toContain('web-secret');
   });
 

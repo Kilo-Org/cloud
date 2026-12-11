@@ -543,9 +543,11 @@ async function serveSecretCrudRoutes(
   if (ROUTE_DESCRIPTORS[path].targetEnvironment === 'dev' && deps.devClient === null) {
     return { status: 'not_configured' };
   }
-  // Entitlement rests on STS's own allowlists, never on the caller's staff admission: an
-  // ordinary customer UTS session must fail here even through a compromised BFF. Dev
-  // list/read/export (`dev_read`) are the exception: any verified admin may read dev.
+  // For production routes and dev mutations (`access: 'staff'`), entitlement rests on STS's own
+  // allowlists — an ordinary customer UTS session fails here even through a compromised BFF.
+  // For `dev` reads (`access: 'dev_read'`, served exclusively by the `dev`-only Infisical
+  // identity), STS admits any BFF-minted `sts:secret-crud` UTS session and relies on the web BFF's
+  // `adminProcedure` to restrict access to Kilo admins.
   if (
     ROUTE_DESCRIPTORS[path].access === 'staff' &&
     !deps.staff.includes(staff.sub) &&

@@ -443,7 +443,7 @@ at the start of each entry.
 | `CRUD_MANAGER_IDENTITY_ID` | The Infisical machine identity self-serve secret CRUD logs in as. Empty: every secret-crud route answers `503 not_configured`. Its role must deny `/ci/minting`. |
 | `DEV_CRUD_MANAGER_IDENTITY_ID` | Dedicated `dev`-only Infisical machine identity for `/admin/secrets` DEV routes (`sts-dev-crud-production`, subject `sts:<environment>:dev-crud`). Empty: every `dev` secret-crud route answers `503 not_configured` while production routes stay live. Its role grants `environment == "dev"` only and denies `/ci/minting`. |
 | `SECRET_CRUD_SUPER_ADMINS` | Comma list of UTS subjects that may approve a production secret change. Empty: nobody can approve (fail closed). |
-| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use production secret CRUD or mutate `dev` secrets, in addition to the super admins. Any verified Kilo admin may list, reveal, and export `dev` secrets. Empty (with the super admins empty): nobody may mutate or read production metadata. |
+| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use production secret CRUD or mutate `dev` secrets, in addition to the super admins. Dev reads (`dev_read`, served exclusively by the `dev`-only identity) admit any BFF-minted `sts:secret-crud` session (restricted to Kilo admins by the web BFF). Empty (with the super admins empty): nobody may mutate or read production metadata. |
 | `AXIOM_QUERY_TOKEN` | Axiom query token for the secret-delete gate's 30-day zero-read proof. Empty fails deletes closed. |
 | `AXIOM_EDGE_URL` | Axiom regional edge query endpoint, `https://us-east-1.aws.edge.axiom.co/v1/query/_apl`. |
 | `AXIOM_AUDIT_DATASET` | Explicit delete-gate Axiom dataset override. Empty derives it from the deployment, so a local run never queries the hosted dataset. |
@@ -2531,11 +2531,13 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every
   route, on top of the Infisical role's own deny.
-- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) lets any verified
-  Kilo admin list, reveal, and export `.env.local` keys with no approval step; creating, updating,
-  or deleting `dev` secrets remains on `SECRET_CRUD_STAFF` (and `SECRET_CRUD_SUPER_ADMINS`), and
-  every `dev` create/update requires the same `(folder, key)` to exist in `production` first (checked
-  metadata-only; missing `dev` folders are created lazily on `create`).
+- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) lets any Kilo
+  admin (enforced at the web BFF `adminProcedure`; STS admits any BFF-minted `sts:secret-crud`
+  session on `dev_read` through the `dev`-only Infisical identity) list, reveal, and export
+  `.env.local` keys with no approval step; creating, updating, or deleting `dev` secrets remains on
+  `SECRET_CRUD_STAFF` (and `SECRET_CRUD_SUPER_ADMINS`) in STS, and every `dev` create/update
+  requires the same `(folder, key)` to exist in `production` first (checked metadata-only; missing
+  `dev` folders are created lazily on `create`).
 - Infisical work uses two separate CRUD machine identities: `CRUD_MANAGER_IDENTITY_ID` (login
   subject `sts:<environment>:crud`) for production CUD and the metadata-only production existence
   check on `devWrite`, and `DEV_CRUD_MANAGER_IDENTITY_ID` (login subject

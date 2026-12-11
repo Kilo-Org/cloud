@@ -584,7 +584,12 @@ describe('InfisicalClient hasSecretForCrud and ensureFolderForCrud', () => {
   });
 
   it('creates missing folder segments parent-first, skips existing, recovers from races, and blocks /ci/minting', async () => {
-    const createdBodies: Array<{ workspaceId: string; environment: string; name: string; path: string }> = [];
+    const createdBodies: Array<{
+      workspaceId: string;
+      environment: string;
+      name: string;
+      path: string;
+    }> = [];
     const tree: Record<string, string[]> = { '/': [], '/workloads': [] };
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));

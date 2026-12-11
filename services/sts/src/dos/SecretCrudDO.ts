@@ -438,8 +438,10 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   /**
    * Authorizes dev, metadata, and validation calls that read outside the ledger.
-   * `dev_read` access (list/read/export) needs only a configured CRUD identity:
-   * every verified Kilo admin may read dev secrets.
+   * `dev_read` (list/read/export) requires both `crud` and `devCrud` identities configured
+   * (`#devCrudDisabled()`), admitting any BFF-minted `sts:secret-crud` session (admin eligibility
+   * is enforced by the web BFF's `adminProcedure`). `dev_write` additionally enforces STS's own
+   * staff/super-admin allowlist.
    */
   async authorizeDev(params: {
     staffSub: string;

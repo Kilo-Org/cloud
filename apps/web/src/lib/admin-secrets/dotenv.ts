@@ -1,3 +1,6 @@
+/** Maximum folders accepted in one `admin.secrets.devExport` request (shared by router and UI). */
+export const MAX_DEV_EXPORT_FOLDERS = 200;
+
 /**
  * One dotenv-safe `KEY=value` line for the dev `.env.local` export, serialized so BOTH readers of
  * that file agree byte-for-byte: `@next/env` (dotenv plus the `dotenv-expand` pass, which expands

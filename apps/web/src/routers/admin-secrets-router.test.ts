@@ -207,11 +207,12 @@ describe('adminSecretsRouter', () => {
 
   it('rejects the whole export with no per-folder reveal audit rows when one folder fails', async () => {
     await clearDevRevealRows();
-    mockCall.mockImplementation(async (_path, body) =>
-      body.folder === '/workloads/api'
-        ? { status: 'unavailable', retryAfterSeconds: 1 }
-        : { status: 'ok', entries: [{ key: 'KEY', value: 'value' }] }
-    );
+    mockCall.mockImplementation(async (_path, body) => {
+      if (body.folder === '/workloads/api') {
+        throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 1 });
+      }
+      return { status: 'ok', entries: [{ key: 'KEY', value: 'value' }] };
+    });
     const caller = await createSessionCallerForUser(admin.id);
 
     await expect(
@@ -223,5 +224,4 @@ describe('adminSecretsRouter', () => {
       { action: 'secret_crud.dev_reveal', metadata: { errorCode: 'INTERNAL_SERVER_ERROR' } },
     ]);
   });
-
 });

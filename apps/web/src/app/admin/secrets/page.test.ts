@@ -1832,4 +1832,17 @@ describe('AdminSecretsPage production creation guidance', () => {
     const exportButton = buttonByText('Export real values');
     expect(exportButton.hasAttribute('disabled')).toBe(false);
   });
+
+  it('disables devExport with a clear notice when more than MAX_DEV_EXPORT_FOLDERS are selected', () => {
+    mockDevSecrets = Array.from({ length: 201 }, (_, idx) => ({
+      folder: `/workloads/svc-${idx}`,
+      key: 'KEY',
+      version: 1,
+      updatedAt: null,
+    }));
+    renderPage();
+    const exportButton = buttonByText('Export real values');
+    expect(exportButton.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain('Select at most 200 folders at once (201 selected).');
+  });
 });

@@ -45,6 +45,7 @@ import {
   collectRequestActorSubs,
   type SecretRequestActors,
 } from '@/lib/admin-secrets/request-actors';
+import { MAX_DEV_EXPORT_FOLDERS } from '@/lib/admin-secrets/dotenv';
 
 /**
  * `/admin/secrets` BFF (Step 14). Thin proxy: staff admission (SSO, network allowlist,
@@ -470,7 +471,7 @@ export const adminSecretsRouter = createTRPCRouter({
         folders: z
           .array(SecretFolderSchema)
           .min(1)
-          .max(64)
+          .max(MAX_DEV_EXPORT_FOLDERS)
           .refine(f => new Set(f).size === f.length, { message: 'folders must be unique' }),
       })
     )

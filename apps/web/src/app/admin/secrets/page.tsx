@@ -9,7 +9,11 @@ import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTRPC } from '@/lib/trpc/utils';
-import { buildDotenvExport, type DotenvExport } from '@/lib/admin-secrets/dotenv';
+import {
+  MAX_DEV_EXPORT_FOLDERS,
+  buildDotenvExport,
+  type DotenvExport,
+} from '@/lib/admin-secrets/dotenv';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
 import {
   hasEdgeWhitespace,
@@ -433,10 +437,22 @@ function DevTab({
 
   const primaryExportFolderRef = useRef<string | null>(null);
   primaryExportFolderRef.current = effectivePrimaryFolder;
+  const exportSelectionVersionRef = useRef(0);
+  const activeExportFoldersRef = useRef<readonly string[]>([]);
+  activeExportFoldersRef.current = activeExportFolders;
+  const lastRequestedVersionRef = useRef(0);
 
   const exportSecrets = useMutation(
     trpc.admin.secrets.devExport.mutationOptions({
-      onSuccess: data => {
+      onSuccess: (data, variables) => {
+        if (lastRequestedVersionRef.current !== exportSelectionVersionRef.current) return;
+        const current = activeExportFoldersRef.current;
+        if (
+          variables.folders.length !== current.length ||
+          variables.folders.some((folderName, idx) => current[idx] !== folderName)
+        ) {
+          return;
+        }
         setClipboardBlocked(false);
         setExported(buildDotenvExport(data.folders, primaryExportFolderRef.current));
       },
@@ -449,8 +465,10 @@ function DevTab({
   );
 
   const allFoldersSelected = folders.length > 0 && activeExportFolders.length === folders.length;
+  const overExportFolderLimit = activeExportFolders.length > MAX_DEV_EXPORT_FOLDERS;
 
   const updateSelectedFolders = (next: string[]) => {
+    exportSelectionVersionRef.current += 1;
     setSelectedExportFolders(next);
     setExported(null);
     setClipboardBlocked(false);
@@ -615,6 +633,7 @@ function DevTab({
               <input
                 type="checkbox"
                 checked={allFoldersSelected}
+                disabled={exportSecrets.isPending}
                 onChange={e => updateSelectedFolders(e.target.checked ? [...folders] : [])}
               />
               All folders
@@ -626,6 +645,7 @@ function DevTab({
                   <input
                     type="checkbox"
                     checked={checked}
+                    disabled={exportSecrets.isPending}
                     onChange={e => {
                       if (e.target.checked) {
                         updateSelectedFolders([...activeExportFolders, folderName]);
@@ -647,7 +667,9 @@ function DevTab({
                 <span>Wins on conflict</span>
                 <select
                   value={effectivePrimaryFolder ?? ''}
+                  disabled={exportSecrets.isPending}
                   onChange={e => {
+                    exportSelectionVersionRef.current += 1;
                     setPrimaryExportFolder(e.target.value);
                     setExported(null);
                     setClipboardBlocked(false);
@@ -665,9 +687,12 @@ function DevTab({
             ) : null}
             <Button
               type="button"
-              disabled={activeExportFolders.length === 0 || exportSecrets.isPending}
+              disabled={
+                activeExportFolders.length === 0 || overExportFolderLimit || exportSecrets.isPending
+              }
               onClick={() => {
-                if (activeExportFolders.length > 0) {
+                if (activeExportFolders.length > 0 && !overExportFolderLimit) {
+                  lastRequestedVersionRef.current = exportSelectionVersionRef.current;
                   exportSecrets.mutate({ folders: activeExportFolders });
                 }
               }}
@@ -675,6 +700,12 @@ function DevTab({
               Export real values
             </Button>
           </div>
+          {overExportFolderLimit ? (
+            <p role="alert" className="text-xs text-amber-900">
+              Select at most {MAX_DEV_EXPORT_FOLDERS} folders at once ({activeExportFolders.length}{' '}
+              selected).
+            </p>
+          ) : null}
           {exported !== null ? (
             exported.count === 0 &&
             exported.conflicts.length === 0 &&

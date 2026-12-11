@@ -562,10 +562,12 @@ describe('Sentry internal read proxy', () => {
 
   it('redacts encoded and internationalized email addresses but preserves numeric release versions', () => {
     const emails = 'élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local';
-    expect(Event.parse({ eventID: EVENT_ID, message: emails, release: 'app@1.2.3' })).toMatchObject({
-      message: '[email] [email] [email] [email]',
-      release: 'app@1.2.3',
-    });
+    expect(Event.parse({ eventID: EVENT_ID, message: emails, release: 'app@1.2.3' })).toMatchObject(
+      {
+        message: '[email] [email] [email] [email]',
+        release: 'app@1.2.3',
+      }
+    );
   });
 
   it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {

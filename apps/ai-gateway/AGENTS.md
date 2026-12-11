@@ -11,7 +11,11 @@ every environment: the production gateway on Vercel's production target,
 `apps/web/ai-gateway-rewrites.test.mjs` checks that every route here is reachable
 through those paths and that no `apps/web` route is shadowed by a rewrite.
 
-- Every route lives under `/api/v1`. There are no `/api/gateway` or `/api/openrouter`
+- Every route lives under `/api/v1`, except Gemini `generateContent` and
+  `streamGenerateContent`, which also serve under `/api/v1beta`: Google's SDKs default their
+  API version to `v1beta`. The `v1beta/[...path]` route is the same LLM proxy handler, and
+  `apps/web` rewrites `/api/gateway/v1beta` and `/api/openrouter/v1beta` to it. Other APIs stay
+  `/api/v1` only. There are no `/api/gateway` or `/api/openrouter`
   aliases. Each `apps/web` route maps to the path without that prefix, and the
   `v1` variants in `apps/web` collapse into the same route: `/api/gateway/v1/models`
   and `/api/openrouter/models` both become `/api/v1/models`. `/api/fim`,
@@ -49,8 +53,10 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   under `WEB_INTERNAL_SENDER_AUTH=sts`; STS refuses `kilocode-app` a token for
   its own `web` audience. These handoffs are deferred work, off the request
   path.
-- Requests only arrive here under `/api/v1`. The LLM proxy's path validation
-  accepts only `/api/v1` and rejects the legacy `apps/web` prefixes.
+- Requests only arrive here under `/api/v1`, or `/api/v1beta` for Gemini. The LLM proxy's
+  path validation accepts only those and rejects the legacy `apps/web` prefixes. It also
+  rejects a Gemini model path that starts with an API version (`/api/v1/v1beta/models/x`), which
+  is an SDK base URL that already carries the version.
 - `pnpm dev` runs with the web app's environment files. `pnpm dev:start`
   starts it with the web app and points the web app's rewrites at it.
 - The automatic `deploy-production.yml` pipeline

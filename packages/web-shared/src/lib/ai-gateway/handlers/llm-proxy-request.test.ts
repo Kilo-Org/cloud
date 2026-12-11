@@ -39,6 +39,25 @@ describe('parseLlmProxyPath', () => {
     ],
     ['/api/v1/models/gemini-4-argon:generateContent?alt=sse', 'gemini-4-argon', false],
     ['/api/v1/models/vendor/model:free:generateContent', 'vendor/model:free', false],
+    ['/api/v1beta/models/gemini-4-argon:generateContent', 'gemini-4-argon', false],
+    [
+      '/api/v1beta/models/opencode-go/gemini-4-argon:generateContent',
+      'opencode-go/gemini-4-argon',
+      false,
+    ],
+    ['/api/v1beta/opencode-go/gemini-4-argon:generateContent', 'opencode-go/gemini-4-argon', false],
+    [
+      '/api/v1beta/models/opencode-go%2Fgemini-4-argon:generateContent',
+      'opencode-go/gemini-4-argon',
+      false,
+    ],
+    [
+      '/api/v1beta/models/google/gemini-3.5-flash:streamGenerateContent?alt=sse',
+      'google/gemini-3.5-flash',
+      true,
+    ],
+    ['/api/v1beta/models/vendor/model:free:generateContent', 'vendor/model:free', false],
+    ['/api/v1/models/v1:generateContent', 'v1', false],
   ])('maps %s to a generate_content request', (path, model, stream) => {
     expect(parse(path)).toEqual({ kind: 'generate_content', model, stream });
   });
@@ -46,7 +65,43 @@ describe('parseLlmProxyPath', () => {
   test.each([
     '/api/v1/models/gemini-4-argon:streamGenerateContent',
     '/api/v1/models/gemini-4-argon:streamGenerateContent?alt=json',
+    '/api/v1beta/models/gemini-4-argon:streamGenerateContent',
+    '/api/v1beta/models/gemini-4-argon:streamGenerateContent?alt=json',
   ])('requires server-sent events to stream: %s', path => {
+    expect(parse(path)).toBeNull();
+  });
+
+  test.each([
+    '/api/v1/v1beta/models/gemini-4-argon:generateContent',
+    '/api/v1/v1/models/gemini-4-argon:generateContent',
+    '/api/v1/v1alpha/models/gemini-4-argon:generateContent',
+    '/api/v1/v2beta1/models/gemini-4-argon:generateContent',
+    '/api/v1/v1beta/gemini-4-argon:generateContent',
+    '/api/v1/v1beta%2Fmodels%2Fgemini-4-argon:generateContent',
+    '/api/v1/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse',
+    '/api/v1beta/v1beta/models/gemini-4-argon:generateContent',
+    '/api/v1beta/v1/models/gemini-4-argon:generateContent',
+    '/api/v1beta/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse',
+  ])('rejects a model path that starts with an API version: %s', path => {
+    expect(parse(path)).toBeNull();
+  });
+
+  test.each([
+    '/api/v1beta/chat/completions',
+    '/api/v1beta/responses',
+    '/api/v1beta/messages',
+    '/api/v1beta/unknown',
+    '/api/v1beta/models/gemini-4-argon',
+    '/api/v1beta/models/gemini-4-argon:embedContent',
+    '/api/v1beta/models/gemini-4-argon:generateContent/extra',
+    '/api/v1beta/:generateContent',
+    '/api/v1beta/models/%E0%A4%A:generateContent',
+    '/api/v1beta',
+    '/api/v1betaX/models/gemini-4-argon:generateContent',
+    '/v1beta/models/gemini-4-argon:generateContent',
+    '/api/gateway/v1beta/models/gemini-4-argon:generateContent',
+    '/api/openrouter/v1beta/models/gemini-4-argon:generateContent',
+  ])('rejects %s', path => {
     expect(parse(path)).toBeNull();
   });
 

@@ -40,14 +40,24 @@ export type LlmProxyPath =
   | { kind: 'generate_content'; model: string; stream: boolean };
 
 const API_PREFIX = '/api/v1/';
+// Google's SDKs call `<base URL>/<apiVersion>/models/<model>:generateContent` and default the API
+// version to `v1beta`, so Gemini requests are also served under that prefix.
+const GENERATE_CONTENT_PREFIXES = [API_PREFIX, '/api/v1beta/'];
+// A model id never starts with an API version segment (`v1`, `v1beta`, `v1alpha`, `v2beta1`, ...).
+// One that does names a base URL that already carries the version, so the SDK's own version
+// segment followed it.
+const API_VERSION_SEGMENT = /^v\d+(?:alpha|beta)?\d*$/;
 // The method follows the last colon, so model ids such as `vendor/model:free` keep theirs.
 const GENERATE_CONTENT_PATH = /^(?:models\/)?(.+):(generateContent|streamGenerateContent)$/;
 
 /**
  * The gateway API of a request URL, or null for any other path. Gemini clients call
  * `<base URL>/models/<model>:generateContent`, or `<base URL>/<model>:generateContent` for a model id
- * with a slash, which the AI SDK's Google provider sends without the `models/` prefix. A streamed
- * request must ask for server-sent events (`?alt=sse`), the only stream format the gateway reads.
+ * with a slash, which the AI SDK's Google provider sends without the `models/` prefix. Google's own
+ * SDKs insert an API version, `v1beta` by default, which is served under `/api/v1beta/` like the
+ * `/api/v1/` paths; a path whose model starts with a version segment (`/api/v1/v1beta/models/x`) is
+ * refused rather than read as a model. A streamed request must ask for server-sent events
+ * (`?alt=sse`), the only stream format the gateway reads.
  */
 export function parseLlmProxyPath(url: URL): LlmProxyPath | null {
   switch (url.pathname) {
@@ -58,8 +68,9 @@ export function parseLlmProxyPath(url: URL): LlmProxyPath | null {
     case '/api/v1/messages':
       return { kind: 'messages' };
   }
-  if (!url.pathname.startsWith(API_PREFIX)) return null;
-  const match = GENERATE_CONTENT_PATH.exec(url.pathname.slice(API_PREFIX.length));
+  const prefix = GENERATE_CONTENT_PREFIXES.find(candidate => url.pathname.startsWith(candidate));
+  if (!prefix) return null;
+  const match = GENERATE_CONTENT_PATH.exec(url.pathname.slice(prefix.length));
   if (!match) return null;
   const stream = match[2] === generateContentMethod(true);
   if (stream && url.searchParams.get('alt') !== 'sse') return null;
@@ -69,6 +80,8 @@ export function parseLlmProxyPath(url: URL): LlmProxyPath | null {
   } catch {
     return null;
   }
+  const [firstSegment, ...rest] = model.split('/');
+  if (rest.length > 0 && API_VERSION_SEGMENT.test(firstSegment)) return null;
   return { kind: 'generate_content', model, stream };
 }
 

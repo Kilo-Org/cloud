@@ -2,14 +2,17 @@ const PRODUCTION_AI_GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
 // Matches AI_GATEWAY_BASE_PORT in dev/local/services.ts.
 const LOCAL_AI_GATEWAY_BASE_PORT = 3010;
 
-// apps/ai-gateway serves every route under /api/v1 (see apps/ai-gateway/AGENTS.md).
+// apps/ai-gateway serves every route under /api/v1 (see apps/ai-gateway/AGENTS.md), plus the
+// Gemini generateContent routes under /api/v1beta, the API version Google's SDKs default to.
 // The first matching rewrite wins, so each versioned or more specific source
 // must precede the catch-all it overlaps.
 export const AI_GATEWAY_PATH_REWRITES = [
   { source: '/api/gateway/typesafe/v1/systemone', destination: '/api/v1/systemone' },
   { source: '/api/gateway/v1/:path*', destination: '/api/v1/:path*' },
+  { source: '/api/gateway/v1beta/:path*', destination: '/api/v1beta/:path*' },
   { source: '/api/gateway/:path*', destination: '/api/v1/:path*' },
   { source: '/api/openrouter/v1/:path*', destination: '/api/v1/:path*' },
+  { source: '/api/openrouter/v1beta/:path*', destination: '/api/v1beta/:path*' },
   { source: '/api/openrouter/:path*', destination: '/api/v1/:path*' },
   { source: '/api/fim/completions', destination: '/api/v1/fim/completions' },
   { source: '/api/organizations/:id/models', destination: '/api/v1/organizations/:id/models' },

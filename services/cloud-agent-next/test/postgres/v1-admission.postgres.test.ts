@@ -429,6 +429,46 @@ it('replays a large buffered HTTP exec from R2 without launching a second proces
   expect(exec).toHaveBeenCalledOnce();
 });
 
+it('replays a large environment create receipt from R2 without a second create', async () => {
+  const [environment] = await client.db
+    .insert(cloud_agent_environments)
+    .values({
+      owned_by_user_id: userId,
+      name: `Environment ${randomUUID()}`,
+      repositories: Array.from({ length: 60 }, (_, index) => ({
+        platform: 'github' as const,
+        repoFullName: `example-org/repository-with-a-long-name-${String(index).padStart(3, '0')}`,
+      })),
+    })
+    .returning({ id: cloud_agent_environments.id });
+  try {
+    const create = () =>
+      http('POST', '/v1/sandboxes', { environmentId: environment.id }, 'many-repositories');
+    const created = await create();
+    expect(created.status).toBe(201);
+    const body = (await created.json()) as { repositories: unknown[] };
+    expect(body.repositories).toHaveLength(60);
+
+    const replay = await create();
+    expect(replay.status).toBe(201);
+    expect(replay.headers.get('idempotent-replayed')).toBe('true');
+    expect(await replay.json()).toEqual(body);
+    expect(register).toHaveBeenCalledOnce();
+    expect(putArtifact).toHaveBeenCalledOnce();
+
+    const [ledger] = await client.db.select().from(operation_ledgers).where(ledgers());
+    expect(ledger.canonical_result).toMatchObject({
+      responseArtifactKey: expect.any(String),
+      responseArtifactSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(ledger.canonical_result).not.toHaveProperty('responseBody');
+  } finally {
+    await client.db
+      .delete(cloud_agent_environments)
+      .where(eq(cloud_agent_environments.id, environment.id));
+  }
+});
+
 it('keeps the winner artifact when a stale claimant finishes its R2 write last', async () => {
   const request = {
     userId,

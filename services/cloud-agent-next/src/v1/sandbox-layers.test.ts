@@ -254,13 +254,162 @@ describe('one environment-backed sandbox', () => {
       { fullName: 'acme/web', branch: 'trunk' },
       { fullName: 'acme/api', branch: 'trunk' },
     ]);
-    expect(layers.hostCredentials).toEqual([
-      { url: 'https://github.com/acme/web', token: 'git-token', platform: 'github' },
-      { url: 'https://github.com/acme/api', token: 'git-token', platform: 'github' },
-    ]);
+    // Both members are on the launch host, so the launch `git` credential is the
+    // only record for that host: a second record would make the helper answer
+    // nothing for every repository of the host.
+    expect(layers.launchCredential).toBe('git-token');
+    expect(layers.hostCredentials).toEqual([]);
     expect(layers.environment?.repositories?.map(member => member.branch)).toEqual([
       'trunk',
       'trunk',
+    ]);
+  });
+
+  it('writes one credential for each host a multi-repository environment adds', async () => {
+    const gitlabCloneUrl = 'https://gitlab.example.com/group/api';
+    const reference: EnvironmentReference = {
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      configurationRevision: 3,
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/web' },
+          repoFullName: 'acme/web',
+          leaf: 'web',
+        },
+        {
+          identity: { platform: 'gitlab', cloneUrl: gitlabCloneUrl },
+          repoFullName: 'group/api',
+          leaf: 'api',
+        },
+      ],
+    };
+    const members = reference.repositories ?? [];
+    const environment: SandboxEnvironment = {
+      environment: {
+        layer: { envVars: {}, setupCommands: [], repositories: members },
+        reference,
+        sandboxAllocation: null,
+        egressMode: null,
+        egressAllowlist: null,
+        egressRequiredHosts: [],
+      },
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/web' },
+          repoFullName: 'acme/web',
+          cloneUrl: null,
+        },
+        {
+          identity: { platform: 'gitlab', cloneUrl: gitlabCloneUrl },
+          repoFullName: 'group/api',
+          cloneUrl: gitlabCloneUrl,
+        },
+      ],
+    };
+    const resolveGitCredential = vi.fn(async (repository: { platform: string }) =>
+      repository.platform === 'gitlab' ? 'gitlab-token' : 'github-token'
+    );
+    const layers = await resolveSandboxLayers(
+      deps({ loadEnvironment: async () => environment, resolveGitCredential }),
+      { worktreeId: WORKTREE_ID, environmentId: ENVIRONMENT_ID }
+    );
+
+    expect(layers.git).toEqual({ url: 'https://github.com/acme/web', platform: 'github' });
+    expect(layers.launchCredential).toBe('github-token');
+    // One record for the non-launch host; the launch repository's token is the
+    // `git` credential and is not repeated.
+    expect(layers.hostCredentials).toEqual([
+      { url: gitlabCloneUrl, token: 'gitlab-token', platform: 'gitlab' },
+    ]);
+    expect(layers.roots?.map(root => root.git)).toEqual([
+      { url: 'https://github.com/acme/web', platform: 'github' },
+      { url: gitlabCloneUrl, platform: 'gitlab' },
+    ]);
+  });
+
+  it('keeps a single private V2 repository on its launch credential', async () => {
+    const reference = environmentReference([{ repoFullName: 'acme/widgets', leaf: 'widgets' }]);
+    const members = reference.repositories ?? [];
+    const layers = await resolveSandboxLayers(
+      deps({
+        loadEnvironment: async () => ({
+          environment: {
+            layer: { envVars: {}, setupCommands: [], repositories: members },
+            reference,
+            sandboxAllocation: null,
+            egressMode: null,
+            egressAllowlist: null,
+            egressRequiredHosts: [],
+          },
+          repositories: members.map(member => ({
+            identity: member.identity,
+            repoFullName: member.repoFullName,
+            cloneUrl: null,
+          })),
+        }),
+      }),
+      { worktreeId: WORKTREE_ID, environmentId: ENVIRONMENT_ID }
+    );
+
+    expect(layers.roots).toHaveLength(1);
+    expect(layers.launchCredential).toBe('git-token');
+    expect(layers.hostCredentials).toEqual([]);
+  });
+
+  it('adds the pinned repository hosts to an allowlisted environment', async () => {
+    const gitlabCloneUrl = 'https://gitlab.example.com/group/api';
+    const reference: EnvironmentReference = {
+      environmentId: ENVIRONMENT_ID,
+      owner: OWNER,
+      configurationRevision: 3,
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/web' },
+          repoFullName: 'acme/web',
+          leaf: 'web',
+        },
+        {
+          identity: { platform: 'gitlab', cloneUrl: gitlabCloneUrl },
+          repoFullName: 'group/api',
+          leaf: 'api',
+        },
+      ],
+    };
+    const members = reference.repositories ?? [];
+    const layers = await resolveSandboxLayers(
+      deps({
+        loadEnvironment: async () => ({
+          environment: {
+            layer: { envVars: {}, setupCommands: [], repositories: members },
+            reference,
+            sandboxAllocation: null,
+            egressMode: 'allowlist',
+            egressAllowlist: ['registry.example.com'],
+            egressRequiredHosts: ['api.example.com'],
+          },
+          repositories: [
+            {
+              identity: { platform: 'github', repoFullName: 'acme/web' },
+              repoFullName: 'acme/web',
+              cloneUrl: null,
+            },
+            {
+              identity: { platform: 'gitlab', cloneUrl: gitlabCloneUrl },
+              repoFullName: 'group/api',
+              cloneUrl: gitlabCloneUrl,
+            },
+          ],
+        }),
+      }),
+      { worktreeId: WORKTREE_ID, environmentId: ENVIRONMENT_ID }
+    );
+
+    expect(layers.egressMode).toBe('allowlist');
+    expect(layers.egressAllowlist).toEqual([
+      'registry.example.com',
+      'api.example.com',
+      'gitlab.example.com',
     ]);
   });
 

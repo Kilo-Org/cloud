@@ -9,6 +9,7 @@ import {
 import { PROVIDER_SIZES, sizeOf } from './admission.js';
 import { V1Failure, v1Error } from './errors.js';
 import { canonicalJson, readIdempotencyKey, requestHash } from './idempotency.js';
+import { createSandboxSchema } from './schemas.js';
 import { authenticateV1 } from './auth.js';
 import { registerV1Routes } from './routes.js';
 import { createPatString } from '@kilocode/verify';
@@ -142,6 +143,32 @@ describe('the /v1 idempotency contract', () => {
       await requestHash({ b: [{ c: 3, d: 2 }], a: 1 })
     );
     expect(await requestHash({ a: 1 })).not.toBe(await requestHash({ a: 2 }));
+  });
+});
+
+describe('the /v1 repository path contract', () => {
+  const environmentId = '11111111-1111-4111-8111-111111111111';
+
+  it('accepts a nested GitLab project path as a branch override', () => {
+    expect(
+      createSandboxSchema.parse({
+        environmentId,
+        repositories: [
+          { platform: 'gitlab', fullName: 'group/subgroup/project', branch: 'release' },
+        ],
+      }).repositories
+    ).toEqual([{ platform: 'gitlab', fullName: 'group/subgroup/project', branch: 'release' }]);
+  });
+
+  it('refuses an empty path segment or a leading slash', () => {
+    for (const fullName of ['group//project', '/group/project', 'group/project/']) {
+      expect(() =>
+        createSandboxSchema.parse({
+          environmentId,
+          repositories: [{ platform: 'gitlab', fullName }],
+        })
+      ).toThrow();
+    }
   });
 });
 

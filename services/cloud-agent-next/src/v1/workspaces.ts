@@ -222,24 +222,42 @@ export function startOutcome(handle: SandboxHandle): SandboxHandle | null {
   return null;
 }
 
-/** The workspace repositories, with the platform inferred from the recorded Git URL. */
+/** The platform a recorded Git URL names, for a workspace without an environment. */
+function platformOfGitUrl(gitUrl: string | null): string {
+  const hostname = gitUrl !== null && URL.canParse(gitUrl) ? new URL(gitUrl).hostname : null;
+  return hostname === 'github.com'
+    ? 'github'
+    : hostname === 'gitlab.com'
+      ? 'gitlab'
+      : hostname === 'bitbucket.org'
+        ? 'bitbucket'
+        : 'git';
+}
+
 function repositoriesFromRuntime(
   runtime: SandboxHandle['runtime'],
   gitUrl: string | null
 ): SandboxInfo['repositories'] {
   const spec = runtime?.workspace?.spec;
   if (spec === undefined) return [];
-  const hostname = gitUrl !== null && URL.canParse(gitUrl) ? new URL(gitUrl).hostname : null;
-  const platform =
-    hostname === 'github.com'
-      ? 'github'
-      : hostname === 'gitlab.com'
-        ? 'gitlab'
-        : hostname === 'bitbucket.org'
-          ? 'bitbucket'
-          : 'git';
+  // An environment records each member's platform with its identity. The row
+  // only carries the launch URL, so inferring one platform from it would label
+  // every member of a mixed environment as the launch member's platform.
+  const environment = spec.environment ?? null;
+  const memberPlatforms = new Map<string, string>();
+  if (environment !== null) {
+    if (environment.repositories !== undefined) {
+      for (const member of environment.repositories) {
+        memberPlatforms.set(member.repoFullName.toLowerCase(), member.identity.platform);
+      }
+    }
+  }
+  const fallback =
+    environment !== null && environment.repositories === undefined
+      ? environment.repository.platform
+      : platformOfGitUrl(gitUrl);
   return spec.repositories.map(repo => ({
-    platform,
+    platform: memberPlatforms.get(repo.fullName.toLowerCase()) ?? fallback,
     fullName: repo.fullName,
     branch: repo.branch ?? null,
   }));

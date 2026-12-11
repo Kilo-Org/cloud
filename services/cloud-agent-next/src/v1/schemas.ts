@@ -33,7 +33,10 @@ export const repositorySchema = z
       .string()
       .min(3)
       .max(500)
-      .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, 'expected owner/name'),
+      .regex(
+        /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
+        'expected a repository path with at least owner/name'
+      ),
     branch: z.string().min(1).max(256).optional(),
   })
   .describe('One repository to clone into the workspace');

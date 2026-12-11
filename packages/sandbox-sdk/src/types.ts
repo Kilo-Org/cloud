@@ -40,7 +40,10 @@ const repository = z.object({
     .string()
     .min(3)
     .max(500)
-    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
+    .regex(
+      /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
+      'expected a repository path with at least owner/name'
+    ),
   branch: z.string().min(1).max(256).optional(),
 });
 const sandboxInput = z

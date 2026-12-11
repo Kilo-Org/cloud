@@ -16,6 +16,7 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
+import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import { sessionReferenceOf } from '../environment-build/reference.js';
@@ -152,6 +153,45 @@ export function cloneUrlOf(repository: {
   return `https://github.com/${repository.fullName}`;
 }
 
+/** The host a clone URL names, for one credential record. */
+function gitHostOf(url: string): string | undefined {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The Git credential for every repository host except the launch repository's.
+ * The wrapper writes one record for each host, and its credential helper answers
+ * only when exactly one record names the host. A host may therefore appear once,
+ * and the launch host is left to the `git` credential, so no host receives the
+ * launch token twice. Repositories of one host share that host's token, which is
+ * the same contract the session credential projection uses (one alias per host).
+ */
+function hostCredentialsFor(
+  repositories: readonly ResolvedRepository[],
+  launch: ResolvedRepository | undefined
+): Array<{ url: string; token: string; platform: 'github' | 'gitlab' }> {
+  if (launch === undefined) return [];
+  const seen = new Set<string>();
+  const launchHost = gitHostOf(launch.cloneUrl);
+  if (launchHost !== undefined) seen.add(launchHost);
+  const credentials: Array<{ url: string; token: string; platform: 'github' | 'gitlab' }> = [];
+  for (const repository of repositories) {
+    const host = gitHostOf(repository.cloneUrl);
+    if (host === undefined || seen.has(host)) continue;
+    seen.add(host);
+    credentials.push({
+      url: repository.cloneUrl,
+      token: repository.credential,
+      platform: repository.platform,
+    });
+  }
+  return credentials;
+}
+
 /**
  * The environment's saved allocation as one provider and size this API offers.
  * An allocation the API cannot express is refused instead of silently running on
@@ -169,22 +209,38 @@ function placementOfSavedAllocation(saved: string): { provider: V1Provider; size
   );
 }
 
-function environmentEgress(environment: EnvironmentForSession): {
+/**
+ * The saved egress policy of an environment, plus the hosts its secondary pinned
+ * repositories clone from. The launch URL host is already compiled into every
+ * sandbox policy, but a secondary self-hosted GitLab root is neither in the
+ * environment's saved allowlist nor the launch URL, so it must be listed here or
+ * the root cannot clone.
+ */
+function environmentEgress(
+  environment: EnvironmentForSession,
+  repositories: readonly ResolvedRepository[]
+): {
   egressMode?: 'allowlist' | 'unrestricted';
   egressAllowlist?: string[];
 } {
   if (environment.egressMode !== 'allowlist') return {};
-  const allowlist = mergeRequiredHosts(
-    environment.egressAllowlist ?? [],
-    environment.egressRequiredHosts ?? []
-  );
-  if ((allowlist?.length ?? 0) > ENVIRONMENT_SETUP_LIMITS.MAX_EFFECTIVE_ALLOWLIST) {
+  const repositoryHosts = repositories.flatMap(repository => {
+    if (!URL.canParse(repository.cloneUrl)) return [];
+    const parsed = egressDomainSchema.safeParse(new URL(repository.cloneUrl).hostname);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const allowlist =
+    mergeRequiredHosts(environment.egressAllowlist ?? [], [
+      ...(environment.egressRequiredHosts ?? []),
+      ...repositoryHosts,
+    ]) ?? [];
+  if (allowlist.length > ENVIRONMENT_SETUP_LIMITS.MAX_EFFECTIVE_ALLOWLIST) {
     throw invalid(
       'egress_allowlist_too_large',
       "The environment's allowlist and required hosts together exceed 100 hostnames"
     );
   }
-  return { egressMode: 'allowlist', egressAllowlist: allowlist ?? [] };
+  return { egressMode: 'allowlist', egressAllowlist: allowlist };
 }
 
 /** One repository to clone, as the environment or the caller named it. */
@@ -570,7 +626,9 @@ export async function resolveSandboxLayers(
     provider: placement.provider,
     allocation: placement.allocation,
     binding: placement.binding,
-    ...(environment === undefined ? {} : environmentEgress(environment.environment)),
+    ...(environment === undefined
+      ? {}
+      : environmentEgress(environment.environment, resolved.slice(1))),
     environment: environmentReference,
     environmentSetupCommandCount,
     profileId: profile?.resolvedProfileId ?? input.profileId ?? null,
@@ -592,13 +650,6 @@ export async function resolveSandboxLayers(
     setupCommands: profile?.setupCommands ?? [],
     startCommands: profile?.startCommands ?? [],
     launchCredential: launchRepository?.credential ?? null,
-    hostCredentials:
-      roots === null
-        ? []
-        : resolved.map(repository => ({
-            url: repository.cloneUrl,
-            token: repository.credential,
-            platform: repository.platform,
-          })),
+    hostCredentials: roots === null ? [] : hostCredentialsFor(resolved, launchRepository),
   };
 }

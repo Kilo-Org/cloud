@@ -221,12 +221,22 @@ function freshClaim(
       let canonicalResult: Record<string, unknown> = inline;
       let objectKey: string | undefined;
       if (size > MAX_CANONICAL_RESULT_BYTES) {
-        if (claim.operation !== 'exec' || claim.parentId === undefined) throw replayUnavailable();
+        // A buffered exec and a sandbox create can serialize larger than the
+        // inline receipt. Their answer is stored in R2 instead, and the sandbox
+        // that serves the resource owns the artifact's expiry. The inline
+        // receipt stays bounded and keeps the replay readable.
+        const parentId =
+          claim.operation === 'exec'
+            ? claim.parentId
+            : claim.operation === 'sandboxes.create' && response.resourceId !== undefined
+              ? `worktree_${response.resourceId}`
+              : undefined;
+        if (parentId === undefined) throw replayUnavailable();
         const body = JSON.stringify(response.body);
-        const sandboxId = await hashToSandboxId(claim.parentId, 'ses');
+        const sandboxId = await hashToSandboxId(parentId, 'ses');
         const control = getSandboxControlStub(env, sandboxId);
         objectKey = await control.queueV1ReplayArtifactExpiry({
-          worktreeId: claim.parentId,
+          worktreeId: parentId,
           rowId,
           claimToken: expectedClaimToken,
           expiresAt: claim.expiresAt,

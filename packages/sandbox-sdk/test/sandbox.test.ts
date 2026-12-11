@@ -419,7 +419,7 @@ void test('create sends branch overrides for an environment and refuses two repo
   const environmentId = '11111111-1111-4111-8111-111111111111';
   const repositories = [
     { platform: 'github' as const, fullName: 'acme/web', branch: 'release' },
-    { platform: 'github' as const, fullName: 'acme/api', branch: 'release' },
+    { platform: 'gitlab' as const, fullName: 'group/subgroup/api', branch: 'release' },
   ];
 
   await client.sandboxes.create({ environmentId, repositories });

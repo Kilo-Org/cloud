@@ -142,7 +142,10 @@ let defaultBranchAnswer: { status: number; branch?: string } = { status: 200, br
 const originalFetch = globalThis.fetch;
 
 async function insertEnvironment(input: {
-  repositories?: Array<{ platform: 'github'; repoFullName: string }>;
+  repositories?: Array<
+    | { platform: 'github'; repoFullName: string }
+    | { platform: 'gitlab'; repoFullName: string; gitlabCloneUrl: string }
+  >;
   repoFullName?: string;
   commands?: string[];
   startCommands?: string[];
@@ -395,9 +398,70 @@ it('creates a multi-repository environment sandbox with one root per repository'
       branch: 'trunk',
     },
   ]);
+  expect(prepared.credentials?.git).toEqual({
+    token: 'fixture-git-value',
+    platform: 'github',
+  });
+  // Both members are on the launch host, so the launch token is the only record
+  // for example.com: a second record would make the helper answer nothing.
+  expect(prepared.credentials?.gitCredentials).toBeUndefined();
+});
+
+it('labels each member platform and includes a self-hosted root host in egress', async () => {
+  const gitlabCloneUrl = 'https://gitlab.example.com/group/subgroup/api';
+  const environmentId = await insertEnvironment({
+    repositories: [
+      { platform: 'github', repoFullName: 'acme/web' },
+      { platform: 'gitlab', repoFullName: 'group/subgroup/api', gitlabCloneUrl },
+    ],
+    egressMode: 'allowlist',
+    egressAllowlist: ['registry.example.com'],
+  });
+
+  // A nested GitLab project path is a valid branch override.
+  const response = await http('POST', '/v1/sandboxes', {
+    environmentId,
+    repositories: [{ platform: 'gitlab', fullName: 'group/subgroup/api', branch: 'release' }],
+  });
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({
+    repositories: [
+      { platform: 'github', fullName: 'acme/web', branch: 'trunk' },
+      { platform: 'gitlab', fullName: 'group/subgroup/api', branch: 'release' },
+    ],
+  });
+
+  const spec = adoptedSpec();
+  expect(spec.placement.egressAllowlist).toEqual(
+    expect.arrayContaining(['registry.example.com', 'gitlab.example.com'])
+  );
+  // The launch repository keeps its `git` credential; only the other host needs
+  // a credential record, so no host has two records.
+  const prepared = preparedSpec();
+  expect(prepared.credentials?.git).toEqual({
+    token: 'fixture-git-value',
+    platform: 'github',
+  });
   expect(prepared.credentials?.gitCredentials).toEqual([
-    { url: 'https://github.com/acme/web', token: 'fixture-git-value', platform: 'github' },
-    { url: 'https://github.com/acme/api', token: 'fixture-git-value', platform: 'github' },
+    {
+      url: gitlabCloneUrl,
+      token: 'fixture-git-value',
+      platform: 'gitlab',
+    },
+  ]);
+  expect(prepared.spec.roots).toEqual([
+    {
+      directory: '/workspace/web',
+      repoFullName: 'acme/web',
+      git: { url: 'https://github.com/acme/web', platform: 'github' },
+      branch: 'trunk',
+    },
+    {
+      directory: '/workspace/api',
+      repoFullName: 'group/subgroup/api',
+      git: { url: gitlabCloneUrl, platform: 'gitlab' },
+      branch: 'release',
+    },
   ]);
 });
 

@@ -394,6 +394,14 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       </div>
       {!showRawData && timeGroupingControls}
       {!showRawData && otherGroupingControls}
+      {!showRawData && data && 'coverage' in data && (
+        <p className="text-muted-foreground text-sm">
+          {data.coverage
+            ? `Grouped usage covers ${data.coverage.startDate} until ${data.coverage.endDate}; usage outside that window appears only in the raw data.`
+            : 'Grouped usage has not been built yet; usage appears only in the raw data.'}{' '}
+          Usage in sales demo organizations is not included.
+        </p>
+      )}
 
       <div className="mt-2">
         {isLoading ? (

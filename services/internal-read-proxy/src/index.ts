@@ -26,7 +26,12 @@ import {
   type AuthDeps,
 } from './auth';
 import { AuditDO } from './audit-do';
-import { executeReadOnlyExplain, executeReadOnlyQuery } from './db/query';
+import {
+  executeReadOnlyExplain,
+  executeReadOnlyQuery,
+  type ExplainExecutionOutput,
+  type QueryExecutionOutput,
+} from './db/query';
 import { redactSqlPreview } from './db/sql-sanitize';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
 import { TokenLedgerDO, sha256Hex } from './token-ledger';
@@ -355,135 +360,136 @@ export async function handleRequest(
     if (authToken.status === 'rate_limited') {
       return jsonResponse(authToken, 429, authToken.retryAfterSeconds);
     }
-    try {
-      const shard = queryAuditShard(authToken.tokenId);
-      const auditDo = auditShardStub(env, config, shard);
-
-      const authority = await verifyQueryAuthority(
-        {
-          subject: authToken.subject,
-          tokenId: authToken.tokenId,
-          permissionGeneration: authToken.permissionGeneration,
-          createdAtMs: authToken.createdAt,
-        },
-        authDeps,
-        waitUntil
-      );
-      if (!authority.ok) {
-        if (authority.kind === 'unavailable') {
-          return jsonResponse(
-            { status: 'unavailable', retryAfterSeconds: authority.retryAfterSeconds ?? 10 },
-            503,
-            authority.retryAfterSeconds ?? 10
-          );
-        }
-        await auditDo
-          .record(
-            shard,
-            buildQueryAuditEvent(
-              config,
-              'ai.kilo.internal_read_proxy.query.denied',
-              'denied',
-              authToken.subject,
-              {
-                service: 'db',
-                tokenId: authToken.tokenId,
-                operation: isExplain ? 'explain' : 'query',
-                reason: authority.reason ?? authority.kind,
-              }
-            )
-          )
-          .catch(() => undefined);
-        const body =
-          authority.kind === 'forbidden'
-            ? { status: 'forbidden', reason: authority.reason ?? 'forbidden' }
-            : { status: 'unauthorized' };
-        return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
+    const shard = queryAuditShard(authToken.tokenId);
+    const auditDo = auditShardStub(env, config, shard);
+    const authority = await verifyQueryAuthority(
+      {
+        subject: authToken.subject,
+        tokenId: authToken.tokenId,
+        permissionGeneration: authToken.permissionGeneration,
+        createdAtMs: authToken.createdAt,
+      },
+      authDeps,
+      waitUntil
+    );
+    if (!authority.ok) {
+      if (authority.kind === 'unavailable') {
+        return jsonResponse(
+          { status: 'unavailable', retryAfterSeconds: authority.retryAfterSeconds ?? 10 },
+          503,
+          authority.retryAfterSeconds ?? 10
+        );
       }
-      const connectionString = env.DB_REPLICA?.connectionString;
-      if (!connectionString) {
-        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 30 }, 503, 30);
-      }
-
-      const sqlSha256 = await sha256Hex(parsed.data.sql);
-      const sqlLength = new TextEncoder().encode(parsed.data.sql).byteLength;
-      const sqlPreview = redactSqlPreview(parsed.data.sql);
-      const operation = isExplain ? 'explain' : 'query';
-
-      // Fail-closed pre-execution admission audit: never dispatch SQL without an audit record.
-      try {
-        await auditDo.record(
+      await auditDo
+        .record(
           shard,
           buildQueryAuditEvent(
             config,
-            'ai.kilo.internal_read_proxy.query.admitted',
-            'success',
+            'ai.kilo.internal_read_proxy.query.denied',
+            'denied',
             authToken.subject,
             {
               service: 'db',
               tokenId: authToken.tokenId,
-              operation,
-              sqlSha256,
-              sqlLength,
-              sqlPreview,
+              operation: isExplain ? 'explain' : 'query',
+              reason: authority.reason ?? authority.kind,
             }
           )
-        );
-      } catch {
-        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
-      }
+        )
+        .catch(() => undefined);
+      const body =
+        authority.kind === 'forbidden'
+          ? { status: 'forbidden', reason: authority.reason ?? 'forbidden' }
+          : { status: 'unauthorized' };
+      return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
+    }
+    const connectionString = env.DB_REPLICA?.connectionString;
+    if (!connectionString) {
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 30 }, 503, 30);
+    }
 
-      const exec = isExplain
-        ? await (deps.executeExplain ?? executeReadOnlyExplain)(connectionString, parsed.data)
-        : await (deps.executeQuery ?? executeReadOnlyQuery)(connectionString, parsed.data);
+    const sqlSha256 = await sha256Hex(parsed.data.sql);
+    const sqlLength = new TextEncoder().encode(parsed.data.sql).byteLength;
+    const sqlPreview = redactSqlPreview(parsed.data.sql);
+    const operation = isExplain ? 'explain' : 'query';
 
-      const auditType =
-        exec.result.status === 'ok'
-          ? 'ai.kilo.internal_read_proxy.query.executed'
-          : 'ai.kilo.internal_read_proxy.query.failed';
-      const outcome = exec.result.status === 'ok' ? 'success' : 'failure';
-
-      // Fail-closed post-execution audit before disclosing query results.
-      try {
-        await auditDo.record(
-          shard,
-          buildQueryAuditEvent(config, auditType, outcome, authToken.subject, {
+    // Fail-closed pre-execution admission audit: never dispatch SQL without an audit record.
+    try {
+      await auditDo.record(
+        shard,
+        buildQueryAuditEvent(
+          config,
+          'ai.kilo.internal_read_proxy.query.admitted',
+          'success',
+          authToken.subject,
+          {
             service: 'db',
             tokenId: authToken.tokenId,
             operation,
             sqlSha256,
             sqlLength,
             sqlPreview,
-            resultStatus: exec.result.status,
-            bytesOut: exec.bytesOut,
-            ...(exec.result.status === 'ok' && 'rowCount' in exec.result
-              ? {
-                  durationMs: exec.result.durationMs,
-                  rowCount: exec.result.rowCount,
-                  truncated: exec.result.truncated,
-                }
-              : exec.result.status === 'ok'
-                ? { durationMs: exec.result.durationMs }
-                : {}),
-          })
-        );
-      } catch {
-        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
-      }
-
-      const retryAfter =
-        exec.result.status === 'unavailable' || exec.result.status === 'rate_limited'
-          ? exec.result.retryAfterSeconds
-          : undefined;
-      return jsonResponse(exec.result, queryHttpStatus(exec.result), retryAfter);
+          }
+        )
+      );
+    } catch {
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+    }
+    // Acquire per-subject concurrency slot immediately before opening the DB connection so the
+    // 45s lease TTL strictly covers the entire DB connect + statement timeout + rollback window.
+    const lease = await ledger.acquireConcurrencyLease({ subject: authToken.subject });
+    if (lease.status === 'rate_limited') {
+      return jsonResponse(lease, 429, lease.retryAfterSeconds);
+    }
+    let exec: QueryExecutionOutput | ExplainExecutionOutput;
+    try {
+      exec = isExplain
+        ? await (deps.executeExplain ?? executeReadOnlyExplain)(connectionString, parsed.data)
+        : await (deps.executeQuery ?? executeReadOnlyQuery)(connectionString, parsed.data);
     } finally {
       await ledger
-        .releaseConcurrencyLease({
-          subject: authToken.subject,
-          leaseId: authToken.concurrencyLeaseId,
-        })
+        .releaseConcurrencyLease({ subject: authToken.subject, leaseId: lease.leaseId })
         .catch(() => undefined);
     }
+    const auditType =
+      exec.result.status === 'ok'
+        ? 'ai.kilo.internal_read_proxy.query.executed'
+        : 'ai.kilo.internal_read_proxy.query.failed';
+    const outcome = exec.result.status === 'ok' ? 'success' : 'failure';
+
+    // Fail-closed post-execution audit before disclosing query results.
+    try {
+      await auditDo.record(
+        shard,
+        buildQueryAuditEvent(config, auditType, outcome, authToken.subject, {
+          service: 'db',
+          tokenId: authToken.tokenId,
+          operation,
+          sqlSha256,
+          sqlLength,
+          sqlPreview,
+          resultStatus: exec.result.status,
+          bytesOut: exec.bytesOut,
+          ...(exec.result.status === 'ok' && 'rowCount' in exec.result
+            ? {
+                durationMs: exec.result.durationMs,
+                rowCount: exec.result.rowCount,
+                truncated: exec.result.truncated,
+              }
+            : exec.result.status === 'ok'
+              ? { durationMs: exec.result.durationMs }
+              : {}),
+        })
+      );
+    } catch {
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+    }
+
+    const retryAfter =
+      exec.result.status === 'unavailable' || exec.result.status === 'rate_limited'
+        ? exec.result.retryAfterSeconds
+        : undefined;
+    return jsonResponse(exec.result, queryHttpStatus(exec.result), retryAfter);
   }
 
   return jsonResponse({ status: 'invalid_request', message: 'not found' }, 404);

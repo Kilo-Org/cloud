@@ -61,12 +61,6 @@ describe('TokenLedgerDO', () => {
         nowMs: now + 3000 + i,
       });
       expect(auth.status).toBe('ok');
-      if (auth.status === 'ok') {
-        await stub.releaseConcurrencyLease({
-          subject: auth.subject,
-          leaseId: auth.concurrencyLeaseId,
-        });
-      }
     }
     const limited = await stub.authenticateAndConsumeRate({
       tokenHash: hash1,

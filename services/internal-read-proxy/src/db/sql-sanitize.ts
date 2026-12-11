@@ -414,15 +414,6 @@ const FROM_CLAUSE_ENDERS = new Set([
   'except',
   'window',
   'for',
-  'on',
-  'using',
-  'join',
-  'inner',
-  'left',
-  'right',
-  'full',
-  'cross',
-  'natural',
 ]);
 
 function readRelationNameAt(
@@ -473,7 +464,7 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
 
   for (let idx = 0; idx < tokens.length; idx += 1) {
     const kw = identLower(tokens[idx]);
-    if (kw !== 'from' && kw !== 'join') continue;
+    if (kw !== 'from' && kw !== 'join' && kw !== 'table') continue;
     const first = readRelationNameAt(tokens, idx + 1);
     if (first) {
       record(first.name);
@@ -482,7 +473,7 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
     }
 
     if (kw === 'from') {
-      // Walk comma-separated FROM items (`FROM (SELECT 1) AS sub, ONLY a AS x, public.b y`) at depth 0.
+      // Walk comma-separated FROM items (`FROM (SELECT 1) AS sub, a JOIN b ON ..., c`) at depth 0.
       let cursor = first ? first.nextIdx : idx + 1;
       let depth = 0;
       while (cursor < tokens.length) {

@@ -33,9 +33,9 @@ const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
 // saturate the shared 5-connection Hyperdrive origin pool.
+// 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
 const MAX_IN_FLIGHT_PER_SUBJECT = 2;
-const IN_FLIGHT_LEASE_TTL_MS = 35_000;
-
+const IN_FLIGHT_LEASE_TTL_MS = 45_000;
 type LedgerDb = DrizzleSqliteDODatabase<typeof schema>;
 type TokenRow = typeof schema.readProxyToken.$inferSelect;
 export type MintLedgerInput = {
@@ -63,7 +63,6 @@ export type AuthenticateTokenOutcome =
       service: InternalReadProxyService;
       permissionGeneration: number;
       createdAt: number;
-      concurrencyLeaseId: string;
     }
   | { status: 'unauthorized' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
@@ -95,8 +94,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
   readonly #config: ProxyConfig;
   readonly #db: LedgerDb;
   readonly #outbox: AuditOutbox;
-  readonly #inFlightBySubject = new Map<string, Map<string, number>>();
-
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
@@ -538,16 +535,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         return { status: 'unauthorized' };
       }
 
-      // Enforce per-subject in-flight concurrency cap across all tokens and both query/explain routes.
-      const subjectLeases = this.#inFlightBySubject.get(row.subject) ?? new Map<string, number>();
-      for (const [leaseId, expiresAt] of subjectLeases) {
-        if (expiresAt <= now) subjectLeases.delete(leaseId);
-      }
-      if (subjectLeases.size >= MAX_IN_FLIGHT_PER_SUBJECT) {
-        if (subjectLeases.size === 0) this.#inFlightBySubject.delete(row.subject);
-        else this.#inFlightBySubject.set(row.subject, subjectLeases);
-        return { status: 'rate_limited', retryAfterSeconds: 2 };
-      }
+      // Per-subject in-flight concurrency is acquired separately immediately before DB execution.
 
       const rateRow = this.#db
         .select()
@@ -584,11 +572,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
         .set({ lastUsedAt: now })
         .where(eq(schema.readProxyToken.tokenId, row.tokenId))
         .run();
-
-      const concurrencyLeaseId = crypto.randomUUID();
-      subjectLeases.set(concurrencyLeaseId, now + IN_FLIGHT_LEASE_TTL_MS);
-      this.#inFlightBySubject.set(row.subject, subjectLeases);
-
       return {
         status: 'ok',
         tokenId: row.tokenId,
@@ -596,17 +579,42 @@ export class TokenLedgerDO extends DurableObject<Env> {
         service: row.service as InternalReadProxyService,
         permissionGeneration: row.permissionGeneration,
         createdAt: row.createdAt,
-        concurrencyLeaseId,
       };
     });
   }
 
+  acquireConcurrencyLease(input: {
+    subject: string;
+    nowMs?: number;
+  }):
+    | { status: 'acquired'; leaseId: string }
+    | { status: 'rate_limited'; retryAfterSeconds: number } {
+    const now = input.nowMs ?? Date.now();
+    const kvKey = `inflight:${input.subject}`;
+    const stored = this.ctx.storage.kv.get<Record<string, number>>(kvKey) ?? {};
+    const active: Record<string, number> = {};
+    for (const [leaseId, expiresAt] of Object.entries(stored)) {
+      if (expiresAt > now) active[leaseId] = expiresAt;
+    }
+    if (Object.keys(active).length >= MAX_IN_FLIGHT_PER_SUBJECT) {
+      this.ctx.storage.kv.put(kvKey, active);
+      return { status: 'rate_limited', retryAfterSeconds: 2 };
+    }
+    const leaseId = crypto.randomUUID();
+    active[leaseId] = now + IN_FLIGHT_LEASE_TTL_MS;
+    this.ctx.storage.kv.put(kvKey, active);
+    return { status: 'acquired', leaseId };
+  }
+
   releaseConcurrencyLease(input: { subject: string; leaseId: string }): void {
-    const subjectLeases = this.#inFlightBySubject.get(input.subject);
-    if (!subjectLeases) return;
-    subjectLeases.delete(input.leaseId);
-    if (subjectLeases.size === 0) {
-      this.#inFlightBySubject.delete(input.subject);
+    const kvKey = `inflight:${input.subject}`;
+    const stored = this.ctx.storage.kv.get<Record<string, number>>(kvKey);
+    if (!stored || !(input.leaseId in stored)) return;
+    delete stored[input.leaseId];
+    if (Object.keys(stored).length === 0) {
+      this.ctx.storage.kv.delete(kvKey);
+    } else {
+      this.ctx.storage.kv.put(kvKey, stored);
     }
   }
   override async alarm(): Promise<void> {

@@ -9,7 +9,10 @@ then Axiom, Sentry, R2, and Analytics Engine through read-only upstream credenti
 - **Known vs enabled:** `INTERNAL_READ_PROXY_KNOWN_SERVICES` (`packages/sts-contracts`) lists every
   service the token format, ledgers, audit streams (`ledger:<service>`), and revocation know.
   `INTERNAL_READ_PROXY_SERVICES` lists the enabled ones: only those mint tokens (others answer
-  `403 forbidden: service_not_enabled`) and serve data-plane routes.
+  `403 forbidden: service_not_enabled`) and serve data-plane routes. Today only `db` is enabled.
+  Each upstream service (`axiom`, `sentry`, `r2`, `analytics-engine`) ships in its own follow-up
+  change that adds its route, wires its `readProxySecret` call and CLI command, and enables it;
+  until then nothing in this Worker reads the `IRP_*` secrets.
 - **One ledger per service:** each service has its own `TokenLedgerDO` (`<env>:ledger:<service>`),
   bound to its own audit stream; a call naming another service fails instead of crossing streams.
   Listing and revoke-all without a `service`, revoke by `tokenId`, demotion revocation, and the

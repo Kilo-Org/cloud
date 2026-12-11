@@ -34,8 +34,12 @@ export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<Rou
 export type RouteDeps = {
   executeQuery?: typeof executeReadOnlyQuery;
   executeExplain?: typeof executeReadOnlyExplain;
+  /** The upstream HTTP client of upstream-backed routes. */
   fetch?: typeof fetch;
 };
+
+/** Keeps background work (a secret bundle revalidation) alive past the response. */
+export type WaitUntil = (promise: Promise<unknown>) => void;
 
 export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> = {
   service: S;
@@ -51,7 +55,7 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
     env: Env,
     deps: RouteDeps,
     body: Body,
-    ctx: Pick<ExecutionContext, 'waitUntil'>
+    waitUntil: WaitUntil
   ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
@@ -61,7 +65,7 @@ export type RouteRequest = {
   connect(
     env: Env,
     deps: RouteDeps,
-    ctx: Pick<ExecutionContext, 'waitUntil'>
+    waitUntil: WaitUntil
   ): Promise<RouteExecutor | InternalReadProxyServiceError>;
 };
 
@@ -86,7 +90,7 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
       const body = parsed.data;
       return {
         buildAuditMetadata: () => route.buildAuditMetadata(body),
-        connect: (env, deps, ctx) => route.connect(env, deps, body, ctx),
+        connect: (env, deps, waitUntil) => route.connect(env, deps, body, waitUntil),
       };
     },
   };
@@ -130,7 +134,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
       service: 'db',
       operation: 'explain',
       bodySchema: InternalReadProxyDbExplainRequestSchema,
-      invalidBodyMessage: 'invalid DB query body',
+      invalidBodyMessage: 'invalid DB explain body',
       buildAuditMetadata: sqlAuditMetadata,
       async connect(env, deps, body) {
         const connectionString = env.DB_REPLICA?.connectionString;

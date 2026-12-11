@@ -137,10 +137,10 @@ export const analyticsEngineRoute: ProxyRouteDefinition<'analytics-engine', Guar
       requestLength: encoder.encode(sql).byteLength,
     };
   },
-  async connect(env, deps, body, ctx) {
+  async connect(env, deps, body, waitUntil) {
     let token: string | null;
     try {
-      token = await readProxySecret(env, 'IRP_CF_AE_READ_TOKEN', ctx);
+      token = await readProxySecret(env, 'IRP_CF_AE_READ_TOKEN', { waitUntil });
     } catch {
       return UNAVAILABLE;
     }

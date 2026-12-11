@@ -14,6 +14,7 @@ export type AdminSlackNotification = {
   text: string;
   blocks?: AnyBlock[];
   attachments?: MessageAttachment[];
+  mrkdwn?: boolean;
   unfurl_links?: boolean;
   unfurl_media?: boolean;
 };

@@ -153,4 +153,65 @@ describe('start liveness', () => {
     expect(response.status).toBe(303);
     expect(response.headers.getSetCookie()).toHaveLength(1);
   });
+
+  function trustedStart(cookie?: string) {
+    return new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+      headers: {
+        host: 'localhost:3000',
+        'sec-fetch-site': 'same-site',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+        'sec-fetch-user': '?1',
+        referer: 'https://kilo.ai/pricing',
+        ...(cookie === undefined ? {} : { cookie }),
+      },
+    });
+  }
+
+  test('a recoverable authority on a trusted GET continues through the same-origin form', async () => {
+    authority.mockResolvedValue({
+      kind: 'recoverable',
+      authority: {} as never,
+      retirement: 'expired',
+    } as never);
+    const response = await GET(trustedStart('kilo-web-authority-old=handle'));
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('Finish signing in from this page.');
+    expect(html).toContain('method="post"');
+  });
+
+  test('a trusted GET bootstraps the binding through a 200 handoff, then admits the same-origin hop', async () => {
+    authority.mockResolvedValue({ kind: 'unbound' });
+    const first = await GET(trustedStart());
+    expect(first.status).toBe(200);
+    expect(first.headers.get('location')).toBeNull();
+    const setCookies = first.headers.getSetCookie();
+    expect(setCookies).toHaveLength(1);
+    expect(setCookies[0]).toContain('kilo-web-binding-test=binding');
+    const firstHtml = await first.text();
+    expect(firstHtml).toContain(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`);
+    expect(firstHtml).not.toContain('Finish signing in from this page.');
+    // The second hop arrives same-origin with the binding cookie already set and starts a flow.
+    authority.mockResolvedValueOnce({
+      kind: 'initial',
+      authority: {
+        id: 'auth-1',
+        state: 'initial',
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+        reservation_rotated: false,
+      } as never,
+    });
+    const cookiePair = setCookies[0]?.split(';')[0] ?? '';
+    const second = await GET(
+      new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+        headers: { host: 'localhost:3000', 'sec-fetch-site': 'same-origin', cookie: cookiePair },
+      })
+    );
+    expect(second.status).toBe(303);
+    expect(second.headers.get('location')).toContain('/authorize?');
+    expect(store).toHaveBeenCalledTimes(1);
+  });
 });

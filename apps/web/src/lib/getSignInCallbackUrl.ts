@@ -22,7 +22,7 @@ export function isValidCallbackPath(path: string): boolean {
   // The one admin destination a sign-in may return to: Web's step-up re-auth and the
   // UTS secret-CRUD confirmation recovery both land the operator back on the admin
   // secrets page. Exact path only — no other /admin/* path is a sign-in destination.
-  if (path === '/admin/secrets') {
+  if (path === '/admin/secrets' || path === '/admin/secrets?tab=production') {
     return true;
   }
   if (isAppShellHandoffStartCallback(path)) {

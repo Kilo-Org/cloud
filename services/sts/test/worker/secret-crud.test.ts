@@ -2533,9 +2533,14 @@ describe('secret-crud serve flow', () => {
         },
         d
       );
-    // The requester can never revoke their own approved request.
+    // The requester can never even obtain a revoke challenge for their own approved request.
     await expect(
-      reject('requester-serve', await rejectChallenge('requester-serve'))
+      serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'reject' },
+        staff('requester-serve'),
+        d
+      )
     ).resolves.toEqual({ status: 'refused', reason: 'self_approval' });
     const nonce = await rejectChallenge('admin-2');
     // UTS confirms the canonical revocation read back from the ledger.
@@ -3497,6 +3502,38 @@ describe('secret-crud serve flow', () => {
         now: Date.now(),
       })
     ).resolves.toEqual({ ok: false, reason: 'not_super_admin' });
+  });
+
+  it('the ledger refuses a self-approval challenge before issuing it', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    const submitted = await stub.submit({
+      id: crypto.randomUUID(),
+      operation: 'update',
+      folder: '/workloads/fly-app',
+      key: 'SELF_APPROVAL_KEY',
+      reasonCode: 'key_rotation',
+      ticketRef: 'PR#1',
+      requesterSub: 'admin-1',
+      now,
+    });
+    if (!submitted.ok) throw new Error('submit failed');
+    const requestId = submitted.request.id;
+    for (const decision of ['approve', 'reject'] as const) {
+      await expect(
+        stub.issueChallenge({
+          requestId,
+          approverSub: 'admin-1',
+          decision,
+          nonceHash: 'self-approval-nonce',
+          now,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'self_approval' });
+    }
+    // No challenge row was stored for the doomed ceremony.
+    await expect(
+      stub.challengeView({ requestId, nonceHash: 'self-approval-nonce', now })
+    ).resolves.toBeNull();
   });
 
   it('the ledger refuses every mutation while CRUD is disabled, ignoring any caller allowlist', async () => {

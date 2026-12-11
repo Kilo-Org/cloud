@@ -17,7 +17,10 @@ import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { isSameOriginNavigation } from '@/lib/auth/same-origin';
+import {
+  isSameOriginNavigation,
+  isTrustedFirstPartyDocumentNavigation,
+} from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   browserReservationIsLive,
@@ -146,7 +149,11 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (reauth.length > 0) {
       return startFromAppRefused(setup.appOrigin);
     }
-    return continuePage(setup, request.nextUrl.searchParams);
+    // A user-activated top-level document navigation from a trusted first-party
+    // Kilo origin starts directly; every other arrival keeps the Continue page.
+    if (!isTrustedFirstPartyDocumentNavigation(request)) {
+      return continuePage(setup, request.nextUrl.searchParams);
+    }
   }
   return startSignIn(request, setup);
 }
@@ -274,13 +281,32 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       selected.kind === 'recoverable' ||
       (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
     if (selected.kind === 'unbound') {
-      return succeed(`${setup.appOrigin}${START_PATH}${request.nextUrl.search}`, [
-        ...expiryCookies,
-        await createBrowserBinding(secure),
-      ]);
+      const bindingCookies = [...expiryCookies, await createBrowserBinding(secure)];
+      const destination = `${setup.appOrigin}${START_PATH}${request.nextUrl.search}`;
+      // A trusted same-site GET must not 303: the redirect loses Referer under
+      // `Referrer-Policy: no-referrer` and the second hop hits the Continue page. The
+      // 200 handoff follows as a fresh same-origin GET with the binding cookie set.
+      if (!isPost && isTrustedFirstPartyDocumentNavigation(request)) {
+        return browserSessionResponse({
+          status: 200,
+          setCookies: bindingCookies,
+          handoff: { title: 'Continue to Kilo', destination, appOrigin: setup.appOrigin },
+        });
+      }
+      return succeed(destination, bindingCookies);
     }
     const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
     const missingCredential = selected.kind === 'missing_credential';
+    // A trusted same-site GET admitted for recovery cannot submit as the app origin, so
+    // it continues through the same-origin POST form instead of failing unavailable.
+    if (
+      recover &&
+      !isPost &&
+      isTrustedFirstPartyDocumentNavigation(request) &&
+      !isAppOriginSubmission(setup, request)
+    ) {
+      return continuePage(setup, params);
+    }
     if (
       authority !== undefined &&
       (recover

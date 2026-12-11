@@ -30,7 +30,7 @@ export function InviteSignOutButton({
         callbackUrl: requireSso
           ? buildEnterpriseSsoHref(searchParams)
           : buildNormalSignInHref(searchParams),
-        revokeAllBrowsers: true,
+        revokeAllBrowsers: false,
         ...(expectedUserId === undefined ? {} : { expectedUserId }),
       });
     } catch {
@@ -41,7 +41,7 @@ export function InviteSignOutButton({
 
   return (
     <div className="mt-4">
-      <p className="mb-3 text-sm text-red-700">This signs you out of Kilo on all browsers.</p>
+      <p className="mb-3 text-sm text-red-700">This signs you out of Kilo in this browser.</p>
       <Button onClick={handleSignOut} disabled={isSigningOut} aria-busy={isSigningOut || undefined}>
         {isSigningOut
           ? 'Signing out…'

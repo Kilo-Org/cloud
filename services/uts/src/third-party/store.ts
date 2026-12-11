@@ -14,6 +14,7 @@ import {
 import {
   accounts,
   browserSessions,
+  passkeyCredentials,
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
@@ -175,6 +176,8 @@ export type ThirdPartyStore = {
    * check the tier B gate accepts beside a recent sign-in.
    */
   hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
+  /** Whether the account has a passkey for the relying party: a step-up needs one to run. */
+  hasPasskey(accountId: string, rpId: string): Promise<boolean>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
   listConsents(
@@ -458,6 +461,17 @@ export function identityStoreThirdParty(
               gt(stepUps.completedAt, sql`now() - interval '10 minutes'`),
               gt(stepUps.expiresAt, sql`now()`)
             )
+          )
+          .limit(1);
+        return row !== undefined;
+      }),
+    hasPasskey: (accountId, rpId) =>
+      store.drizzle(async db => {
+        const [row] = await db
+          .select({ credentialId: passkeyCredentials.credentialId })
+          .from(passkeyCredentials)
+          .where(
+            and(eq(passkeyCredentials.accountId, accountId), eq(passkeyCredentials.rpId, rpId))
           )
           .limit(1);
         return row !== undefined;

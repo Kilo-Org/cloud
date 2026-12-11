@@ -83,7 +83,7 @@ describe('getProvider with public custom LLMs', () => {
         public: {
           inference_providers: ['acme'],
           description: 'A public custom LLM',
-          require_data_consent: true,
+          require_authentication: true,
         },
       }),
       encryptedApiKey

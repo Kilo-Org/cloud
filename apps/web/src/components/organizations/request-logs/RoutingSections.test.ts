@@ -804,9 +804,9 @@ describe('RoutingSections Kilo credits fallback', () => {
 
     const text = document.body.textContent ?? '';
     expect(stepTexts(document)[0]).toContain(
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to Kilo credits.'
+      'Tried the ChatGPT connection first. It failed, so the request moved on to Kilo credits.'
     );
-    expect(text).not.toContain('Served by the connected ChatGPT subscription');
+    expect(text).not.toContain('Served by the ChatGPT connection');
     expect(text).toContain('Paid by: Kilo credits');
     expect(text).toContain(
       'The ChatGPT connection failed before this attempt, so the request fell back to Kilo credits'
@@ -817,7 +817,7 @@ describe('RoutingSections Kilo credits fallback', () => {
     const attempts = [...document.querySelectorAll('[aria-label="BYOK failover attempts"] li')].map(
       row => row.textContent ?? ''
     );
-    expect(attempts[0]).toContain('ChatGPT subscription');
+    expect(attempts[0]).toContain('ChatGPT connection');
     expect(attempts[0]).not.toContain('BYOK key');
     expect(attempts[1]).toContain('Kilo credits fallback');
   });
@@ -864,11 +864,11 @@ describe('RoutingSections Kilo credits fallback', () => {
 
     const text = document.body.textContent ?? '';
     expect(stepTexts(document)[0]).toContain(
-      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to the next BYOK key.'
+      'Tried the ChatGPT connection first. It failed, so the request moved on to the next BYOK key.'
     );
     expect(text).toContain('Sent to OpenRouter');
     expect(text).toContain('Paid by: OpenRouter key');
-    expect(text).not.toContain('Paid by: ChatGPT subscription');
+    expect(text).not.toContain('Paid by: ChatGPT account');
     expect(text).toContain('The ChatGPT connection failed before this attempt. See BYOK failover.');
     expect(text).not.toContain('BYOK key failed');
   });
@@ -881,8 +881,8 @@ describe('RoutingSections Kilo credits fallback', () => {
         ])
       ).body.textContent ?? '';
 
-    expect(text).toContain('Served by the connected ChatGPT subscription.');
-    expect(text).toContain('Paid by: ChatGPT subscription');
+    expect(text).toContain('Served by the ChatGPT connection.');
+    expect(text).toContain('Paid by: ChatGPT account');
   });
 
   it('says nothing was served when the Kilo credits fallback attempt failed after ChatGPT', () => {

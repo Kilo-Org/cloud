@@ -234,7 +234,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   operation_mismatch:
     'This request does not match the selected action. Refresh the page and use the matching action for its operation.',
   uts_step_up_required:
-    'Passkey step-up verification is required before executing this change. Complete step-up above, then retry.',
+    'A fresh Kilo sign-in is required before this change can continue. Sign in again in this browser, then retry.',
 };
 
 /**

@@ -58,7 +58,7 @@ const BYOK_OUTCOME_LABELS: Record<string, string> = {
 
 const PAYER_LABELS: Record<string, string> = {
   none: 'Nobody',
-  'chatgpt-subscription': 'ChatGPT subscription',
+  'chatgpt-subscription': 'ChatGPT account',
   'customer-claude-organization': 'Claude organization',
 };
 
@@ -292,8 +292,8 @@ function describeChatGpt(
   switch (step.outcome) {
     case 'selected':
       return failure?.providerType === 'openai-chatgpt'
-        ? failedFirstRouteDetail('connected ChatGPT subscription', failure.next)
-        : 'Served by the connected ChatGPT subscription.';
+        ? failedFirstRouteDetail('ChatGPT connection', failure.next)
+        : 'Served by the ChatGPT connection.';
     case 'rejected':
       return step.reason === 'unreadable-credential'
         ? 'The ChatGPT connection could not be decrypted.'
@@ -524,7 +524,7 @@ export type FirstRouteFailure = {
 };
 
 /**
- * Whether the first attempt, on the ChatGPT subscription or the Claude organization, failed, and
+ * Whether the first attempt, on the ChatGPT connection or the Claude organization, failed, and
  * where the request went next. Null when the first attempt served or is neither of those.
  */
 export function firstRouteFailureOf(
@@ -579,7 +579,7 @@ export function describeStep(
     firstRouteFailure,
   }: {
     failedOver?: FailedOver;
-    /** The first attempt, when it ran on the ChatGPT subscription or Claude organization and failed. */
+    /** The first attempt, when it ran on the ChatGPT connection or Claude organization and failed. */
     firstRouteFailure?: FirstRouteFailure | null;
     /** Why falling back to Kilo credits was allowed, from the routing record. */
     fallbackSource?: string;
@@ -618,7 +618,7 @@ export function describeStep(
       };
     case 'chatgpt':
       return {
-        title: 'ChatGPT subscription',
+        title: 'ChatGPT connection',
         detail: describeChatGpt(step, firstRouteFailure ?? undefined),
         tone,
       };

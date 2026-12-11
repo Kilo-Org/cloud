@@ -7,11 +7,8 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   GATEWAY_CI_BOTS,
-  KILO_API_UTS_SCOPES,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KILO_GATEWAY_INFERENCE_SCOPE,
-  KWF_FACTORY_CONTROL_ACCOUNT_ID,
-  KWF_INTERNAL_BOT_GRANT,
+  KWF_BOT_POLICIES,
   UTS_MINT_DEPLOYMENTS,
   type UtsEnvironment,
   utsScopeEntry,
@@ -937,6 +934,7 @@ describe('the UTS configs themselves', () => {
         vars: z
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
+            UTS_ENVIRONMENT: z.string().optional(),
           })
           .optional(),
       })
@@ -945,9 +943,7 @@ describe('the UTS configs themselves', () => {
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
     const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
-    expect(production.policies).toHaveLength(
-      2 + ciBotWorkloads.length + KWF_INTERNAL_BOT_GRANT.subjects.length
-    );
+    expect(production.policies).toHaveLength(2 + ciBotWorkloads.length + KWF_BOT_POLICIES.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
         {
@@ -976,31 +972,35 @@ describe('the UTS configs themselves', () => {
           scopes: ['kilo-gateway:inference'],
           lifetimeSeconds: GATEWAY_CI_BOTS[workload].lifetimeSeconds,
         })),
-        ...KWF_INTERNAL_BOT_GRANT.subjects.map(account => ({
-          workload: KWF_INTERNAL_BOT_GRANT.workload,
-          account,
-          org: KWF_INTERNAL_BOT_GRANT.organizationId,
-          scopes:
-            account === KWF_FACTORY_CONTROL_ACCOUNT_ID
-              ? [
-                  KILO_GATEWAY_INFERENCE_SCOPE,
-                  KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
-                  KILO_API_UTS_SCOPES.codeReviewsDispatch,
-                ]
-              : [KILO_GATEWAY_INFERENCE_SCOPE, KILO_API_UTS_SCOPES.usageAnalyticsSelfRead],
-          lifetimeSeconds: KWF_INTERNAL_BOT_GRANT.maxLifetimeSeconds,
+        ...KWF_BOT_POLICIES.map(policy => ({
+          workload: policy.workload,
+          account: policy.account,
+          org: policy.org,
+          scopes: [...policy.scopes],
+          lifetimeSeconds: policy.lifetimeSeconds,
         })),
       ])
     );
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
-    for (const block of [
-      mint,
-      staging,
-      experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig,
-      experimental_readRawConfig({ config: join(repoRoot, MINT_TEST_CONFIG) }).rawConfig,
-    ]) {
+    const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
+    const testConfig = experimental_readRawConfig({
+      config: join(repoRoot, MINT_TEST_CONFIG),
+    }).rawConfig;
+    for (const block of [mint, staging, dev, testConfig]) {
       const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
+      // Cloudflare Workers rejects any plain-text var binding above 5,120 bytes (API code 10054).
+      const allVars = z
+        .object({ vars: z.record(z.string(), z.unknown()).optional() })
+        .loose()
+        .parse(block).vars;
+      for (const [key, value] of Object.entries(allVars ?? {})) {
+        if (typeof value === 'string') {
+          expect(Buffer.byteLength(value, 'utf8'), `var ${key} exceeds 5120B`).toBeLessThanOrEqual(
+            5120
+          );
+        }
+      }
     }
   });
 

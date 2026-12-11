@@ -342,10 +342,10 @@ describe('device sign-in markup', () => {
       organization
     ).text();
     expect(html).toContain(
-      '<p class="notice notice-warning" id="device-no-first-party-organization">Approving this device asks for your organization&#39;s single sign-on. Continue with your organization, then type the code from your device.</p>'
+      '<p class="notice notice-warning" id="device-no-first-party-organization">Approving this device asks for your organization&#39;s single sign-on. Continue with your organization to return and approve this device.</p>'
     );
     expect(html).toContain(
-      `<form method="post" action="/device" id="device-organization-sso-form">\n<input type="hidden" name="user_code" value="ABCD-EFGH">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<input type="hidden" name="sso_org" value="1">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
+      `<form method="post" action="/device" id="device-organization-sso-form">\n<input type="hidden" name="user_code" value="ABCD-EFGH">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<input type="hidden" name="sso_org" value="1">\n<input type="hidden" name="approval_binding" value="">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
     );
     expect(html).not.toContain('id="device-approve"');
     expect(html).not.toContain('id="device-no-passkey-notice"');
@@ -1130,6 +1130,61 @@ describe('consent step-up per organization', () => {
     expect(html).toContain('id="consent-allow">Allow</button>');
     expect(html).not.toContain('data-step-up');
   });
+
+  it('offers a fresh sign-in instead of a doomed passkey Allow when the account has no passkey', async () => {
+    const html = await page({
+      stepUpBlocked: true,
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
+      signedInAs: 'person@example.test',
+    });
+    expect(html).toContain('Signed in as <strong>person@example.test</strong>');
+    expect(html).toContain(
+      '<a class="button" id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1">Sign in again to allow</a>'
+    );
+    // Both actions render: Allow is hidden for the blocked initial selection, so the picker can
+    // reveal it for an organization whose consent the store reuses.
+    expect(html).toContain('id="consent-allow" hidden>Allow</button>');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('private window');
+    expect(html).not.toContain('<noscript>');
+  });
+
+  it('shows Allow and hides Sign in again when the initial blocked selection reuses a consent', async () => {
+    const html = await page({
+      picker: { organizations, selected: ORG_A, allowPersonal: true },
+      consentedOrgs: new Set([ORG_A]),
+      stepUpBlocked: true,
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
+    });
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).toContain(
+      'id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1" hidden>'
+    );
+  });
+
+  it('keeps Allow with passkey when a step-up is possible', async () => {
+    const html = await page({ signedInAs: 'person@example.test' });
+    expect(html).toContain('Signed in as <strong>person@example.test</strong>');
+    expect(html).toContain('>Allow with passkey</button>');
+    expect(html).not.toContain('consent-sign-in-again');
+  });
+
+  describe('confirm app page identity', () => {
+    it('shows whose account continues the app sign-in', async () => {
+      const html = await confirmAppPage(
+        'Example App',
+        'https://app.example/callback',
+        [],
+        undefined,
+        'confirmation-value',
+        undefined,
+        'person@example.test'
+      ).text();
+      expect(html).toContain('Signed in as <strong>person@example.test</strong>');
+      const anonymous = await confirmAppPage('Example App', 'https://app.example/callback').text();
+      expect(anonymous).not.toContain('Signed in as');
+    });
+  });
 });
 
 describe('unavailable page', () => {
@@ -1271,6 +1326,28 @@ describe('lazy import refusal', () => {
     // The account exists and its address is unproved; that is not the "already exists" refusal.
     expect(html).not.toContain('already have a Kilo account');
     expect(html).not.toContain('already exists');
+  });
+
+  it('pre-fills the recovery address only for email_in_use, never for an unproved mailbox', async () => {
+    const inUse = await lazyImportRefusal(
+      'email_in_use',
+      returnTo,
+      'person@example.test',
+      true
+    ).text();
+    expect(inUse).toContain('id="email-recovery-form"');
+    expect(inUse).toContain('id="recovery-email" name="email" type="email"');
+    expect(inUse).toContain('value="person@example.test"');
+    const unproved = await lazyImportRefusal(
+      'mailbox_unverified',
+      returnTo,
+      'person@example.test',
+      true
+    ).text();
+    expect(unproved).toContain('id="recovery-email" name="email" type="email"');
+    expect(unproved).not.toContain('value="person@example.test"');
+    // The address is an editable pre-fill, not a fixed identity.
+    expect(inUse).not.toContain('readonly');
   });
 
   it('stops with a next step when this server offers no email sign-in', async () => {
@@ -1430,7 +1507,7 @@ describe('lazy import refusal', () => {
       ).text();
       expect(html).toContain('No code is waiting for this address.');
       expect(html).toContain(
-        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Start sign-in again</a>'
+        '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Use another email or sign-in method</a>'
       );
       const retryable = await codeEntryPage(
         'user@example.test',
@@ -1438,7 +1515,27 @@ describe('lazy import refusal', () => {
         null,
         'That code is not right.'
       ).text();
-      expect(retryable).not.toContain('Start sign-in again');
+      expect(retryable).not.toContain('Use another email or sign-in method');
+      const fresh = await codeEntryPage(
+        'user@example.test',
+        true,
+        null,
+        null,
+        200,
+        null,
+        '/device'
+      ).text();
+      expect(fresh).toContain('maxlength="12"');
+      // Valid under the HTML pattern `v` flag: separators may surround each of the six digits.
+      expect(fresh).toContain('pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){6}"');
+      expect(fresh).toContain('<input type="hidden" name="return_to" value="/device">');
+    });
+
+    it('wraps the passkey name and register button in a form', async () => {
+      const html = await passkeysPage(RP_ID).text();
+      expect(html).toContain('<form method="post" id="passkey-register-form">');
+      expect(html).toContain('id="passkey-name"');
+      expect(html).toContain('<button type="submit" id="passkey-register">Add a passkey</button>');
     });
   });
 });

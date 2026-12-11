@@ -68,7 +68,20 @@ import kiloOpsPolicy from '../../policy/kilo-ops.yaml';
 import kiloclawBillingPolicy from '../../policy/kiloclaw-billing.yaml';
 import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml';
 import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
-import kwfBotTokenRefreshPolicy from '../../policy/kwf-bot-token-refresh.yaml';
+import kwfDashboardPolicy from '../../policy/kwf-dashboard.yaml';
+import kwfDrainPolicy from '../../policy/kwf-drain.yaml';
+import kwfDrainWebhookAuditPolicy from '../../policy/kwf-drain-webhook-audit.yaml';
+import kwfDrainWebhookIngressPolicy from '../../policy/kwf-drain-webhook-ingress.yaml';
+import kwfDrainWebhookPolicy from '../../policy/kwf-drain-webhook.yaml';
+import kwfDrainWorkPolicy from '../../policy/kwf-drain-work.yaml';
+import kwfForgeRelayPolicy from '../../policy/kwf-forge-relay.yaml';
+import kwfJanitorExploitPolicy from '../../policy/kwf-janitor-exploit.yaml';
+import kwfJanitorParityPolicy from '../../policy/kwf-janitor-parity.yaml';
+import kwfJanitorPolicy from '../../policy/kwf-janitor.yaml';
+import kwfJanitorSentryPolicy from '../../policy/kwf-janitor-sentry.yaml';
+import kwfPlannerTaskPolicy from '../../policy/kwf-planner-task.yaml';
+import kwfReviewPolicy from '../../policy/kwf-review.yaml';
+import kwfReviewWorkPolicy from '../../policy/kwf-review-work.yaml';
 import latencyIngestPolicy from '../../policy/latency-ingest.yaml';
 import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
 import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
@@ -153,7 +166,20 @@ export const POLICY_SOURCES: Record<string, string> = {
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
-  'kwf-bot-token-refresh.yaml': kwfBotTokenRefreshPolicy,
+  'kwf-dashboard.yaml': kwfDashboardPolicy,
+  'kwf-drain.yaml': kwfDrainPolicy,
+  'kwf-drain-webhook.yaml': kwfDrainWebhookPolicy,
+  'kwf-drain-webhook-audit.yaml': kwfDrainWebhookAuditPolicy,
+  'kwf-drain-webhook-ingress.yaml': kwfDrainWebhookIngressPolicy,
+  'kwf-drain-work.yaml': kwfDrainWorkPolicy,
+  'kwf-forge-relay.yaml': kwfForgeRelayPolicy,
+  'kwf-janitor.yaml': kwfJanitorPolicy,
+  'kwf-janitor-exploit.yaml': kwfJanitorExploitPolicy,
+  'kwf-janitor-parity.yaml': kwfJanitorParityPolicy,
+  'kwf-janitor-sentry.yaml': kwfJanitorSentryPolicy,
+  'kwf-planner-task.yaml': kwfPlannerTaskPolicy,
+  'kwf-review.yaml': kwfReviewPolicy,
+  'kwf-review-work.yaml': kwfReviewWorkPolicy,
   'latency-ingest.yaml': latencyIngestPolicy,
   'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
   'ci-prod-operator-read.yaml': ciProdOperatorReadPolicy,

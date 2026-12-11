@@ -4199,6 +4199,9 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
   /** True serves only signed-in users who accepted the model's data terms on the
    * `/consent/<public_id>` page, so it also refuses anonymous callers and keeps the model out
    * of `kilo-auto/free`. Requires `pricing` to be unset, since the terms promise a free model. */

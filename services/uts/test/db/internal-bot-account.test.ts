@@ -195,7 +195,7 @@ describe('uts.ensure_internal_bot_account', () => {
   it('refuses an unlisted slug and a non-Web workload without provisioning', async () => {
     const priorAudit = await auditTypes(KWF.userId);
     expect((await ensure('kwf-unlisted')).status).toBe(400);
-    expect((await ensure(KWF.bot, 'kwf-bot-token-refresh')).status).toBe(403);
+    expect((await ensure(KWF.bot, 'kwf-drain')).status).toBe(403);
     expect(await auditTypes(KWF.userId)).toEqual(priorAudit);
   });
 });

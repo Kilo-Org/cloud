@@ -2,6 +2,7 @@ import { cli_session_retirements } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { Env } from '../env';
+import { dbFailureFields, isTransientConnectionFailure } from '../util/db-failure';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
 import { lockSessionRetirement } from './session-row';
 
@@ -26,12 +27,38 @@ export async function sessionRetirementForCreation(
   return { kind: 'available' };
 }
 
-export function readCommittedSessionRetirement(
+/**
+ * A terminated backend connection fails the statement it was running, and the
+ * next attempt opens a fresh pool and connection. One repeat is enough to absorb
+ * that; a second failure is a real fault and reaches the caller.
+ */
+const RETIREMENT_READ_ATTEMPTS = 2;
+
+/**
+ * Whether this ID was retired by a committed personal delete. The read is
+ * idempotent, so a connection-level failure is repeated once on a fresh
+ * connection instead of failing the whole ingest request.
+ */
+export async function readCommittedSessionRetirement(
   env: Env,
   kiloUserId: string,
   sessionId: string
 ): Promise<boolean> {
-  return isSessionRetired(getWorkerDb(env.HYPERDRIVE.connectionString), kiloUserId, sessionId);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await isSessionRetired(
+        getWorkerDb(env.HYPERDRIVE.connectionString),
+        kiloUserId,
+        sessionId
+      );
+    } catch (error) {
+      const retried = attempt < RETIREMENT_READ_ATTEMPTS && isTransientConnectionFailure(error);
+      const fields = { attempt, ...dbFailureFields('session_retirement_read', error) };
+      if (retried) console.warn({ event: 'db_operation_retry', ...fields });
+      else console.error({ event: 'db_operation_failed', ...fields });
+      if (!retried) throw error;
+    }
+  }
 }
 
 async function isSessionRetired(

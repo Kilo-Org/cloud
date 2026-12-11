@@ -19,6 +19,7 @@ import {
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UtsAccessTokenClaimsSchema,
+  UTS_EXCHANGE_LIMITS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { FEED_REFRESH_AFTER_MS, type JwksSource, createVerifier } from '@kilocode/verify';
@@ -34,6 +35,7 @@ import {
 import { handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
+import { exchangeRetryAfter, newExchangeWindows } from '../../src/exchange/limits';
 import * as identity from '../../src/db/client';
 import { handleRequest, type MintOptions } from '../../src/http';
 import { resetOrgsDirectoryCache } from '../../src/sso-authority/cache';
@@ -148,7 +150,7 @@ function stubActiveBotDatabase() {
     select: () => ({
       from: () => ({
         where: () =>
-          Object.assign(Promise.resolve([{ accountStatus: 'active', ciRevoked: false }]), {
+          Object.assign(Promise.resolve([{ accountStatus: 'active', revoked: false }]), {
             limit: async () => [],
           }),
       }),
@@ -1073,4 +1075,26 @@ describe('a minted bot token at a verifier', () => {
       status: 401,
     });
   });
+});
+
+it('charges the workload’s mint budget before the body or the store, and answers 429 past it', async () => {
+  const store = recordingStore();
+  const windows = newExchangeWindows();
+  const ports = deps({
+    mint: { status: 'on', policies: [policy], store: store.access },
+    windows,
+  });
+  const token = await stsToken(WORKLOAD);
+  // Spend all but the last mint of this minute's window.
+  const now = Date.now();
+  for (let spent = 1; spent < UTS_EXCHANGE_LIMITS.caller; spent += 1) {
+    expect(exchangeRetryAfter(windows, 'caller', WORKLOAD, now)).toBeNull();
+  }
+  expect((await handleBotTokenRequest(mintRequest(gatewayBody, token), ports)).status).toBe(200);
+  expect(store.calls).toHaveLength(1);
+  const refused = await handleBotTokenRequest(mintRequest(gatewayBody, token), ports);
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get('Retry-After')).not.toBeNull();
+  expect(await refused.json()).toEqual({ error: 'slow_down', limit: 'caller' });
+  expect(store.calls).toHaveLength(1);
 });

@@ -11,7 +11,7 @@ import {
 import { withIdentityStore } from '../db/client';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { resolveOrgAuthorityOrNull } from '../sso-authority/ports';
-import { readBoundedText } from '../request-body';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { verifySubject } from './endpoint';
 import { sidebarGrant } from './workspace-grant-store';
@@ -32,14 +32,14 @@ export async function handleWorkspaceSidebarGrant(
     return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
   }
   try {
-    const body = await readBoundedText(request.body, 12 * 1024);
-    const parsed = SidebarGrantRequestSchema.safeParse(JSON.parse(body ?? 'null'));
+    const parsed = SidebarGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);
     const input = parsed.data;
     const { parent } = input;
     const now = Math.floor(Date.now() / 1000);
     let source: { id: string; issuedAt: Date; kid: string } | undefined;
     let proofExpiresAt: number | undefined;
+    let proofKid: string | undefined;
     if (input.action === 'register') {
       const verified = await readWorkspaceBrowserAdmission(
         deps,
@@ -78,6 +78,7 @@ export async function handleWorkspaceSidebarGrant(
         return oauthError('invalid_grant', 403);
       }
       proofExpiresAt = claims.exp;
+      proofKid = checked.subject.kid;
     }
     if (
       'operation' in input &&
@@ -91,7 +92,7 @@ export async function handleWorkspaceSidebarGrant(
       parent.organizationId
     );
     const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      sidebarGrant(store, deps.config.environment, input, source, authority)
+      sidebarGrant(store, deps.config.environment, input, source, authority, proofKid)
     );
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const issuedAt = Math.floor(Date.now() / 1000);
@@ -127,7 +128,6 @@ export async function handleWorkspaceSidebarGrant(
     if (signed.status !== 'signed') return oauthError('server_error', 500);
     return jsonResponse({ token: signed.tokens[0] }, 200, { 'Cache-Control': 'no-store' });
   } catch (error) {
-    if (error instanceof SyntaxError) return oauthError('invalid_request', 400);
     return failureResponse(error, 'workspace_sidebar_grant');
   }
 }

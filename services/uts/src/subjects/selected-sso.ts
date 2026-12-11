@@ -109,6 +109,19 @@ export function selectedOrgSsoRequirement(
 }
 
 /**
+ * The authority for a row whose organization the transaction itself learned. A `null` answer
+ * means the pre-transaction read found no organization; when the bound row names one, that
+ * earlier miss proves nothing, so the caller retries instead of minting against an unmetered org.
+ */
+export function authorityForBoundRow(
+  orgId: string | null,
+  answer: OrgAuthorityAnswer | null
+): OrgAuthorityAnswer | null {
+  if (orgId !== null && answer === null) orgAuthorityUnavailable();
+  return answer;
+}
+
+/**
  * The live authority a proof must name, where the answer admits the account and the organization
  * requires SSO. Null means no proof is needed: no organization, no membership requirement, or an
  * open policy.
@@ -246,20 +259,6 @@ export function browserSessionSatisfiesOrgSso(
   if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
   return sso !== null && browserSessionProofMatches(sso, session);
-}
-
-/**
- * Whether a browser session carries the WorkOS proof an asserted inherited membership needs. Web
- * asserts the role for a child organization its own list does not carry as a direct membership, so
- * there is no membership to refuse there; an organization the list does carry still admits only a
- * session whose SSO proof names its live authority.
- */
-export function browserSessionSatisfiesInheritedOrgSso(
-  answer: OrgAuthorityAnswer | null,
-  session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
-): boolean {
-  const sso = requiredSsoOf(answer);
-  return sso === null || browserSessionProofMatches(sso, session);
 }
 
 /**

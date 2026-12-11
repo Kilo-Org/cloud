@@ -110,6 +110,39 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     expect(result.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 300);
   });
 
+  it('audits each issued token by id, and each refusal, in the mint transaction', async () => {
+    const parent = await livePersonalParent();
+    const result = await mint(input(parent));
+    if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
+    expect(await mint(input(parent, { rootSessionId: rootSession() }))).toEqual({
+      outcome: 'binding_mismatch',
+    });
+    const { rows } = await owner.query<{ event_type: string; event: unknown }>(
+      'SELECT event_type, event FROM uts.audit_events WHERE account_id = $1 ORDER BY id',
+      [parent.accountId]
+    );
+    expect(rows).toMatchObject([
+      {
+        event_type: 'ai.kilo.uts.token.issued',
+        event: {
+          data: {
+            outcome: 'success',
+            actor: { kind: 'workload', id: 'cloud-agent-next' },
+            attributes: {
+              grantType: 'session_ingest_runtime',
+              parentId: parent.id,
+              tokenRefs: [result.tokenId],
+            },
+          },
+        },
+      },
+      {
+        event_type: 'ai.kilo.uts.token.denied',
+        event: { data: { outcome: 'denied', outcomeDetail: 'binding_mismatch' } },
+      },
+    ]);
+  });
+
   it('answers an absolute expiry that never passes the parent expiry', async () => {
     const parent = {
       id: randomUUID(),

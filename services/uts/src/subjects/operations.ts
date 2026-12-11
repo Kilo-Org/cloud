@@ -4,6 +4,8 @@ import {
   type AuthorityAnswer,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  AuthorityHoldCancelRequestSchema,
   AuthorityHoldPrepareSchema,
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
@@ -327,6 +329,30 @@ export async function runAuthorityHold(
     );
   } catch (error) {
     const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
+}
+
+/** Web's cancel of an intent whose prepare never answered it a digest. */
+export async function runAuthorityHoldCancel(
+  deps: SubjectDeps,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldCancelAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const parsed = AuthorityHoldCancelRequestSchema.safeParse(body);
+  if (!parsed.success) return { outcome: 'invalid_request' };
+  try {
+    return await deps.subjects(store =>
+      store.cancelHold({ environment: deps.environment, workload, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold.cancel');
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }
       : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };

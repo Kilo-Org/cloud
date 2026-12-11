@@ -2,6 +2,8 @@ import {
   type AccountImportRequest,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  type AuthorityHoldCancelRequest,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
@@ -24,7 +26,7 @@ import {
   type RequiredSso,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
-import { authorityHold } from './hold-store';
+import { authorityHold, cancelHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
@@ -142,6 +144,9 @@ export type SubjectStore = {
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
+  cancelHold(
+    input: Caller & { request: AuthorityHoldCancelRequest }
+  ): Promise<AuthorityHoldCancelAnswer>;
 };
 
 /** Runs `work` with the subject store of one request's identity-store connection. */
@@ -349,5 +354,6 @@ export function identityStoreSubjects(
     },
 
     authorityHold: input => authorityHold(store, input, requireFreshHold),
+    cancelHold: input => cancelHold(store, input),
   };
 }

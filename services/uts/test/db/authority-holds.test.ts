@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type {
-  AccountImportRequest,
-  AuthorityHoldPrepare,
-  AuthorityHoldReference,
+import {
+  type AccountImportRequest,
+  AuthorityHoldCancelAnswerSchema,
+  type AuthorityHoldPrepare,
+  type AuthorityHoldReference,
+  AuthorityHoldRefusalSchema,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -292,6 +294,87 @@ it('only permits a durable abort before effects, and a replay cannot reopen or r
     outcome: 'refused',
     error: 'intent_conflict',
   });
+});
+
+it('answers every refusal in the strict contract shape Web parses, intent id left out', async () => {
+  const { subject } = await subjectFixture();
+  const batch = {
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [changeEmail(subject, `${randomUUID()}@example.test`, 9)],
+  };
+  const ref = await heldReference(batch);
+  const unknown = await act('status', { ...ref, batch_digest: '0'.repeat(64) });
+  expect(AuthorityHoldRefusalSchema.safeParse(unknown).success).toBe(true);
+  expect(unknown).toEqual({ outcome: 'refused', error: 'intent_unknown' });
+  expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted' });
+
+  // A store that needs a fresh Web heartbeat and finds none refuses a new intent as stale.
+  const fresh = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    true,
+    { sso: authorityFixture.sso }
+  );
+  await owner.query('DELETE FROM uts.web_authority_readiness');
+  const stale = await fresh.authorityHold({
+    ...caller,
+    action: 'prepare',
+    request: { ...batch, intent_id: randomUUID() },
+  });
+  expect(AuthorityHoldRefusalSchema.safeParse(stale).success).toBe(true);
+  expect(stale).toEqual({ outcome: 'refused', error: 'heartbeat_stale' });
+});
+
+it('cancels an intent with no hold, aborts an untouched prepared one, and refuses the rest', async () => {
+  const { subject, hash } = await subjectFixture();
+  const cancel = (intent_id: string, forSubject = subject) =>
+    subjects.cancelHold({ ...caller, request: { intent_id, subject: forSubject } });
+
+  const never = randomUUID();
+  const canceled = await cancel(never.toUpperCase());
+  expect(AuthorityHoldCancelAnswerSchema.safeParse(canceled).success).toBe(true);
+  expect(canceled).toEqual({ outcome: 'canceled', intent_id: never, subject });
+
+  const email = changeEmail(subject, `${randomUUID()}@example.test`, 9);
+  const batch = {
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [email],
+  };
+  const ref = await heldReference(batch);
+  expect(await workingPat(hash)).toBe(false);
+  // Another subject cannot cancel this subject's hold by naming its intent.
+  const { subject: other } = await subjectFixture();
+  expect(await cancel(ref.intent_id, other)).toEqual({
+    outcome: 'refused',
+    error: 'intent_conflict',
+  });
+  const aborted = await cancel(ref.intent_id);
+  expect(AuthorityHoldCancelAnswerSchema.safeParse(aborted).success).toBe(true);
+  expect(aborted).toEqual({
+    outcome: 'aborted',
+    intent_id: ref.intent_id,
+    batch_digest: ref.batch_digest,
+    applied_count: 0,
+    subject,
+  });
+  expect(await workingPat(hash)).toBe(true);
+  expect(await cancel(ref.intent_id)).toEqual({ outcome: 'refused', error: 'already_resolved' });
+
+  const started = changeEmail(subject, `${randomUUID()}@example.test`, 9);
+  const startedRef = await heldReference({ ...batch, intent_id: randomUUID(), effects: [started] });
+  expect(await deliverEmail(started.body)).toMatchObject({ outcome: 'applied' });
+  expect(await cancel(startedRef.intent_id)).toEqual({
+    outcome: 'refused',
+    error: 'effects_started',
+  });
+  expect(await act('commit', startedRef)).toMatchObject({ outcome: 'committed' });
 });
 
 it('keeps an email-only import closed when the applied batch removes its last credential', async () => {

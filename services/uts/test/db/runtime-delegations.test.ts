@@ -66,6 +66,7 @@ import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
 import { workSources } from '../../src/workflow-grants/work-source-store';
 import { handleWorktreeRuntimeGrant } from '../../src/exchange/worktree-runtime';
 import { handleWorkspaceSidebarGrant } from '../../src/exchange/workspace-sidebar';
+import type { FeedEntry } from '../../src/revocation/entries';
 import {
   delegationPepper,
   runtimeDelegations,
@@ -443,6 +444,7 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
     .sign(keyPair.privateKey);
+  const published: FeedEntry[][] = [];
   const call = (request: WorktreeGrantRequest) =>
     handleWorktreeRuntimeGrant(
       new Request(`${config.endpoints.issuer}${WORKTREE_GRANT_PATH}`, {
@@ -457,6 +459,10 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
         connectionString: db.url('uts_app_a'),
         ctx: context,
         ports: authorityFixture.ports,
+        publish: async entries => {
+          published.push([...entries]);
+          return 'published';
+        },
       }
     );
   const issue = { action: 'issue', admission, binding } as const;
@@ -495,9 +501,11 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   );
   expect((await call(renew)).status).toBe(403);
   expect((await call(issue)).status).toBe(403);
-  // Revoking the grant publishes its id, the issued bearer's `sid`, to the revocation feed, so
-  // every receiver refuses that bearer before it expires.
+  // Revoking the grant publishes its id, the issued bearer's `sid`, to the revocation feed before
+  // it answers, so every receiver refuses that bearer before it expires.
+  expect(published).toEqual([]);
   expect((await call({ action: 'revoke', binding })).status).toBe(204);
+  expect(published).toMatchObject([[{ kind: 'workflow_grant', id: binding.grantId }]]);
   const reader = await db.connect('uts_app_a');
   try {
     const feed = await readFeedEntries(new IdentityStore(reader), { kind: 'all' });
@@ -563,6 +571,7 @@ it('mints the organization catalog read only for a live organization worktree gr
         connectionString: db.url('uts_app_a'),
         ctx: context,
         ports: authorityFixture.ports,
+        publish: async () => 'published',
       }
     );
   expect((await call({ action: 'issue', admission, binding })).status).toBe(200);
@@ -664,6 +673,7 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
         connectionString: db.url('uts_app_a'),
         ctx: context,
         ports: authorityFixture.ports,
+        publish: async () => 'published',
       }
     );
   expect((await call({ action: 'register', parent, admission })).status).toBe(204);
@@ -681,6 +691,14 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
     target: `${parent.workspaceSessionId}:${parent.authorizationId}:${operation.childSessionId}:${operation.worktreeId}`,
   });
   const request = { action: 'verify', parent, operation, proof };
+  expect((await call(request)).status).toBe(204);
+  // A removed signing key: the isolate's cached key set still serves it, the store refuses it.
+  await owner.query('INSERT INTO uts.runtime_delegation_revoked_keys (kid) VALUES ($1)', [kid]);
+  try {
+    expect((await call(request)).status).toBe(403);
+  } finally {
+    await owner.query('DELETE FROM uts.runtime_delegation_revoked_keys WHERE kid = $1', [kid]);
+  }
   expect((await call(request)).status).toBe(204);
   // A proof that lapses while the identity store answers is refused: the first clock read is
   // the handler's admission time, every later read is past the proof's expiry.

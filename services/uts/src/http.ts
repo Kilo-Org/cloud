@@ -701,6 +701,7 @@ export async function handleRequest(
       connectionString: binding.connectionString,
       ctx,
       ports: service.deps.ports,
+      publish: feedPublisher(env, config, ctx),
     });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {

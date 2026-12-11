@@ -38,7 +38,7 @@ import {
 } from '../db/schema';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
@@ -611,14 +611,7 @@ export async function issueBotRuntime(
       return jsonResponse({ error: 'slow_down', limit: 'caller' }, 429, {
         'Retry-After': String(callerWait),
       });
-    const text = await readBoundedText(request.body, 8192);
-    let json: unknown;
-    try {
-      json = text === null ? null : JSON.parse(text);
-    } catch {
-      json = null;
-    }
-    const input = BotRuntimeIssueSchema.safeParse(json);
+    const input = BotRuntimeIssueSchema.safeParse(await readBoundedJson(request, 8192));
     if (!input.success || input.data.session_deadline <= now)
       return oauthError('invalid_request', 400);
     const { launch_token, session_id, session_deadline, request_id } = input.data;

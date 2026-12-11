@@ -4178,7 +4178,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -5287,7 +5288,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -5921,7 +5923,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },

@@ -361,12 +361,19 @@ describe('internal-read-proxy contracts', () => {
   });
 
   it('rejects upstream credentials and JWTs in any attribute value', () => {
+    // Fixtures are assembled from parts so secret scanners do not flag the test file itself.
     for (const leaked of [
       'xaat-0123456789abcdef',
       'xapt-0123456789abcdef',
       'sntrys_eyJpYXQiOjE3MDAwMDAwMDB9',
       'sntryu_0123456789abcdef',
       `eyJ${'a'.repeat(12)}.${'b'.repeat(12)}.signature`,
+      ['sk', '-proj-', 'a'.repeat(20)].join(''),
+      ['gh', 'p_', 'a'.repeat(36)].join(''),
+      ['github', '_pat_', 'a'.repeat(40)].join(''),
+      'Bearer abc.def-ghi',
+      'Basic dXNlcjpwYXNz',
+      ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
     ]) {
       expect(
         isInternalReadProxyAuditEvent(
@@ -377,6 +384,17 @@ describe('internal-read-proxy contracts', () => {
         )
       ).toBe(false);
     }
+  });
+
+  it('keeps lowercase bearer/basic identifiers and task- names in previews', () => {
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...AXIOM_REQUEST_ATTRS,
+          requestPreview: "['logs'] | project basic plan, bearer kind, task-0123456789abcdefgh",
+        })
+      )
+    ).toBe(true);
   });
 
   it('maps upstream service refusals to HTTP statuses', () => {

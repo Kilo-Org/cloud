@@ -34,8 +34,14 @@ function r2Definition<Body extends R2Body>(
         target: body.bucket,
       };
     },
-    async connect(env, deps, body, authToken) {
-      const client = await connectR2(env, deps.fetch ?? fetch, body.bucket, authToken.allowedBuckets);
+    async connect(env, deps, body, waitUntil, authToken) {
+      const client = await connectR2(
+        env,
+        deps.fetch ?? fetch,
+        body.bucket,
+        authToken.allowedBuckets,
+        { waitUntil }
+      );
       if ('status' in client) return client;
       return async ({ hardDeadlineMs }) => {
         const result = await execute(client, body, hardDeadlineMs);

@@ -637,7 +637,7 @@ describe('audit-relay direct hot path', () => {
     const sink = axiomSink(post => receipt(post.ids.length));
     vi.stubGlobal('fetch', sink.impl);
     const target = instrumentR2(env, emptyCounters());
-    const services = ['axiom', 'sentry', 'r2', 'analytics-engine'] as const;
+    const services = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'] as const;
     for (const [index, service] of services.entries()) {
       const ledgerBatch: AuditBatch = {
         schemaVersion: 1,

@@ -90,15 +90,23 @@ export async function sha256Hex(value: string): Promise<string> {
 
 function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefined {
   if (row.service !== 'r2' || row.allowedResources === null) return undefined;
-  const parsed: unknown = JSON.parse(row.allowedResources);
-  return InternalReadProxyR2AllowedBucketsSchema.parse(parsed);
+  try {
+    const parsed: unknown = JSON.parse(row.allowedResources);
+    return InternalReadProxyR2AllowedBucketsSchema.safeParse(parsed).data;
+  } catch {
+    return undefined;
+  }
 }
 
-function toSummary(row: TokenRow): InternalReadProxyTokenSummary {
+/** `null` for a row with an unknown service or invalid bucket binding. */
+function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
+  const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);
+  if (!service.success) return null;
   const allowedBuckets = readAllowedBuckets(row);
+  if (service.data === 'r2' && allowedBuckets === undefined) return null;
   return {
     tokenId: row.tokenId,
-    service: InternalReadProxyKnownServiceSchema.parse(row.service),
+    service: service.data,
     name: row.name,
     lastFour: row.lastFour,
     createdAt: new Date(row.createdAt).toISOString(),
@@ -130,7 +138,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
     const bucketAttrs = binding.data === undefined ? {} : { allowedBuckets: binding.data };
     const now = input.nowMs ?? Date.now();
-    const stream = await this.#ensureStream(input.service);
+    const stream = this.#bindStream(input.service);
 
     const floor = this.#db
       .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
@@ -295,7 +303,13 @@ export class TokenLedgerDO extends DurableObject<Env> {
             )
             .orderBy(desc(schema.readProxyToken.createdAt))
             .all();
-    return { status: 'listed', tokens: rows.map(toSummary) };
+    return {
+      status: 'listed',
+      tokens: rows.flatMap(row => {
+        const summary = toSummary(row);
+        return summary === null ? [] : [summary];
+      }),
+    };
   }
 
   async revoke(input: {
@@ -311,7 +325,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
       .where(
         and(
           eq(schema.readProxyToken.tokenId, input.tokenId),
-          eq(schema.readProxyToken.subject, input.subject)
+          eq(schema.readProxyToken.subject, input.subject),
+          eq(schema.readProxyToken.service, input.service)
         )
       )
       .get();
@@ -320,14 +335,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'revoked', revokedCount: 0 };
     }
 
-    const stream = await this.#ensureStream(InternalReadProxyKnownServiceSchema.parse(row.service));
+    const stream = this.#bindStream(input.service);
     const event = this.#buildEvent(
       'ai.kilo.internal_read_proxy.token.revoked',
       OCSF_CLASS.accountChange,
       OCSF_API_ACTIVITY.delete,
       'success',
       { kind: 'user', id: input.subject },
-      { service: row.service, tokenId: row.tokenId, reason: 'caller' },
+      { service: input.service, tokenId: row.tokenId, reason: 'caller' },
       now
     );
     const commitAudit = await this.#outbox.prepareAppend(stream, [event]);
@@ -373,10 +388,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    await this.#ensureStream(input.service);
 
     // Count, revoke, AND insert audit row atomically inside one synchronous SQLite transaction.
     const revokedCount = this.ctx.storage.transactionSync((): number => {
+      this.#bindStream(input.service);
       const liveRows = this.#db
         .select({ tokenId: schema.readProxyToken.tokenId })
         .from(schema.readProxyToken)
@@ -429,12 +444,12 @@ export class TokenLedgerDO extends DurableObject<Env> {
     input: RevokeSubjectLedgerInput
   ): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    await this.#ensureStream(service);
 
     // Perform idempotency check, binding validation, floor raise, revocation, AND audit insert
     // atomically inside one synchronous SQLite transaction so state and audit never diverge.
     const txOutcome = this.ctx.storage.transactionSync(
       (): { kind: 'replay' } | { kind: 'conflict' } | { kind: 'applied'; revokedCount: number } => {
+        this.#bindStream(service);
         const seen = this.#db
           .select({
             operationId: schema.revocationOperation.operationId,
@@ -556,12 +571,20 @@ export class TokenLedgerDO extends DurableObject<Env> {
       .from(schema.readProxyToken)
       .where(and(isNull(schema.readProxyToken.revokedAt), gt(schema.readProxyToken.expiresAt, now)))
       .all();
-    return rows.map(row => ({
-      tokenId: row.tokenId,
-      subject: row.subject,
-      service: InternalReadProxyKnownServiceSchema.parse(row.service),
-      createdAt: row.createdAt,
-    }));
+    // A row naming no known service is skipped, so it cannot fail the sweep of every other token.
+    return rows.flatMap(row => {
+      const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);
+      return service.success
+        ? [
+            {
+              tokenId: row.tokenId,
+              subject: row.subject,
+              service: service.data,
+              createdAt: row.createdAt,
+            },
+          ]
+        : [];
+    });
   }
 
   #revokeTokenFromFeedSync(
@@ -602,8 +625,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<{ revoked: boolean }> {
     const now = input.nowMs ?? Date.now();
-    await this.#ensureStream(input.service);
     const revoked = this.ctx.storage.transactionSync((): boolean => {
+      this.#bindStream(input.service);
       const row = this.#db
         .select({
           tokenId: schema.readProxyToken.tokenId,
@@ -641,9 +664,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }): Promise<{ status: 'ok' | 'revoked' | 'revoked_coverage_gap' }> {
     const now = input.nowMs ?? Date.now();
     const verifiedAt = input.verifiedAtMs ?? now;
-    await this.#ensureStream(input.service);
     const outcome = this.ctx.storage.transactionSync(
       (): 'ok' | 'revoked' | 'revoked_coverage_gap' => {
+        this.#bindStream(input.service);
         const row = this.#db
           .select({
             tokenId: schema.readProxyToken.tokenId,
@@ -702,6 +725,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
       ) {
         return { status: 'unauthorized' };
       }
+      // Bind before this transaction writes anything, so a mismatch commits nothing.
+      this.#bindStream(input.service);
       const floor = this.#db
         .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
         .from(schema.subjectRevocationFloor)
@@ -766,7 +791,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
       };
     });
     if (revokedForGap) {
-      await this.#ensureStream(input.service);
       await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
     }
     return outcome;
@@ -808,11 +832,19 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
   }
   override async alarm(): Promise<void> {
-    const service =
-      (await this.ctx.storage.get<InternalReadProxyKnownService>(SERVICE_KEY)) ?? 'db';
-    const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger(this.#config.environment, service);
+    // Ledgers bound before the synchronous KV binding hold the key in the async KV API.
+    const stored =
+      this.ctx.storage.kv.get<string>(SERVICE_KEY) ??
+      (await this.ctx.storage.get<string>(SERVICE_KEY));
+    // An unbound ledger never appended audit rows, so `db` relays nothing it should not.
+    const service = InternalReadProxyKnownServiceSchema.safeParse(stored ?? 'db');
+    const stream = service.success
+      ? INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger(this.#config.environment, service.data)
+      : null;
     let failed = false;
     try {
+      // A corrupt binding keeps its rows pending rather than relay them onto a guessed stream.
+      if (stream === null) throw new Error('unknown ledger service binding');
       await this.#outbox.relay(stream);
     } catch (error) {
       failed = true;
@@ -901,14 +933,15 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }
 
   /**
-   * Binds this ledger to one service's audit stream on first write. Each service owns its own
+   * Binds this ledger to one service's audit stream on first use. Each service owns its own
    * ledger, so a call naming another service is a routing bug: refuse it rather than relay this
-   * ledger's audit rows onto the wrong stream.
+   * ledger's audit rows onto the wrong stream. Synchronous, so the check and the first write never
+   * interleave with another request; inside `transactionSync` a refusal also rolls back the call.
    */
-  async #ensureStream(service: InternalReadProxyKnownService): Promise<string> {
-    const stored = await this.ctx.storage.get<InternalReadProxyKnownService>(SERVICE_KEY);
+  #bindStream(service: InternalReadProxyKnownService): string {
+    const stored = this.ctx.storage.kv.get<string>(SERVICE_KEY);
     if (stored === undefined) {
-      await this.ctx.storage.put(SERVICE_KEY, service);
+      this.ctx.storage.kv.put(SERVICE_KEY, service);
     } else if (stored !== service) {
       throw new Error(`cross-service stream mismatch: ${service} on the ${stored} ledger`);
     }

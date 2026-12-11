@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
@@ -48,15 +49,16 @@ export async function connectR2(
   env: Env,
   fetchImpl: typeof fetch,
   bucket: InternalReadProxyR2Bucket,
-  allowedBuckets: readonly InternalReadProxyR2Bucket[] | undefined
+  allowedBuckets: readonly InternalReadProxyR2Bucket[] | undefined,
+  ctx: SecretsExecutionContext
 ): Promise<R2Client | InternalReadProxyServiceError> {
   if (!allowedBuckets?.includes(bucket)) {
     return { status: 'forbidden', reason: 'bucket_not_allowed' };
   }
   try {
     const [accessKeyId, secretAccessKey] = await Promise.all([
-      readProxySecret(env, 'IRP_R2_ACCESS_KEY_ID'),
-      readProxySecret(env, 'IRP_R2_SECRET_ACCESS_KEY'),
+      readProxySecret(env, 'IRP_R2_ACCESS_KEY_ID', ctx),
+      readProxySecret(env, 'IRP_R2_SECRET_ACCESS_KEY', ctx),
     ]);
     if (!accessKeyId || !secretAccessKey) return { status: 'not_configured' };
     return new R2Client(

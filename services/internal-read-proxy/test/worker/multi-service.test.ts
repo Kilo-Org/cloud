@@ -16,7 +16,7 @@ import {
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub } from '../../src/env';
-import { handleRequest, type HandlerDeps } from '../../src/index';
+import { handleRequest, sweepActiveTokensAgainstUtsFeed, type HandlerDeps } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -69,6 +69,27 @@ async function manage(
 function tokensOf(result: InternalReadProxyManageResult): InternalReadProxyTokenSummary[] {
   if (result.status !== 'listed') throw new Error(`expected listed, got ${result.status}`);
   return result.tokens;
+}
+
+/**
+ * Runs `fn` while one service's ledger fails every token query (its token table is renamed away),
+ * then restores the table.
+ */
+async function withBrokenLedger(
+  service: InternalReadProxyKnownService,
+  fn: () => Promise<void>
+): Promise<void> {
+  const stub = tokenLedgerStub(env, config, service);
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec('ALTER TABLE read_proxy_token RENAME TO read_proxy_token_hidden');
+  });
+  try {
+    await fn();
+  } finally {
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('ALTER TABLE read_proxy_token_hidden RENAME TO read_proxy_token');
+    });
+  }
 }
 
 async function mintDirect(
@@ -159,8 +180,40 @@ describe('internal-read-proxy multi-service ledgers', () => {
       'axiom',
     ]);
     expect(
-      await runInDurableObject(stub, (_instance, state) => state.storage.get('ledger-service'))
+      await runInDurableObject(stub, (_instance, state) => state.storage.kv.get('ledger-service'))
     ).toBe('axiom');
+  });
+
+  it('skips a row naming an unknown service in listing and the revocation sweep', async () => {
+    const stub = env.TOKEN_LEDGER_DO.get(env.TOKEN_LEDGER_DO.idFromName('unknown-row-ledger'));
+    const minted = await stub.mint({
+      subject: 'user-unknown-row',
+      service: 'r2',
+      name: 'Known',
+      ttlDays: 7,
+      permissionGeneration: 1,
+    });
+    if (minted.status !== 'minted') throw new Error(`expected minted: ${minted.status}`);
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO read_proxy_token (token_id, token_hash, subject, service, name, last_four,
+           permission_generation, created_at, expires_at)
+         VALUES (?, ?, ?, 'posthog', 'Legacy', 'AAAA', 1, ?, ?)`,
+        crypto.randomUUID(),
+        'f'.repeat(64),
+        'user-unknown-row',
+        now,
+        now + 24 * 60 * 60 * 1000
+      );
+    });
+
+    const listed = await stub.list({ subject: 'user-unknown-row' });
+    expect(listed.status === 'listed' ? listed.tokens.map(token => token.tokenId) : null).toEqual([
+      minted.summary.tokenId,
+    ]);
+    const swept = await stub.listActiveTokensForRevocationSweep();
+    expect(swept.map(token => token.tokenId)).toEqual([minted.summary.tokenId]);
   });
 
   it('refuses to mint a known service that is not enabled', async () => {
@@ -282,8 +335,8 @@ describe('internal-read-proxy multi-service ledgers', () => {
   it('fails revoke-subject closed with 503 when any service ledger fails, then completes on retry', async () => {
     const subject = 'user-partial-revoke';
     const sentryLedger = tokenLedgerStub(env, config, 'sentry');
-    await runInDurableObject(sentryLedger, async (_instance, state) => {
-      await state.storage.put('ledger-service', 'db');
+    await runInDurableObject(sentryLedger, (_instance, state) => {
+      state.storage.kv.put('ledger-service', 'db');
     });
     await mintDirect('db', subject);
     const request = {
@@ -297,8 +350,8 @@ describe('internal-read-proxy multi-service ledgers', () => {
     expect(failed.status).toBe(503);
     expect(failed.body.status).toBe('unavailable');
 
-    await runInDurableObject(sentryLedger, async (_instance, state) => {
-      await state.storage.put('ledger-service', 'sentry');
+    await runInDurableObject(sentryLedger, (_instance, state) => {
+      state.storage.kv.put('ledger-service', 'sentry');
     });
     // The db ledger already applied this operation; the retry replays there and applies elsewhere.
     expect(await post(INTERNAL_READ_PROXY_PATHS.subjectsRevoke, request)).toEqual({
@@ -307,6 +360,53 @@ describe('internal-read-proxy multi-service ledgers', () => {
     });
     const [dbToken] = await listFor('db', subject);
     expect(dbToken?.revokedAt).not.toBeNull();
+  });
+
+  it('keeps searching other ledgers when one fails a revoke, and answers 503 instead of not_found', async () => {
+    const subject = 'admin-revoke-failing-ledger';
+    const r2 = await mintDirect('r2', subject);
+    await withBrokenLedger('axiom', async () => {
+      expect(
+        await manage(INTERNAL_READ_PROXY_PATHS.tokensRevoke, { tokenId: r2.tokenId }, subject)
+      ).toEqual({ status: 200, body: { status: 'revoked', revokedCount: 1 } });
+      const missing = await manage(
+        INTERNAL_READ_PROXY_PATHS.tokensRevoke,
+        { tokenId: crypto.randomUUID() },
+        subject
+      );
+      expect(missing.status).toBe(503);
+      expect(missing.body.status).toBe('unavailable');
+    });
+  });
+
+  it('answers 503 when the mint ledger fails', async () => {
+    await withBrokenLedger('db', async () => {
+      const res = await manage(INTERNAL_READ_PROXY_PATHS.tokensMint, {
+        service: 'db',
+        name: 'Broken ledger',
+        permissionGeneration: 1,
+      });
+      expect(res.status).toBe(503);
+      expect(res.body.status).toBe('unavailable');
+    });
+  });
+
+  it('keeps sweeping the remaining services when one ledger fails', async () => {
+    const subject = 'user-sweep-failing-ledger';
+    const r2 = await mintDirect('r2', subject);
+    const revokedDeps = fakeAuthDeps({}, subject);
+    vi.mocked(revokedDeps.verifier.checkBrowserSession).mockResolvedValue({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    await withBrokenLedger('db', async () => {
+      const swept = await sweepActiveTokensAgainstUtsFeed(env, { authDeps: () => revokedDeps });
+      expect(swept.revoked).toBeGreaterThanOrEqual(1);
+    });
+    const [token] = await listFor('r2', subject);
+    expect(token?.tokenId).toBe(r2.tokenId);
+    expect(token?.revokedAt).not.toBeNull();
   });
 });
 

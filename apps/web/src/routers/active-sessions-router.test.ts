@@ -41,6 +41,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   ),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -1209,7 +1210,7 @@ describe('active-sessions-router', () => {
           },
         ],
       });
-      expect(mockBrowserSessionSetup).toHaveBeenCalledWith(undefined, undefined, 'existing');
+      expect(mockBrowserSessionSetup).toHaveBeenCalledTimes(1);
       expect(mockMintAccountToken).toHaveBeenCalledTimes(1);
       expect(mockMintAccountToken).toHaveBeenCalledWith(
         HANDLE,
@@ -1429,32 +1430,6 @@ describe('active-sessions-router', () => {
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
         value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: now + 60 },
-      });
-      const fetchSpy = jest.spyOn(global, 'fetch');
-
-      const caller = await utsCaller();
-      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
-        code: 'BAD_GATEWAY',
-      });
-      expect(fetchSpy).not.toHaveBeenCalled();
-    });
-
-    it('refuses a mint that does not report a session deadline', async () => {
-      const now = nowSeconds();
-      // A far-future browser authority must not stand in for the mint's own deadline.
-      mockReadBrowserAuthority.mockResolvedValue({
-        kind: 'current',
-        credential: `${HANDLE}.none`,
-        authority: {
-          user_id: regularUser.id,
-          family: 'uts',
-          generation: randomUUID(),
-          expires_at: new Date((now + 24 * 60 * 60) * 1000).toISOString(),
-        },
-      });
-      mockMintAccountToken.mockResolvedValue({
-        kind: 'ok',
-        value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: null },
       });
       const fetchSpy = jest.spyOn(global, 'fetch');
 

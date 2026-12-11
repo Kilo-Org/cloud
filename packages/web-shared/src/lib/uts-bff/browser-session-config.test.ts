@@ -69,6 +69,7 @@ describe('hasNextAuthSessionCookie', () => {
     expect(hasNextAuthSessionCookie('__Secure-next-auth.session-token.1=a')).toBe(true);
     expect(hasNextAuthSessionCookie('kilo-web-session=a; next-auth.session-token=b')).toBe(true);
     expect(hasNextAuthSessionCookie('next-auth.session-token-other=a')).toBe(false);
+    expect(hasNextAuthSessionCookie('next-auth.session-token=')).toBe(false);
     expect(hasNextAuthSessionCookie('kilo-web-session=a')).toBe(false);
     expect(hasNextAuthSessionCookie(null)).toBe(false);
   });

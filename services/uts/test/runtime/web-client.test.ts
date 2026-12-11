@@ -9,7 +9,6 @@ import {
   DeviceRevokeSchema,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
-  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
@@ -202,24 +201,6 @@ describe('kilo-web client authentication', () => {
     redirect_uri: REDIRECT,
     code_verifier: verifier,
   };
-
-  it('inspects only a code presented by the authenticated web client and returns no credentials', async () => {
-    const sessions = fakeSessions({
-      exchangeCode: async input =>
-        input.inspect ? { outcome: 'inspected', subject: SUBJECT } : { outcome: 'invalid_grant' },
-    });
-    const fields = { ...exchangeFields, grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE };
-    const web = webDeps(sessions);
-    const anonymous = await call(formRequest('/token', { ...fields, client_id: 'kilo-web' }), web);
-    expect(anonymous.status).not.toBe(200);
-    const accepted = await call(
-      formRequest('/token', { ...fields, ...(await assertionFields(TOKEN_URL)) }),
-      web
-    );
-    expect(accepted.status).toBe(200);
-    expect(accepted.headers.get('cache-control')).toBe('no-store');
-    expect(await accepted.json()).toEqual({ subject: SUBJECT });
-  });
 
   it('requires both signed recovery proofs and passes the bound challenge and exact freshness to SQL', async () => {
     const state = randomCredential();

@@ -261,6 +261,36 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   };
 }
 
+export type InternalServiceAdmission =
+  | { ok: true; deployment: WebStsDeployment }
+  | { ok: false; response: Response };
+
+/**
+ * One internal route's whole admission: this deployment's STS, then the request's service token for
+ * one of `grants`, whose challenge names the `/api/internal` resource. A deployment without STS
+ * answers 503 with the route's own `unavailableBody`, never a legacy credential check.
+ */
+export async function verifyInternalServiceCall<G extends ServiceGrant>(
+  request: Request,
+  grants: readonly G[],
+  unavailableBody: Record<string, unknown>
+): Promise<InternalServiceAdmission> {
+  const deployment = await webStsDeployment();
+  if (!deployment) {
+    return {
+      ok: false,
+      response: Response.json(unavailableBody, { status: 503, headers: NO_STORE }),
+    };
+  }
+  const auth = await verifyServiceToken(
+    request,
+    deployment,
+    grants,
+    internalMetadataUrl(deployment.origin)
+  );
+  return auth.ok ? { ok: true, deployment } : { ok: false, response: auth.response };
+}
+
 type ReceiverMode = 'legacy' | 'dual' | 'sts';
 
 /**

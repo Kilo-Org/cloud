@@ -6,19 +6,9 @@ import {
   UTS_PREVIEW_TICKET_SCOPE,
   previewTicketResource,
 } from '@kilocode/uts-contracts';
-import { headers } from 'next/headers';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
-import {
-  browserSessionSetup,
-  decodeBrowserSessionCookie,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  browserReservationIsLive,
-  readBrowserAuthority,
-} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 const PREVIEW_OPEN_PATH = '/preview/open';
@@ -62,7 +52,7 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
   if (!target.success)
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid preview target' });
 
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) throw unavailable;
   const auth = await getUserFromSessionForCredentialIssuance();
   if (auth.sessionCheckUnavailable) throw unavailable;
@@ -70,32 +60,19 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
     code: 'UNAUTHORIZED',
     message: 'Sign in again to open this preview',
   });
+  const session = auth.utsBrowserSession;
   if (
     auth.user?.id !== entry.userId ||
     auth.browserSessionFamily !== 'uts' ||
-    auth.webSessionPepper === undefined
+    auth.webSessionPepper === undefined ||
+    session === undefined ||
+    session.reservationLive
   ) {
     throw refused;
   }
-  const selected = await readBrowserAuthority(
-    (await headers()).get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
-  if (selected.kind === 'unavailable') throw unavailable;
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    selected.authority.user_id !== entry.userId ||
-    browserReservationIsLive(selected.authority)
-  ) {
-    throw refused;
-  }
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
-    throw refused;
 
   const requestedAt = Math.floor(Date.now() / 1000);
-  const issued = await setup.client.mintAccountTicket(credential.handle, {
+  const issued = await setup.client.mintAccountTicket(session.handle, {
     scope: UTS_PREVIEW_TICKET_SCOPE,
     purpose: 'preview',
     resource: UTS_PREVIEW_TICKET_AUDIENCE,

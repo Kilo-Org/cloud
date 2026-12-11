@@ -18,7 +18,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => mockBrowserSessionSetup(),
+  existingBrowserSessionSetup: () => mockBrowserSessionSetup(),
   decodeBrowserSessionCookie: (value: string) => mockDecodeBrowserSessionCookie(value),
 }));
 

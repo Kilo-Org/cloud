@@ -16,7 +16,6 @@ import {
   DeviceRevokeSchema,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
-  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
@@ -235,11 +234,6 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
-  inspectCode(input: {
-    code: string;
-    codeVerifier: string;
-    redirectUri: string;
-  }): Promise<KiloWebOutcome<{ subject: string }>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -254,13 +248,14 @@ export type KiloWebClient = {
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
    * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
-   * access token at. `null` when the issuer does not send it yet.
+   * access token at. The issuer always sends it when `include_session_deadline` is set, which
+   * every mint here does, so a missing deadline is a malformed answer.
    */
   mintAccountTokenWithDeadline(
     handle: string,
     target: AccountTokenTarget,
     signal?: AbortSignal
-  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>>;
   /**
    * A 60-second single-use ticket for one service route. `resource` is the ticket's audience (the
    * route that redeems it); `resource_id` is the exact service object it opens.
@@ -289,7 +284,7 @@ export type KiloWebClient = {
   revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
 
-const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
+const BrowserMintResponseSchema = BrowserSessionTokenSchema;
 
 /**
  * The order of a session's times, and its liveness by this server's clock. `auth_time` may be
@@ -540,7 +535,7 @@ export function createKiloWebClient(config: {
     handle: string,
     target: AccountTokenTarget,
     outerSignal?: AbortSignal
-  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>> {
     // The one resource indicator a scope may name: its audience's service origin here. Only the
     // account-mint scopes below are minted; development fixture writes and Session Sync grant
     // exchange exist only in development.
@@ -584,7 +579,7 @@ export function createKiloWebClient(config: {
           kind: 'ok',
           value: {
             token: answer.value.access_token,
-            sessionDeadline: answer.value.session_deadline ?? null,
+            sessionDeadline: answer.value.session_deadline,
           },
         }
       : malformed();
@@ -613,18 +608,6 @@ export function createKiloWebClient(config: {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
     },
-
-    inspectCode: ({ code, codeVerifier, redirectUri }) =>
-      call(
-        UTS_TOKEN_PATH,
-        {
-          grant_type: UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
-          code,
-          redirect_uri: redirectUri,
-          code_verifier: codeVerifier,
-        },
-        z.object({ subject: z.string().min(1).max(255) })
-      ),
 
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(

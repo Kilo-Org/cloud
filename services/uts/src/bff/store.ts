@@ -49,12 +49,10 @@ export type WebCodeInput = {
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
   recovery?: { subject: string; freshAfter: Date };
-  inspect?: true;
 };
 
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
-  | { outcome: 'inspected'; subject: string }
   /**
    * A valid code whose account a prepared authority hold masks: retryable, and the code stays
    * unconsumed so the same callback completes once the hold aborts.
@@ -206,14 +204,26 @@ export function identityStoreWebSessions(
     },
 
     async issueTicket(input) {
-      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
-      const authority = await authorityOf(ports, accountId, input.orgId);
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(
+              ports,
+              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              input.orgId
+            );
       return store.transaction(tx => issueWebSessionTicket(tx, input, authority));
     },
 
     async mint(input) {
-      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
-      const authority = await authorityOf(ports, accountId, input.orgId);
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(
+              ports,
+              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              input.orgId
+            );
       return store.transaction(tx => mintBrowserToken(tx, input, authority));
     },
 

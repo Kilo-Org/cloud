@@ -10,12 +10,13 @@ import {
 import { normalizeConnectionId } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import {
   browserReservationIsLive,
-  createBrowserBinding,
+  createBrowserBindingWithAuthority,
   isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
+  type BrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
@@ -139,12 +140,15 @@ export async function GET(request: NextRequest): Promise<Response> {
     // Computed before any early answer, so a stray authority cookie whose binding is gone is
     // expired on every response, not only when a new binding is minted.
     expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    // An unbound browser mints its binding row and cookie here and starts the flow in the same
+    // request: the admitted arrival already carries the app origin, so no second hop is needed.
+    let authority: BrowserAuthority;
     if (selected.kind === 'unbound') {
-      return browserSessionResponse({
-        status: 303,
-        location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
-        setCookies: [...expiryCookies, await createBrowserBinding(secure)],
-      });
+      const created = await createBrowserBindingWithAuthority(secure);
+      authority = created.authority;
+      expiryCookies = [...expiryCookies, created.cookie];
+    } else {
+      authority = selected.authority;
     }
     const recovering: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }> | null =
       selected.kind === 'recoverable'
@@ -156,7 +160,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (
       recovering === null &&
       selected.kind !== 'missing_credential' &&
-      browserReservationIsLive(selected.authority)
+      browserReservationIsLive(authority)
     ) {
       return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
     }
@@ -164,16 +168,19 @@ export async function GET(request: NextRequest): Promise<Response> {
     // ended generation, and the transaction is the ordinary sign-in the callback consumes. Only
     // `/api/auth/uts/start`'s `reauth` sends a signed recovery request.
     const started = startBrowserSignIn(setup, null, undefined, connectionId);
-    const startState = new URL(started.location).searchParams.get('state');
-    if (startState === null) return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
     if (recovering !== null) {
-      const recovered = await recoverBrowserAuthority(recovering, cookieHeader, secure, startState);
+      const recovered = await recoverBrowserAuthority(
+        recovering,
+        cookieHeader,
+        secure,
+        started.state
+      );
       if (recovered === undefined)
         return startUnavailable(expiryCookies, retryHref, setup.appOrigin);
       expiryCookies = recovered.setCookies;
     } else {
       // The callback consumes this continuation and publishes the browser session under it.
-      await storeBrowserContinuation(startState, selected.authority, { kind: 'uts_start' }, 600);
+      await storeBrowserContinuation(started.state, authority, { kind: 'uts_start' }, 600);
     }
     // The final handoff to UTS only: register this request's JA4, fail-open, location unchanged.
     await registerSignupJa4(request, started.location, setup);

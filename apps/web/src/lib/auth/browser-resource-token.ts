@@ -7,7 +7,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -60,7 +60,7 @@ export async function mintBrowserResourceToken(
 ): Promise<BrowserResourceTokenMint> {
   const { user, webSessionId, cookieHeader, ...target } = input;
   // `existing`: a live session can be served while new browser sign-in issuance is off.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null) {
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
   }
@@ -111,7 +111,6 @@ export async function mintBrowserResourceToken(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    minted.value.sessionDeadline === null ||
     claims.exp > minted.value.sessionDeadline
   ) {
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);

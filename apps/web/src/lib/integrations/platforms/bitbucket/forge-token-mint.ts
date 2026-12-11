@@ -8,7 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -24,7 +24,7 @@ const CLOCK_SKEW_SECONDS = 30;
  * belongs to. A UTS bearer is only ever sent there; null means this environment registers none.
  */
 export function forgeTokenServiceOrigin(): string | null {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   return setup === null ? null : resourceOriginOf(setup.environment, GIT_TOKEN_SERVICE_AUDIENCE);
 }
 
@@ -77,7 +77,7 @@ export async function mintForgeAccountToken(
     return { kind: 'refused' };
   }
 
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (setup === null || resourceOriginOf(setup.environment, GIT_TOKEN_SERVICE_AUDIENCE) === null) {
     return { kind: 'refused' };
   }
@@ -120,8 +120,6 @@ export async function mintForgeAccountToken(
   });
   if (mint.kind === 'retryable') return { kind: 'retryable' };
   if (mint.kind !== 'ok') return { kind: 'refused' };
-  // An issuer that does not send the deadline cannot prove the token is session-bound.
-  if (mint.value.sessionDeadline === null) return { kind: 'refused' };
   const sessionDeadline = mint.value.sessionDeadline;
 
   let claims: UtsAccessTokenClaims | undefined;

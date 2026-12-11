@@ -71,10 +71,17 @@ jest.mock('@/lib/session-ingest-web-request', () => {
     },
   };
 });
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  );
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: (...args: unknown[]) => setup(...args),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),

@@ -29,7 +29,7 @@ import {
 import { decodeJwt } from 'jose';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -400,7 +400,7 @@ async function mintSessionIngestBrowserToken(
   organizationId: string | null = null
 ): Promise<{ token: string; sid: string; exp: number }> {
   // `existing`: a live session can still be served, and minted for, while new issuance is off.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   // The mint names its destination; the credential may only travel to the registered origin.
   if (
     setup === null ||
@@ -473,7 +473,6 @@ async function mintSessionIngestBrowserToken(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    mint.value.sessionDeadline === null ||
     claims.exp > mint.value.sessionDeadline
   ) {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });

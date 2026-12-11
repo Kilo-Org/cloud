@@ -1,17 +1,21 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<() => Promise<{ id: string; google_user_email: string }>>();
+const mockCredentialIssuance = jest.fn<() => Promise<{ user: unknown }>>();
+const mockCredentialIssuanceOrRedirect =
+  jest.fn<(path?: string) => Promise<{ id: string; google_user_email: string }>>();
 const mockUtsConnectedAppsUrl = jest.fn<(accountId?: string) => string | null>();
 const mockLoginMethodsWrapper = jest.fn(() => null);
 const mockConnectedAppsCard = jest.fn(() => null);
-const mockGetCredentialCardReference = jest.fn<() => Promise<string | null>>(async () => null);
+const mockGetCredentialCardReference = jest.fn<(...args: unknown[]) => Promise<string | null>>(
+  async () => null
+);
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+  getUserFromSessionForCredentialIssuance: mockCredentialIssuance,
+  getUserFromSessionForCredentialIssuanceOrRedirect: mockCredentialIssuanceOrRedirect,
 }));
 jest.mock('@/lib/auth/uts-apps-url', () => ({
   utsConnectedAppsUrl: mockUtsConnectedAppsUrl,
@@ -52,9 +56,8 @@ async function loadPage() {
 describe('AccountsPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({
-      id: 'web-user-id',
-      google_user_email: 'user@example.com',
+    mockCredentialIssuance.mockResolvedValue({
+      user: { id: 'web-user-id', google_user_email: 'user@example.com' },
     });
   });
 
@@ -68,6 +71,10 @@ describe('AccountsPage', () => {
     const elements = collectElements(page);
 
     expect(mockUtsConnectedAppsUrl).toHaveBeenCalledWith('web-user-id');
+    expect(mockGetCredentialCardReference).toHaveBeenCalledWith(
+      'web-user-id',
+      expect.objectContaining({ user: expect.objectContaining({ id: 'web-user-id' }) })
+    );
     expect(
       elements.filter(element => element.type === mockLoginMethodsWrapper).map(({ props }) => props)
     ).toEqual([
@@ -109,5 +116,15 @@ describe('AccountsPage', () => {
     expect(mockUtsConnectedAppsUrl).toHaveBeenCalledWith('web-user-id');
     expect(elements.some(element => element.type === mockConnectedAppsCard)).toBe(false);
     expect(elements.some(element => element.type === mockLoginMethodsWrapper)).toBe(true);
+  });
+
+  it('sends a request with no session through the sign-in redirect', async () => {
+    mockCredentialIssuance.mockResolvedValue({ user: null });
+    mockCredentialIssuanceOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));
+    const AccountsPage = await loadPage();
+
+    await expect(AccountsPage()).rejects.toThrow('NEXT_REDIRECT');
+    expect(mockCredentialIssuanceOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    expect(mockGetCredentialCardReference).not.toHaveBeenCalled();
   });
 });

@@ -5,7 +5,6 @@ import {
   CreatedBotKeySchema,
   CreatedPatSchema,
   CreatePatRequestSchema,
-  DeviceListSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
   PatListSchema,
@@ -22,7 +21,6 @@ import {
 import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { decodeJwt } from 'jose';
-import { headers } from 'next/headers';
 import { z } from 'zod';
 import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
@@ -32,11 +30,9 @@ import {
   type BrowserSessionSetup,
   browserSessionResponse,
   browserSessionSetup,
-  decodeBrowserSessionCookie,
   isAppOriginRequest,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   CREDENTIAL_SESSION_HEADER,
@@ -86,15 +82,32 @@ function unavailable(retryAfterSeconds?: number | null) {
   return credentialError(503, 'credentials_unavailable', retryAfterSeconds);
 }
 
-export async function getCredentialCardReference(userId: string): Promise<string | null> {
-  const auth = await getUserFromSessionForCredentialIssuance();
-  if (auth.user?.id !== userId || auth.browserSessionFamily !== 'uts') return null;
-  const selected = await readBrowserAuthority((await headers()).get('cookie'), SECURE_BROWSER);
-  return selected.kind === 'current' &&
-    selected.authority.family === 'uts' &&
-    selected.authority.user_id === userId &&
-    !browserReservationIsLive(selected.authority)
-    ? credentialSessionRef(selected.authority.generation)
+/** The resolved auth facts a credential card needs: the account and its scoped UTS session. */
+type CredentialIssuanceAuth = {
+  user: { id: string } | null;
+  browserSessionFamily?: 'uts';
+  utsBrowserSession?: {
+    handle: string;
+    expiresAt: number;
+    generation: string | null;
+    reservationLive: boolean;
+  };
+};
+
+/**
+ * The generation reference a credential card posts back. A page that already resolved the
+ * request's auth passes it here, so the same request makes no second UTS read and no second
+ * authority read; the session's own generation and reservation state answer for it.
+ */
+export async function getCredentialCardReference(
+  userId: string,
+  auth?: CredentialIssuanceAuth
+): Promise<string | null> {
+  const resolved = auth ?? (await getUserFromSessionForCredentialIssuance());
+  if (resolved.user?.id !== userId || resolved.browserSessionFamily !== 'uts') return null;
+  const session = resolved.utsBrowserSession;
+  return session !== undefined && session.generation !== null && !session.reservationLive
+    ? credentialSessionRef(session.generation)
     : null;
 }
 
@@ -204,7 +217,6 @@ type VerifiedCardSession = {
   userId: string;
   webSessionId: string;
   cookieHeader: string | null;
-  selectedCredential: string;
   selectedGeneration: string;
 };
 
@@ -221,17 +233,6 @@ async function verifiedCardSession(
   if (!sameOrigin) return { ok: false, response: credentialError(403, 'invalid_origin') };
   const reference = request.headers.get(CREDENTIAL_SESSION_HEADER);
   if (reference === null) return { ok: false, response: staleSession() };
-  const cookieHeader = request.headers.get('cookie');
-  const selected = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
-  if (selected.kind === 'unavailable') return { ok: false, response: unavailable() };
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    browserReservationIsLive(selected.authority) ||
-    reference !== credentialSessionRef(selected.authority.generation)
-  ) {
-    return { ok: false, response: staleSession() };
-  }
 
   const auth = await getUserFromSessionForCredentialIssuance();
   if (!auth.user) {
@@ -246,28 +247,28 @@ async function verifiedCardSession(
           : staleSession(),
     };
   }
+  // The auth read already proved the scoped authority, its family, its account and the pepper
+  // binding, and it carries the row's own generation and reservation state.
+  const session = auth.utsBrowserSession;
   if (
     auth.browserSessionFamily !== 'uts' ||
     auth.webSessionId === undefined ||
-    auth.webSessionPepper === undefined ||
-    selected.authority.user_id !== auth.user.id
+    session === undefined ||
+    session.generation === null ||
+    session.reservationLive ||
+    reference !== credentialSessionRef(session.generation)
   ) {
-    return { ok: false, response: staleSession() };
-  }
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper)) {
     return { ok: false, response: staleSession() };
   }
   return {
     ok: true,
     session: {
       setup,
-      handle: credential.handle,
+      handle: session.handle,
       userId: auth.user.id,
       webSessionId: auth.webSessionId,
-      cookieHeader,
-      selectedCredential: selected.credential,
-      selectedGeneration: selected.authority.generation,
+      cookieHeader: request.headers.get('cookie'),
+      selectedGeneration: session.generation,
     },
   };
 }
@@ -279,7 +280,6 @@ async function stillCurrent(session: VerifiedCardSession): Promise<Response | nu
     current.kind !== 'current' ||
     current.authority.family !== 'uts' ||
     browserReservationIsLive(current.authority) ||
-    current.credential !== session.selectedCredential ||
     current.authority.generation !== session.selectedGeneration
   ) {
     return staleSession();
@@ -431,11 +431,10 @@ export async function manageDeviceGrants(
         ? unavailable()
         : credentialError(502, 'credentials_invalid_response');
     }
-    const parsed = DeviceListSchema.safeParse({ devices: listed.value });
-    if (!parsed.success) return credentialError(502, 'credentials_invalid_response');
+    // `listDevices` already parsed the issuer's answer against `DeviceListSchema`.
     const changed = await stillCurrent(session);
     if (changed !== null) return changed;
-    return browserSessionResponse({ status: 200, json: parsed.data });
+    return browserSessionResponse({ status: 200, json: { devices: listed.value } });
   }
 
   const revoked = await session.setup.client.revokeDevice(session.handle, operation.id);

@@ -1,4 +1,7 @@
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromSessionForCredentialIssuance,
+  getUserFromSessionForCredentialIssuanceOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { PageLayout } from '@/components/PageLayout';
 import { ConnectedAppsCard } from '@/components/profile/ConnectedAppsCard';
 import { LoginMethodsWrapper } from '@/components/profile/LoginMethodsWrapper';
@@ -6,8 +9,12 @@ import { utsConnectedAppsUrl } from '@/lib/auth/uts-apps-url';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 
 export default async function AccountsPage() {
-  const user = await getUserFromAuthOrRedirect('/users/sign_in');
-  const sessionRef = await getCredentialCardReference(user.id);
+  // One read answers both the account and the credential card's session facts. A request without
+  // a session keeps the redirect that helper owns (bearer, retired cookie, blocked or absent).
+  const auth = await getUserFromSessionForCredentialIssuance();
+  const user =
+    auth.user ?? (await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in'));
+  const sessionRef = await getCredentialCardReference(user.id, auth);
   const connectedAppsUrl = utsConnectedAppsUrl(user.id);
 
   return (

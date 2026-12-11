@@ -99,6 +99,7 @@ import { createBrowserSessionSigner } from '@kilocode/web-shared/lib/uts-bff/bro
 import type { BrowserSessionSsoDecision } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
+  browserReservationIsLive,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   readBrowserAuthority,
@@ -237,7 +238,7 @@ async function readSession(
   // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
   // NextAuth cookie is the retired credential and is never decoded either. The second case is
   // reported once for the request, so a ramp step that retires browsers is visible at the gate.
-  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) {
+  if (!acceptsBrowserSessions() || !hasNextAuthSessionCookie(cookieHeader)) {
     return null;
   }
   if (servesUtsBrowserSignIn()) {
@@ -577,6 +578,10 @@ type ScopedBrowserSession = {
   handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
+  /** The scoped authority row's generation, for a caller that binds to it. */
+  generation: string | null;
+  /** Whether the authority row still holds a live reservation (a mutation in flight). */
+  reservationLive: boolean;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -624,6 +629,8 @@ async function resolveScopedBrowserSession(
           family: null,
           expires: null,
           handle: null,
+          generation: null,
+          reservationLive: false,
         }
       : null;
   }
@@ -632,6 +639,8 @@ async function resolveScopedBrowserSession(
     family: null,
     expires: null,
     handle: null,
+    generation: null,
+    reservationLive: false,
   });
   if (authority.kind === 'unavailable') {
     return refuse(browserSessionCheckUnavailable(null));
@@ -652,6 +661,8 @@ async function resolveScopedBrowserSession(
       handle: result.handle,
       ended: result.ended,
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
+      generation: current.generation,
+      reservationLive: browserReservationIsLive(current),
     };
   }
   if (utsOnly) return null;
@@ -690,6 +701,8 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
     authProvider: token.data.authProvider,
+    generation: current.generation,
+    reservationLive: browserReservationIsLive(current),
   };
 }
 
@@ -850,7 +863,7 @@ export type RequiredPermissions = {
   uts?: KiloApiUtsPolicy;
 };
 
-type GetAuthResponse =
+export type GetAuthResponse =
   | {
       user: null;
       authFailedResponse: NextResponse<FailureResult<string>>;
@@ -989,8 +1002,15 @@ type GetAuthResponse =
       /**
        * The session this scoped authority read, so a caller can mint from it and compare the
        * minted lifetime against its hard expiry without a second read of the primary.
+       * `expiresAt` is Unix seconds. `generation` and `reservationLive` come from the same
+       * authority row, so a caller binds to the exact generation without another read.
        */
-      utsBrowserSession?: { handle: string; expiresAt: string };
+      utsBrowserSession?: {
+        handle: string;
+        expiresAt: number;
+        generation: string | null;
+        reservationLive: boolean;
+      };
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;
@@ -1962,31 +1982,6 @@ async function withUtsDiscoveryChallenge(
   return { ...unauthorized, utsDiscoveryChallenge: true };
 }
 
-/**
- * NextAuth's session cookie name, `__Secure-`-prefixed where the app runs over HTTPS. NextAuth's
- * reader takes every cookie whose name starts with it as a chunk of the session.
- */
-const NEXTAUTH_SESSION_COOKIE_NAMES = [
-  'next-auth.session-token',
-  '__Secure-next-auth.session-token',
-];
-
-function isNextAuthSessionCookie(name: string): boolean {
-  return NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName));
-}
-
-function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
-  if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
-    const separator = pair.indexOf('=');
-    return (
-      separator !== -1 &&
-      pair.slice(separator + 1).trim() !== '' &&
-      isNextAuthSessionCookie(pair.slice(0, separator).trim())
-    );
-  });
-}
-
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
   (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
@@ -2000,12 +1995,8 @@ const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
  * session that was rejected or not read is never mistaken for none.
  */
 function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
-  if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
-    const separator = pair.indexOf('=');
-    const name = (separator === -1 ? pair : pair.slice(0, separator)).trim();
-    return UTS_SESSION_COOKIE_NAMES.has(name) || isNextAuthSessionCookie(name);
-  });
+  if (hasNextAuthSessionCookie(cookieHeader)) return true;
+  return [...UTS_SESSION_COOKIE_NAMES].some(name => cookieValues(cookieHeader, name).length > 0);
 }
 
 async function resolveUserFromAuth(
@@ -2187,7 +2178,13 @@ async function resolveUserFromSession(
         scoped.expires !== null
           ? {
               ...scoped.auth,
-              utsBrowserSession: { handle: scoped.handle, expiresAt: scoped.expires },
+              utsBrowserSession: {
+                handle: scoped.handle,
+                // Unix seconds, the same unit the issuer reports and every mint deadline uses.
+                expiresAt: Math.floor(Date.parse(scoped.expires) / 1000),
+                generation: scoped.generation,
+                reservationLive: scoped.reservationLive,
+              },
             }
           : scoped.auth;
       return includeVerifiedExpiry && projection.user && scoped.expires !== null

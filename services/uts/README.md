@@ -1585,7 +1585,7 @@ statement wrote.
 - `/internal/accounts/import`: `uts:accounts.import`;
 - `/internal/accounts/check`: `uts:accounts.read`, one `{ app_user_id }` answered `{ exists }` from
   the read replica's `uts_read.accounts` view, never cached and never echoing the id;
-- `/internal/authority/email`, `/membership`, `/sso-organization`: `uts:authority.sync`.
+- `/internal/authority/email`: `uts:authority.sync`.
 
 Production admits the web app on exactly the two identity-import scopes above
 (`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
@@ -1831,24 +1831,7 @@ in-flight send.
 **Authority sync.** `email` moves the primary email forward by version (the audit row names no
 address) and deletes the subject's `email` sign-in methods of other addresses; an address another
 account still holds as its primary email or `email` method answers `409 retry_later email_taken`
-(`Retry-After: 30`, nothing written), so two subjects' syncs may arrive in either order;
-`membership` adds, changes or (with `role: null`) removes a membership through
-`uts.remove_org_member`, ordered by the subject's version, and a newer sync that changes nothing
-still raises the row's version; `sso-organization` writes the SSO policy,
-the WorkOS organization whose `externalId` is the app organization, its connections and its
-verified domains (`verified_domains`: lower case, each once, at most 100), ordered by the
-organization's own version. The domain set replaces the organization's: a domain left out is
-deleted, so `POST /signin/sso/start` answers that SSO is not set up for it; the audit row counts the
-domains and names none (migration 0015). Domains follow `SsoDomainSchema` in the contract and in
-the table check (migration 0016), and the sync inserts connections and domains in sorted order, so
-two organizations' syncs never deadlock. A connection active in another organization never moves
-(`409 retry_later connection_conflict`), nor does a domain verified by another organization
-(`409 retry_later domain_conflict`); both carry `Retry-After: 30`, write nothing, and apply also
-when another organization's sync takes the connection or domain during this one. A sync older than
-the version already applied is `already_applied` without these checks, so a late older sync never
-waits on a connection or domain that moved on. UTS holds no DNS challenge for a synced domain (the
-app verified it through WorkOS), so `dns_challenge_hash` is required only while a domain is
-pending.
+(`Retry-After: 30`, nothing written), so two subjects' syncs may arrive in either order.
 
 `scripts/subjects-e2e.ts` (`UTS_E2E_BASE_URL`, `UTS_E2E_FEED_URL`, `UTS_E2E_ADMIN_URL`) plays the
 outbox against the mint and feed Workers: the import cases, each operation's effect on a CLI grant,

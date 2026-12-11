@@ -14,6 +14,8 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+  existingBrowserSessionSetup: (runtime?: unknown, fetchImpl?: unknown) =>
+    mockBrowserSessionSetup(runtime, fetchImpl, 'existing'),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: jest.fn(),

@@ -16,6 +16,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     environment: 'development',
     client: { mintAccountToken: mockMint },
   }),
+  existingBrowserSessionSetup: () => ({
+    issuer,
+    environment: 'development',
+    client: { mintAccountToken: mockMint },
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),

@@ -14,7 +14,7 @@ async function BotKeys({ organizationId }: { organizationId: string }) {
     surface: 'server-component',
   });
   if (!access.success) return null;
-  const sessionRef = await getCredentialCardReference(access.data.user.id);
+  const sessionRef = await getCredentialCardReference(access.data.user.id, access.data);
   return (
     <AccountCredentialsCard
       orgId={organizationId}

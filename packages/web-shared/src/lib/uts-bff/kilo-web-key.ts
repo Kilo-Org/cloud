@@ -163,9 +163,29 @@ function failureAnswer(error: unknown): KiloWebSigningKeyAnswer {
 }
 
 /**
- * The key provider of a deployment. It keeps no key itself: each call reads the current value and
- * imports it, so a rotation applies as soon as the bundle serves it. A rejected read's error, which
- * may name the secret, is dropped.
+ * The single-entry import cache, keyed by the exact raw secret string. The secret is read on
+ * every provider call, so a rotation takes effect immediately; only the thumbprint, the two
+ * `importKey` calls and the sign/verify probe are skipped for an unchanged value.
+ * `unavailable`/`invalid` read failures are never cached: they carry no raw string to key on.
+ * A mismatched value replaces the entry synchronously (before any await), so a stale in-flight
+ * import for the old value can never overwrite the entry for the new one.
+ */
+let cachedImport: { value: string; promise: Promise<KiloWebSigningKeyAnswer> } | null = null;
+
+function importCached(value: string): Promise<KiloWebSigningKeyAnswer> {
+  if (cachedImport?.value === value) return cachedImport.promise;
+  const entry = { value, promise: importKiloWebSigningKey(value) };
+  // A rejected import (a thumbprint failure outside the guarded block) stays handled even when
+  // no caller still awaits this entry after a rotation replaced it.
+  void entry.promise.catch(() => undefined);
+  cachedImport = entry;
+  return entry.promise;
+}
+
+/**
+ * The key provider of a deployment. Each call reads the current secret value, so a rotation
+ * applies as soon as the bundle serves it; the import of an unchanged value is reused from the
+ * module-level single-entry cache. A rejected read's error, which may name the secret, is dropped.
  */
 export function kiloWebSigningKeyProvider(
   environment: UtsEnvironment,
@@ -180,7 +200,7 @@ export function kiloWebSigningKeyProvider(
       !isLocalStsIssuer(runtime.STS_URL)
     ) {
       const value = runtime[KILO_WEB_CLIENT_KEY_SECRET];
-      return value ? await importKiloWebSigningKey(value) : { status: 'invalid' };
+      return value ? await importCached(value) : { status: 'invalid' };
     }
     let value: string;
     try {
@@ -188,6 +208,6 @@ export function kiloWebSigningKeyProvider(
     } catch (error) {
       return failureAnswer(error);
     }
-    return await importKiloWebSigningKey(value);
+    return await importCached(value);
   };
 }

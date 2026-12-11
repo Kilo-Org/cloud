@@ -6,7 +6,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://app.kilo.ai',
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
   decodeBrowserSessionCookie: (...args: unknown[]) => mockDecodeBrowserSessionCookie(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
@@ -160,21 +160,6 @@ it('refuses a token that outlives the session deadline', async () => {
 
   const expiring = issuedWith({}, tokenClaims.exp - 1);
   mockBrowserSessionSetup.mockReturnValue(setupWith(expiring.mint));
-  await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
-    kind: 'refused',
-    reason: 'unavailable',
-    retryAfterSeconds: 5,
-  });
-});
-
-it('refuses a mint answer without a session deadline', async () => {
-  const tokenClaims = claims();
-  const mint = jest.fn(async () => ({
-    kind: 'ok',
-    value: { token: tokenWith(tokenClaims), sessionDeadline: null },
-  }));
-  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
-
   await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
     kind: 'refused',
     reason: 'unavailable',

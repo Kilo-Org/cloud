@@ -454,29 +454,30 @@ async function claimIntent() {
           WHERE effect->>'kind' <> 'membership'
         )
     `);
-    const [row] = await tx
-      .select()
-      .from(uts_web_authority_intents)
-      .where(
-        and(
-          lte(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`),
-          eq(uts_web_authority_intents.recovery_required, false),
-          sql`NOT (${uts_web_authority_intents.phase} = 'reserved' AND ${uts_web_authority_intents.request} ? 'multipart')`
-        )
-      )
-      .orderBy(uts_web_authority_intents.due_at, uts_web_authority_intents.subject)
-      .limit(1)
-      .for('update', { skipLocked: true });
-    if (!row) return null;
     // A foreground writer must prove this same lease and prepared phase in its transaction.
     // Acquiring the row after its lease expires gives a durable, mutually exclusive abort decision.
-    const phase = row.phase === 'committed' ? 'committed' : 'aborted';
     const lease = randomUUID();
-    await tx
-      .update(uts_web_authority_intents)
-      .set({ phase, lease_id: lease, due_at: foregroundLease })
-      .where(eq(uts_web_authority_intents.intent_id, row.intent_id));
-    return { ...row, phase, lease_id: lease };
+    const { rows } = await tx.execute(sql`
+      WITH picked AS (
+        SELECT intent_id,
+          CASE WHEN phase = 'committed' THEN 'committed' ELSE 'aborted' END AS new_phase
+        FROM ${uts_web_authority_intents}
+        WHERE due_at <= clock_timestamp()
+          AND recovery_required = false
+          AND NOT (phase = 'reserved' AND request ? 'multipart')
+        ORDER BY due_at, subject
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE ${uts_web_authority_intents} AS i
+      SET phase = picked.new_phase, lease_id = ${lease}, due_at = ${foregroundLease}
+      FROM picked
+      WHERE i.intent_id = picked.intent_id
+      RETURNING i.*
+    `);
+    const claimed = rows[0] as typeof uts_web_authority_intents.$inferSelect | undefined;
+    if (claimed === undefined) return null;
+    return claimed;
   });
 }
 

@@ -5,13 +5,10 @@ jest.mock('@kilocode/verify', () => ({
   ...jest.requireActual('@kilocode/verify'),
   createVerifier: () => ({ verify: (...args: unknown[]) => mockVerify(...args) }),
 }));
-jest.mock('@/lib/internal-api-auth', () => ({
-  ...jest.requireActual('@/lib/internal-api-auth'),
-  webStsDeployment: async () => ({
-    environment: 'development',
-    issuer: 'http://localhost:3000',
-    origin: 'http://localhost:3000',
-  }),
+// Outside Vercel this test process's STS environment is staging, which names this issuer.
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
+  STS_URL: 'https://sts-staging.kiloapps.io',
 }));
 
 const call = (body: object) =>
@@ -22,6 +19,20 @@ const call = (body: object) =>
     })
   );
 const resolveScope = { kind: 'domain', domain: 'example.test' };
+const savedVercel = { env: process.env.VERCEL_ENV, target: process.env.VERCEL_TARGET_ENV };
+
+beforeEach(() => {
+  mockVerify.mockReset();
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
+});
+
+afterEach(() => {
+  if (savedVercel.env === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = savedVercel.env;
+  if (savedVercel.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = savedVercel.target;
+});
 
 /** Answers each verification with a service token that carries `scope`, and grants no other. */
 function tokenCarrying(scope: string) {
@@ -44,8 +55,6 @@ function tokenCarrying(scope: string) {
         }
   );
 }
-
-beforeEach(() => mockVerify.mockReset());
 
 it('refuses a token carrying only a sign-in scope', async () => {
   tokenCarrying('web:uts-sign-in.resolve');

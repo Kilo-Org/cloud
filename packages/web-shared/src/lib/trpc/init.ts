@@ -139,6 +139,16 @@ export type TRPCContext = {
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   scopedUtsBrowserSession?: true;
+  /**
+   * The scoped UTS browser session this request authenticated with, resolved once at the
+   * boundary: a procedure mints from it without re-reading the authority or the issuer.
+   */
+  utsBrowserSession?: {
+    handle: string;
+    expiresAt: number;
+    generation: string | null;
+    reservationLive: boolean;
+  };
   /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
   interactiveUtsBrowser?: true;
   /**
@@ -443,6 +453,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     sessionCheckUnavailable,
     browserSessionFamily,
     scopedUtsBrowserSession,
+    utsBrowserSession,
     userBearerFamily,
     orgPendingInteractionsGrant,
     organizationId,
@@ -506,6 +517,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
+    ...(utsBrowserSession !== undefined && { utsBrowserSession }),
     userBearerFamily,
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),

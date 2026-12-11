@@ -166,6 +166,7 @@ it('opts in when touching a session and accepts a response from the previous iss
         token_type: 'Bearer',
         expires_in: 600,
         scope: 'uts:browser-session.read',
+        session_deadline: 2_000_000_000,
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
@@ -436,7 +437,7 @@ it('asks for the session deadline and parses it', async () => {
   expect(sent[1]?.get('include_session_deadline')).toBe('true');
 });
 
-it('reports a mint without a session deadline as null', async () => {
+it('reports a mint without the required session deadline as malformed', async () => {
   const fetchImpl = jest.fn(async () =>
     Response.json(
       {
@@ -452,7 +453,12 @@ it('reports a mint without a session deadline as null', async () => {
     clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
       scope: KILO_CHAT_USE_SCOPE,
     })
-  ).resolves.toEqual({ kind: 'ok', value: { token: 'minted-token', sessionDeadline: null } });
+  ).resolves.toEqual({
+    kind: 'failed',
+    reason: 'malformed_response',
+    error: null,
+    httpStatus: 200,
+  });
 });
 
 it.each([

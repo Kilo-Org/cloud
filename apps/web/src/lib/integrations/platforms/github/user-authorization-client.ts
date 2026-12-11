@@ -12,7 +12,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { GIT_TOKEN_SERVICE_API_URL, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -34,7 +34,7 @@ async function mintDisconnectBearer(
   base: URL
 ): Promise<string> {
   const { headersList, webSessionId, webSessionPepper } = session;
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (
     !setup ||
     base.origin !== resourceOriginOf(setup.environment, 'git-token-service') ||

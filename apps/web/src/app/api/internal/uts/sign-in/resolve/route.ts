@@ -1,14 +1,10 @@
-import {
-  verifyServiceToken,
-  webStsDeployment,
-  type WebStsDeployment,
-} from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall, type WebStsDeployment } from '@/lib/internal-api-auth';
 import { persistUtsSignInProof } from '@/lib/auth/uts-account-import';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { announceWorkosSettlement, createOrUpdateUser, settleWorkosMethod } from '@/lib/user';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
 import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
-import { deliverSnapshot, pendingAuthority, ssoRequiredFor } from '@/lib/auth/uts-signin-settle';
+import { pendingAuthority, settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
 import {
   kilocode_users as users,
   organization_membership_removals,
@@ -51,7 +47,6 @@ import {
   getWebCopyRpId,
   webAccountCopyEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
-import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import {
   MAILBOX_OBSERVATION_WINDOW_MS,
@@ -111,10 +106,10 @@ function primaryMailboxIndex(email: string) {
 async function collisionOutcome(email: string) {
   const existing = await db.query.kilocode_users.findFirst({
     where: primaryMailboxIndex(getDeliveredEmailAddress(email)),
-    columns: { id: true },
+    columns: { id: true, google_user_email: true },
   });
   if (!existing) return missing;
-  return (await ssoRequiredFor(existing.id)) ? ssoRequired : emailInUse;
+  return (await ssoRequiredForEmail(existing.google_user_email)) ? ssoRequired : emailInUse;
 }
 
 async function mailboxWriteFence(
@@ -153,7 +148,14 @@ async function enrollMailbox(
   if (reserved !== false) return reserved ? refused : retry;
   return withWebAuthorityWriter(async tx => {
     const locked = await tx
-      .select({ id: users.id, email: users.google_user_email })
+      .select({
+        id: users.id,
+        email: users.google_user_email,
+        is_bot: users.is_bot,
+        blocked_at: users.blocked_at,
+        blocked_reason: users.blocked_reason,
+        account_deletion_requested_at: users.account_deletion_requested_at,
+      })
       .from(users)
       .where(primaryMailboxIndex(email))
       .orderBy(users.id)
@@ -165,14 +167,28 @@ async function enrollMailbox(
       getDeliveredEmailAddress(locked[0].email) !== email
     )
       return retry;
-    const { id } = locked[0];
-    const user = await tx.query.kilocode_users.findFirst({
-      where: and(eq(users.id, id), webCopySubject(users.id, users.is_bot)),
-      columns: { blocked_at: true, blocked_reason: true, account_deletion_requested_at: true },
+    const [owner] = locked;
+    const { id } = owner;
+    // `webCopySubject`'s rule on the locked row itself: a bot or a UTS/demo subject never takes
+    // the mailbox. The same row answers the owner's status, so no second users query runs.
+    if (
+      owner.is_bot ||
+      id.startsWith('uts_') ||
+      id.startsWith('sales-demo-member-') ||
+      isBlockedAccount(owner) ||
+      hasPendingDeletionRequest(owner)
+    )
+      return refused;
+    // One read of the authority row answers its deletion, unconfirmed-mailbox and hold state; the
+    // hold answers only a new method, after the existing-method exemption below.
+    const version = await tx.query.uts_web_authority_versions.findFirst({
+      where: and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, id)
+      ),
+      columns: { deleted: true, mailbox_unconfirmed: true, hold_required: true },
     });
-    if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return refused;
-    const version = await readUserAuthorityVersion(tx, id);
-    if (version?.deleted || version?.mailboxUnconfirmed) return refused;
+    if (version?.deleted || version?.mailbox_unconfirmed) return refused;
     if (await pendingAuthority(tx, id)) return retry;
     const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
       where: eq(uts_mailbox_proof_corrections.user_id, id),
@@ -197,9 +213,7 @@ async function enrollMailbox(
     // of the write failing inside the transaction as a retryable 503.
     const existing = await existingMethod();
     if (existing) return matches(existing) ? { id } : refused;
-    const fence = await mailboxWriteFence(tx, id);
-    if (fence === 'refused') return refused;
-    if (fence === 'retry') return retry;
+    if (version?.hold_required) return refused;
     const inserted = await tx
       .insert(methods)
       .values({
@@ -719,123 +733,104 @@ async function resolve(
   }
   if (id === undefined) return missing;
   const subject = id;
+  const mailboxStep =
+    capabilities.has(MAILBOX_UNVERIFIED_CAPABILITY) &&
+    input.provider !== 'email' &&
+    input.provider !== 'passkey' &&
+    input.provider !== 'workos'
+      ? async (source: { outcome: 'unverified_primary_email'; reason: string }) => {
+          const fence = await mailboxWriteFence(db, subject);
+          if (fence === 'retry') return retry;
+          return fence === null
+            ? ({ outcome: 'mailbox_unverified', reason: source.reason } as const)
+            : null;
+        }
+      : undefined;
   // The owner's own row answers a blocked or deleted status before anything downstream: the copy
   // may refuse such an account for another reason and the SSO redirect may still be configured,
   // but neither may hide that the account is gone.
-  const owner = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, subject),
-    columns: { blocked_at: true, blocked_reason: true },
-  });
-  if (owner) {
-    if (isGoneOrDeletingBlockedReason(owner.blocked_reason)) return refuse('account_deleted');
-    if (isBlockedAccount(owner)) return refuse('account_blocked');
-  }
-  // A resolved SSO redirect answers before the copy: its provider-registration lookup can stall
-  // for the whole outer deadline, and no copy state can change that answer.
-  if (
-    input.provider !== 'workos' &&
-    input.provider !== 'passkey' &&
-    (await ssoRequiredFor(subject))
-  )
-    return refuse('sso_required', ssoRequired);
-  let source = await loadWebAccountMirror(subject);
-  // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
-  // refusal this live sign-in can improve is worth the write and the second read.
-  if (
-    input.provider !== 'email' &&
-    input.provider !== 'passkey' &&
-    input.provider !== 'workos' &&
-    input.emailHint !== undefined &&
-    (source.outcome === 'unverified_primary_email' ||
-      (source.outcome === 'unsupported_snapshot' &&
-        source.reason === 'mailbox_proof_refresh_required'))
-  ) {
-    const proof = await persistLiveMailboxProof(
-      subject,
-      input.provider,
-      input.subject,
-      input.emailHint,
-      providerClientId,
-      providerObservedAt,
-      environment
-    );
-    if (proof === 'retry') return retry;
-    if (proof === 'refused') return refused;
-    if (proof === 'recorded') source = await loadWebAccountMirror(subject);
-  }
-  if (source.outcome === 'temporarily_unavailable') return retry;
-  if (source.outcome === 'budget_exhausted') return retry;
-  // An undelivered session end defers the copy; the drain publishes once that effect settles.
-  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
-    return retry;
-  if (source.outcome !== 'snapshot') {
-    // This sign-in proves the identity but not the account's primary mailbox: one email
-    // confirmation finishes the move, so it is a step, not a refusal. Only a caller that names
-    // the answer gets it, and only the primary-mailbox reason is worth confirming: a proof the
-    // continuity rules want refreshed cannot be finished by an email sign-in.
-    if (
-      source.outcome === 'unverified_primary_email' &&
-      capabilities.has(MAILBOX_UNVERIFIED_CAPABILITY) &&
-      input.provider !== 'email' &&
-      input.provider !== 'passkey' &&
-      input.provider !== 'workos'
-    ) {
-      const fence = await mailboxWriteFence(db, subject);
-      if (fence === 'retry') return retry;
-      if (fence === null) return refuse(source.reason, mailboxUnverified);
-    }
-    return refuse(source.reason);
-  }
-  // The authority version can mark the account deleted before its row carries the reason.
-  if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
-  const snapshot = source.snapshot;
-  if (input.provider === 'passkey') {
-    const key = snapshot.passkeys.find(row => row.credential_id === input.subject);
-    if (!key || input.rpId !== snapshot.rp_id || snapshot.sso_authority !== null) return refused;
-    if (input.phase === 'verify')
-      return {
-        outcome: 'credential',
-        accountId: subject,
-        publicKey: key.public_key,
-        userHandle: key.user_handle,
-        signCount: key.sign_count,
-      };
-  } else {
-    const exact = snapshot.verified_identities.some(
-      row =>
-        row.provider === input.provider &&
-        row.provider_subject ===
-          (input.provider === 'email' ? getDeliveredEmailAddress(input.subject) : input.subject)
-    );
-    if (!exact) return refuse('method_not_in_snapshot');
-    const sso = snapshot.sso_authority;
-    if (input.provider === 'workos') {
+  const settled = await settleMirror<UtsSignInResolveResponse>({
+    subject,
+    // A resolved SSO redirect answers before the copy: its provider-registration lookup can stall
+    // for the whole outer deadline, and no copy state can change that answer.
+    sso: input.provider !== 'workos' && input.provider !== 'passkey',
+    // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
+    // refusal this live sign-in can improve is worth the write and the second read.
+    load: async () => {
+      let source = await loadWebAccountMirror(subject);
       if (
-        sso === null ||
-        sso.app_organization_id !== input.appOrganizationId ||
-        sso.workos_connection_id !== input.connection ||
-        sso.workos_organization_id !== input.organization ||
-        getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
-      )
-        return refuse('sso_authority_mismatch');
-    } else if (sso !== null) return refuse('sso_required', ssoRequired);
+        input.provider !== 'email' &&
+        input.provider !== 'passkey' &&
+        input.provider !== 'workos' &&
+        input.emailHint !== undefined &&
+        (source.outcome === 'unverified_primary_email' ||
+          (source.outcome === 'unsupported_snapshot' &&
+            source.reason === 'mailbox_proof_refresh_required'))
+      ) {
+        const proof = await persistLiveMailboxProof(
+          subject,
+          input.provider,
+          input.subject,
+          input.emailHint,
+          providerClientId,
+          providerObservedAt,
+          environment
+        );
+        if (proof === 'retry') return { outcome: 'retry' };
+        if (proof === 'refused') return { outcome: 'refused', reason: 'mailbox_proof' };
+        if (proof === 'recorded') source = await loadWebAccountMirror(subject);
+      }
+      return source;
+    },
+    mailboxStep,
+    answerFor: snapshot => {
+      if (input.provider === 'passkey') {
+        const key = snapshot.passkeys.find(row => row.credential_id === input.subject);
+        if (!key || input.rpId !== snapshot.rp_id || snapshot.sso_authority !== null)
+          return refused;
+        return input.phase === 'verify'
+          ? {
+              outcome: 'credential',
+              accountId: subject,
+              publicKey: key.public_key,
+              userHandle: key.user_handle,
+              signCount: key.sign_count,
+            }
+          : null;
+      }
+      const exact = snapshot.verified_identities.some(
+        row =>
+          row.provider === input.provider &&
+          row.provider_subject ===
+            (input.provider === 'email' ? getDeliveredEmailAddress(input.subject) : input.subject)
+      );
+      if (!exact) return refuse('method_not_in_snapshot');
+      const sso = snapshot.sso_authority;
+      if (input.provider === 'workos') {
+        if (
+          sso === null ||
+          sso.app_organization_id !== input.appOrganizationId ||
+          sso.workos_connection_id !== input.connection ||
+          sso.workos_organization_id !== input.organization ||
+          getLowerDomainFromEmail(snapshot.primary_email) !== input.domain
+        )
+          return refuse('sso_authority_mismatch');
+      } else if (sso !== null) return refuse('sso_required', ssoRequired);
+      return null;
+    },
+  });
+  if (settled.outcome === 'refused') {
+    return 'reason' in settled ? refuse(settled.reason) : settled;
   }
-  const delivered = await deliverSnapshot(subject, snapshot);
-  if (delivered.outcome === 'retry') return retry;
-  if (delivered.outcome === 'refused') return refuse(delivered.reason);
-  return { outcome: 'ready', accountId: delivered.accountId };
+  if (settled.outcome === 'mailbox_unverified') {
+    return 'reason' in settled ? refuse(settled.reason, mailboxUnverified) : settled;
+  }
+  return settled;
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const deployment = await webStsDeployment();
-  if (!deployment) return Response.json(retry, { status: 503, headers });
-  const auth = await verifyServiceToken(
-    request,
-    deployment,
-    grants,
-    `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
-  );
-  if (!auth.ok) return auth.response;
+  const admission = await verifyInternalServiceCall(request, grants, retry);
+  if (!admission.ok) return admission.response;
   const parsed = UtsSignInResolveRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
@@ -851,7 +846,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json(
       await resolve(
         parsed.data,
-        deployment.environment,
+        admission.deployment.environment,
         capabilities,
         providerClientId,
         providerObservedAt

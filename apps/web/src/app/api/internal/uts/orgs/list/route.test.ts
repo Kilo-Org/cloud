@@ -9,12 +9,11 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: jest.fn(),
-  verifyServiceToken: jest.fn(),
+  verifyInternalServiceCall: jest.fn(),
 }));
 const mockEffectiveMemberships = jest.fn();
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
@@ -31,7 +30,6 @@ type MembershipLoader = {
 
 const userIds: string[] = [];
 const organizationIds: string[] = [];
-const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-orgs.list' };
 const staging = {
   environment: 'staging',
   issuer: 'http://localhost:3000',
@@ -52,11 +50,10 @@ const callJson = async (body: object) => {
     body: await response.json(),
   };
 };
-const deployment = jest.mocked(webStsDeployment);
+const admission = jest.mocked(verifyInternalServiceCall);
 
 beforeEach(() => {
-  jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
-  deployment.mockReset().mockResolvedValue(staging);
+  admission.mockReset().mockResolvedValue({ ok: true, deployment: staging });
   const actual = jest.requireActual<MembershipLoader>(
     '@kilocode/web-shared/lib/organizations/effective-membership'
   );
@@ -450,7 +447,10 @@ describe('the route itself', () => {
   });
 
   it('answers 503 without an STS deployment', async () => {
-    deployment.mockResolvedValue(null);
+    admission.mockImplementationOnce(async (_request, _grants, body) => ({
+      ok: false,
+      response: Response.json(body, { status: 503, headers: { 'cache-control': 'no-store' } }),
+    }));
 
     const { status, body } = await callJson({ appUserId: 'user-1' });
 

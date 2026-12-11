@@ -164,6 +164,7 @@ test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lo
     const location = 'https://issuer.example.test/authorize?state=synthetic-state';
     const transaction = '__Host-kilo-web-tx-synthetic=proof';
     jest.mocked(startBrowserSignIn).mockReturnValue({
+      state: 'synthetic-state',
       location: stage === 'malformed redirect' ? 'https://[' : location,
       setCookie: transaction,
     });
@@ -234,6 +235,7 @@ test.each([true, false])(
     else commit.mockRejectedValueOnce(new Error('Synthetic recovery persistence failure'));
     const transaction = '__Host-kilo-web-tx-synthetic=proof';
     jest.mocked(startBrowserSignIn).mockReturnValue({
+      state: 'synthetic-state',
       location: 'https://issuer.example.test/authorize?state=synthetic-state',
       setCookie: transaction,
     });

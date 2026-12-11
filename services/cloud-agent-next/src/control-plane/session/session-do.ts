@@ -261,6 +261,7 @@ import {
   controlPlaneCredentialSourceSchema,
   controlPlaneEventsNotificationSchema,
   controlPlaneNativeOperationSchema,
+  controlPlaneOutcomeDiagnosticSchema,
   controlPlaneOutcomeSchema,
   controlPlanePromptPayloadSchema,
   controlPlaneRegistrationRouteSpecSchema,
@@ -4579,19 +4580,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * Version probe for the Sandbox DO: this Session DO accepts the outcome's
-   * bounded native subtype and records it at settlement. A Session DO from an
-   * older release has no method, so the Sandbox DO strips the field and keeps
-   * the legacy outcome shape.
+   * Settles one wrapper outcome. `diagnostic` is the optional second argument
+   * carrying the bounded native subtype; it is validated loosely and can never
+   * block settlement.
    */
-  supportsAssistantOutcomeSubtype(): boolean {
-    return true;
-  }
-
-  async onOutcome(outcome: ControlPlaneOutcome): Promise<void> {
+  async onOutcome(outcome: ControlPlaneOutcome, diagnostic?: unknown): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
     const parsed = controlPlaneOutcomeSchema.parse(outcome);
+    const parsedDiagnostic = controlPlaneOutcomeDiagnosticSchema.safeParse(diagnostic);
+    const assistantUnknownSubtype = parsedDiagnostic.success
+      ? parsedDiagnostic.data.assistantUnknownSubtype
+      : undefined;
     await this.enqueue('onOutcome', async () => {
       // A delete queued ahead of this outcome wiped the session.
       if (this.registration === null) return;
@@ -4614,7 +4614,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           ...(parsed.gateResult === undefined ? {} : { gateResult: parsed.gateResult }),
         },
         'wrapper_outcome',
-        parsed.assistantUnknownSubtype
+        assistantUnknownSubtype
       );
       // The turn ended: the route is ready for the next one (spec §10).
       if (reduction.changed.length > 0) this.emitCloudStatus({ type: 'ready' });

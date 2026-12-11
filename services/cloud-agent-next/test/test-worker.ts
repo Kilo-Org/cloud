@@ -92,6 +92,7 @@ export { CloudAgentWorkspaceDO } from '../src/control-plane/workspace/workspace-
 export { EnvironmentBuild } from '../src/environment-build/environment-build-do.js';
 export { SandboxContainers } from '../src/sandbox-containers/SandboxContainers.js';
 export { PreviewPortTestDO } from './integration/helpers/preview-port-test-do.js';
+export { LegacyOutcomeSessionProbe } from './integration/helpers/legacy-outcome-session-probe.js';
 export {
   SentryBillingAdmissionContainer,
   SentrySessionProbe,

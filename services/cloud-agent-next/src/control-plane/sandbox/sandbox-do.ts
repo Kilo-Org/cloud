@@ -419,6 +419,7 @@ import {
   type ControlPlaneFailureReason,
   type ControlPlaneKiloRequestInput,
   type ControlPlaneOutcome,
+  type ControlPlaneOutcomeDiagnostic,
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
   type ControlPlaneSandboxRequestFrame,
@@ -1000,13 +1001,15 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     stopEpoch: number;
   }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
-  onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
   /**
-   * Version probe for the outcome's native subtype. A Session DO from before
-   * the field answers by not having the method; the Sandbox DO then forwards the
-   * legacy outcome, so the older strict parser never drops settlement.
+   * Settles one outcome. The first argument is the merge-base outcome shape,
+   * byte-for-byte; the optional second argument carries the bounded native
+   * subtype and is ignored by a Session DO from the merge base.
    */
-  supportsAssistantOutcomeSubtype?(): Promise<boolean>;
+  onOutcome(
+    outcome: ControlPlaneOutcome,
+    diagnostic?: ControlPlaneOutcomeDiagnostic
+  ): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
   onWorktreeChangesReady(notification: WorktreeChangesReady): Promise<boolean>;
   onWorkspaceArtifactsChanged(notification: WorkspaceArtifactsChanged): Promise<void>;
@@ -6560,59 +6563,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * The outcome for the receiving Session DO. The peer version is probed on the
-   * per-session notification lane, immediately before delivery, and never from
-   * a cache: a rollback can switch the Session DO to an older version while this
-   * sandbox and its socket stay live. A negative or failed probe strips the
-   * subtype for this outcome only, so the older strict parser still settles it.
-   */
-  private async outcomeForReceiver(
-    peer: ControlPlaneSessionPeer,
-    outcome: ControlPlaneOutcome,
-    sessionId: string,
-    deadlineAt: number
-  ): Promise<ControlPlaneOutcome> {
-    if (outcome.assistantUnknownSubtype === undefined) return outcome;
-    if (await this.receiverSupportsOutcomeSubtype(peer, sessionId, deadlineAt)) return outcome;
-    const { assistantUnknownSubtype: _dropped, ...legacy } = outcome;
-    return legacy;
-  }
-
-  private async receiverSupportsOutcomeSubtype(
-    peer: ControlPlaneSessionPeer,
-    sessionId: string,
-    deadlineAt: number
-  ): Promise<boolean> {
-    let reason: 'method_missing' | 'unsupported' | 'probe_failed' = 'probe_failed';
-    let result: boolean | undefined;
-    try {
-      if (peer.supportsAssistantOutcomeSubtype === undefined) {
-        reason = 'method_missing';
-      } else {
-        result = await withTimeout(
-          peer.supportsAssistantOutcomeSubtype(),
-          Math.max(1, Math.min(1_000, deadlineAt - Date.now())),
-          'Assistant outcome subtype probe timed out'
-        );
-        if (!result) reason = 'unsupported';
-      }
-    } catch {
-      result = undefined;
-    }
-    if (result !== true) {
-      // Coverage loss is observable: settlement still succeeds, but operators
-      // can tell a lost diagnostic apart from a day with no unknown failures.
-      logControlDiagnostic(
-        'assistant_outcome_subtype_unavailable',
-        { sessionId, reason, result: 'dropped' },
-        'warn'
-      );
-      return false;
-    }
-    return true;
-  }
-
-  /**
    * Decrypts the DO-private credential-source `mcpServers` snapshot immediately
    * before an authenticated `session.prepare` frame. The plaintext never touches
    * a persisted route row. A missing key, invalid envelope or over-limit payload
@@ -7873,15 +7823,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         case 'route':
           return target.onRoute(notification.payload);
         case 'outcome': {
-          // The probe runs on this session's lane, not the shared lifecycle
-          // queue, so a slow Session DO cannot delay sibling chats or Stop.
-          const payload = await this.outcomeForReceiver(
-            target,
-            notification.payload,
-            sessionId,
-            deadlineAt
-          );
-          return target.onOutcome(payload);
+          // The first RPC argument is the merge-base outcome, byte-for-byte.
+          // The bounded subtype travels as the optional second argument, which
+          // a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, ...outcome } = notification.payload;
+          return assistantUnknownSubtype === undefined
+            ? target.onOutcome(outcome)
+            : target.onOutcome(outcome, { assistantUnknownSubtype });
         }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);

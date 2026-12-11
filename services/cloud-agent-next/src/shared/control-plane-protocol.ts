@@ -1122,7 +1122,6 @@ export const controlPlaneOutcomeSchema = z
     reason: controlPlaneOutcomeReasonSchema.optional(),
     assistantReason: controlPlaneAssistantFailureReasonSchema.optional(),
     providerOwnership: controlPlaneProviderOwnershipSchema.optional(),
-    assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
     gateResult: z.enum(['pass', 'fail']).optional(),
     lastMessageId: z.string().min(1).max(128),
   })
@@ -1135,6 +1134,23 @@ export const controlPlaneOutcomeSchema = z
         message: 'Only completed results can include gateResult',
       });
   });
+
+/**
+ * The wrapper's outcome frame adds the bounded native subtype. The Sandbox DO
+ * never puts it in the first `onOutcome` argument: it passes the merge-base
+ * outcome first and this diagnostic as the optional second argument, so a
+ * Session DO from the merge base reads only the first argument and settles.
+ */
+export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeExtend({
+  assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+});
+export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutcomeSchema>;
+
+/** The optional second `onOutcome` argument. Missing or invalid data is ignored. */
+export const controlPlaneOutcomeDiagnosticSchema = z
+  .object({ assistantUnknownSubtype: AssistantUnknownSubtypeSchema })
+  .strict();
+export type ControlPlaneOutcomeDiagnostic = z.infer<typeof controlPlaneOutcomeDiagnosticSchema>;
 
 export const controlPlaneDeliverPayloadSchema = z
   .object({
@@ -1706,7 +1722,7 @@ const controlPlaneSessionEventsFrameSchema = z
   })
   .strict();
 
-const controlPlaneSessionOutcomeFrameSchema = controlPlaneOutcomeSchema.safeExtend({
+const controlPlaneSessionOutcomeFrameSchema = controlPlaneWrapperOutcomeSchema.safeExtend({
   type: z.literal('session.outcome'),
 });
 

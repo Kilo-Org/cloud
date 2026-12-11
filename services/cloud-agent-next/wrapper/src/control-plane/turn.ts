@@ -13,10 +13,10 @@ import {
   controlPlaneFailureReasonSchema,
   type CodeReviewPublicationResult,
   type ControlPlaneAnswerReply,
-  type ControlPlaneOutcome,
   type ControlPlanePromptPayload,
   type ControlPlaneRouteSpec,
   type ControlPlaneWrapperFrame,
+  type ControlPlaneWrapperOutcome,
   type GitLabReviewRecoveryWarning,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
@@ -497,7 +497,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     status: 'completed' | 'failed' | 'cancelled',
     reason?: string,
     facts?: Pick<
-      ControlPlaneOutcome,
+      ControlPlaneWrapperOutcome,
       'assistantReason' | 'providerOwnership' | 'assistantUnknownSubtype'
     >
   ): void {

@@ -121,14 +121,16 @@ describe('assistant-unknown settlement diagnostic', () => {
     const captured = await installCapturedQueues(stub);
     await stub.send(prompt(M1));
 
-    await stub.onOutcome({
-      sessionId,
-      status: 'failed',
-      reason: 'Assistant request failed',
-      assistantReason: 'unknown',
-      assistantUnknownSubtype: 'provider.future-error',
-      lastMessageId: M1,
-    });
+    await stub.onOutcome(
+      {
+        sessionId,
+        status: 'failed',
+        reason: 'Assistant request failed',
+        assistantReason: 'unknown',
+        lastMessageId: M1,
+      },
+      { assistantUnknownSubtype: 'provider.future-error' }
+    );
 
     await waitFor(() => expect(diagnosticRecords(logs)).toHaveLength(1));
     expect(diagnosticRecords(logs)[0]).toMatchObject({
@@ -158,10 +160,9 @@ describe('assistant-unknown settlement diagnostic', () => {
     });
   }, 20_000);
 
-  it('falls back to the report anchor for the initial role', async () => {
+  it('settles without the second diagnostic argument and emits no record', async () => {
     using logs = vi.spyOn(console, 'log');
-    // A hosted workspace sibling queues its first prompt without metadata.initialMessage.
-    const { sessionId, stub } = await setup();
+    const { sessionId, stub } = await setup({ initialMessageId: M1 });
     await stub.send(prompt(M1));
 
     await stub.onOutcome({
@@ -169,9 +170,32 @@ describe('assistant-unknown settlement diagnostic', () => {
       status: 'failed',
       reason: 'Assistant request failed',
       assistantReason: 'unknown',
-      assistantUnknownSubtype: 'aborted',
       lastMessageId: M1,
     });
+
+    expect(await stub.getMessageResult(M1)).toMatchObject({
+      type: 'found',
+      result: { status: 'failed' },
+    });
+    expect(diagnosticRecords(logs)).toHaveLength(0);
+  }, 20_000);
+
+  it('falls back to the report anchor for the initial role', async () => {
+    using logs = vi.spyOn(console, 'log');
+    // A hosted workspace sibling queues its first prompt without metadata.initialMessage.
+    const { sessionId, stub } = await setup();
+    await stub.send(prompt(M1));
+
+    await stub.onOutcome(
+      {
+        sessionId,
+        status: 'failed',
+        reason: 'Assistant request failed',
+        assistantReason: 'unknown',
+        lastMessageId: M1,
+      },
+      { assistantUnknownSubtype: 'aborted' }
+    );
 
     await waitFor(() => expect(diagnosticRecords(logs)).toHaveLength(1));
     expect(diagnosticRecords(logs)[0]).toMatchObject({
@@ -191,14 +215,16 @@ describe('assistant-unknown settlement diagnostic', () => {
     await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: M1 });
     await stub.send(prompt(M2));
 
-    await stub.onOutcome({
-      sessionId,
-      status: 'failed',
-      reason: 'Assistant request failed',
-      assistantReason: 'unknown',
-      assistantUnknownSubtype: 'tool.execution',
-      lastMessageId: M2,
-    });
+    await stub.onOutcome(
+      {
+        sessionId,
+        status: 'failed',
+        reason: 'Assistant request failed',
+        assistantReason: 'unknown',
+        lastMessageId: M2,
+      },
+      { assistantUnknownSubtype: 'tool.execution' }
+    );
 
     await waitFor(() => expect(diagnosticRecords(logs)).toHaveLength(1));
     expect(diagnosticRecords(logs)[0]).toMatchObject({
@@ -219,13 +245,13 @@ describe('assistant-unknown settlement diagnostic', () => {
       status: 'failed' as const,
       reason: 'Assistant request failed',
       assistantReason: 'unknown' as const,
-      assistantUnknownSubtype: 'provider.no-route' as const,
       lastMessageId: M1,
     };
+    const diagnostic = { assistantUnknownSubtype: 'provider.no-route' as const };
 
-    await stub.onOutcome(outcome);
+    await stub.onOutcome(outcome, diagnostic);
     await waitFor(() => expect(diagnosticRecords(logs)).toHaveLength(1));
-    await stub.onOutcome(outcome);
+    await stub.onOutcome(outcome, diagnostic);
 
     expect(diagnosticRecords(logs)).toHaveLength(1);
     await flush(stub);
@@ -257,14 +283,16 @@ describe('assistant-unknown settlement diagnostic', () => {
       instance.sandboxPeerFor = () => peer;
     });
 
-    await stub.onOutcome({
-      sessionId,
-      status: 'failed',
-      reason: 'Assistant request failed',
-      assistantReason: 'unknown',
-      assistantUnknownSubtype: 'compaction.failed',
-      lastMessageId: M2,
-    });
+    await stub.onOutcome(
+      {
+        sessionId,
+        status: 'failed',
+        reason: 'Assistant request failed',
+        assistantReason: 'unknown',
+        lastMessageId: M2,
+      },
+      { assistantUnknownSubtype: 'compaction.failed' }
+    );
 
     await waitFor(() => expect(diagnosticRecords(logs)).toHaveLength(1));
     expect(diagnosticRecords(logs)[0]).toMatchObject({
@@ -279,14 +307,16 @@ describe('assistant-unknown settlement diagnostic', () => {
     const { sessionId, stub } = await setup({ initialMessageId: M1 });
     await stub.send(prompt(M1));
 
-    await stub.onOutcome({
-      sessionId,
-      status: 'failed',
-      reason: 'Assistant request was rate limited',
-      assistantReason: 'rate_limited',
-      assistantUnknownSubtype: 'provider.future-error',
-      lastMessageId: M1,
-    });
+    await stub.onOutcome(
+      {
+        sessionId,
+        status: 'failed',
+        reason: 'Assistant request was rate limited',
+        assistantReason: 'rate_limited',
+        lastMessageId: M1,
+      },
+      { assistantUnknownSubtype: 'provider.future-error' }
+    );
 
     expect(await stub.getMessageResult(M1)).toMatchObject({
       type: 'found',

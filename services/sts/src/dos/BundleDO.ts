@@ -723,9 +723,6 @@ export class BundleDO extends DurableObject<Env> {
       this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, relayAt);
     }
     const candidates = [backfillAt, relayAt, pruneAt].filter((at): at is number => at !== null);
-    await scheduleAlarmAt(
-      this.ctx.storage,
-      candidates.length > 0 ? Math.min(...candidates) : null
-    );
+    await scheduleAlarmAt(this.ctx.storage, candidates.length > 0 ? Math.min(...candidates) : null);
   }
 }

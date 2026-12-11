@@ -51,7 +51,9 @@ export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliv
   const secretCount: unknown = record.secretCount;
   if (
     secretCount !== undefined &&
-    (typeof secretCount !== 'number' || !Number.isInteger(secretCount) || secretCount !== secrets.length)
+    (typeof secretCount !== 'number' ||
+      !Number.isInteger(secretCount) ||
+      secretCount !== secrets.length)
   ) {
     throw new Error('malformed bundle.delivered audit attributes');
   }
@@ -310,9 +312,7 @@ export class AuditLog {
       try {
         const projected = projectBundleDeliveredKeys(row.event);
         if (
-          projected.some(
-            entry => entry.key === key && (!ownFolderOnly || entry.ownFolder === 1)
-          )
+          projected.some(entry => entry.key === key && (!ownFolderOnly || entry.ownFolder === 1))
         ) {
           deliveriesNamingKey += 1;
         }

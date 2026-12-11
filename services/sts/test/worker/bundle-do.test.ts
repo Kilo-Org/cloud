@@ -1509,9 +1509,9 @@ describe('bundle delivered key index (B2-M01)', () => {
     const fresh = await restart(stub);
     expect(await checkpoint(fresh)).toBe(2);
     expect((await fresh.secretCrudDeliveryTail('GAP_KEY', 0)).deliveriesNamingKey).toBe(1);
-    expect((await fresh.secretCrudDeliveryTail('O11Y_CF_AE_API_TOKEN', 0)).deliveriesNamingKey).toBe(
-      1
-    );
+    expect(
+      (await fresh.secretCrudDeliveryTail('O11Y_CF_AE_API_TOKEN', 0)).deliveriesNamingKey
+    ).toBe(1);
   });
 
   it('does not bypass relay retry backoff while backfill alarms run every second', async () => {
@@ -1520,7 +1520,9 @@ describe('bundle delivered key index (B2-M01)', () => {
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     await read(stub);
     await runInDurableObject(stub, async (instance, state) => {
-      const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockRejectedValueOnce(new Error('down'));
+      const relaySpy = vi
+        .spyOn(AuditLog.prototype, 'relay')
+        .mockRejectedValueOnce(new Error('down'));
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
         .mockReturnValue({ done: false, checkpoint: 0 });

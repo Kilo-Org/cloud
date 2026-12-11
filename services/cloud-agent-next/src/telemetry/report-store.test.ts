@@ -486,7 +486,56 @@ describe('cloud agent reporting store', () => {
     expect(fake.inserts.some(call => call.table === cloud_agent_sessions)).toBe(false);
   });
 
-  it('refuses an anchored report whose parent identity conflicts', async () => {
+  it('repairs a planned initial message from the first queued message and applies the run', async () => {
+    const plannedInitialMessageId = 'msg_planned_initial';
+    const fake = makeDb(
+      [
+        [
+          {
+            createdAt: occurredAt,
+            kiloSessionId: anchor.kiloSessionId,
+            initialMessageId: plannedInitialMessageId,
+          },
+        ],
+        [],
+        [],
+      ],
+      [[{ cloudAgentSessionId }]]
+    );
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
+      initial_message_id: anchor.initialMessageId,
+    });
+    expect(
+      fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
+    ).toMatchObject({
+      cloud_agent_session_id: cloudAgentSessionId,
+      message_id: 'msg_anchor_run',
+      status: 'queued',
+    });
+  });
+
+  it('refuses the repair when another parent already owns the anchor message', async () => {
+    const fake = makeDb([
+      [
+        {
+          createdAt: occurredAt,
+          kiloSessionId: anchor.kiloSessionId,
+          initialMessageId: 'msg_planned_initial',
+        },
+      ],
+      [{ cloudAgentSessionId: 'workspace_other' }],
+    ]);
+    const store = createCloudAgentReportStore(fake.db as never);
+
+    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'conflict' });
+    expect(fake.updates).toHaveLength(0);
+    expect(fake.inserts).toHaveLength(0);
+  });
+
+  it('refuses an anchored report from a different Kilo session', async () => {
     const fake = makeDb([
       [
         {

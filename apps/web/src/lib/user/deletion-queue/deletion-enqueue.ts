@@ -34,8 +34,10 @@ import {
   type DeletionRefusalCode as RefusalCode,
 } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
   enqueueUserAuthority,
+  holdsWebAuthority,
   userAuthorityActor,
   webAuthorityEnabled,
   withWebAuthorityWriter,
@@ -345,11 +347,14 @@ export async function cancelPendingDeletionRequest(params: {
     // deletion lifts that block, unless Web itself still blocks the account. Repeating it is safe.
     if (authority && request.user_id) {
       const [user] = await tx
-        .select({ blockedAt: kilocode_users.blocked_at })
+        .select({
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+        })
         .from(kilocode_users)
         .where(eq(kilocode_users.id, request.user_id))
         .for('update');
-      if (user && user.blockedAt === null) {
+      if (user && !isBlockedAccount(user) && !(await holdsWebAuthority(tx, request.user_id))) {
         await enqueueUserAuthority(tx, request.user_id, {
           kind: 'unblock',
           body: {

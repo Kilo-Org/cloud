@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   enqueueUserAuthority,
+  holdsWebAuthority,
   readUserAuthorityVersion,
   userAuthorityActor,
   withWebAuthorityWriter,
@@ -224,13 +225,24 @@ export async function deliverSnapshot(
   const after = await ready();
   if (after === 'deletion_requested') {
     // The copy already landed active in UTS, which would let the next sign-in resolve there
-    // without asking Web. Block it there before refusing; cancelling the deletion unblocks it.
-    await withWebAuthorityWriter(tx =>
-      enqueueUserAuthority(tx, subject, {
-        kind: 'revoke',
-        body: { actor: userAuthorityActor(null, 'account-deletion'), reason: 'access_block' },
-      })
-    );
+    // without asking Web. Serialize on the user row with cancelPendingDeletionRequest and re-check
+    // the deletion fence before enqueuing the block, so a concurrent cancellation cannot be
+    // overtaken by a late block.
+    await withWebAuthorityWriter(async tx => {
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, subject)).for('update');
+      const stillActive =
+        (await deletionFenceVerdict({
+          email: snapshot.primary_email,
+          userId: subject,
+          executor: tx,
+        })) === 'active';
+      if (stillActive && !(await holdsWebAuthority(tx, subject))) {
+        await enqueueUserAuthority(tx, subject, {
+          kind: 'revoke',
+          body: { actor: userAuthorityActor(null, 'account-deletion'), reason: 'access_block' },
+        });
+      }
+    });
   }
   return after === 'ready' ? { outcome: 'ready', accountId: subject } : settle(after);
 }

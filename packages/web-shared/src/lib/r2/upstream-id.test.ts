@@ -165,6 +165,19 @@ describe('createUpstreamIdArchive', () => {
     });
   });
 
+  test('archives the function region next to the upstream id', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL_REGION: 'fra1' });
+    const capture = createUpstreamIdArchive(USAGE_ID, VERCEL_REQUEST_ID);
+    capture?.captureUpstreamId('gen-upstream');
+    await runScheduledUpload();
+
+    expect(JSON.parse(fakeR2.objects.get(OBJECT_KEY) ?? '').kilo).toEqual({
+      upstream_id: 'gen-upstream',
+      vercel_request_id: VERCEL_REQUEST_ID,
+      vercel_region: 'fra1',
+    });
+  });
+
   test('omits the Vercel request id when the request had none', async () => {
     const capture = createUpstreamIdArchive(USAGE_ID, null);
     capture?.captureUpstreamId('gen-upstream');

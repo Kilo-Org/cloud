@@ -828,6 +828,19 @@ describe('Vercel request id', () => {
     expect(record.kilo).not.toHaveProperty('upstream_id');
   });
 
+  test('is archived with the function region, also without an upstream id', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL_REGION: 'sfo1' });
+    const capture = createAiProviderMetadataCapture(USAGE_ID, VERCEL_REQUEST_ID);
+    capture?.captureRoutingDecision(decision);
+
+    await runScheduledUpload();
+
+    expect(archivedRecord().kilo).toEqual({
+      vercel_request_id: VERCEL_REQUEST_ID,
+      vercel_region: 'sfo1',
+    });
+  });
+
   test('is omitted when the request had none', async () => {
     const capture = createAiProviderMetadataCapture(USAGE_ID, null);
     capture?.captureRoutingDecision(decision);

@@ -51,6 +51,8 @@ export const KiloRequestFactsSchema = z.object({
   upstream_id: z.string().optional(),
   /** The `x-vercel-id` of the gateway request, which finds its function invocation in Vercel. */
   vercel_request_id: z.string().optional(),
+  /** The region the gateway function ran in (`VERCEL_REGION`), such as `fra1` or `sfo1`. */
+  vercel_region: z.string().optional(),
 });
 
 export type KiloRequestFacts = z.infer<typeof KiloRequestFactsSchema>;
@@ -60,10 +62,12 @@ export function kiloRequestFacts(
   upstreamId: string | undefined,
   vercelRequestId: string | null
 ): KiloRequestFacts | undefined {
-  if (upstreamId === undefined && !vercelRequestId) return undefined;
+  const vercelRegion = process.env.VERCEL_REGION;
+  if (upstreamId === undefined && !vercelRequestId && !vercelRegion) return undefined;
   return {
     ...(upstreamId !== undefined ? { upstream_id: upstreamId } : {}),
     ...(vercelRequestId ? { vercel_request_id: vercelRequestId } : {}),
+    ...(vercelRegion ? { vercel_region: vercelRegion } : {}),
   };
 }
 
@@ -112,10 +116,7 @@ export function createUpstreamIdArchive(
             schema_version: 1,
             usage_id: usageId,
             created_at: createdAt,
-            kilo: {
-              upstream_id: upstreamId,
-              ...(vercelRequestId ? { vercel_request_id: vercelRequestId } : {}),
-            },
+            kilo: { ...kiloRequestFacts(upstreamId, vercelRequestId), upstream_id: upstreamId },
           } satisfies UpstreamIdRecord);
     },
   });

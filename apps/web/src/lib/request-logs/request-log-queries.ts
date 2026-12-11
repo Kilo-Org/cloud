@@ -131,17 +131,15 @@ function nullIfBlank(value: string | null): string | null {
 }
 
 /**
- * Whether the request ran on the caller's own provider account with their own key, so they can
- * look its upstream response id up there. BYOK through Vercel may run on Kilo's gateway account,
- * which the row cannot tell apart, and ChatGPT and Claude subscriptions are called with Kilo's
- * credentials, so their ids are not shown.
+ * Whether the user paid for the request with their own key or subscription. Their upstream ids are
+ * shown even when the upstream account is Kilo's, as with Vercel and the ChatGPT and Claude
+ * subscriptions, so they can quote them in support requests.
  */
-function ranOnCallersProviderAccount(provider: string | null, isUserByok: boolean | null) {
+function isUserByokRequest(provider: string | null, isUserByok: boolean | null) {
   return (
-    isUserByok === true &&
-    provider !== 'vercel' &&
-    provider !== OPENAI_CHATGPT_PROVIDER_ID &&
-    provider !== CLAUDE_BILLING_PROVIDER_ID
+    provider === OPENAI_CHATGPT_PROVIDER_ID ||
+    provider === CLAUDE_BILLING_PROVIDER_ID ||
+    isUserByok === true
   );
 }
 
@@ -280,10 +278,8 @@ export async function listRequestLogs(
     input_tokens: row.input_tokens,
     output_tokens: row.output_tokens,
     cache_hit_tokens: row.cache_hit_tokens,
-    is_user_byok:
-      row.provider === OPENAI_CHATGPT_PROVIDER_ID ||
-      row.provider === CLAUDE_BILLING_PROVIDER_ID ||
-      row.is_user_byok,
+    // Null stays null so a request without metadata shows as unknown rather than not BYOK.
+    is_user_byok: isUserByokRequest(row.provider, row.is_user_byok) ? true : row.is_user_byok,
     has_error: row.has_error,
     project_id: row.project_id,
     feature: row.feature,
@@ -417,9 +413,7 @@ export async function getRequestLogDetails(scope: RequestLogScope, usageId: stri
       auto_routing: Object.values(autoRouting).some(value => value !== null) ? autoRouting : null,
     },
     metadata: archived.metadata,
-    upstream_id: ranOnCallersProviderAccount(request.provider, isUserByok)
-      ? archived.upstreamId
-      : null,
+    upstream_id: isUserByokRequest(request.provider, isUserByok) ? archived.upstreamId : null,
     gateway_region: archived.gatewayRegion,
   };
 }

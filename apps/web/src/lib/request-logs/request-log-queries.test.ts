@@ -167,10 +167,16 @@ describe('getRequestLogDetails upstream_id', () => {
     return details?.upstream_id;
   }
 
-  test.each(['direct-byok', 'openrouter'])(
+  test.each([
+    ['direct-byok', true],
+    ['openrouter', true],
+    ['vercel', true],
+    ['openai-chatgpt', null],
+    ['claude-billing', null],
+  ])(
     'returns the upstream id of a user BYOK request on provider %s',
-    async provider => {
-      const id = await insertRequest(provider, true);
+    async (provider, isUserByok) => {
+      const id = await insertRequest(provider, isUserByok);
       archiveUpstreamId(id);
 
       await expect(upstreamIdOf(id)).resolves.toBe('gen-upstream');
@@ -205,10 +211,8 @@ describe('getRequestLogDetails upstream_id', () => {
   });
 
   test.each([
-    ['BYOK through vercel', 'vercel', true],
-    ['an openai-chatgpt subscription', 'openai-chatgpt', true],
-    ['a claude-billing subscription', 'claude-billing', true],
     ['a request that is not BYOK', 'openrouter', false],
+    ['a request that is not BYOK through vercel', 'vercel', false],
     ['a request without metadata', 'openrouter', null],
   ])('returns no upstream id for %s', async (_name, provider, isUserByok) => {
     const id = await insertRequest(provider, isUserByok);

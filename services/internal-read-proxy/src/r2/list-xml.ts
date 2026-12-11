@@ -31,7 +31,8 @@ function decodeXml(text: string): string {
   });
 }
 
-const ROOT = /^\s*(?:<\?xml[^?]*\?>\s*)?<ListBucketResult(?:\s+xmlns=(?:"[^"]*"|'[^']*'))?\s*>([\s\S]*)<\/ListBucketResult>\s*$/;
+const ROOT =
+  /^\s*(?:<\?xml[^?]*\?>\s*)?<ListBucketResult(?:\s+xmlns=(?:"[^"]*"|'[^']*'))?\s*>([\s\S]*)<\/ListBucketResult>\s*$/;
 const KEY = /<Key>([^<]*)<\/Key>/;
 const SIZE = /<Size>(\d+)<\/Size>/;
 const ETAG = /<ETag>([^<]+)<\/ETag>/;

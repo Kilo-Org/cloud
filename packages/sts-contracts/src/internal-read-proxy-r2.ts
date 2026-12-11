@@ -11,7 +11,10 @@ export const INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH = 1_048_576;
 // eslint-disable-next-line no-control-regex -- reject control characters in R2 paths
 const INVALID_PATH_CHAR = /[\u0000-\u001f\u007f\ud800-\udfff]/u;
 const encoder = new TextEncoder();
-const SafePathTextSchema = z.string().max(1024).refine(text => !INVALID_PATH_CHAR.test(text));
+const SafePathTextSchema = z
+  .string()
+  .max(1024)
+  .refine(text => !INVALID_PATH_CHAR.test(text));
 
 export const R2KeySchema = SafePathTextSchema.refine(
   key =>

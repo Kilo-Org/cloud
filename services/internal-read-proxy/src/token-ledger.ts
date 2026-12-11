@@ -132,11 +132,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }
 
   async mint(input: MintLedgerInput): Promise<InternalReadProxyManageResult> {
-    const binding = InternalReadProxyR2AllowedBucketsSchema.optional().safeParse(input.allowedBuckets);
+    const binding = InternalReadProxyR2AllowedBucketsSchema.optional().safeParse(
+      input.allowedBuckets
+    );
     if (!binding.success || (input.service === 'r2') !== (binding.data !== undefined)) {
       return { status: 'invalid_request', message: 'invalid R2 bucket binding' };
     }
-    const bucketAttrs = binding.data === undefined ? {} : { allowedBuckets: binding.data };
+    const bucketAttrs: Record<string, string[]> =
+      binding.data === undefined ? {} : { allowedBuckets: binding.data };
     const now = input.nowMs ?? Date.now();
     const stream = this.#bindStream(input.service);
 

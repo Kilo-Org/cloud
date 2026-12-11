@@ -9,7 +9,12 @@ import {
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import { createExecutionContext, env, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
@@ -40,7 +45,9 @@ const getBundle = vi.fn(async () => bundle());
 const configuredEnv = {
   ...env,
   STS: {
-    mintTokens: async () => { throw new Error('test auth must use fakeAuthDeps'); },
+    mintTokens: async () => {
+      throw new Error('test auth must use fakeAuthDeps');
+    },
     getBundle,
   },
 } satisfies Env;
@@ -50,7 +57,9 @@ async function post(
   body: unknown,
   {
     token = 'fake-sts',
-    fetchImpl = vi.fn(async () => { throw new Error('no upstream request expected'); }),
+    fetchImpl = vi.fn(async () => {
+      throw new Error('no upstream request expected');
+    }),
     workerEnv = configuredEnv,
     subject = 'r2-admin',
   }: { token?: string; fetchImpl?: typeof fetch; workerEnv?: Env; subject?: string } = {}
@@ -76,7 +85,13 @@ async function post(
 
 const mintInput = { service: 'r2', name: 'R2 CLI', permissionGeneration: 1 };
 
-async function mint(allowedBuckets: string[], subject = 'r2-admin') {
+let subjectSeq = 0;
+function nextSubject(): string {
+  subjectSeq += 1;
+  return `r2-admin-${subjectSeq}`;
+}
+
+async function mint(allowedBuckets: string[], subject = nextSubject()) {
   const result = await post(PATHS.tokensMint, { ...mintInput, allowedBuckets }, { subject });
   expect(result.status).toBe(201);
   const data = InternalReadProxyManageResultSchema.parse(result.body);
@@ -84,7 +99,12 @@ async function mint(allowedBuckets: string[], subject = 'r2-admin') {
   return data;
 }
 
-function signedRequest(input: Parameters<typeof fetch>[0], method: string, host: string, path: string) {
+function signedRequest(
+  input: Parameters<typeof fetch>[0],
+  method: string,
+  host: string,
+  path: string
+) {
   if (!(input instanceof Request)) throw new Error('expected a signed Request');
   const url = new URL(input.url);
   expect(url.protocol).toBe('https:');
@@ -98,14 +118,18 @@ function signedRequest(input: Parameters<typeof fetch>[0], method: string, host:
 }
 
 function listResponse(inner: string) {
-  return new Response(`<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${inner}</ListBucketResult>`);
+  return new Response(
+    `<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${inner}</ListBucketResult>`
+  );
 }
 
 const auditConfig = readConfig(env);
 
 async function auditEvents(tokenId: string) {
   const readRows = (_instance: unknown, state: DurableObjectState) =>
-    state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq').toArray();
+    state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+      .toArray();
   const rows = await Promise.all([
     runInDurableObject(tokenLedgerStub(env, auditConfig, 'r2'), readRows),
     ...([0, 1, 2, 3] as const).map(shard =>
@@ -121,13 +145,19 @@ async function auditEvents(tokenId: string) {
 describe('R2 read proxy', () => {
   it('requires a nonempty bucket binding and round-trips the deduplicated grant', async () => {
     for (const body of [mintInput, { ...mintInput, allowedBuckets: [] }]) {
-      expect(await post(PATHS.tokensMint, body)).toMatchObject({ status: 400, body: { status: 'invalid_request' } });
+      expect(await post(PATHS.tokensMint, body)).toMatchObject({
+        status: 400,
+        body: { status: 'invalid_request' },
+      });
     }
-    const { summary } = await mint([RUNTIME, ARCHIVE, RUNTIME]);
+    const listSubject = nextSubject();
+    const { summary } = await mint([RUNTIME, ARCHIVE, RUNTIME], listSubject);
     expect(summary.allowedBuckets).toEqual([RUNTIME, ARCHIVE]);
-    const listed = await post(PATHS.tokensList, { service: 'r2' });
-    expect(listed.status).toBe(200);
-    expect(InternalReadProxyManageResultSchema.parse(listed.body)).toEqual({ status: 'listed', tokens: [summary] });
+    const listed = await post(PATHS.tokensList, { service: 'r2' }, { subject: listSubject });
+    expect(InternalReadProxyManageResultSchema.parse(listed.body)).toEqual({
+      status: 'listed',
+      tokens: [summary],
+    });
   });
 
   it('refuses every unbound R2 operation before secret lookup or S3', async () => {
@@ -147,7 +177,11 @@ describe('R2 read proxy', () => {
     expect(getBundle.mock.calls.length).toBe(secretReadsBefore);
     expect(fetchImpl).not.toHaveBeenCalled();
     const events = await auditEvents(summary.tokenId);
-    expect(events.filter(event => event.type.endsWith('.query.denied')).map(event => event.data.attributes.operation)).toEqual(['list', 'head', 'get']);
+    expect(
+      events
+        .filter(event => event.type.endsWith('.query.denied'))
+        .map(event => event.data.attributes.operation)
+    ).toEqual(['list', 'head', 'get']);
     expect(events.some(event => event.type.endsWith('.query.admitted'))).toBe(false);
   });
 
@@ -156,7 +190,10 @@ describe('R2 read proxy', () => {
     const fetchImpl = vi.fn();
     for (const key of ['../kilo-audit-archive/x', './x']) {
       for (const path of [PATHS.r2Head, PATHS.r2Get]) {
-        expect(await post(path, { bucket: RUNTIME, key }, { token, fetchImpl })).toMatchObject({ status: 400, body: { status: 'invalid_request' } });
+        expect(await post(path, { bucket: RUNTIME, key }, { token, fetchImpl })).toMatchObject({
+          status: 400,
+          body: { status: 'invalid_request' },
+        });
       }
     }
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -165,9 +202,18 @@ describe('R2 read proxy', () => {
   it('lists in the bound EU bucket and decodes fixed S3 XML fields and opaque cursors', async () => {
     const { token } = await mint([RUNTIME, ARCHIVE]);
     const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
-      const { url } = signedRequest(input, 'GET', `${ACCOUNT}.eu.r2.cloudflarestorage.com`, `/${ARCHIVE}`);
+      const { url } = signedRequest(
+        input,
+        'GET',
+        `${ACCOUNT}.eu.r2.cloudflarestorage.com`,
+        `/${ARCHIVE}`
+      );
       expect(Object.fromEntries(url.searchParams)).toEqual({
-        'list-type': '2', 'max-keys': '5', prefix: 'path &/', delimiter: '/', 'continuation-token': 'prior+=/ &',
+        'list-type': '2',
+        'max-keys': '5',
+        prefix: 'path &/',
+        delimiter: '/',
+        'continuation-token': 'prior+=/ &',
       });
       return listResponse(`
         <IsTruncated>true</IsTruncated>
@@ -176,12 +222,19 @@ describe('R2 read proxy', () => {
         <NextContinuationToken>next&amp;+==</NextContinuationToken>
       `);
     });
-    const response = await post(PATHS.r2List, { bucket: ARCHIVE, prefix: 'path &/', delimiter: '/', cursor: 'prior+=/ &', limit: 5 }, { token, fetchImpl });
+    const response = await post(
+      PATHS.r2List,
+      { bucket: ARCHIVE, prefix: 'path &/', delimiter: '/', cursor: 'prior+=/ &', limit: 5 },
+      { token, fetchImpl }
+    );
     expect(response.status).toBe(200);
     expect(InternalReadProxyR2ListResultSchema.parse(response.body)).toMatchObject({
-      status: 'ok', bucket: ARCHIVE,
+      status: 'ok',
+      bucket: ARCHIVE,
       objects: [{ key: `A&B<C>"'/🪁&lt;`, size: 4, etag: '"object-etag"', uploaded: SAMPLE_TIME }],
-      prefixes: ['folder&files/'], truncated: true, nextCursor: 'next&+==',
+      prefixes: ['folder&files/'],
+      truncated: true,
+      nextCursor: 'next&+==',
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
@@ -202,35 +255,62 @@ describe('R2 read proxy', () => {
       signedRequest(input, 'HEAD', host, upstreamPath);
       return new Response(null, { headers: { ...headers, 'content-length': '9' } });
     });
-    const head = await post(PATHS.r2Head, { bucket: RUNTIME, key }, { token, fetchImpl: headFetch });
+    const head = await post(
+      PATHS.r2Head,
+      { bucket: RUNTIME, key },
+      { token, fetchImpl: headFetch }
+    );
     expect(head.status).toBe(200);
     expect(InternalReadProxyR2HeadResultSchema.parse(head.body)).toEqual({
-      status: 'ok', bucket: RUNTIME, key, size: 9, etag: '"object-etag"', uploaded: SAMPLE_TIME,
-      contentType: headers['content-type'], durationMs: expect.any(Number),
+      status: 'ok',
+      bucket: RUNTIME,
+      key,
+      size: 9,
+      etag: '"object-etag"',
+      uploaded: SAMPLE_TIME,
+      contentType: headers['content-type'],
+      durationMs: expect.any(Number),
     });
     const getFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
       const { request } = signedRequest(input, 'GET', host, upstreamPath);
       expect(request.headers.get('range')).toBe('bytes=2-5');
-      return new Response(Uint8Array.of(0, 128, 255, 7), { status: 206, headers: { ...headers, 'content-range': 'bytes 2-5/9' } });
+      return new Response(Uint8Array.of(0, 128, 255, 7), {
+        status: 206,
+        headers: { ...headers, 'content-range': 'bytes 2-5/9' },
+      });
     });
-    const get = await post(PATHS.r2Get, { bucket: RUNTIME, key, offset: 2, length: 4 }, { token, fetchImpl: getFetch });
+    const get = await post(
+      PATHS.r2Get,
+      { bucket: RUNTIME, key, offset: 2, length: 4 },
+      { token, fetchImpl: getFetch }
+    );
     expect(get.status).toBe(200);
     expect(InternalReadProxyR2GetResultSchema.parse(get.body)).toMatchObject({
-      status: 'ok', bucket: RUNTIME, key, size: 9, offset: 2, length: 4, bodyBase64: 'AID/Bw==',
+      status: 'ok',
+      bucket: RUNTIME,
+      key,
+      size: 9,
+      offset: 2,
+      length: 4,
+      bodyBase64: 'AID/Bw==',
       contentType: headers['content-type'],
     });
 
     const events = await auditEvents(summary.tokenId);
     expect(events).toHaveLength(5);
     expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
-    expect(events.find(event => event.type.endsWith('.token.issued'))?.data.attributes.allowedBuckets).toEqual([RUNTIME]);
+    expect(
+      events.find(event => event.type.endsWith('.token.issued'))?.data.attributes.allowedBuckets
+    ).toEqual([RUNTIME]);
     for (const operation of ['head', 'get']) {
       const queries = events.filter(event => event.data.attributes.operation === operation);
       expect(queries.map(event => event.type.split('.').at(-1))).toEqual(['admitted', 'executed']);
       for (const event of queries) {
         expect(event.data.attributes).toMatchObject({
-          target: RUNTIME, requestPreview: `${operation} ${RUNTIME} dir+/test ?#é/[secret]`,
-          requestLength: expect.any(Number), requestSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+          target: RUNTIME,
+          requestPreview: `${operation} ${RUNTIME} dir+/test ?#é/[secret]`,
+          requestLength: expect.any(Number),
+          requestSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
         });
       }
     }
@@ -244,31 +324,59 @@ describe('R2 read proxy', () => {
     const { token } = await mint([RUNTIME]);
     const list = { bucket: RUNTIME };
     const get = { bucket: RUNTIME, key: 'object', offset: 2, length: 1 };
-    const fetchImpl = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: 'https://redirect.test/' } }))
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, { status: 307, headers: { location: 'https://redirect.test/' } })
+      )
       .mockResolvedValueOnce(new Response(null, { headers: { 'content-length': '2097153' } }))
       .mockResolvedValueOnce(new Response(null, { headers: { 'content-length': '1026' } }))
-      .mockResolvedValueOnce(new Response('b', { status: 206, headers: { 'content-range': 'bytes 1-1/4' } }));
-    expect(await post(PATHS.r2List, list, { token, fetchImpl })).toMatchObject({ status: 503, body: { status: 'unavailable' } });
-    expect(await post(PATHS.r2List, list, { token, fetchImpl })).toEqual({ status: 413, body: { status: 'response_too_large' } });
-    expect(await post(PATHS.r2Get, get, { token, fetchImpl })).toEqual({ status: 413, body: { status: 'response_too_large' } });
-    expect(await post(PATHS.r2Get, get, { token, fetchImpl })).toMatchObject({ status: 503, body: { status: 'unavailable' } });
+      .mockResolvedValueOnce(
+        new Response('b', { status: 206, headers: { 'content-range': 'bytes 1-1/4' } })
+      );
+    expect(await post(PATHS.r2List, list, { token, fetchImpl })).toMatchObject({
+      status: 503,
+      body: { status: 'unavailable' },
+    });
+    expect(await post(PATHS.r2List, list, { token, fetchImpl })).toEqual({
+      status: 413,
+      body: { status: 'response_too_large' },
+    });
+    expect(await post(PATHS.r2Get, get, { token, fetchImpl })).toEqual({
+      status: 413,
+      body: { status: 'response_too_large' },
+    });
+    expect(await post(PATHS.r2Get, get, { token, fetchImpl })).toMatchObject({
+      status: 503,
+      body: { status: 'unavailable' },
+    });
     expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
   it('slices a short 200 response, handles a 416, and defaults to a 64 KiB range', async () => {
     const { token } = await mint([RUNTIME]);
-    const fetchImpl = vi.fn<typeof fetch>()
+    const fetchImpl = vi
+      .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('abcd'))
       .mockResolvedValueOnce(new Response(null, { status: 416 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
     const object = { bucket: RUNTIME, key: 'object' };
-    const slice = await post(PATHS.r2Get, { ...object, offset: 2, length: 1 }, { token, fetchImpl });
-    expect(slice).toMatchObject({ status: 200, body: { offset: 2, length: 1, size: 4, bodyBase64: 'Yw==' } });
+    const slice = await post(
+      PATHS.r2Get,
+      { ...object, offset: 2, length: 1 },
+      { token, fetchImpl }
+    );
+    expect(slice).toMatchObject({
+      status: 200,
+      body: { offset: 2, length: 1, size: 4, bodyBase64: 'Yw==' },
+    });
     const offEnd = await post(PATHS.r2Get, { ...object, offset: 10 }, { token, fetchImpl });
     expect(offEnd).toMatchObject({ status: 400, body: { status: 'invalid_request' } });
     const empty = await post(PATHS.r2Get, object, { token, fetchImpl });
-    expect(empty).toMatchObject({ status: 200, body: { offset: 0, length: 0, size: 0, bodyBase64: '' } });
+    expect(empty).toMatchObject({
+      status: 200,
+      body: { offset: 0, length: 0, size: 0, bodyBase64: '' },
+    });
     const input = fetchImpl.mock.calls[2]?.[0];
     expect(input instanceof Request && input.headers.get('range')).toBe('bytes=0-65535');
   });
@@ -281,7 +389,9 @@ describe('R2 read proxy', () => {
       STS: { ...configuredEnv.STS, getBundle: async () => bundle(false) },
     };
     for (const workerEnv of [env, missingSigningSecret]) {
-      expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl, workerEnv })).toEqual({
+      expect(
+        await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl, workerEnv })
+      ).toEqual({
         status: 503,
         body: { status: 'not_configured' },
       });

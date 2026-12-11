@@ -192,6 +192,7 @@ describe('internal-read-proxy multi-service ledgers', () => {
       name: 'Known',
       ttlDays: 7,
       permissionGeneration: 1,
+      allowedBuckets: ['kilo-audit-archive'],
     });
     if (minted.status !== 'minted') throw new Error(`expected minted: ${minted.status}`);
     const now = Date.now();

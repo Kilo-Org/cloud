@@ -22,14 +22,15 @@ function fixture(t, body = { status: 'ok' }) {
   return {
     writes,
     calls,
-    run: (...args) => main(
-      ['r2', ...args, '--origin', origin],
-      async (url, init) => {
-        calls.push({ url, init });
-        return Response.json(body);
-      },
-      { write: chunk => writes.push(chunk) }
-    ),
+    run: (...args) =>
+      main(
+        ['r2', ...args, '--origin', origin],
+        async (url, init) => {
+          calls.push({ url, init });
+          return Response.json(body);
+        },
+        { write: chunk => writes.push(chunk) }
+      ),
   };
 }
 
@@ -39,7 +40,12 @@ test('r2 ls sends only the local R2 token and preserves opaque prefix and cursor
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, `${origin}/v1/r2/list`);
   assert.equal(calls[0].init.headers.authorization, `Bearer ${token}`);
-  assert.deepEqual(JSON.parse(calls[0].init.body), { bucket, prefix: '--json a/b', cursor: 'old+/=', limit: 11 });
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    bucket,
+    prefix: '--json a/b',
+    cursor: 'old+/=',
+    limit: 11,
+  });
   assert.equal(JSON.parse(writes.join('')).nextCursor, 'new+==');
 });
 
@@ -50,7 +56,10 @@ test('r2 head preserves a key with spaces and rejects wrong-operation flags with
   assert.deepEqual(JSON.parse(calls[0].init.body), { bucket, key: 'folder/a b' });
   await assert.rejects(run('head', bucket, 'key', '--length', '1'), /Unknown option/);
   await assert.rejects(run('get', bucket, 'key', '--length', '0'), /--length must be an integer/);
-  await assert.rejects(run('get', bucket, 'key', '--offset', '9007199254740992'), /--offset must be an integer/);
+  await assert.rejects(
+    run('get', bucket, 'key', '--offset', '9007199254740992'),
+    /--offset must be an integer/
+  );
   assert.equal(calls.length, 1);
 });
 

@@ -68,6 +68,7 @@ export function requireInternalReadProxyR2BucketBinding(
   ctx.addIssue({
     code: 'custom',
     path: ['allowedBuckets'],
-    message: value.service === 'r2' ? 'Select at least one R2 bucket' : 'Only R2 tokens bind buckets',
+    message:
+      value.service === 'r2' ? 'Select at least one R2 bucket' : 'Only R2 tokens bind buckets',
   });
 }

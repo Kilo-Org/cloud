@@ -73,7 +73,9 @@ const R2_COMMANDS = {
         options: { ...options, origin: { type: 'string' }, service: { type: 'string' } },
       });
       if (positionals.length !== (operation === 'ls' ? 1 : 2) || positionals.some(arg => !arg)) {
-        throw new Error(operation === 'ls' ? 'A bucket is required.' : 'A bucket and key are required.');
+        throw new Error(
+          operation === 'ls' ? 'A bucket is required.' : 'A bucket and key are required.'
+        );
       }
       if (values.output === '') throw new Error('-o requires a file path.');
       const [bucket, key] = positionals;
@@ -88,7 +90,13 @@ const R2_COMMANDS = {
       if (values.length !== undefined) {
         payload.length = integerFlag('length', values.length, 1, MAX_GET_LENGTH);
       }
-      return { origin: values.origin ?? defaultOrigin, service: values.service, path, payload, output: values.output };
+      return {
+        origin: values.origin ?? defaultOrigin,
+        service: values.service,
+        path,
+        payload,
+        output: values.output,
+      };
     },
     async run(opts, client, stdout) {
       const result = await client.post(opts.path, opts.payload);

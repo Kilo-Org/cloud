@@ -51,8 +51,9 @@ function r2Definition<Body extends R2Body>(
   };
 }
 
-export function r2Routes(defineRoute: <Body>(route: ProxyRouteDefinition<'r2', Body>) => ProxyRoute):
-  [string, ProxyRoute][] {
+export function r2Routes(
+  defineRoute: <Body>(route: ProxyRouteDefinition<'r2', Body>) => ProxyRoute
+): [string, ProxyRoute][] {
   return [
     [
       INTERNAL_READ_PROXY_PATHS.r2List,

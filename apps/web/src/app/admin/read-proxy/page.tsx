@@ -212,8 +212,8 @@ export default function AdminReadProxyPage() {
             Internal Read Proxy
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Self-serve short-lived tokens for reading internal services. Each request is subject
-            to service-specific limits and audit logging.
+            Self-serve short-lived tokens for reading internal services. Each request is subject to
+            service-specific limits and audit logging.
           </p>
         </div>
         <div className="flex items-center gap-2">

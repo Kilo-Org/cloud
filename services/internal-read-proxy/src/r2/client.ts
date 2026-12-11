@@ -29,7 +29,7 @@ const RANGE_NOT_SATISFIABLE = {
   status: 'invalid_request',
   message: 'offset is outside the object',
 } as const;
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 function objectPath(key: string): string {
   return '/' + key.split('/').map(encodeURIComponent).join('/');
@@ -41,7 +41,9 @@ function parseByteCount(value: string | null | undefined): number {
   return Number.isSafeInteger(count) ? count : NaN;
 }
 
-function readError(kind: 'response_too_large' | 'timeout' | 'unavailable'): InternalReadProxyServiceError {
+function readError(
+  kind: 'response_too_large' | 'timeout' | 'unavailable'
+): InternalReadProxyServiceError {
   return kind === 'unavailable' ? R2_UNAVAILABLE : { status: kind };
 }
 
@@ -127,7 +129,12 @@ export class R2Client {
       const read = await readBoundedResponse(response, MAX_LIST_BYTES, deadlineMs);
       if (!read.ok) return readError(read.kind);
       const listing = parseR2ListXml(decoder.decode(read.bytes), limit);
-      return { status: 'ok' as const, bucket: body.bucket, ...listing, durationMs: Date.now() - start };
+      return {
+        status: 'ok' as const,
+        bucket: body.bucket,
+        ...listing,
+        durationMs: Date.now() - start,
+      };
     });
   }
 
@@ -136,22 +143,27 @@ export class R2Client {
     deadlineMs: number
   ): Promise<InternalReadProxyR2HeadResult> {
     const start = Date.now();
-    return await this.request(this.bucketUrl + objectPath(body.key), 'HEAD', deadlineMs, response => {
-      const size = parseByteCount(response.headers.get('content-length'));
-      const etag = response.headers.get('etag');
-      const uploaded = Date.parse(response.headers.get('last-modified') ?? '');
-      if (!Number.isFinite(size) || !etag || !Number.isFinite(uploaded)) return R2_UNAVAILABLE;
-      return {
-        status: 'ok' as const,
-        bucket: body.bucket,
-        key: body.key,
-        size,
-        etag,
-        uploaded: new Date(uploaded).toISOString(),
-        contentType: response.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE,
-        durationMs: Date.now() - start,
-      };
-    });
+    return await this.request(
+      this.bucketUrl + objectPath(body.key),
+      'HEAD',
+      deadlineMs,
+      response => {
+        const size = parseByteCount(response.headers.get('content-length'));
+        const etag = response.headers.get('etag');
+        const uploaded = Date.parse(response.headers.get('last-modified') ?? '');
+        if (!Number.isFinite(size) || !etag || !Number.isFinite(uploaded)) return R2_UNAVAILABLE;
+        return {
+          status: 'ok' as const,
+          bucket: body.bucket,
+          key: body.key,
+          size,
+          etag,
+          uploaded: new Date(uploaded).toISOString(),
+          contentType: response.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE,
+          durationMs: Date.now() - start,
+        };
+      }
+    );
   }
 
   async get(
@@ -172,7 +184,9 @@ export class R2Client {
         let bytes = read.bytes;
         let size = bytes.byteLength;
         if (response.status === 206) {
-          const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
+          const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(
+            response.headers.get('content-range') ?? ''
+          );
           const startByte = parseByteCount(range?.[1]);
           const endByte = parseByteCount(range?.[2]);
           size = parseByteCount(range?.[3]);
@@ -187,7 +201,8 @@ export class R2Client {
           }
         } else if (response.status === 200) {
           const responseLength = response.headers.get('content-length');
-          if (responseLength !== null && parseByteCount(responseLength) !== size) return R2_UNAVAILABLE;
+          if (responseLength !== null && parseByteCount(responseLength) !== size)
+            return R2_UNAVAILABLE;
           if (offset >= size && (offset !== 0 || size !== 0)) return RANGE_NOT_SATISFIABLE;
           bytes = bytes.subarray(offset, offset + length);
         } else {
@@ -201,7 +216,9 @@ export class R2Client {
           offset,
           length: bytes.byteLength,
           contentType: response.headers.get('content-type') ?? DEFAULT_CONTENT_TYPE,
-          bodyBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+          bodyBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
+            'base64'
+          ),
           durationMs: Date.now() - start,
         };
       },

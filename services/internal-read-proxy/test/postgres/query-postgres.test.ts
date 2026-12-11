@@ -77,17 +77,22 @@ describe('sql-sanitize', () => {
     const continuedE = redactSqlPreview("SELECT E'foo'\n'bar\\'secret_tail' FROM t");
     expect(continuedE).not.toContain('secret_tail');
 
-    // Long SQL padded on BOTH sides still preserves FROM (derived), parenthesized JOIN, comma-separated tables, and TABLE syntax.
-    const paddedDerived = `SELECT ${Array.from({ length: 100 }, () => `'x'`).join(', ')} FROM (SELECT 1) AS sub JOIN joined_tbl j ON true, (left_paren_tbl JOIN right_paren_tbl ON true), ONLY secret_audit_table AS s, public.other_tbl o WHERE ${Array.from({ length: 100 }, () => `c = 'y'`).join(' AND ')}`;
+    // Long SQL padded on BOTH sides still preserves FROM (derived), parenthesized JOIN, comma-separated, 3-part catalog.schema.table, and TABLE syntax.
+    const paddedDerived = `SELECT ${Array.from({ length: 100 }, () => `'x'`).join(', ')} FROM (SELECT 1) AS sub JOIN joined_tbl j ON true, (left_paren_tbl JOIN right_paren_tbl ON true), ONLY secret_audit_table AS s, postgres.public.three_part_tbl t WHERE ${Array.from({ length: 100 }, () => `c = 'y'`).join(' AND ')}`;
     const paddedPreview = redactSqlPreview(paddedDerived);
     expect(paddedPreview.length).toBeLessThanOrEqual(512);
     expect(paddedPreview).toContain('joined_tbl');
     expect(paddedPreview).toContain('left_paren_tbl');
     expect(paddedPreview).toContain('right_paren_tbl');
     expect(paddedPreview).toContain('secret_audit_table');
-    expect(paddedPreview).toContain('public.other_tbl');
+    expect(paddedPreview).toContain('postgres.public.three_part_tbl');
     const tableStmt = `WITH p AS (SELECT ${Array.from({ length: 150 }, () => `'x'`).join(', ')}) TABLE ONLY direct_table_read`;
     expect(redactSqlPreview(tableStmt)).toContain('direct_table_read');
+    // Deeply nested opening parens before a joined relation must complete in O(N), not O(N^2).
+    const nestedParens = `SELECT 1 FROM ${'('.repeat(2000)}nested_target${')'.repeat(2000)}`;
+    const started = performance.now();
+    expect(redactSqlPreview(nestedParens)).toContain('nested_target');
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it('rejects multiple statements, forbidden backend/lock/sleep/XML/ts_stat/pg_stat_get_activity/dblink functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {

@@ -506,6 +506,88 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { status: 'revoked', revokedCount: txOutcome.revokedCount };
   }
 
+  listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Array<{
+    tokenId: string;
+    subject: string;
+    service: InternalReadProxyService;
+    createdAt: number;
+  }> {
+    const now = input.nowMs ?? Date.now();
+    const rows = this.#db
+      .select({
+        tokenId: schema.readProxyToken.tokenId,
+        subject: schema.readProxyToken.subject,
+        service: schema.readProxyToken.service,
+        createdAt: schema.readProxyToken.createdAt,
+      })
+      .from(schema.readProxyToken)
+      .where(and(isNull(schema.readProxyToken.revokedAt), gt(schema.readProxyToken.expiresAt, now)))
+      .all();
+    return rows.map(row => ({
+      tokenId: row.tokenId,
+      subject: row.subject,
+      service: row.service as InternalReadProxyService,
+      createdAt: row.createdAt,
+    }));
+  }
+
+  async revokeTokenFromFeed(input: {
+    tokenId: string;
+    service: InternalReadProxyService;
+    reason: 'revoked_session' | 'account_blocked';
+    nowMs?: number;
+  }): Promise<{ revoked: boolean }> {
+    const now = input.nowMs ?? Date.now();
+    await this.#ensureStream(input.service);
+    const revoked = this.ctx.storage.transactionSync((): boolean => {
+      const row = this.#db
+        .select({
+          tokenId: schema.readProxyToken.tokenId,
+          subject: schema.readProxyToken.subject,
+          permissionGeneration: schema.readProxyToken.permissionGeneration,
+          revokedAt: schema.readProxyToken.revokedAt,
+        })
+        .from(schema.readProxyToken)
+        .where(
+          and(
+            eq(schema.readProxyToken.tokenId, input.tokenId),
+            eq(schema.readProxyToken.service, input.service)
+          )
+        )
+        .get();
+      if (!row || row.revokedAt !== null) return false;
+      this.#db
+        .update(schema.readProxyToken)
+        .set({ revokedAt: now, revokedReason: `uts_feed:${input.reason}` })
+        .where(eq(schema.readProxyToken.tokenId, row.tokenId))
+        .run();
+      const auditReason =
+        input.reason === 'account_blocked' ? 'account_blocked' : 'permission_revoked';
+      const event = this.#buildEvent(
+        'ai.kilo.internal_read_proxy.subject.revoked',
+        OCSF_CLASS.accountChange,
+        OCSF_API_ACTIVITY.delete,
+        'success',
+        { kind: 'service', id: 'uts-feed-sweep' },
+        {
+          service: input.service,
+          subject: row.subject,
+          operationId: row.tokenId,
+          maxGeneration: row.permissionGeneration,
+          revokedCount: 1,
+          reason: auditReason,
+        },
+        now
+      );
+      this.#outbox.appendSync(event);
+      return true;
+    });
+    if (revoked) {
+      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
+    }
+    return { revoked };
+  }
+
   async authenticateAndConsumeRate(input: {
     tokenHash: string;
     service: InternalReadProxyService;

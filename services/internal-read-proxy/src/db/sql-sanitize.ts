@@ -442,8 +442,8 @@ function readRelationNameAt(
       if (afterParens !== null && SUBQUERY_STARTERS.has(afterParens)) {
         return null;
       }
-      unwrappedParens += 1;
-      idx += 1;
+      unwrappedParens += look - idx;
+      idx = look;
       continue;
     }
     const kw = identLower(tok);
@@ -461,16 +461,17 @@ function readRelationNameAt(
     name = '"?"';
   }
   let nextIdx = idx + 1;
-  const dot = tokens[nextIdx];
-  const qual = tokens[nextIdx + 1];
-  if (dot?.kind === 'punct' && dot.text === '.' && qual) {
+  // Consume up to 2 dotted qualifiers (`schema.relation` or `catalog.schema.relation`).
+  for (let part = 0; part < 2; part += 1) {
+    const dot = tokens[nextIdx];
+    const qual = tokens[nextIdx + 1];
+    if (dot?.kind !== 'punct' || dot.text !== '.' || !qual) break;
     const qName = identLower(qual);
-    if (qName !== null) {
-      const safeQual =
-        qual.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(qual.inner) ? '"?"' : qName;
-      name = `${name}.${safeQual}`;
-      nextIdx += 2;
-    }
+    if (qName === null) break;
+    const safeQual =
+      qual.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(qual.inner) ? '"?"' : qName;
+    name = `${name}.${safeQual}`;
+    nextIdx += 2;
   }
   return { name, nextIdx, unwrappedParens };
 }

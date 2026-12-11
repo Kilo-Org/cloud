@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
   INTERNAL_READ_PROXY_PATHS,
+  INTERNAL_READ_PROXY_SERVICES,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   InternalReadProxyDbExplainRequestSchema,
   InternalReadProxyDbQueryRequestSchema,
@@ -380,6 +381,19 @@ export async function handleRequest(
           authority.retryAfterSeconds ?? 10
         );
       }
+      if (
+        authority.kind === 'forbidden' &&
+        (authority.reason === 'revoked_session' || authority.reason === 'account_blocked')
+      ) {
+        // Persist permanent token revocation in TokenLedgerDO before the 70-minute UTS feed entry ages out.
+        await ledger
+          .revokeTokenFromFeed({
+            tokenId: authToken.tokenId,
+            service: 'db',
+            reason: authority.reason,
+          })
+          .catch(() => undefined);
+      }
       await auditDo
         .record(
           shard,
@@ -507,8 +521,56 @@ export async function handleRequest(
   return jsonResponse({ status: 'invalid_request', message: 'not found' }, 404);
 }
 
+export async function sweepActiveTokensAgainstUtsFeed(
+  env: Env,
+  deps: HandlerDeps = {},
+  waitUntil: (promise: Promise<unknown>) => void = () => undefined
+): Promise<{ checked: number; revoked: number }> {
+  const config = readConfig(env);
+  const authDeps = deps.authDeps ? deps.authDeps(env, config) : defaultAuthDeps(env, config);
+  if (!authDeps) return { checked: 0, revoked: 0 };
+
+  let checked = 0;
+  let revoked = 0;
+  for (const service of INTERNAL_READ_PROXY_SERVICES) {
+    const ledger = tokenLedgerStub(env, config, service);
+    const active = await ledger.listActiveTokensForRevocationSweep();
+    for (const token of active) {
+      checked += 1;
+      const feed = await authDeps.verifier.checkBrowserSession(
+        {
+          sub: token.subject,
+          sid: token.tokenId,
+          issuedAt: Math.floor(token.createdAt / 1000),
+        },
+        { waitUntil, feed: 'refresh' }
+      );
+      if (!feed.ok && (feed.reason === 'revoked_session' || feed.reason === 'account_blocked')) {
+        const res = await ledger.revokeTokenFromFeed({
+          tokenId: token.tokenId,
+          service,
+          reason: feed.reason,
+        });
+        if (res.revoked) revoked += 1;
+      }
+    }
+  }
+  return { checked, revoked };
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return await handleRequest(request, env, ctx);
+  },
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(
+      sweepActiveTokensAgainstUtsFeed(env, {}, promise => {
+        ctx.waitUntil(promise);
+      })
+    );
   },
 };

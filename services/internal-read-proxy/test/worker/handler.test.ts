@@ -3,7 +3,7 @@ import { createVerifier } from '@kilocode/verify';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-import { handleRequest } from '../../src/index';
+import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 function fakeAuthDeps(overrides: Partial<AuthDeps> = {}): AuthDeps {
   return {
     verifier: {
@@ -491,14 +491,10 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(q2Res.status).toBe(403);
     expect(await q2Res.json()).toEqual({ status: 'forbidden', reason: 'revoked_session' });
 
-    // 3. When Web advances permissionGeneration (as recovery/reset/block does) and feed expires,
-    //    the pre-recovery token stays permanently rejected (403 stale_permission_generation) even if idle!
+    // 3. Even after the 70-minute UTS feed expires and Web permissionGeneration stays unchanged,
+    //    the revoked token stays permanently rejected (401 unauthorized) in TokenLedgerDO!
     feedIat += 1;
     revokedBefore = {};
-    vi.mocked(realSessionAuthDeps.checkWebEligibility).mockResolvedValueOnce({
-      ok: true,
-      response: { status: 'eligible', permissionGeneration: 2 },
-    });
     const q3Ctx = createExecutionContext();
     const q3Res = await handleRequest(
       new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
@@ -514,11 +510,8 @@ describe('internal-read-proxy HTTP handler', () => {
       { authDeps: () => realSessionAuthDeps, executeQuery }
     );
     await waitOnExecutionContext(q3Ctx);
-    expect(q3Res.status).toBe(403);
-    expect(await q3Res.json()).toEqual({
-      status: 'forbidden',
-      reason: 'stale_permission_generation',
-    });
+    expect(q3Res.status).toBe(401);
+    expect(await q3Res.json()).toEqual({ status: 'unauthorized' });
   });
 
   it('bounds in-flight concurrency per subject to 2 overlapping queries and releases on completion', async () => {
@@ -682,5 +675,95 @@ describe('internal-read-proxy HTTP handler', () => {
     await waitForEnteredCount(3);
     resolvers[2]?.();
     expect((await p4).status).toBe(200);
+  });
+
+  it('permanently revokes active tokens during UTS feed sweep so tokens cannot resurrect after feed expiry', async () => {
+    const executeQuery = vi.fn(async () => ({
+      result: {
+        status: 'ok' as const,
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 2,
+      },
+      bytesOut: 64,
+    }));
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const healthyDeps = fakeAuthDeps();
+
+    // Mint a fresh token.
+    const ctxMint = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name: 'Sweep Test',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      testEnv,
+      ctxMint,
+      { authDeps: () => healthyDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxMint);
+    expect(mintRes.status).toBe(201);
+    const { token } = (await mintRes.json()) as { token: string };
+
+    // Transient feed outage (503) during sweep does NOT revoke the token.
+    const outageDeps = fakeAuthDeps();
+    vi.mocked(outageDeps.verifier.checkBrowserSession).mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      reason: 'revocation_unavailable',
+      retryAfterSeconds: 10,
+    });
+    const outageSweep = await sweepActiveTokensAgainstUtsFeed(testEnv, {
+      authDeps: () => outageDeps,
+    });
+    expect(outageSweep.revoked).toBe(0);
+
+    // UTS feed reports subject revoked_before cutoff -> sweep permanently revokes token in TokenLedgerDO.
+    const revokedDeps = fakeAuthDeps();
+    vi.mocked(revokedDeps.verifier.checkBrowserSession).mockResolvedValue({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    const sweepResult = await sweepActiveTokensAgainstUtsFeed(testEnv, {
+      authDeps: () => revokedDeps,
+    });
+    expect(sweepResult.revoked).toBeGreaterThanOrEqual(1);
+
+    // Simulate 70-minute UTS feed expiry (feed now returns ok: true again) -> token stays permanently dead (401).
+    const ctxAfter = createExecutionContext();
+    const afterRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctxAfter,
+      { authDeps: () => healthyDeps, executeQuery }
+    );
+    await waitOnExecutionContext(ctxAfter);
+    expect(afterRes.status).toBe(401);
+    expect(executeQuery).not.toHaveBeenCalled();
   });
 });

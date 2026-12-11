@@ -81,6 +81,11 @@ export function RequestSummary({
           { label: 'Mode', value: request?.mode ?? ABSENT },
           copyableItem('Session', request?.session_id),
           copyableItem('Request ID', row.id),
+          // The id the provider gave the response, shown only for requests on the caller's own
+          // provider account, where they can look it up.
+          ...(details?.upstream_id
+            ? [copyableItem('Provider response ID', details.upstream_id)]
+            : []),
         ]}
       />
     </DetailSection>

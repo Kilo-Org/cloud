@@ -401,7 +401,8 @@ describe('internal-read-proxy contracts', () => {
             ...sampleEvent().data,
             attributes: {
               ...sampleEvent().data.attributes,
-              sqlPreview: 'SELECT 1 AS Bearer, 2 AS Basic FROM (VALUES (1)) AS v(n)',
+              sqlPreview:
+                'SELECT 1 AS Bearer, 2 AS Basic, t.authorization = basic FROM (VALUES (1)) AS v(n)',
             },
           },
         })

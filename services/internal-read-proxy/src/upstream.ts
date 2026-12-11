@@ -164,19 +164,12 @@ const JWT_RUN_RE = /\beyJ[A-Za-z0-9_.-]+/g;
 
 function redactJwts(text: string): string {
   return text.replace(JWT_RUN_RE, run => {
-    let end = run.length;
-    while (end > 0 && run[end - 1] === '.') end -= 1;
-    const candidate = run.slice(0, end);
-    const trailing = run.slice(end);
-    const firstDot = candidate.indexOf('.');
+    const firstDot = run.indexOf('.');
     if (firstDot < 4) return run;
-    const secondDot = candidate.indexOf('.', firstDot + 1);
-    if (secondDot === -1) {
-      // Unsigned `alg: none` JWT (`header.payload.`) with a single trailing dot.
-      return trailing === '.' && candidate.length > firstDot + 1 ? SECRET : run;
-    }
-    if (secondDot < firstDot + 2 || candidate.indexOf('.', secondDot + 1) !== -1) return run;
-    return `${SECRET}${trailing}`;
+    const secondDot = run.indexOf('.', firstDot + 1);
+    if (secondDot < firstDot + 2) return run;
+    const thirdDot = run.indexOf('.', secondDot + 1);
+    return thirdDot === -1 ? SECRET : `${SECRET}${run.slice(thirdDot)}`;
   });
 }
 

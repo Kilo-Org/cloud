@@ -124,6 +124,7 @@ describe('redactSensitive', () => {
     expect(performance.now() - started).toBeLessThan(200);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
+    expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
     expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
   });
 

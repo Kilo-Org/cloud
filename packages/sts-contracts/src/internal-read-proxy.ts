@@ -392,7 +392,7 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+|\bauthorization\s*[:=]\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/i;
+  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+|(?<![.\w])authorization\s*:\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/i;
 // Case-sensitive: avoids false positives on lowercase `task-…` identifiers in query previews while
 // keeping provider key prefixes strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =

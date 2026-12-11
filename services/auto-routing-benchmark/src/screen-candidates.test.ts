@@ -303,7 +303,7 @@ describe('candidate screening', () => {
     ]);
   });
 
-  it('screens the highest effort derived from reasoning_options alone', () => {
+  it('does not invent variants from reasoning_options for the pinned CLI', () => {
     const model = ScreeningCatalogSchema.parse({
       data: [
         {
@@ -312,7 +312,7 @@ describe('candidate screening', () => {
         },
       ],
     }).data[0];
-    expect(screenVariants(model)).toEqual([null, 'max']);
+    expect(screenVariants(model)).toEqual([null]);
   });
 
   it('samples identical cases per route independently of dataset order and excludes agentic routes', () => {

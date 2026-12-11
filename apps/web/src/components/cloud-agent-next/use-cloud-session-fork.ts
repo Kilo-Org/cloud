@@ -121,7 +121,9 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
                   model: model?.id,
                   gitLabInstanceUrl,
                   variant:
-                    variant && model && getModelVariantKeys(model.opencode).includes(variant)
+                    variant &&
+                    model &&
+                    getModelVariantKeys(model.opencode, model.id).includes(variant)
                       ? variant
                       : undefined,
                 };

@@ -1,4 +1,4 @@
-import { getModelVariantKeys, type ModelVariantSource } from '@kilocode/app-shared/model-variants';
+import type { ModelVariantSource } from '@kilocode/app-shared/model-variants';
 import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
@@ -41,7 +41,9 @@ function isEligibleBenchmarkModel(model: SelectorListModel): boolean {
 
 export function toEligibleModelOptions(models: SelectorListModel[]): ModelOption[] {
   return models.filter(isEligibleBenchmarkModel).map(model => {
-    const variantKeys = getModelVariantKeys(model.opencode).filter(key => key.trim().length > 0);
+    const variantKeys = Object.keys(model.opencode?.variants ?? {}).filter(
+      key => key.trim().length > 0
+    );
     return {
       id: model.id,
       name: modelNameWithRetirement(model),

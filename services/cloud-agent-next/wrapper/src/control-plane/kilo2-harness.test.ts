@@ -177,6 +177,102 @@ describe('Kilo v2 model lookup before native model calls', () => {
   });
 });
 
+describe('Kilo v2 variant reconciliation', () => {
+  const input = {
+    sessionId: `ses_${'d'.repeat(26)}`,
+    directory,
+    messageId: `msg_${'e'.repeat(26)}`,
+    model: 'test-model',
+    prompt: 'hello',
+  };
+
+  function catalogWith(variants: readonly string[] | undefined) {
+    return startStub((_request, url) =>
+      url.pathname === '/api/model'
+        ? Response.json({
+            data: [
+              {
+                providerID: 'kilo',
+                id: input.model,
+                ...(variants === undefined ? {} : { variants: variants.map(id => ({ id })) }),
+              },
+            ],
+          })
+        : new Response(null, { status: 204 })
+    );
+  }
+
+  const modelPath = `/api/session/${input.sessionId}/model`;
+
+  function selectedVariant(requests: RecordedRequest[]) {
+    const request = requests.find(entry => entry.pathname === modelPath);
+    return request?.body;
+  }
+
+  it.each([
+    { variants: ['none', 'thinking'], requested: 'instant', expected: 'none' },
+    { variants: ['instant', 'none', 'thinking'], requested: 'instant', expected: 'instant' },
+    { variants: ['thinking'], requested: 'instant', expected: 'instant' },
+    { variants: ['none', 'thinking'], requested: 'thinking', expected: 'thinking' },
+    { variants: [], requested: 'thinking', expected: undefined },
+    { variants: undefined, requested: 'thinking', expected: undefined },
+    { variants: ['low', 'high'], requested: 'low', expected: 'low' },
+  ])(
+    'reconciles $requested against $variants to $expected',
+    async ({ variants, requested, expected }) => {
+      const { url, requests } = catalogWith(variants);
+      await createHarness(url).submit({ ...input, variant: requested });
+      expect(selectedVariant(requests)).toEqual({
+        model: {
+          providerID: 'kilo',
+          id: input.model,
+          ...(expected === undefined ? {} : { variant: expected }),
+        },
+      });
+      expect(requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+    }
+  );
+
+  it('omits a variant the user did not send', async () => {
+    const { url, requests } = catalogWith(['none', 'thinking']);
+    await createHarness(url).submit(input);
+    expect(selectedVariant(requests)).toEqual({
+      model: { providerID: 'kilo', id: input.model },
+    });
+  });
+
+  it('keeps the selection when the catalog variants are unreadable', async () => {
+    const { url, requests } = startStub((_request, url) =>
+      url.pathname === '/api/model'
+        ? Response.json({
+            data: [{ providerID: 'kilo', id: input.model, variants: 'nope' }],
+          })
+        : new Response(null, { status: 204 })
+    );
+    await createHarness(url).submit({ ...input, variant: 'thinking' });
+    expect(selectedVariant(requests)).toEqual({
+      model: { providerID: 'kilo', id: input.model, variant: 'thinking' },
+    });
+  });
+
+  it('reuses the parsed catalog to reconcile later turns without another read', async () => {
+    const { url, requests } = catalogWith(['none', 'thinking']);
+    const harness = createHarness(url);
+    await harness.submit({ ...input, variant: 'instant' });
+    await harness.submit({
+      ...input,
+      messageId: `msg_${'f'.repeat(26)}`,
+      variant: 'instant',
+    });
+    expect(requests.filter(request => request.pathname === '/api/model')).toHaveLength(1);
+    expect(
+      requests
+        .filter(request => request.pathname === modelPath)
+        .map(request => (request.body as { model: { variant?: string } }).model.variant)
+    ).toEqual(['none', 'none']);
+  });
+});
+
 function statusResponse(status: string, error?: string) {
   return Response.json({
     location: { directory },
@@ -399,12 +495,12 @@ describe('Kilo v2 harness compaction', () => {
         status === 409 ? 'replayed' : 'executed'
       );
       expect(requests.map(request => [request.method, request.pathname, request.body])).toEqual([
+        ['GET', '/api/model', undefined],
         [
           'POST',
           `/api/session/${sessionId}/model`,
           { model: { providerID: 'kilo', id: input.model } },
         ],
-        ['GET', '/api/model', undefined],
         [
           'PUT',
           `/api/experimental/session/${sessionId}/instructions/entries/cloud-agent-context`,

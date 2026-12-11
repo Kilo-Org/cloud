@@ -37,7 +37,7 @@ export function useOrganizationModels(
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: getModelVariantKeys(model.opencode),
+        variants: getModelVariantKeys(model.opencode, model.id),
       })) ?? []
     );
   }, [openRouterModels]);

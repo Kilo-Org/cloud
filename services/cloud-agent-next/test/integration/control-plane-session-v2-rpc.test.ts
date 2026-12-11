@@ -1136,7 +1136,8 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const stopRequest = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const href = url instanceof URL ? url.href : typeof url === 'string' ? url : url.url;
       // The Session DO also publishes live state over HTTP; that call is not a delegation revoke.
-      if (href === 'https://ingest.kilosessions.ai/internal/cloud-agent/live-state') {
+      // Its origin follows the deployment environment, so match the route path only.
+      if (new URL(href).pathname === '/internal/cloud-agent/live-state') {
         return new Response(null, { status: 204 });
       }
       revokeCalls += 1;
@@ -1293,14 +1294,20 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
           state: 'revoked',
         });
-        stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        // The receipt sequence below is what this test proves. Count it from here, so the
+        // preliminary workspace-stop revoke cannot change the result.
+        const revokesBeforeReceipt = revokeCalls;
+        remainingRevokeFailures = 1;
         await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
+        expect(revokeCalls - revokesBeforeReceipt).toBe(1);
         await expect(instance.send(lateMessage)).resolves.toEqual({ type: 'bot-runtime-stopped' });
         expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
         expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
         expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
         await expect(instance.stop()).resolves.toEqual({ interrupted: true });
+        expect(revokeCalls - revokesBeforeReceipt).toBe(2);
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+        expect(revokeCalls - revokesBeforeReceipt).toBe(2);
         releaseSend.resolve();
         await expect(delayedSend).resolves.toEqual({ type: 'bot-runtime-stopped' });
         await expect(instance.getMessageResult(lateMessage.messageId)).resolves.toEqual({
@@ -1312,7 +1319,6 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             rejectionReason: 'invalid_input',
           }
         );
-        expect(revokeCalls).toBe(3);
       } finally {
         stopTestAccess.delete(sessionId);
         Object.assign(instance.env, { STS, ENVIRONMENT });

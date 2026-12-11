@@ -10,6 +10,7 @@ export const INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS = [
   'kilo-audit',
 ] as const;
 export const INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
+export const INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS = 200;
 
 export const InternalReadProxyAxiomAplRequestSchema = z
   .strictObject({
@@ -35,7 +36,9 @@ export type InternalReadProxyAxiomAplRequest = z.infer<
 
 const AxiomAplSuccessSchema = z.strictObject({
   status: z.literal('ok'),
-  columns: z.array(z.strictObject({ name: z.string(), type: z.string() })),
+  columns: z
+    .array(z.strictObject({ name: z.string(), type: z.string() }))
+    .max(INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS),
   rows: z.array(z.array(z.unknown())).max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
   rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
   truncated: z.boolean(),

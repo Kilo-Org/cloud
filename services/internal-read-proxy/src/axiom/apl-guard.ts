@@ -14,11 +14,11 @@ type GuardedApl = {
 };
 
 const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\//i;
+const BLOCKED_OPERATOR = /(?:^|-)(?:externaldata|toscalar|make-series|mv-expand)(?:-|$)/i;
 const SOURCE_FUNCTIONS = {
   table: true,
   database: true,
   cluster: true,
-  toscalar: true,
   materialize: true,
 };
 const SCALAR_STAGES = {
@@ -28,8 +28,6 @@ const SCALAR_STAGES = {
   'extend-valid': true,
   getschema: true,
   limit: true,
-  'make-series': true,
-  'mv-expand': true,
   order: true,
   parse: true,
   'parse-kv': true,
@@ -206,8 +204,8 @@ export function guardApl(apl: string, maxRows: number): GuardedApl | InternalRea
     return { status: 'invalid_request', message: 'APL must not contain credentials' };
   }
   const lexed = lex(apl);
-  if (lexed?.tokens.some(token => token.text.toLowerCase() === 'externaldata')) {
-    return { status: 'invalid_request', message: 'externaldata is not allowed' };
+  if (lexed?.tokens.some(token => token.kind === 'syntax' && BLOCKED_OPERATOR.test(token.text))) {
+    return { status: 'invalid_request', message: 'APL contains an unsupported operator' };
   }
   if (
     lexed?.tokens.some(

@@ -116,11 +116,11 @@ describe('Axiom APL query route', () => {
     ].join('\n');
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
-        datasetNames: ['vercel', 'cloudflare-logpush', 'kilo-audit'],
+        datasetNames: ['vercel', 'cloudflare-logpush'],
         status: { rowsMatched: 3, isPartial: true, isEstimate: true },
         tables: [
           {
-            sources: [{ name: 'vercel' }, { name: 'cloudflare-logpush' }, { name: 'kilo-audit' }],
+            sources: [{ name: 'vercel' }, { name: 'cloudflare-logpush' }],
             fields: [
               { name: 'id', type: 'int' },
               { name: 'message', type: 'dynamic' },
@@ -219,6 +219,12 @@ describe('Axiom APL query route', () => {
     "['vercel'] | where id in (['supabase-production'])",
     "['vercel'] | count; ['supabase-production'] | count",
     `['vercel'] | count // ${TEST_TOKEN}`,
+    "['vercel'] | make-series count() on _time step 1h",
+    "['vercel'] | mv-expand message",
+    "['vercel'] | extend value = toscalar(1)",
+    "['vercel'] | extend value = abs(1-foo-toscalar(2))",
+    "['vercel'] | extend value = abs(1-foo-make-series(2))",
+    "['vercel'] | extend value = abs(1-foo-mv-expand(2))",
   ])('refuses disallowed query syntax before contacting Axiom (case %#)', async apl => {
     const fetchImpl = vi.fn<typeof fetch>();
     const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
@@ -245,6 +251,7 @@ describe('Axiom APL query route', () => {
   it('does not mark an aggregation as truncated when source matches exceed maxRows', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
+        datasetNames: ['vercel'],
         status: { rowsMatched: 4, isPartial: false },
         tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[4]] }],
       })
@@ -265,7 +272,7 @@ describe('Axiom APL query route', () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
         status: { rowsMatched: 0, isPartial: false },
-        tables: [{ fields: columns, columns: null }],
+        tables: [{ sources: [{ name: 'vercel' }], fields: columns, columns: null }],
       })
     );
     const { result } = await postApl(BODY, fetchImpl);
@@ -298,23 +305,90 @@ describe('Axiom APL query route', () => {
     }
   );
 
+  it.each([
+    ['missing', undefined, undefined],
+    ['empty', [], []],
+    ['not requested in datasetNames', ['vercel', 'kilo-audit'], [{ name: 'vercel' }]],
+    ['not requested in table sources', ['vercel'], [{ name: 'cloudflare-logpush' }]],
+  ])('refuses tabular responses with %s provenance', async (_label, datasetNames, sources) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames,
+        status: { isPartial: false },
+        tables: [{ sources, fields: [{ name: 'message', type: 'string' }], columns: [['a']] }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(503);
+    expect(result.status).toBe('unavailable');
+  });
+
+  it('refuses a response with provenance but no result table', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ datasetNames: ['vercel'], status: { isPartial: true }, tables: [] })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(503);
+    expect(result.status).toBe('unavailable');
+  });
+
+  it.each([
+    [200, 200],
+    [200, 201],
+    [201, 201],
+  ])('validates %i fields against %i upstream columns', async (fieldCount, columnCount) => {
+    const fields = Array.from({ length: fieldCount }, (_, i) => ({
+      name: `field${i}`,
+      type: 'integer',
+    }));
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [{ fields, columns: Array.from({ length: columnCount }, () => [1]) }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    if (columnCount === 200) {
+      expect(status).toBe(200);
+      expect(result).toMatchObject({ status: 'ok', columns: fields, rowCount: 1 });
+    } else {
+      expect(status).toBe(400);
+      expect(result).toMatchObject({ status: 'query_error', code: 'TOO_MANY_COLUMNS' });
+    }
+  });
+
   it('preserves integer precision inside rows without stringifying safe numbers or floats', async () => {
     const fetchImpl = vi.fn<typeof fetch>(
       async () =>
         new Response(
-          '{"status":{"isPartial":false},"tables":[{"fields":[{"name":"data","type":"dynamic"}],"columns":[[[9007199254740993,-9223372036854775808,9007199254740991,1.25]]]}]}'
+          '{"datasetNames":["vercel"],"status":{"isPartial":false},"tables":[{"fields":[{"name":"data","type":"dynamic"}],"columns":[[[9007199254740993,-9223372036854775808,9007199254740993e0,1.25e400,9007199254740991,1.25]]]}]}'
         )
     );
     const { result } = await postApl(BODY, fetchImpl);
     expect(result).toMatchObject({
       status: 'ok',
-      rows: [[['9007199254740993', '-9223372036854775808', 9007199254740991, 1.25]]],
+      rows: [
+        [
+          [
+            '9007199254740993',
+            '-9223372036854775808',
+            '9007199254740993e0',
+            '1.25e400',
+            9007199254740991,
+            1.25,
+          ],
+        ],
+      ],
     });
   });
 
   it.each([
     [undefined, 123],
     ['50', 50],
+    ['not a delay', 123],
+    ['1.5', 123],
+    ['Invalid Date', 123],
   ])('honors Axiom budget Retry-After headers (case %#)', async (retryAfter, retryAfterSeconds) => {
     const headers = new Headers({ 'x-querylimit-retry-after': '123' });
     if (retryAfter !== undefined) headers.set('retry-after', retryAfter);
@@ -327,6 +401,7 @@ describe('Axiom APL query route', () => {
   it('refuses a malformed upstream table instead of returning misaligned rows', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
+        datasetNames: ['vercel'],
         status: { rowsMatched: 1, isPartial: false },
         tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a'], ['b']] }],
       })
@@ -360,9 +435,44 @@ describe('Axiom APL query route', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it('cancels a slow body at the requested deadline even when fetch does not abort it', async () => {
+    const cancel = vi.fn();
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a']] }],
+      })
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      let finish: (() => void) | undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Exercise the runtime body-read deadline independently of the fetch abort signal.
+            const timer = setTimeout(() => {
+              controller.enqueue(payload);
+              controller.close();
+            }, 1_500);
+            finish = () => clearTimeout(timer);
+          },
+          cancel() {
+            finish?.();
+            cancel();
+          },
+        })
+      );
+    });
+    const { status, result } = await postApl({ ...BODY, timeoutMs: 1_000 }, fetchImpl);
+    expect(status).toBe(408);
+    expect(result.status).toBe('timeout');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('refuses a result whose JSON exceeds 2 MiB after redaction', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
+        datasetNames: ['vercel'],
         status: { rowsMatched: 1, isPartial: false },
         tables: [
           {

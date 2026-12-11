@@ -61,6 +61,20 @@ describe('Axiom APL result contract', () => {
     ).toBe(false);
   });
 
+  it('rejects a response with more than 200 columns even with no rows', () => {
+    const columns = Array.from({ length: 201 }, (_, i) => ({ name: `field${i}`, type: 'string' }));
+    const emptyResult = { ...result, rows: [], rowCount: 0 };
+    expect(
+      InternalReadProxyAxiomAplResultSchema.safeParse({ ...emptyResult, columns }).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyAxiomAplResultSchema.safeParse({
+        ...emptyResult,
+        columns: columns.slice(0, 200),
+      }).success
+    ).toBe(true);
+  });
+
   it('refuses inconsistent row counts and widths', () => {
     expect(
       InternalReadProxyAxiomAplResultSchema.safeParse({ ...result, rowCount: 0 }).success

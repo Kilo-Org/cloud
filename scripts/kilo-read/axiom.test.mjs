@@ -125,6 +125,28 @@ test('apl reports estimates on stderr without changing CSV output', async t => {
   );
 });
 
+test('apl does not interpolate non-numeric response diagnostics into stderr', async t => {
+  isolateTokens(t, TOKEN);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  const output = { write: () => undefined };
+  await main(
+    ['apl', APL],
+    async () =>
+      Response.json({
+        ...RESULT,
+        truncated: true,
+        rowCount: '\x1b[2J',
+        durationMs: '\x1b[H',
+        isPartial: 'false',
+      }),
+    output
+  );
+  assert.deepEqual(
+    stderr.mock.calls.map(call => call.arguments[0]),
+    ['(Axiom returned truncated results)\n']
+  );
+});
+
 test('apl refuses ambiguous ranges, invalid limits, and another service before sending a request', async t => {
   isolateTokens(t, TOKEN);
   for (const [opts, expected] of [
@@ -132,6 +154,14 @@ test('apl refuses ambiguous ranges, invalid limits, and another service before s
     [['--since', '24h', '--end', '2025-01-01T00:00:00Z'], /either --since or both/],
     [['--since', '2h'], /must be 1h, 24h, or 7d/],
     [['--since'], /requires a value/],
+    [
+      ['--start', '2026-02-31T00:00:00Z', '--end', '2026-03-05T00:00:00Z'],
+      /must be increasing UTC ISO timestamps/,
+    ],
+    [
+      ['--start', '2026-02-28T00:00:00Z', '--end', '2026-02-31T00:00:00Z'],
+      /must be increasing UTC ISO timestamps/,
+    ],
     [['--max-rows', '0'], /must be an integer from 1 through 1000/],
     [['--timeout-ms', '30001'], /must be an integer from 1000 through 30000/],
     [['--service', 'db'], /queries the "axiom" service/],

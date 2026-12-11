@@ -6,13 +6,20 @@ const UTC_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z$/;
 const USAGE =
   'kilo-read apl "<apl>" [--since 1h|24h|7d | --start ISO --end ISO] [--max-rows N] [--timeout-ms N] [--json|--csv|--table]';
 
+function parseUtcTime(value) {
+  if (!UTC_ISO.test(value)) return NaN;
+  const date = new Date(value);
+  const ms = date.getTime();
+  return Number.isFinite(ms) && date.toISOString().slice(0, 10) === value.slice(0, 10) ? ms : NaN;
+}
+
 function timeRange({ since, start, end }) {
   if (start !== undefined || end !== undefined) {
     if (since !== undefined || !start || !end) {
       throw new Error('Use either --since or both --start and --end.');
     }
-    const spanMs = Date.parse(end) - Date.parse(start);
-    if (!UTC_ISO.test(start) || !UTC_ISO.test(end) || !(spanMs > 0) || spanMs > SINCE_MS['7d']) {
+    const spanMs = parseUtcTime(end) - parseUtcTime(start);
+    if (!(spanMs > 0) || spanMs > SINCE_MS['7d']) {
       throw new Error(
         '--start and --end must be increasing UTC ISO timestamps at most 7 days apart.'
       );
@@ -53,11 +60,16 @@ export const AXIOM_COMMANDS = {
       } else {
         stdout.write(`${formatTable(body.columns, body.rows)}\n`);
       }
-      if (body.truncated) {
-        process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
+      if (body.truncated === true) {
+        const { rowCount, durationMs } = body;
+        if (Number.isSafeInteger(rowCount) && Number.isSafeInteger(durationMs)) {
+          process.stderr.write(`(truncated at ${rowCount} rows; ${durationMs}ms)\n`);
+        } else {
+          process.stderr.write('(Axiom returned truncated results)\n');
+        }
       }
-      if (body.isPartial) process.stderr.write('(Axiom returned partial results)\n');
-      if (body.isEstimate) process.stderr.write('(Axiom returned estimated results)\n');
+      if (body.isPartial === true) process.stderr.write('(Axiom returned partial results)\n');
+      if (body.isEstimate === true) process.stderr.write('(Axiom returned estimated results)\n');
     },
   },
 };

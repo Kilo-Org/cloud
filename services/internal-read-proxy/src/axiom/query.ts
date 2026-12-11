@@ -1,5 +1,6 @@
 import {
   INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
+  INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS,
   INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
@@ -24,13 +25,18 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 
-const PreparedRequestSchema = InternalReadProxyAxiomAplRequestSchema.transform(body => {
+const PreparedRequestSchema = InternalReadProxyAxiomAplRequestSchema.transform((body, ctx) => {
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
+  const query = guardApl(body.apl, maxRows);
+  if (query.status !== 'ok') {
+    ctx.addIssue({ code: 'custom', path: ['apl'], message: 'APL is outside the read-only policy' });
+    return z.NEVER;
+  }
   return {
     ...body,
     maxRows,
     timeoutMs: body.timeoutMs ?? 15_000,
-    guarded: guardApl(body.apl, maxRows),
+    query,
   };
 });
 type PreparedRequest = z.output<typeof PreparedRequestSchema>;
@@ -56,19 +62,18 @@ function boundedResult(result: InternalReadProxyAxiomAplResult): RouteExecutionO
 async function executeAxiomApl({
   fetchImpl,
   token,
-  body,
-  apl,
+  body: { query, startTime, endTime, maxRows, timeoutMs: requestedTimeoutMs },
   hardDeadlineMs,
 }: {
   fetchImpl: typeof fetch;
   token: string;
   body: PreparedRequest;
-  apl: string;
   hardDeadlineMs: number;
 }): Promise<RouteExecutionOutput> {
   const startedAtMs = Date.now();
-  const timeoutMs = Math.min(body.timeoutMs, hardDeadlineMs - startedAtMs - 1);
+  const timeoutMs = Math.min(requestedTimeoutMs, hardDeadlineMs - startedAtMs - 1);
   if (timeoutMs <= 0) return boundedResult({ status: 'timeout' });
+  const deadlineMs = startedAtMs + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
@@ -80,7 +85,7 @@ async function executeAxiomApl({
         'user-agent': 'kilo-internal-read-proxy/1.0',
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ apl, startTime: body.startTime, endTime: body.endTime }),
+      body: JSON.stringify({ apl: query.apl, startTime, endTime }),
       signal,
     });
   } catch {
@@ -91,11 +96,12 @@ async function executeAxiomApl({
     return boundedResult(
       mapUpstreamStatus(
         response.status,
-        response.headers.get('retry-after') ?? response.headers.get('x-querylimit-retry-after')
+        response.headers.get('retry-after'),
+        response.headers.get('x-querylimit-retry-after')
       )
     );
   }
-  const read = await readBoundedResponse(response, MAX_RESPONSE_BYTES, hardDeadlineMs);
+  const read = await readBoundedResponse(response, MAX_RESPONSE_BYTES, deadlineMs);
   if (!read.ok) {
     return boundedResult(
       signal.aborted || read.kind === 'timeout'
@@ -114,9 +120,9 @@ async function executeAxiomApl({
         const source = context?.source;
         if (
           typeof value === 'number' &&
-          !Number.isSafeInteger(value) &&
           source !== undefined &&
-          /^-?\d+$/.test(source)
+          (!Number.isFinite(value) ||
+            (!Number.isSafeInteger(value) && /^-?\d+(?:[eE][+-]?\d+)?$/.test(source)))
         ) {
           return source;
         }
@@ -128,21 +134,44 @@ async function executeAxiomApl({
   }
   const parsed = UpstreamResponseSchema.safeParse(json);
   if (!parsed.success) return boundedResult(UNAVAILABLE);
-  const { tables, status } = parsed.data;
+  const { tables, status, datasetNames } = parsed.data;
   const table = tables[0];
-  const fields = table?.fields ?? [];
-  const sourceColumns = table?.columns ?? undefined;
+  if (table === undefined) return boundedResult(UNAVAILABLE);
+  let hasProvenance = Boolean(datasetNames?.length);
+  if (datasetNames?.some(name => !query.datasets.includes(name))) return boundedResult(UNAVAILABLE);
+  for (const { sources } of tables) {
+    if (!sources?.length) continue;
+    hasProvenance = true;
+    if (sources.some(({ name }) => !query.datasets.includes(name))) {
+      return boundedResult(UNAVAILABLE);
+    }
+  }
+  if (!hasProvenance) return boundedResult(UNAVAILABLE);
+  if (
+    tables.some(
+      ({ fields, columns }) =>
+        fields.length > INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS ||
+        (columns?.length ?? 0) > INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS
+    )
+  ) {
+    return boundedResult({
+      status: 'query_error',
+      code: 'TOO_MANY_COLUMNS',
+      message: `Axiom query returned more than ${INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS} columns`,
+    });
+  }
+  const { fields, columns: sourceColumns } = table;
   const sourceRowCount = sourceColumns?.[0]?.length ?? 0;
   if (
-    sourceColumns !== undefined &&
+    sourceColumns != null &&
     (sourceColumns.length !== fields.length || sourceColumns.some(c => c.length !== sourceRowCount))
   ) {
     return boundedResult(UNAVAILABLE);
   }
-  const rowCount = Math.min(sourceRowCount, body.maxRows);
+  const rowCount = Math.min(sourceRowCount, maxRows);
   const rows: unknown[][] = [];
   // The token's three-dataset scope is the primary boundary; redaction is defense in depth.
-  if (sourceColumns !== undefined) {
+  if (sourceColumns != null) {
     for (let i = 0; i < rowCount; i++) {
       rows.push(sourceColumns.map(column => redactSensitiveDeep(column[i])));
     }
@@ -155,35 +184,32 @@ async function executeAxiomApl({
     })),
     rows,
     rowCount,
-    truncated: sourceRowCount > body.maxRows,
+    truncated: sourceRowCount > maxRows,
     isPartial: status.isPartial,
     isEstimate: status.isEstimate,
     durationMs: Date.now() - startedAtMs,
   });
-  return Date.now() >= hardDeadlineMs ? boundedResult({ status: 'timeout' }) : result;
+  return Date.now() >= deadlineMs ? boundedResult({ status: 'timeout' }) : result;
 }
 
 export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
   service: 'axiom',
   operation: 'apl',
   bodySchema: PreparedRequestSchema,
-  invalidBodyMessage: 'invalid Axiom APL query body or time range (maximum 7 days)',
-  async buildAuditMetadata({ apl, startTime, endTime, guarded }) {
-    if (guarded.status !== 'ok') throw new Error('Cannot audit an unvalidated Axiom query');
+  invalidBodyMessage: 'invalid or unsupported Axiom APL query body or time range (maximum 7 days)',
+  async buildAuditMetadata({ apl, startTime, endTime, query }) {
     const timeRange = `${startTime}..${endTime} `;
     return {
       requestSha256: await sha256Hex(apl),
       requestLength: apl.length,
       requestPreview: (
-        `datasets=[${guarded.datasets.join(',')}] ${timeRange}` +
-        redactLiteralPreview(guarded.preview)
+        `datasets=[${query.datasets.join(',')}] ${timeRange}` +
+        redactLiteralPreview(query.preview)
       ).slice(0, INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS),
-      target: guarded.target,
+      target: query.target,
     };
   },
   async connect(env, deps, body, waitUntil) {
-    const { guarded } = body;
-    if (guarded.status !== 'ok') return guarded;
     const end = Date.parse(body.endTime);
     const spanMs = end - Date.parse(body.startTime);
     if (!(spanMs > 0) || spanMs > INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS) {
@@ -201,6 +227,6 @@ export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
     if (token === null) return { status: 'not_configured' };
     const fetchImpl = deps.fetch ?? fetch;
     return async ({ hardDeadlineMs }) =>
-      await executeAxiomApl({ fetchImpl, token, body, apl: guarded.apl, hardDeadlineMs });
+      await executeAxiomApl({ fetchImpl, token, body, hardDeadlineMs });
   },
 };

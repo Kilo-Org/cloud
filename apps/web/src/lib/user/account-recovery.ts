@@ -60,7 +60,7 @@ export async function resetAccountToMagicLink(
       .where(eq(kilocode_users.id, kiloUserId))
       .returning({ id: kilocode_users.id });
     if (!user) return null;
-    if (!capture || !webAuthorityEnabled()) {
+    if (!webAuthorityEnabled()) {
       await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
     }
     const removed = await tx.delete(user_auth_provider).where(sourceProviders).returning({
@@ -72,14 +72,28 @@ export async function resetAccountToMagicLink(
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
+    const passkeyIds =
+      capture && webAuthorityEnabled()
+        ? (
+            await tx
+              .select({ id: passkey_credentials.credential_id })
+              .from(passkey_credentials)
+              .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
+              .orderBy(passkey_credentials.credential_id)
+          ).map(row => row.id)
+        : [];
+    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId);
     if (capture && webAuthorityEnabled()) {
-      await enqueueUserAuthority(tx, kiloUserId, revocation, ...providerEffects(removed));
+      await enqueueUserAuthority(
+        tx,
+        kiloUserId,
+        revocation,
+        ...providerEffects(removed),
+        ...passkeyIds.map(credential_id =>
+          credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, actor)
+        )
+      );
     }
-    const removedPasskeyCount = await deleteUserPasskeys(
-      tx,
-      kiloUserId,
-      capture ? actor : undefined
-    );
 
     return {
       removedProviders: removed.map(row => row.provider),

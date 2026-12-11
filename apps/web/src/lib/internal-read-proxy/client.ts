@@ -13,9 +13,11 @@ import {
   type InternalReadProxyRevokeSubjectRequest,
 } from '@kilocode/sts-contracts';
 import {
+  StsTokenTimeoutError,
   localStsIssuer,
   stsServiceToken,
   stsServiceTokenFrom,
+  stsServiceTokenWithin,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -152,31 +154,32 @@ export class InternalReadProxyDeadlineExceededError extends Error {
   }
 }
 
-async function withDeadline<T>(promise: Promise<T>, deadlineMs?: number): Promise<T> {
-  if (deadlineMs === undefined) return promise;
-  const remaining = deadlineMs - Date.now();
-  if (remaining <= 0) throw new InternalReadProxyDeadlineExceededError();
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new InternalReadProxyDeadlineExceededError()), remaining);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function revokeInternalReadProxySubject(
   input: InternalReadProxyRevokeSubjectRequest,
   options: { deadlineMs?: number } = {}
 ): Promise<InternalReadProxyManageResult> {
-  const workloadToken = await withDeadline(
-    mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE),
-    options.deadlineMs
-  );
+  const mintTimeoutMs =
+    options.deadlineMs !== undefined ? options.deadlineMs - Date.now() : undefined;
+  if (mintTimeoutMs !== undefined && mintTimeoutMs <= 0) {
+    throw new InternalReadProxyDeadlineExceededError();
+  }
+  let workloadToken: string;
+  try {
+    const localIssuer = localStsIssuer();
+    workloadToken =
+      mintTimeoutMs !== undefined
+        ? await stsServiceTokenWithin(
+            localIssuer ?? 'production',
+            STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+            { timeoutMs: mintTimeoutMs }
+          )
+        : await mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE);
+  } catch (error) {
+    if (error instanceof StsTokenTimeoutError) {
+      throw new InternalReadProxyDeadlineExceededError();
+    }
+    throw error;
+  }
   const remainingMs =
     options.deadlineMs !== undefined
       ? Math.min(REQUEST_TIMEOUT_MS, options.deadlineMs - Date.now())

@@ -66,14 +66,13 @@ function assertTrustedParentDir(parentDir) {
   if (st.isSymbolicLink() || !st.isDirectory()) {
     throw new Error(`Refusing untrusted credential parent directory: ${parentDir}`);
   }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`Refusing credential parent owned by another user: ${parentDir}`);
+  }
   const isSticky = (st.mode & 0o1000) !== 0;
   const isOtherWritable = (st.mode & 0o002) !== 0;
   const isGroupWritable = (st.mode & 0o020) !== 0;
-  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-    if (!isSticky) {
-      throw new Error(`Refusing credential parent owned by another user: ${parentDir}`);
-    }
-  } else if ((isOtherWritable || isGroupWritable) && !isSticky) {
+  if ((isOtherWritable || isGroupWritable) && !isSticky) {
     throw new Error(
       `Refusing group/world-writable non-sticky credential parent (${(st.mode & 0o777).toString(8)}): ${parentDir}`
     );
@@ -117,9 +116,10 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
     const dir = dirname(file);
     assertTrustedParentDir(dirname(dir));
     assertPrivatePath(dir, { isDir: true });
-    // Open with O_NOFOLLOW and validate the opened file descriptor to prevent TOCTOU symlink swaps.
+    // Open with O_NOFOLLOW | O_NONBLOCK and validate the opened descriptor to prevent TOCTOU symlink swaps or FIFO stalls.
     const noFollow = constants.O_NOFOLLOW ?? 0;
-    const fd = openSync(file, constants.O_RDONLY | noFollow);
+    const nonBlock = constants.O_NONBLOCK ?? 0;
+    const fd = openSync(file, constants.O_RDONLY | noFollow | nonBlock);
     try {
       assertPrivateStat(fstatSync(fd), file, { isDir: false });
       return readFileSync(fd, 'utf8').trim();

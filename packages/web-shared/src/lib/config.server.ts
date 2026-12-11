@@ -1,5 +1,6 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
@@ -179,12 +180,35 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
 );
 
+/**
+ * The personal GitHub commit-signing organization allowlist. In the confirmed Vercel
+ * production deployment, Kilo's own organization is always enrolled; the variable can add
+ * organizations beside it, but cannot remove it.
+ */
+export function resolveGitHubPersonalCommitSigningOrganizationIds(
+  configured: string | undefined,
+  env: DeploymentEnvironment
+): string {
+  const organizationIds = (configured ?? '')
+    .split(',')
+    .map(value => value.trim())
+    .filter(value => value !== '');
+  if (
+    isConfirmedVercelProduction(env) &&
+    !organizationIds.some(value => value.toLowerCase() === KILO_ORGANIZATION_ID)
+  ) {
+    organizationIds.push(KILO_ORGANIZATION_ID);
+  }
+  return organizationIds.join(',');
+}
+
 // Comma-separated Kilo organization ids whose members may store a personal GitHub commit
-// signing key. There is no wildcard, and an entry that is not a UUID is ignored. Keep the list
-// out of the repository.
-export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = getEnvVariable(
-  'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'
-);
+// signing key. There is no wildcard, and an entry that is not a UUID is ignored.
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS =
+  resolveGitHubPersonalCommitSigningOrganizationIds(
+    getEnvVariable('GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'),
+    deploymentEnvironment
+  );
 
 // Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty
 // disables the three sandbox capabilities for everyone; `*` enables every user. The Cloud Agent

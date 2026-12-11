@@ -3,10 +3,12 @@ import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-
 import type * as ConfigServer from './config.server';
 import {
   isAdminStepUpEnabled,
+  resolveGitHubPersonalCommitSigningOrganizationIds,
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
   resolveProductionDefaultedUrl,
 } from './config.server';
+import { KILO_ORGANIZATION_ID } from './organizations/constants';
 
 const production = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const outsideProduction = [
@@ -16,6 +18,43 @@ const outsideProduction = [
   ['production without a target', { VERCEL_ENV: 'production' }],
   ['local', {}],
 ] as const;
+
+describe('resolveGitHubPersonalCommitSigningOrganizationIds', () => {
+  it('always enrolls the Kilo organization in the confirmed production deployment', () => {
+    for (const configured of [undefined, '', '   ', ' , ']) {
+      expect(resolveGitHubPersonalCommitSigningOrganizationIds(configured, production)).toBe(
+        KILO_ORGANIZATION_ID
+      );
+    }
+  });
+
+  it('adds the Kilo organization beside the configured organizations', () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    expect(
+      resolveGitHubPersonalCommitSigningOrganizationIds(` ${organizationId} `, production)
+    ).toBe(`${organizationId},${KILO_ORGANIZATION_ID}`);
+  });
+
+  it('does not duplicate the Kilo organization in either case', () => {
+    for (const configured of [KILO_ORGANIZATION_ID, KILO_ORGANIZATION_ID.toUpperCase()]) {
+      expect(resolveGitHubPersonalCommitSigningOrganizationIds(configured, production)).toBe(
+        configured
+      );
+    }
+  });
+
+  describe.each(outsideProduction)('%s', (_name, env) => {
+    it('keeps the configured value exactly', () => {
+      expect(resolveGitHubPersonalCommitSigningOrganizationIds(undefined, env)).toBe('');
+      expect(
+        resolveGitHubPersonalCommitSigningOrganizationIds(
+          '11111111-1111-4111-8111-111111111111',
+          env
+        )
+      ).toBe('11111111-1111-4111-8111-111111111111');
+    });
+  });
+});
 
 describe('resolveProductionDefaultedUrl', () => {
   const productionOrigin = 'https://hooks.kilosessions.ai';

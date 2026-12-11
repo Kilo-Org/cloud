@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeDbFailure,
-  isTransientConnectionFailure,
+  isConnectionFailure,
+  isRetryableConnectionFailure,
   type DbFailureReason,
 } from './db-failure';
 
@@ -22,7 +23,7 @@ describe('describeDbFailure', () => {
       sqlState: '08006',
       reason: 'connection_lost',
     });
-    expect(isTransientConnectionFailure(error)).toBe(true);
+    expect(isConnectionFailure(error)).toBe(true);
   });
 
   it('reports a dropped socket as a connection loss with no SQLSTATE', () => {
@@ -32,7 +33,7 @@ describe('describeDbFailure', () => {
       sqlState: null,
       reason: 'connection_lost',
     });
-    expect(isTransientConnectionFailure(error)).toBe(true);
+    expect(isConnectionFailure(error)).toBe(true);
   });
 
   it('separates the connection fault labels', () => {
@@ -49,22 +50,22 @@ describe('describeDbFailure', () => {
     expect(reasonOf(drizzleFailure({ code: '40P01' }))).toBe('deadlock');
     expect(reasonOf(drizzleFailure({ code: '42501' }))).toBe('driver_error');
     for (const code of ['57014', '55P03', '40P01', '42501']) {
-      expect(isTransientConnectionFailure(drizzleFailure({ code }))).toBe(false);
+      expect(isConnectionFailure(drizzleFailure({ code }))).toBe(false);
     }
   });
 
   it('recognizes the driver messages that carry no SQLSTATE', () => {
     const lost = drizzleFailure(new Error('Connection terminated unexpectedly'));
     expect(reasonOf(lost)).toBe('connection_lost');
-    expect(isTransientConnectionFailure(lost)).toBe(true);
+    expect(isConnectionFailure(lost)).toBe(true);
 
     const timedOut = drizzleFailure(new Error('timeout exceeded when trying to connect'));
     expect(reasonOf(timedOut)).toBe('connection_timeout');
-    expect(isTransientConnectionFailure(timedOut)).toBe(true);
+    expect(isConnectionFailure(timedOut)).toBe(true);
 
     const readReset = drizzleFailure(new Error('read ECONNRESET'));
     expect(reasonOf(readReset)).toBe('connection_lost');
-    expect(isTransientConnectionFailure(readReset)).toBe(true);
+    expect(isConnectionFailure(readReset)).toBe(true);
   });
 
   it('gives a message-only errno the same reason as the coded errno', () => {
@@ -72,7 +73,7 @@ describe('describeDbFailure', () => {
     expect(reasonOf(drizzleFailure(new Error('read EAI_AGAIN')))).toBe('cannot_connect');
     expect(reasonOf(drizzleFailure(new Error('read ETIMEDOUT')))).toBe('connection_timeout');
     for (const errno of ['ECONNREFUSED', 'EAI_AGAIN', 'ETIMEDOUT']) {
-      expect(isTransientConnectionFailure(drizzleFailure(new Error(`read ${errno}`)))).toBe(true);
+      expect(isConnectionFailure(drizzleFailure(new Error(`read ${errno}`)))).toBe(true);
     }
   });
 
@@ -83,7 +84,7 @@ describe('describeDbFailure', () => {
       sqlState: null,
       reason: 'connection_lost',
     });
-    expect(isTransientConnectionFailure(error)).toBe(true);
+    expect(isConnectionFailure(error)).toBe(true);
   });
 
   it('never reports a five-character errno as a SQLSTATE or a driver error', () => {
@@ -94,7 +95,7 @@ describe('describeDbFailure', () => {
         sqlState: null,
         reason: 'unknown',
       });
-      expect(isTransientConnectionFailure(error)).toBe(false);
+      expect(isConnectionFailure(error)).toBe(false);
     }
   });
 
@@ -105,7 +106,7 @@ describe('describeDbFailure', () => {
       sqlState: '57014',
       reason: 'statement_timeout',
     });
-    expect(isTransientConnectionFailure(error)).toBe(false);
+    expect(isConnectionFailure(error)).toBe(false);
   });
 
   it('falls through to originalError when the cause is not usable', () => {
@@ -119,7 +120,7 @@ describe('describeDbFailure', () => {
         sqlState: '08006',
         reason: 'connection_lost',
       });
-      expect(isTransientConnectionFailure(error)).toBe(true);
+      expect(isConnectionFailure(error)).toBe(true);
     }
   });
 
@@ -129,8 +130,8 @@ describe('describeDbFailure', () => {
       sqlState: null,
       reason: 'unknown',
     });
-    expect(isTransientConnectionFailure(new Error('boom'))).toBe(false);
-    expect(isTransientConnectionFailure('not an error')).toBe(false);
+    expect(isConnectionFailure(new Error('boom'))).toBe(false);
+    expect(isConnectionFailure('not an error')).toBe(false);
   });
 
   it('names the error class of the wrapper without reading its message', () => {
@@ -140,5 +141,28 @@ describe('describeDbFailure', () => {
     });
     expect(describeDbFailure(error).errorClass).toBe('DrizzleQueryError');
     expect(describeDbFailure(error).sqlState).toBe('08006');
+  });
+});
+
+describe('isRetryableConnectionFailure', () => {
+  it('repeats a connection fault that fails fast', () => {
+    for (const code of ['ECONNRESET', 'ECONNREFUSED', 'EPIPE', '57P01', '08006']) {
+      expect(isRetryableConnectionFailure(drizzleFailure({ code }))).toBe(true);
+    }
+  });
+
+  it('does not repeat a connect timeout, which already spent the connection budget', () => {
+    expect(isRetryableConnectionFailure(drizzleFailure({ code: 'ETIMEDOUT' }))).toBe(false);
+    expect(isRetryableConnectionFailure(drizzleFailure(new Error('read ETIMEDOUT')))).toBe(false);
+    expect(
+      isRetryableConnectionFailure(
+        drizzleFailure(new Error('timeout exceeded when trying to connect'))
+      )
+    ).toBe(false);
+  });
+
+  it('does not repeat a query fault', () => {
+    expect(isRetryableConnectionFailure(drizzleFailure({ code: '57014' }))).toBe(false);
+    expect(isRetryableConnectionFailure(new Error('boom'))).toBe(false);
   });
 });

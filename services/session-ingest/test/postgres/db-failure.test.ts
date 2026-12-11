@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
 import { sql } from 'drizzle-orm';
-import { describeDbFailure, isTransientConnectionFailure } from '../../src/util/db-failure';
+import { describeDbFailure, isConnectionFailure } from '../../src/util/db-failure';
 
 let connectionString: string;
 
@@ -38,7 +38,7 @@ describe('db failure diagnostics against a real driver', () => {
       sqlState: '22012',
       reason: 'driver_error',
     });
-    expect(isTransientConnectionFailure(error)).toBe(false);
+    expect(isConnectionFailure(error)).toBe(false);
   });
 
   it('recognizes a real statement timeout as a query fault, not a connection fault', async () => {
@@ -51,7 +51,7 @@ describe('db failure diagnostics against a real driver', () => {
 
     expect(describeDbFailure(error).sqlState).toBe('57014');
     expect(describeDbFailure(error).reason).toBe('statement_timeout');
-    expect(isTransientConnectionFailure(error)).toBe(false);
+    expect(isConnectionFailure(error)).toBe(false);
   });
 
   it('recognizes a server-terminated connection as retryable', async () => {
@@ -60,7 +60,7 @@ describe('db failure diagnostics against a real driver', () => {
     );
 
     expect(error).not.toBeNull();
-    expect(isTransientConnectionFailure(error)).toBe(true);
+    expect(isConnectionFailure(error)).toBe(true);
     expect(['connection_lost', 'server_shutdown']).toContain(describeDbFailure(error).reason);
   });
 });

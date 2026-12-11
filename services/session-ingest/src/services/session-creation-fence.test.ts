@@ -109,6 +109,26 @@ describe('readCommittedSessionRetirement', () => {
     ]);
   });
 
+  it('does not repeat a connect timeout and reports it once', async () => {
+    const failure = failedQuery({ code: 'ETIMEDOUT' });
+    getWorkerDb.mockReturnValue(readChain(async () => Promise.reject(failure)));
+
+    await expect(readCommittedSessionRetirement(env, user, session)).rejects.toBe(failure);
+
+    expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(loggedLines(error)).toEqual([
+      {
+        event: 'db_operation_failed',
+        operation: 'session_retirement_read',
+        attempt: 1,
+        errorClass: 'DrizzleQueryError',
+        sqlState: null,
+        reason: 'connection_timeout',
+      },
+    ]);
+  });
+
   it('keeps the SQL, parameters and identifiers out of the failure line', async () => {
     getWorkerDb.mockReturnValue(
       readChain(async () => Promise.reject(failedQuery({ code: 'ECONNRESET' })))

@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { sql, eq, and, desc, inArray, isNull } from 'drizzle-orm';
+import { sql, eq, and, desc, inArray, isNull, DrizzleQueryError } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
@@ -1403,10 +1403,11 @@ api.post('/session/:sessionId/ingest', async c => {
       ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
     });
   } catch (error) {
-    // A throwable that is not a database fault stays with the request boundary, which
-    // reports the route and method. Only a classified database failure gets this label,
-    // and only a labeled failure is marked as already reported.
-    if (describeDbFailure(error).reason !== 'unknown') {
+    // A Drizzle query error is a known database failure even when its cause is not
+    // classified, so it keeps the operation label. Any other throwable stays with the
+    // request boundary, which reports the route and method. Only a labeled failure is
+    // marked as already reported.
+    if (error instanceof DrizzleQueryError || describeDbFailure(error).reason !== 'unknown') {
       reportDbFailureOnce('session_access_read', error);
     }
     throw error;

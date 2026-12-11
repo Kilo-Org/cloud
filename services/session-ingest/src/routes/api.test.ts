@@ -1150,6 +1150,50 @@ describe('api routes', () => {
     }
   });
 
+  it('labels a Drizzle query error whose cause is unclassified', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select "session_id" from "cli_session_retirements" where "kilo_user_id" = $1',
+      ['usr_test', sessionId],
+      new Error('driver failed')
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp({ reportUnhandledFailures: true }).fetch(
+        new Request(`http://local/session/${sessionId}/ingest`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe('Internal Server Error');
+      expect(errorSpy.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'db_operation_failed',
+            operation: 'session_access_read',
+            errorClass: 'DrizzleQueryError',
+            sqlState: null,
+            reason: 'unknown',
+          },
+        ],
+      ]);
+      const labeled = JSON.stringify(errorSpy.mock.calls[0]?.[0]);
+      expect(labeled).not.toContain('cli_session_retirements');
+      expect(labeled).not.toContain('usr_test');
+      expect(labeled).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('leaves a non-database access failure to the request boundary', async () => {
     const { db } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);

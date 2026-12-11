@@ -176,12 +176,22 @@ function connectionFailureReason(error: unknown): DbFailureReason | null {
 }
 
 /**
- * Whether a failed statement may be repeated on a fresh connection. The caller
- * decides that its own operation is idempotent; this answers only whether the
- * failure is a connection fault rather than a query or data fault.
+ * Whether the failure is a connection fault rather than a query or data fault.
  */
-export function isTransientConnectionFailure(error: unknown): boolean {
+export function isConnectionFailure(error: unknown): boolean {
   return connectionFailureReason(error) !== null;
+}
+
+/**
+ * Whether a failed statement may be repeated on a fresh connection. A connect
+ * timeout already spent the pool's whole connection budget, so a repeat doubles
+ * the wait for a failure that may not clear; every other connection fault fails
+ * fast and is worth one repeat. The caller decides that its operation is
+ * idempotent; this answers only the transport question.
+ */
+export function isRetryableConnectionFailure(error: unknown): boolean {
+  const reason = connectionFailureReason(error);
+  return reason !== null && reason !== 'connection_timeout';
 }
 
 /**

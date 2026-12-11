@@ -37,6 +37,7 @@ jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useCloudAgentSettings: () => mockUseCloudAgentSettings(),
   useSetBuiltinAgentsMutation: () => ({ isPending: false, mutate: jest.fn() }),
   useSetModelContextLimitsMutation: () => ({ isPending: false, mutate: jest.fn() }),
+  useSetAutoGitMutation: () => ({ isPending: false, mutate: jest.fn() }),
 }));
 
 jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }));
@@ -218,7 +219,12 @@ const { CloudAgentSettingsDialog } = require('./CloudAgentSettingsDialog') as {
 };
 
 function settings(canManage: boolean): CloudAgentSettingsData {
-  return { canManage, builtinAgents: {}, modelContextLimits: {} } as CloudAgentSettingsData;
+  return {
+    canManage,
+    builtinAgents: {},
+    modelContextLimits: {},
+    autoGit: { autoCommit: true, autoPush: true, autoBranch: true },
+  } as CloudAgentSettingsData;
 }
 
 function queryResult(result: { data?: CloudAgentSettingsData; isError?: boolean }) {
@@ -647,6 +653,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       'Only you',
       'This browser',
       'This browser',
+      'Only you',
     ]);
     expect(domDocument.querySelector('#session-defaults-heading')).toBeNull();
 
@@ -752,6 +759,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       'Only you',
       'This browser',
       'This browser',
+      'Only you',
     ]);
     expect(section('personal-preferences-heading').textContent).toContain('Web search');
   });

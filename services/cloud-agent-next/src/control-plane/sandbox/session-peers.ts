@@ -522,12 +522,18 @@ export function createSessionPeers(
           return target.onRoute(notification.payload);
         case 'outcome': {
           // The first RPC argument is the merge-base outcome, byte-for-byte.
-          // The bounded subtype travels as the optional second argument, which
-          // a Session DO from the merge base ignores.
-          const { assistantUnknownSubtype, ...outcome } = notification.payload;
-          return assistantUnknownSubtype === undefined
+          // The bounded subtype and the observed branch travel as the optional
+          // second argument, which a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, branch, branchRepoFullName, ...outcome } =
+            notification.payload;
+          const diagnostic = {
+            ...(assistantUnknownSubtype === undefined ? {} : { assistantUnknownSubtype }),
+            ...(branch === undefined ? {} : { branch }),
+            ...(branchRepoFullName === undefined ? {} : { branchRepoFullName }),
+          };
+          return Object.keys(diagnostic).length === 0
             ? target.onOutcome(outcome)
-            : target.onOutcome(outcome, { assistantUnknownSubtype });
+            : target.onOutcome(outcome, diagnostic);
         }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);

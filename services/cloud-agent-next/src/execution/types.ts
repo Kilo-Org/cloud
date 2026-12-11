@@ -77,11 +77,18 @@ export type AgentSelectionOverride = {
 /** Finalization behavior applicable to a single delivered turn. */
 export type TurnFinalization = {
   autoCommit?: boolean;
+  /** Push each automatic commit; false keeps the commit in the workspace. */
+  autoPush?: boolean;
   condenseOnComplete?: boolean;
 };
 
 /** Session policy extends per-turn finalization with session-only gates. */
 export type SessionFinalization = TurnFinalization & {
+  /**
+   * Create the session's generated `kilo/<slug>` branch. `false` keeps the
+   * explicit upstream branch, or the repository default branch.
+   */
+  autoBranch?: boolean;
   gateThreshold?: GateThreshold;
 };
 

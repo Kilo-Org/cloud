@@ -129,7 +129,32 @@ import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabi
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
+  | 'wrapper_auto_git_unsupported'
   | 'frame_materialization_failed';
+
+/**
+ * Whether a stored route can be on a branch the agent switched to. Without the
+ * automatic-git capability a wrapper receives the observed branch as an
+ * explicit branch and cannot tell it from one the user requested, so its
+ * auto-commit must stay off.
+ */
+function hasObservedBranch(value: {
+  branch?: string;
+  branchMode?: 'working' | 'default' | 'observed';
+  requestedBranch?: string;
+}): boolean {
+  return (
+    value.branchMode === 'observed' ||
+    (value.requestedBranch !== undefined &&
+      value.branch !== undefined &&
+      value.requestedBranch !== value.branch)
+  );
+}
+
+function routeHasObservedBranch(spec: ControlPlaneRouteSpec): boolean {
+  if (hasObservedBranch(spec)) return true;
+  return spec.roots?.some(root => hasObservedBranch(root)) ?? false;
+}
 
 export class PrepareFrameMaterializationError extends Error {
   constructor(
@@ -860,6 +885,19 @@ export async function runDeliver(
     const prompt = { ...(withNote ?? message) };
     if (prompt.wakeup !== undefined && owners.wrapper.attachment(socket)?.cloudWakeups !== true)
       delete prompt.wakeup;
+    // A wrapper without the automatic-git capability rejects `autoPush` and
+    // would publish a commit the user asked to keep local. The same wrapper
+    // receives an observed branch as an explicit branch and could permit an
+    // auto-commit after an agent switch, so keep auto-commit off there too.
+    if (prompt.finalization !== undefined && owners.wrapper.attachment(socket)?.autoGit !== true) {
+      const { autoPush, ...finalization } = prompt.finalization;
+      prompt.finalization = {
+        ...finalization,
+        ...(autoPush === false || routeHasObservedBranch(route.spec)
+          ? { autoCommit: false }
+          : {}),
+      };
+    }
     const sent = owners.wrapper.send(socket, {
       type: 'session.prompt',
       sessionId: payload.sessionId,
@@ -1205,6 +1243,29 @@ function materializePrepareFrame(
   // support receives it. The same boundary covers session.prepare, session.attach
   // and every repreparation after reconnect or credential renewal.
   if (attachment?.reviewPublication !== true) delete wireSpec.reviewPublicationTarget;
+  // Automatic-git fields are new in strict prepare/attach frames. Without the
+  // capability, keep the wrapper's `working` mode (it predates the feature)
+  // and drop the default/observed modes plus the admission branch used only by
+  // the auto-commit guard. A root keeps its `branch`: every legacy prepare and
+  // attach frame requires one, so dropping it would reject the whole frame.
+  if (attachment?.autoGit !== true) {
+    if (wireSpec.branchMode === 'observed') delete wireSpec.branch;
+    if (wireSpec.branchMode === 'default' || wireSpec.branchMode === 'observed')
+      delete wireSpec.branchMode;
+    delete wireSpec.requestedBranch;
+    if (wireSpec.roots !== undefined) {
+      wireSpec.roots = wireSpec.roots.map(root => {
+        const { branchMode, requestedBranch: _requestedBranch, ...rest } = root;
+        if (branchMode === 'working') return { ...rest, branchMode };
+        // A legacy root requires a `branch`. A default-mode root without one
+        // has no legacy representation, so fail fast instead of sending a
+        // frame the wrapper rejects while the route waits for its deadline.
+        if (rest.branch === undefined)
+          throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
+        return rest;
+      });
+    }
+  }
   // A restored workspace tail runs no commands, so the frame carries none. A
   // non-tail start sends the environment build boundary and start list.
   if (snapshotFrame.workspaceSnapshot !== undefined) {

@@ -18,14 +18,17 @@ import {
 import {
   BuiltinAgentSettingsInputSchema,
   ModelContextLimitsSchema,
+  autoGitSettingsSchema,
   canonicalRepoFullName,
   clearContextSandboxAllocation,
+  getAutoGitSettings,
   getBuiltinAgentSettings,
   getModelContextLimits,
   getWebSearchPreference,
   getSandboxAllocationSettings,
   listBindings,
   removeRepositorySettings,
+  setAutoGitSettings,
   setBuiltinAgentSettings,
   setContextSandboxAllocation,
   setModelContextLimits,
@@ -62,6 +65,7 @@ const CloudAgentSettingsSchema = z.object({
   contextUnavailableReason: z.string().optional(),
   builtinAgents: BuiltinAgentSettingsInputSchema,
   modelContextLimits: ModelContextLimitsSchema,
+  autoGit: autoGitSettingsSchema,
   repositories: z.array(RepositorySettingsRowSchema),
   capabilities: sandboxSelectionCapabilitiesSchema.nullable(),
   // Repository-scoped capability views so a GitLab row never offers a
@@ -135,12 +139,14 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         bindings,
         builtinAgents,
         modelContextLimits,
+        autoGit,
       ] = await Promise.all([
         loadSettingsCapabilities(ctx, organizationId),
         getSandboxAllocationSettings(db, owner),
         listBindings(db, owner),
         getBuiltinAgentSettings(db, ctx.user.id),
         getModelContextLimits(db, ctx.user.id),
+        getAutoGitSettings(db, ctx.user.id),
       ]);
 
       const rows = new Map<string, z.infer<typeof RepositorySettingsRowSchema>>();
@@ -205,6 +211,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         ...(contextReason ? { contextUnavailableReason: contextReason } : {}),
         builtinAgents,
         modelContextLimits,
+        autoGit,
         repositories,
         capabilities,
         capabilitiesByPlatform,
@@ -321,6 +328,14 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     .output(WebSearchSettingsSchema)
     .mutation(async ({ ctx, input }) => {
       await setWebSearchPreference(db, ctx.user.id, input.provider);
+      return input;
+    }),
+
+  setAutoGit: baseProcedure
+    .input(autoGitSettingsSchema)
+    .output(autoGitSettingsSchema)
+    .mutation(async ({ ctx, input }) => {
+      await setAutoGitSettings(db, ctx.user.id, input);
       return input;
     }),
 

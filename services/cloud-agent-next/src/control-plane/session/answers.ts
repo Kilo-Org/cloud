@@ -53,6 +53,7 @@ export function sameContinuationIntent(
     left.agent.model === right.agent.model &&
     left.agent.variant === right.agent.variant &&
     left.finalization?.autoCommit === right.finalization?.autoCommit &&
+    left.finalization?.autoPush === right.finalization?.autoPush &&
     left.finalization?.condenseOnComplete === right.finalization?.condenseOnComplete
   );
 }

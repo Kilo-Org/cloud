@@ -80,6 +80,7 @@ export function prepareRoots(
   const {
     roots,
     branch: _branch,
+    requestedBranch: _requestedBranch,
     branchMode: _branchMode,
     baseBranch: _baseBranch,
     baseSha: _baseSha,
@@ -114,6 +115,7 @@ export function prepareRoots(
         ...route,
         directory: root.directory,
         branch: root.branch,
+        ...(root.requestedBranch ? { requestedBranch: root.requestedBranch } : {}),
         ...(root.branchMode ? { branchMode: root.branchMode } : {}),
         ...(root.baseBranch ? { baseBranch: root.baseBranch } : {}),
         ...(root.baseSha ? { baseSha: root.baseSha } : {}),
@@ -137,6 +139,8 @@ export type RouteRoot = {
   directory: string;
   /** Names the repository in output; absent for a route with one legacy root. */
   repoFullName: string | undefined;
+  /** The clone URL, to match the route's launch repository when several roots exist. */
+  gitUrl?: string;
   /**
    * The branch somebody asked this root to check out. Absent for a legacy root
    * and for a root on the session's generated branch, which the frame marks
@@ -146,14 +150,33 @@ export type RouteRoot = {
 };
 
 /** The roots of a route, one per repository; a route without `roots` has one at its directory. */
-export function routeRoots(spec: Pick<ControlPlaneRouteSpec, 'directory' | 'roots'>): RouteRoot[] {
+export function routeRoots(
+  spec: Pick<
+    ControlPlaneRouteSpec,
+    'directory' | 'roots' | 'branch' | 'branchMode' | 'requestedBranch' | 'git'
+  >
+): RouteRoot[] {
   if (spec.roots === undefined) {
-    return [{ directory: spec.directory, repoFullName: undefined, requestedBranch: undefined }];
+    return [
+      {
+        directory: spec.directory,
+        repoFullName: undefined,
+        gitUrl: spec.git?.url,
+        requestedBranch:
+          spec.requestedBranch ??
+          (spec.branchMode === 'working' || spec.branchMode === 'observed'
+            ? undefined
+            : spec.branch),
+      },
+    ];
   }
   return spec.roots.map(root => ({
     directory: root.directory,
     repoFullName: root.repoFullName,
-    requestedBranch: root.branchMode === 'working' ? undefined : root.branch,
+    gitUrl: root.git.url,
+    requestedBranch:
+      root.requestedBranch ??
+      (root.branchMode === 'working' || root.branchMode === 'observed' ? undefined : root.branch),
   }));
 }
 

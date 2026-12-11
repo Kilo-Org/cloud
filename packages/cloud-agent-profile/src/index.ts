@@ -287,6 +287,13 @@ export {
   webSearchPreferenceSchema,
   type WebSearchPreference,
 } from './web-search-settings-service';
+export {
+  DEFAULT_AUTO_GIT_SETTINGS,
+  autoGitSettingsSchema,
+  getAutoGitSettings,
+  setAutoGitSettings,
+  type AutoGitSettings,
+} from './auto-git-settings-service';
 
 // Local config import (preview diff + selective upsert)
 export {

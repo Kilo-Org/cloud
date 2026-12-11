@@ -131,6 +131,8 @@ function fixture(
     },
     autoCommit: async () => {},
     condense: async () => {},
+    observeBranch: async () => undefined,
+    observedBranch() {},
     finalizing() {
       finalizations++;
     },

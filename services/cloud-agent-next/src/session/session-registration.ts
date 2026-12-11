@@ -776,6 +776,13 @@ function ownershipRequestForCreate(
   }
 ): CreateSessionForCloudAgentParams {
   const worktreeId = allocation.worktreeId;
+  // With automatic branch creation off and no explicit branch, the wrapper
+  // chooses the repository default branch. The row records no branch until the
+  // outcome reports the one it checked out.
+  const usesGeneratedBranch =
+    input.finalization?.autoBranch !== false ||
+    input.repository.baseBranch !== undefined ||
+    input.hostedGitHubRepositories !== undefined;
   return {
     sessionId: allocation.kiloSessionId,
     kiloUserId: ctx.userId,
@@ -784,7 +791,8 @@ function ownershipRequestForCreate(
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
     title: input.ownershipTitle ?? `New session - ${new Date().toISOString()}`,
     gitUrl: deriveCanonicalRepositoryUrl(input.repository),
-    gitBranch: input.repository.branch ?? allocation.generatedBranch,
+    gitBranch:
+      input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),
     ...stackedOwnershipFields(input),
     profileId: input.profile?.resolvedProfileId,
     // Always present (undefined when there is no clone), matching the previous

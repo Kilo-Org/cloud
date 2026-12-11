@@ -462,6 +462,8 @@ const PrepareSessionSharedFields = {
    */
   stackOnWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   autoCommit: z.boolean().optional(),
+  autoPush: z.boolean().optional(),
+  autoBranch: z.boolean().optional(),
   attachments: cloudAgentAttachmentsSchema.optional(),
   devcontainer: z
     .boolean()
@@ -716,6 +718,7 @@ export const baseSendMessageNextSchema = z
     payload: sendMessageNextSendPayloadSchema,
     expectedWorktreeId: cloudAgentWorktreeIdSchema.optional(),
     autoCommit: z.boolean().optional(),
+    autoPush: z.boolean().optional(),
     /**
      * Durable user-message identity. The control plane replays a repeated id
      * instead of admitting a second turn, so a client retry after a failed

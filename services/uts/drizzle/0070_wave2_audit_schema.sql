@@ -38,7 +38,8 @@ CREATE TABLE "uts"."play_decode_budget" (
 CREATE TABLE "uts"."workspace_sidebar_grant_revocations" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"parent_binding" jsonb NOT NULL,
-	CONSTRAINT "workspace_sidebar_grant_revocations_parent_binding_check" CHECK ((jsonb_typeof(parent_binding) = 'object'::text))
+	CONSTRAINT "workspace_sidebar_grant_revocations_parent_binding_check" CHECK ((jsonb_typeof(parent_binding) = 'object'::text)),
+	CONSTRAINT "sidebar_revocation_binding_coherent" CHECK (((((parent_binding ->> 'grantId'::text) = (id)::text) AND (jsonb_typeof((parent_binding -> 'authorizationId'::text)) = 'string'::text) AND (jsonb_typeof((parent_binding -> 'ownerId'::text)) = 'string'::text)) IS TRUE))
 );
 --> statement-breakpoint
 ALTER TABLE "uts"."browser_sessions" ADD COLUMN "handle_step_up_purpose" text;--> statement-breakpoint

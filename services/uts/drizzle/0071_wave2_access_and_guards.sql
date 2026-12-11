@@ -31,17 +31,10 @@ CREATE TRIGGER play_decode_budget_guard BEFORE INSERT OR UPDATE ON uts.play_deco
 --> statement-breakpoint
 
 -- Sidebar grant tombstones (B4-39): the app may record one and test that its id exists. It never
--- reads a stored binding back, and a tombstone is never rewritten or removed. The binding must
--- name this grant id, an authorization id, and an owner id, and may never contradict an existing
--- live sidebar grant row for the same id (mirroring 0024's check_worktree_retirement_binding).
+-- reads a stored binding back, and a tombstone is never rewritten or removed. Both sides of the
+-- tombstone pair take the same advisory lock so a live grant and a disagreeing tombstone can never
+-- race, and a pre-retired sidebar grant id can never be registered (mirroring 0024's worktree pair).
 GRANT SELECT (id), INSERT (id, parent_binding) ON uts.workspace_sidebar_grant_revocations TO uts_app;
---> statement-breakpoint
-ALTER TABLE uts.workspace_sidebar_grant_revocations
-  ADD CONSTRAINT sidebar_revocation_binding_coherent CHECK ((
-    ((parent_binding ->> 'grantId'::text) = (id)::text)
-    AND (jsonb_typeof((parent_binding -> 'authorizationId'::text)) = 'string'::text)
-    AND (jsonb_typeof((parent_binding -> 'ownerId'::text)) = 'string'::text)
-  ) IS TRUE);
 --> statement-breakpoint
 CREATE FUNCTION uts.check_sidebar_retirement_binding() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -62,6 +55,19 @@ REVOKE ALL ON FUNCTION uts.check_sidebar_retirement_binding() FROM PUBLIC;
 CREATE TRIGGER sidebar_retirement_binding
   BEFORE INSERT ON uts.workspace_sidebar_grant_revocations
   FOR EACH ROW EXECUTE FUNCTION uts.check_sidebar_retirement_binding();
+--> statement-breakpoint
+CREATE FUNCTION uts.check_sidebar_issue_not_retired() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || NEW.id::text, 0));
+  IF EXISTS (SELECT 1 FROM uts.workspace_sidebar_grant_revocations WHERE id = NEW.id) THEN
+    RAISE EXCEPTION 'sidebar grant is already retired' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION uts.check_sidebar_issue_not_retired() FROM PUBLIC;
 --> statement-breakpoint
 
 -- The rolling 24-hour device-proof window of one client network (B3-30). Drizzle names every
@@ -221,10 +227,10 @@ $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.guard_sign_in_flow_exchange_attempts() FROM PUBLIC;
 --> statement-breakpoint
--- Acquire the CREATE TRIGGER lock on the live `uts.sign_in_flows` with `NOWAIT` inside a
--- savepointed retry loop, as in `0066_revocation_stamp_and_operator_audit.sql`, so the migration
--- never queues ahead of sign-in writers that run with a 1-second `lock_timeout`. It is the last
--- step, so the lock is held only through the ledger commit.
+-- Acquire the CREATE TRIGGER locks on the live tables with `NOWAIT` inside a savepointed retry
+-- loop, as in `0066_revocation_stamp_and_operator_audit.sql`, so the migration never queues ahead
+-- of writers that run with a 1-second `lock_timeout`. It is the last step, so the locks are held
+-- only through the ledger commit.
 DO $$
 DECLARE
   attempt integer := 0;
@@ -232,7 +238,7 @@ BEGIN
   LOOP
     attempt := attempt + 1;
     BEGIN
-      LOCK TABLE uts.sign_in_flows IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      LOCK TABLE uts.sign_in_flows, uts.workspace_sidebar_grants IN SHARE ROW EXCLUSIVE MODE NOWAIT;
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
       IF attempt >= 60 THEN
@@ -247,3 +253,6 @@ $$;
 CREATE TRIGGER sign_in_flow_exchange_attempts BEFORE UPDATE OF exchange_attempts ON uts.sign_in_flows
   FOR EACH ROW WHEN (OLD.exchange_attempts IS DISTINCT FROM NEW.exchange_attempts AND current_user <> 'uts_owner')
   EXECUTE FUNCTION uts.guard_sign_in_flow_exchange_attempts();
+--> statement-breakpoint
+CREATE TRIGGER sidebar_issue_not_retired BEFORE INSERT ON uts.workspace_sidebar_grants
+  FOR EACH ROW EXECUTE FUNCTION uts.check_sidebar_issue_not_retired();

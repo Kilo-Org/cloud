@@ -25,7 +25,6 @@ import {
   organization_group_memberships,
   organization_groups,
   organization_memberships,
-  organization_seats_purchases,
   organizations,
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
@@ -326,32 +325,18 @@ describe('organizations settings trpc router', () => {
       });
     });
 
-    it('allows a hard-expired org to disable; a paid subscription restores the ability to enable', async () => {
+    it('refuses changes for an organization whose trial has expired', async () => {
       const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
         .settings;
       await db
         .update(organizations)
         .set({ free_trial_end_at: '2020-01-01T00:00:00Z' })
         .where(eq(organizations.id, organizationId));
-      await updateLocalSessionSync({ organizationId, localSessionSync: 'deny' });
       await expect(
-        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+        updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect((await policyRow()).settings.localSessionSync).toBe('deny');
-      expect(await auditRows()).toHaveLength(1);
-
-      await db.insert(organization_seats_purchases).values({
-        organization_id: organizationId,
-        subscription_stripe_id: `sub_${randomUUID()}`,
-        seat_count: 1,
-        amount_usd: 30,
-        starts_at: new Date().toISOString(),
-        expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-        subscription_status: 'active',
-      });
-      await expect(
-        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
-      ).resolves.toEqual({ localSessionSync: 'allow' });
+      expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+      expect(await auditRows()).toEqual([]);
     });
 
     it('rejects nonmembers, ordinary members and billing managers', async () => {

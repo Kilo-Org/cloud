@@ -12,7 +12,6 @@ import { Button } from '@/components/Button';
 import { Lock } from 'lucide-react';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
-import type { ReactNode } from 'react';
 
 type FreeTrialWarningDialogProps = {
   trialStatus: OrganizationTrialDisplayStatus;
@@ -22,7 +21,6 @@ type FreeTrialWarningDialogProps = {
   onUpgradeClick: () => void;
   container?: HTMLElement | null;
   modal?: boolean;
-  children?: ReactNode;
 };
 
 export function FreeTrialWarningDialog({
@@ -33,7 +31,6 @@ export function FreeTrialWarningDialog({
   onUpgradeClick,
   container,
   modal = true,
-  children,
 }: FreeTrialWarningDialogProps) {
   const isHardLock = trialStatus === 'trial_expired_hard';
 
@@ -42,7 +39,7 @@ export function FreeTrialWarningDialog({
       <DialogContent
         container={container}
         showCloseButton={!isHardLock}
-        className="max-h-[90dvh] overflow-y-auto sm:max-w-md"
+        className="sm:max-w-md"
         onEscapeKeyDown={e => e.preventDefault()}
         onPointerDownOutside={e => e.preventDefault()}
         onInteractOutside={e => e.preventDefault()}
@@ -70,7 +67,6 @@ export function FreeTrialWarningDialog({
           </p>
         </div>
 
-        {children}
         <DialogFooter className="flex-col gap-3 sm:flex-col">
           <Button
             onClick={onUpgradeClick}

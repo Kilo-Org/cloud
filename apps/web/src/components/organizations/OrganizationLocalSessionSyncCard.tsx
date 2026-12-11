@@ -12,19 +12,16 @@ type Props = {
   organizationId: string;
   localSessionSync: OrganizationSettings['localSessionSync'];
   readonly: boolean;
-  trialExpired?: boolean;
 };
 
 export function OrganizationLocalSessionSyncCard({
   organizationId,
   localSessionSync,
   readonly,
-  trialExpired = false,
 }: Props) {
   const id = useId();
   const update = useUpdateOrganizationLocalSessionSync();
   const enabled = localSessionSync === undefined || localSessionSync === 'allow';
-  const cannotEnable = !enabled && trialExpired;
   return (
     <Card>
       <CardHeader>
@@ -42,7 +39,7 @@ export function OrganizationLocalSessionSyncCard({
             id={id}
             aria-describedby={`${id}-help ${id}-status`}
             checked={enabled}
-            disabled={readonly || cannotEnable || update.isPending}
+            disabled={readonly || update.isPending}
             onCheckedChange={checked =>
               update.mutate({ organizationId, localSessionSync: checked ? 'allow' : 'deny' })
             }
@@ -55,13 +52,11 @@ export function OrganizationLocalSessionSyncCard({
         <p id={`${id}-status`} role="status" className="text-muted-foreground text-sm empty:hidden">
           {readonly
             ? 'Only organization owners and admins can change local session sync.'
-            : cannotEnable
-              ? 'An active trial or subscription is required to turn sync back on.'
-              : update.isPending
-                ? 'Saving…'
-                : update.isSuccess
-                  ? 'Saved.'
-                  : null}
+            : update.isPending
+              ? 'Saving…'
+              : update.isSuccess
+                ? 'Saved.'
+                : null}
         </p>
         {update.error && (
           <p role="alert" className="text-destructive text-sm">

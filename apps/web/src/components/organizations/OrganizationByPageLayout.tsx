@@ -17,7 +17,6 @@ import { supportAccessNeededContent } from '@/lib/organizations/support-access-n
 import { OrganizationTrialWrapper } from './OrganizationTrialWrapper';
 import { SupportAccessBanner } from './SupportAccessBanner';
 import { SupportAccessNeeded } from './SupportAccessNeeded';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
 
 export async function OrganizationByPageLayout({
   params,
@@ -25,19 +24,16 @@ export async function OrganizationByPageLayout({
   fullBleed = false,
   roles,
   supportRead = false,
-  allowLocalSessionSyncRestriction = false,
 }: {
   params: Promise<{ id: string }>;
   render: ({
     role,
     organization,
     isGlobalAdmin,
-    isMember,
   }: {
     role: OrganizationRole;
     organization: Organization;
     isGlobalAdmin: boolean;
-    isMember: boolean;
   }) => JSX.Element;
   roles?: readonly OrganizationRole[];
   /**
@@ -45,7 +41,6 @@ export async function OrganizationByPageLayout({
    * pages require membership.
    */
   supportRead?: boolean;
-  allowLocalSessionSyncRestriction?: boolean;
   /** When true, skip the PageContainer wrapper. */
   fullBleed?: boolean;
 }) {
@@ -100,18 +95,10 @@ export async function OrganizationByPageLayout({
   const isSupport = access.kind === 'support';
   // The authorization result already carries any guarded staff grant.
   const role = user.role;
-  const isMember = access.kind === 'member';
   return (
-    <OrganizationTrialWrapper
-      organizationId={organization.id}
-      role={role}
-      fullBleed={fullBleed}
-      allowLocalSessionSyncRestriction={
-        allowLocalSessionSyncRestriction && isMember && canManageOrganization(role)
-      }
-    >
+    <OrganizationTrialWrapper organizationId={organization.id} role={role} fullBleed={fullBleed}>
       {access.kind === 'support' && <SupportAccessBanner access={access} />}
-      {render({ role, organization, isGlobalAdmin: user.is_admin && !isSupport, isMember })}
+      {render({ role, organization, isGlobalAdmin: user.is_admin && !isSupport })}
     </OrganizationTrialWrapper>
   );
 }

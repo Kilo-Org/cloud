@@ -117,12 +117,7 @@ describe('OrganizationByPageLayout', () => {
         surface: 'server-component',
       });
       expect(mockSupportAuth).not.toHaveBeenCalled();
-      expect(render).toHaveBeenCalledWith({
-        role,
-        organization,
-        isGlobalAdmin: false,
-        isMember: true,
-      });
+      expect(render).toHaveBeenCalledWith({ role, organization, isGlobalAdmin: false });
       expect(html).toContain(`data-role="${role}"`);
       expect(html).toContain(`${role}:false`);
       expect(html).not.toContain('Support read access');
@@ -158,12 +153,7 @@ describe('OrganizationByPageLayout', () => {
       surface: 'server-component',
     });
     expect(mockAuth).not.toHaveBeenCalled();
-    expect(render).toHaveBeenCalledWith({
-      role: 'member',
-      organization,
-      isGlobalAdmin: false,
-      isMember: false,
-    });
+    expect(render).toHaveBeenCalledWith({ role: 'member', organization, isGlobalAdmin: false });
     expect(html).toContain('data-role="member"');
     expect(html).toContain('member:false');
     expect(html).toContain('Support read access');
@@ -186,12 +176,7 @@ describe('OrganizationByPageLayout', () => {
 
     const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
 
-    expect(render).toHaveBeenCalledWith({
-      role: 'owner',
-      organization,
-      isGlobalAdmin: true,
-      isMember: false,
-    });
+    expect(render).toHaveBeenCalledWith({ role: 'owner', organization, isGlobalAdmin: true });
     expect(html).toContain('data-role="owner"');
     expect(html).toContain('owner:true');
     expect(html).not.toContain('Support read access');
@@ -213,12 +198,7 @@ describe('OrganizationByPageLayout', () => {
 
     const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
 
-    expect(render).toHaveBeenCalledWith({
-      role: 'member',
-      organization,
-      isGlobalAdmin: true,
-      isMember: true,
-    });
+    expect(render).toHaveBeenCalledWith({ role: 'member', organization, isGlobalAdmin: true });
     expect(html).toContain('data-role="member"');
     expect(html).not.toContain('data-role="owner"');
   });

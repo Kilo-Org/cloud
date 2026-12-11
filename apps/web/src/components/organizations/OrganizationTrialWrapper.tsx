@@ -17,8 +17,6 @@ import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
 import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { OrganizationLocalSessionSyncCard } from './OrganizationLocalSessionSyncCard';
 
 type OrganizationTrialWrapperProps = {
   organizationId: string;
@@ -26,7 +24,6 @@ type OrganizationTrialWrapperProps = {
   children: React.ReactNode;
   /** When true, render children directly without the PageContainer max-width wrapper. */
   fullBleed?: boolean;
-  allowLocalSessionSyncRestriction?: boolean;
 };
 
 export function OrganizationTrialWrapper({
@@ -34,7 +31,6 @@ export function OrganizationTrialWrapper({
   role,
   children,
   fullBleed = false,
-  allowLocalSessionSyncRestriction = false,
 }: OrganizationTrialWrapperProps) {
   const [softLockDismissed, setSoftLockDismissed] = useState(false);
   const [showUpgradeDialog, setShowUpgradeDialog] = useState(false);
@@ -80,18 +76,7 @@ export function OrganizationTrialWrapper({
               trialStatus === 'trial_expired_soft' ? () => setSoftLockDismissed(true) : undefined
             }
             onUpgradeClick={() => setShowUpgradeDialog(true)}
-          >
-            {trialStatus === 'trial_expired_hard' &&
-              allowLocalSessionSyncRestriction &&
-              canManageOrganization(currentRole) && (
-                <OrganizationLocalSessionSyncCard
-                  organizationId={organizationId}
-                  localSessionSync={organizationData.settings.localSessionSync}
-                  readonly={false}
-                  trialExpired
-                />
-              )}
-          </FreeTrialWarningDialog>
+          />
         )}
 
         {/* Upgrade Dialog - separate from lock dialog */}

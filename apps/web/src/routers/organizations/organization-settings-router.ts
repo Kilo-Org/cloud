@@ -12,7 +12,6 @@ import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
   organizationBillingMutationProcedure,
-  organizationAdminProcedure,
   organizationAdminMutationProcedure,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -20,9 +19,6 @@ import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organ
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
-import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
-import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
@@ -1285,13 +1281,13 @@ export const organizationsSettingsRouter = createTRPCRouter({
       };
     }),
 
-  updateLocalSessionSync: organizationAdminProcedure
+  updateLocalSessionSync: organizationAdminMutationProcedure
     .input(
       OrganizationIdInputSchema.extend({ localSessionSync: OrganizationLocalSessionSyncSchema })
     )
     .output(z.object({ localSessionSync: OrganizationLocalSessionSyncSchema }))
     .mutation(async ({ input, ctx }) => {
-      if (ctx.organizationAccess.kind !== 'member' || !isLocalSessionSyncPolicyAvailable()) {
+      if (!isLocalSessionSyncPolicyAvailable()) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Local session sync policy is unavailable.',
@@ -1308,21 +1304,6 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             if ((organization.settings.localSessionSync ?? 'allow') === localSessionSync) {
               return organization.settings;
-            }
-            // A lapsed organization can still stop uploads from members' devices.
-            if (localSessionSync === 'allow') {
-              const latestPurchase = await getMostRecentSeatPurchase(organizationId, tx);
-              const entitlement = classifyOrganizationEntitlement({
-                organization,
-                latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
-                now: new Date(),
-              });
-              if (entitlement.isTrialExpiredForEnforcement) {
-                throw new TRPCError({
-                  code: 'FORBIDDEN',
-                  message: ORGANIZATION_TRIAL_EXPIRED_MESSAGE,
-                });
-              }
             }
             await createAuditLog({
               action: 'organization.settings.change',

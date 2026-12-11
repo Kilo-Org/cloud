@@ -4,7 +4,6 @@ import { TOPUP_AMOUNT_QUERY_STRING_KEY } from '@kilocode/web-shared/lib/organiza
 import { isOrgAutoTopUpFeatureEnabled } from '@/lib/organizations/organization-auto-top-up';
 import { isKiloEncryptEnabled } from '@/lib/organizations/kilo-encrypt';
 import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
@@ -46,8 +45,7 @@ export default async function OrganizationByIdPage({
     <OrganizationByPageLayout
       params={params}
       supportRead
-      allowLocalSessionSyncRestriction={showLocalSessionSync}
-      render={({ role, organization, isMember }) => {
+      render={({ role, organization }) => {
         const dashboard = (
           <OrganizationDashboard
             organizationId={organization.id}
@@ -56,7 +54,6 @@ export default async function OrganizationByIdPage({
             isAutoTopUpEnabled={isAutoTopUpEnabled}
             isGuardrailsEnabled={isKiloEncryptEnabled(organization.settings)}
             showLocalSessionSync={showLocalSessionSync}
-            canManageLocalSessionSync={isMember && canManageOrganization(role)}
           />
         );
         return role === 'owner' || role === 'admin' ? (

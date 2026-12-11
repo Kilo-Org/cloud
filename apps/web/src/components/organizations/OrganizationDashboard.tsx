@@ -62,7 +62,6 @@ type Props = {
   isAutoTopUpEnabled: boolean;
   isGuardrailsEnabled: boolean;
   showLocalSessionSync: boolean;
-  canManageLocalSessionSync: boolean;
 };
 
 export function OrganizationDashboard({
@@ -72,7 +71,6 @@ export function OrganizationDashboard({
   isAutoTopUpEnabled,
   isGuardrailsEnabled,
   showLocalSessionSync,
-  canManageLocalSessionSync,
 }: Props) {
   const [showWelcomeMessage, setShowWelcomeMessage] = useState(false);
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
@@ -197,7 +195,7 @@ export function OrganizationDashboard({
               <OrganizationLocalSessionSyncCard
                 organizationId={organizationId}
                 localSessionSync={organizationData.settings.localSessionSync}
-                readonly={!canManageLocalSessionSync || !canManageOrganization(currentRole)}
+                readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
               />
             )}
           </div>

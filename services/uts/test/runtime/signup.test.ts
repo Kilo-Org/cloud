@@ -91,6 +91,7 @@ function methodsWith(
     ssoDispatchOf: unexpected,
     ssoConnectionCard: unexpected,
     readFlow: implementation.readFlow ?? unexpected,
+    reserveExchangeAttempt: implementation.reserveExchangeAttempt ?? (async () => true),
     consumeFlow: unexpected,
     completeFlow: unexpected,
     localSignInOwner: implementation.localSignInOwner ?? unexpected,

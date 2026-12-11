@@ -2,7 +2,8 @@ import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations } from '../db/schema';
 import { bytes, col } from './identity-settlement';
-import { liveBrowserSession } from './passkey/store';
+import { liveBrowserSession, spendStepUpAssertion } from './passkey/store';
+import type { PasskeyUse } from './store';
 
 /**
  * The secret-CRUD approval confirmations (STS Step 14): one row per operator decision.
@@ -25,11 +26,8 @@ export type CreateConfirmationResult = { outcome: 'created' } | { outcome: 'no_s
 
 /**
  * Only a BFF-backed browser session can redeem a confirmation code (the mint reads the
- * session by its handle), and completion writes the handle columns under the
- * `browser_sessions_handle_shape` CHECK (all four handle columns null, or none). A
- * UTS-only session without a handle is therefore refused as `no_session` at both ends
- * of the ceremony instead of failing the constraint with a 500 after the challenge is
- * spent.
+ * session by its handle). A UTS-only session without a handle is therefore refused as
+ * `no_session` at both ends of the ceremony, before the challenge is spent.
  */
 async function sessionHasHandle(tx: UtsDb, sessionId: string): Promise<boolean> {
   const [row] = await tx
@@ -63,44 +61,41 @@ export async function createSecretCrudConfirmation(
 
 export type CompleteConfirmationResult =
   | { outcome: 'confirmed' }
-  | { outcome: 'no_session' | 'unknown_challenge' | 'challenge_used' };
+  | { outcome: 'no_session' | 'challenge_used' | 'counter_conflict' };
 
 /**
- * Marks the confirmation whose WebAuthn challenge just verified as confirmed, stores the
- * confirmation code's hash, and folds the fresh passkey proof into the session handle
- * (`handleAuthTime`/`handleAmr`, as the code exchange folds a completed step-up) so the
- * redemption mint sees the same freshness the ceremony just proved.
+ * Spends the confirmation's verified WebAuthn assertion and marks the confirmation confirmed,
+ * storing only the confirmation code's hash. The proof stays this confirmation's own: it is not a
+ * gate step-up and never moves the session handle's freshness. The redemption mint takes the
+ * token's `auth_time` from the spent challenge.
  */
 export async function completeSecretCrudConfirmation(
   tx: UtsDb,
-  input: { sessionTokenHash: Uint8Array; challengeHash: Uint8Array; codeHash: Uint8Array }
+  input: PasskeyUse & { sessionTokenHash: Uint8Array; codeHash: Uint8Array }
 ): Promise<CompleteConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
   if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
-  const [row] = await tx
+  const pending = and(
+    eq(secretCrudConfirmations.challengeHash, bytes(input.challengeHash)),
+    eq(secretCrudConfirmations.browserSessionId, live.id),
+    eq(secretCrudConfirmations.accountId, live.accountId),
+    eq(secretCrudConfirmations.status, 'pending'),
+    gt(secretCrudConfirmations.expiresAt, sql`now()`)
+  );
+  // Lock the pending confirmation first, so an expired or spent one never spends the challenge.
+  const [held] = await tx
+    .select({ id: secretCrudConfirmations.id })
+    .from(secretCrudConfirmations)
+    .where(pending)
+    .for('update');
+  if (!held) return { outcome: 'challenge_used' };
+  const spent = await spendStepUpAssertion(tx, input, live);
+  if (spent !== 'spent') return { outcome: spent };
+  await tx
     .update(secretCrudConfirmations)
     .set({ status: 'confirmed', confirmationCodeHash: bytes(input.codeHash) })
-    .where(
-      and(
-        eq(secretCrudConfirmations.challengeHash, bytes(input.challengeHash)),
-        eq(secretCrudConfirmations.browserSessionId, live.id),
-        eq(secretCrudConfirmations.accountId, live.accountId),
-        eq(secretCrudConfirmations.status, 'pending'),
-        gt(secretCrudConfirmations.expiresAt, sql`now()`)
-      )
-    )
-    .returning({ id: secretCrudConfirmations.id });
-  if (!row) return { outcome: 'challenge_used' };
-  await tx
-    .update(browserSessions)
-    .set({
-      handleAuthTime: sql`now()`,
-      handleAmr: sql`case when coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) @> ARRAY['passkey']::uts.auth_method[]
-        then ${browserSessions.handleAmr}
-        else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
-    })
-    .where(and(eq(browserSessions.id, live.id), isNotNull(browserSessions.handleHash)));
+    .where(eq(secretCrudConfirmations.id, held.id));
   return { outcome: 'confirmed' };
 }
 

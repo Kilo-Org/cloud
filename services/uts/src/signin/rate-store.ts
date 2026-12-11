@@ -21,9 +21,10 @@ const dayAgo = sql<string>`now() - interval '1 day'`;
 const accountCodeLimit = 10;
 const networkCodeLimit = 30;
 const networkStartLimit = 30;
-// At six attempts per fixed one-hour window, 25 intersecting windows spend at most 150 decodes
-// of the project's 5,000 on one network during a UTC day.
+// Six attempts per fixed one-hour window, and 20 per rolling 24 hours, bound what one network
+// spends of the project's 5,000 daily email-start decodes.
 const networkAttestationLimit = 6;
+const networkAttestationDailyLimit = 20;
 /**
  * The unauthenticated email start's Play Integrity decodes a day, project-wide: half of Google's
  * default 10,000, so the start can never spend the quota `POST /token`'s own decodes need.
@@ -168,8 +169,9 @@ export async function countEmailNetworkStart(
 
 /**
  * Counts device-proof attempts per network before they can spend the shared Play Integrity
- * quota. Failed proofs never spend a send. Requests without an address share a bucket disjoint
- * from the /24 and /48 buckets used for verified connecting addresses.
+ * quota: six per fixed hour and 20 per rolling 24 hours, both counted or neither. Failed proofs
+ * never spend a send. Requests without an address share a bucket disjoint from the /24 and /48
+ * buckets used for verified connecting addresses. A refusal waits for every full window to end.
  */
 export async function countEmailStartAttestationAttempt(
   tx: UtsDb,
@@ -177,23 +179,39 @@ export async function countEmailStartAttestationAttempt(
 ): Promise<EmailNetworkStartCount> {
   const key = clientIp === null ? '0.0.0.0/32' : clientNetwork(clientIp);
   const network = networkEmailStartAttestations;
-  const expired = lte(network.windowStartedAt, hourAgo);
+  const hourExpired = lte(network.windowStartedAt, hourAgo);
+  // A row from before the daily window (NULL start, zero attempts) has not started its day.
+  const dayExpired = sql`(${network.dayStartedAt} is null
+    or ${network.dayStartedAt} <= now() - interval '24 hours')`;
   const rows = await tx
     .insert(network)
-    .values({ clientNetwork: key, attempts: 1, windowStartedAt: now })
+    .values({
+      clientNetwork: key,
+      attempts: 1,
+      windowStartedAt: now,
+      dayStartedAt: now,
+      dayAttempts: 1,
+    })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
-        attempts: sql`case when ${expired} then 1 else ${network.attempts} + 1 end`,
-        windowStartedAt: nextWindow(expired, network.windowStartedAt),
+        attempts: sql`case when ${hourExpired} then 1 else ${network.attempts} + 1 end`,
+        windowStartedAt: nextWindow(hourExpired, network.windowStartedAt),
+        dayAttempts: sql`case when ${dayExpired} then 1 else ${network.dayAttempts} + 1 end`,
+        dayStartedAt: nextWindow(dayExpired, network.dayStartedAt),
       },
-      setWhere: sql`${expired} or ${network.attempts} < ${networkAttestationLimit}`,
+      setWhere: sql`(${hourExpired} or ${network.attempts} < ${networkAttestationLimit})
+        and (${dayExpired} or ${network.dayAttempts} < ${networkAttestationDailyLimit})`,
     })
     .returning({ attempts: network.attempts });
   if (rows.length !== 0) return { allowed: true };
+  const hourWait = sql`case when ${network.attempts} >= ${networkAttestationLimit}
+    then ${network.windowStartedAt} + interval '1 hour' - now() else interval '0' end`;
+  const dayWait = sql`case when ${network.dayAttempts} >= ${networkAttestationDailyLimit}
+    then ${network.dayStartedAt} + interval '24 hours' - now() else interval '0' end`;
   const [window] = await tx
     .select({
-      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
+      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from greatest(${hourWait}, ${dayWait}))))::int`,
     })
     .from(network)
     .where(eq(network.clientNetwork, key));
@@ -203,13 +221,14 @@ export async function countEmailStartAttestationAttempt(
 /**
  * Counts one Play Integrity decode of the unauthenticated native email start against the
  * project-wide daily budget; false once the day's 5000 are spent, whatever isolate asks. The
- * budget day is the database's UTC date, so every isolate shares one count.
+ * budget day is the database's Pacific date, the day Google's quota resets on, so every isolate
+ * shares one count.
  */
 export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
   const budget = emailStartPlayDecodeBudget;
   const rows = await tx
     .insert(budget)
-    .values({ budgetDay: sql`(now() at time zone 'utc')::date`, decodes: 1 })
+    .values({ budgetDay: sql`(now() at time zone 'America/Los_Angeles')::date`, decodes: 1 })
     .onConflictDoUpdate({
       target: budget.budgetDay,
       set: { decodes: sql`${budget.decodes} + 1` },

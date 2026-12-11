@@ -508,6 +508,7 @@ export async function exchangeCode(
         selectedSsoBrowserSessionId: codeOrgSso ? code.browserSessionId : null,
         selectedSsoConnection: codeOrgSso ? code.selectedSsoConnection : null,
         selectedSsoOrganization: codeOrgSso ? code.selectedSsoOrganization : null,
+        ssoOrganizationId,
       });
       deadline = activeConsent.refreshToken
         ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)

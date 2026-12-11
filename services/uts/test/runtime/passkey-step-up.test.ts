@@ -5,7 +5,7 @@ import { IdentityStoreError } from '../../src/db/client';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
 import type { BrowserSession } from '../../src/signin/store';
-import { randomCredential } from '../../src/token/credentials';
+import { randomCredential, sha256 } from '../../src/token/credentials';
 import { ORIGIN, fakeSignIn, pageJson } from './signin-support';
 
 const COOKIE = randomCredential();
@@ -263,5 +263,71 @@ describe('passkey step-up page', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'session_mismatch' });
     expect(calls.map(call => call.method)).toEqual(['readAssertion']);
+  });
+
+  /** A step-up JSON call of the page, with the step-up context header when given. */
+  function stepUpCall(path: string, body: unknown, context?: 'staff' | 'device'): Request {
+    const request = pageJson(path, body, { cookie: COOKIE });
+    if (context !== undefined) request.headers.set('X-UTS-Step-Up-Context', context);
+    return request;
+  }
+
+  it('B3-33: binds the staff purpose into the stored challenge hash only on the staff page', async () => {
+    const stored = async (context?: 'staff' | 'device') => {
+      const { deps, calls } = fakeSignIn({
+        createChallenge: async () => ({ outcome: 'created', registration: null, passkeys: [] }),
+      });
+      const response = await handlePasskeyOptions(
+        stepUpCall('/signin/passkey/options', { ceremony: 'step_up' }, context),
+        deps
+      );
+      expect(response.status).toBe(200);
+      const { options } = (await response.json()) as { options: { challenge: string } };
+      const input = calls[0]?.input[0] as { challengeHash: Uint8Array };
+      return { challenge: options.challenge, hash: Buffer.from(input.challengeHash) };
+    };
+    const staff = await stored('staff');
+    expect(staff.hash).toEqual(Buffer.from(await sha256(`staff:${staff.challenge}`)));
+    for (const context of [undefined, 'device'] as const) {
+      const generic = await stored(context);
+      expect(generic.hash).toEqual(Buffer.from(await sha256(generic.challenge)));
+    }
+  });
+
+  it('B3-33: looks the staff verification up under the staff-bound hash, a generic one under its own', async () => {
+    const lookedUp = async (context?: 'staff') => {
+      const { deps, calls } = fakeSignIn({
+        readAssertion: async () => ({ outcome: 'unknown_challenge' }),
+      });
+      const challenge = randomCredential();
+      const clientDataJSON = Buffer.from(
+        JSON.stringify({ type: 'webauthn.get', challenge, origin: ORIGIN })
+      ).toString('base64url');
+      const response = await handlePasskeyVerify(
+        stepUpCall(
+          '/signin/passkey/verify',
+          {
+            ceremony: 'step_up',
+            response: {
+              id: 'AAAA',
+              rawId: 'AAAA',
+              type: 'public-key',
+              clientExtensionResults: {},
+              response: { clientDataJSON, authenticatorData: 'AAAA', signature: 'AAAA' },
+            },
+          },
+          context
+        ),
+        deps
+      );
+      expect(response.status).toBe(400);
+      expect(calls.map(call => call.method)).toEqual(['readAssertion']);
+      const input = calls[0]?.input[0] as { challengeHash: Uint8Array };
+      return { challenge, hash: Buffer.from(input.challengeHash) };
+    };
+    const staff = await lookedUp('staff');
+    expect(staff.hash).toEqual(Buffer.from(await sha256(`staff:${staff.challenge}`)));
+    const generic = await lookedUp();
+    expect(generic.hash).toEqual(Buffer.from(await sha256(generic.challenge)));
   });
 });

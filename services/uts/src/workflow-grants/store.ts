@@ -38,6 +38,7 @@ import {
   browserSessionSatisfiesOrgSso,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 
@@ -276,9 +277,10 @@ export async function createWorkflowGrant(
   const grantId = crypto.randomUUID();
   await tx.execute(sql`
     insert into ${workflowGrants}
-      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound)
+      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound, sso_connection_id, sso_organization_id)
     values (${grantId}, ${live.accountId}, ${input.purpose}, ${input.requestingWorkload},
-      'kilo-web', ${sql.param(scopes)}, ${orgId}, ${sourceBound})
+      'kilo-web', ${sql.param(scopes)}, ${orgId}, ${sourceBound},
+      ${orgId === null ? null : live.ssoConnectionId}, ${orgId === null ? null : live.ssoOrganizationId})
   `);
   await writeAuditEvent(tx, {
     environment: input.environment,
@@ -678,6 +680,8 @@ export function identityStoreWorkflowGrants(
                   purpose: workflowGrants.purpose,
                   requestingWorkload: workflowGrants.requestingWorkload,
                   scopes: workflowGrants.allowedScopes,
+                  ssoConnectionId: workflowGrants.ssoConnectionId,
+                  ssoOrganizationId: workflowGrants.ssoOrganizationId,
                   grantStatus: workflowGrants.status,
                   accountStatus: accounts.status,
                   notRevoked: subjectNotRevoked(workflowGrants.createdAt),
@@ -716,6 +720,10 @@ export function identityStoreWorkflowGrants(
                       ? 'purpose_not_allowed'
                       : grant.orgId !== null &&
                           (!orgAuthorityIsMember(authority) ||
+                            !selectedOrgAuthorityIsCurrent(authority, {
+                              connection: grant.ssoConnectionId,
+                              organization: grant.ssoOrganizationId,
+                            }) ||
                             !allowsScopes([scope], orgAuthorityRole(authority)))
                         ? 'membership_denied'
                         : 'issued';

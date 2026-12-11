@@ -1689,6 +1689,20 @@ describe('Cloud Agent runtime delegation', () => {
     }
   );
 
+  it('B4-38: emits dlg on the initial and renewed personal gateway tokens, with sid the parent grant', async () => {
+    const { grantId, id, issued } = await issue();
+    const exchanged = await verify(issued.access_token, now);
+    expect(exchanged.dlg).toBe(id);
+    expect(exchanged.sid).toBe(grantId);
+    const response = await act(id.toUpperCase());
+    expect(response.status).toBe(200);
+    const renewal = TokenExchangeResponseSchema.parse(await response.json());
+    const renewed = await verify(renewal.access_token, now + 90);
+    expect(renewed.dlg).toBe(id);
+    expect(renewed.sid).toBe(grantId);
+    await invalidGrant(await act(randomUUID()));
+  });
+
   it('refuses an organization-bound grant without an active membership', async () => {
     const orgId = randomUUID();
     const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {

@@ -345,6 +345,19 @@ describe('the broker exchange', () => {
     expect(grants.calls).toHaveLength(1);
   });
 
+  it('B4-38: never emits dlg on an ordinary broker exchange', async () => {
+    const sid = crypto.randomUUID();
+    const response = await call(await exchangeRequest(await subjectToken({ sid })));
+    expect(response.status).toBe(200);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    expect(body.delegation_id).toBeUndefined();
+    const claims = UtsAccessTokenClaimsSchema.parse(
+      (await jwtVerify(body.access_token, createLocalJWKSet(await keySet()))).payload
+    );
+    expect(claims.dlg).toBeUndefined();
+    expect(claims.sid).toBe(sid);
+  });
+
   it.each([
     ['codeReviews.retrigger', undefined],
     ['user.listDeviceSessions', 'aaaa0000-0000-4000-8000-000000000001'],

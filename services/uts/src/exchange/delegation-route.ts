@@ -139,6 +139,7 @@ export async function handleRuntimeDelegation(
       jti: authorized.token_id,
       scope: KILO_GATEWAY_INFERENCE_SCOPE,
       sid: authorized.grant_id,
+      dlg: id,
       act: { sub: caller.workload },
       ...(authorized.org_id === null ? {} : { org: authorized.org_id }),
       env: deps.config.environment,

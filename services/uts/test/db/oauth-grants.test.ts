@@ -1067,6 +1067,8 @@ describe('code exchange', () => {
         amr: ['sso'],
       })
     ).toEqual({ outcome: 'issued', orgRole: null });
+    const familyId = randomUUID();
+    const refreshToken = token();
     expect(
       await grants.exchangeCode({
         environment,
@@ -1075,12 +1077,49 @@ describe('code exchange', () => {
         redirectUri: 'https://client.example.com/callback',
         codeChallenge: challenge,
         binding: { kind: 'third_party' },
-        grantId: randomUUID(),
-        refreshTokenHash: sha256(token()),
+        grantId: familyId,
+        refreshTokenHash: sha256(refreshToken),
         scopes: null,
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued', ssoOrganizationId: ssoOrganization });
+    const stored = await owner.query<{ sso_organization_id: string | null }>(
+      'SELECT sso_organization_id FROM uts.third_party_grant_families WHERE id = $1',
+      [familyId]
+    );
+    expect(stored.rows).toEqual([{ sso_organization_id: ssoOrganization }]);
+    // The browser session moving on does not move the family: rotation reads what approval stored.
+    await owner.query('UPDATE uts.browser_sessions SET sso_organization_id = $2 WHERE id = $1', [
+      session.rows[0].id,
+      `org_${randomUUID()}`,
+    ]);
+    const rotated = refreshThirdParty(clientId, refreshToken);
+    expect(await rotated.result).toMatchObject({
+      outcome: 'issued',
+      familyId,
+      ssoOrganizationId: ssoOrganization,
+    });
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.third_party_grant_families SET sso_organization_id = 'org_other' WHERE id = $1`,
+          [familyId]
+        )
+      )
+    ).toBe('42501');
+  });
+
+  it('B3-32: keeps a family without a stored SSO organization at null through rotation', async () => {
+    const accountId = await insertAccount(owner);
+    const { clientId, familyId, refreshToken } = await thirdPartyFamily(accountId);
+    const stored = await owner.query<{ sso_organization_id: string | null }>(
+      'SELECT sso_organization_id FROM uts.third_party_grant_families WHERE id = $1',
+      [familyId]
+    );
+    expect(stored.rows).toEqual([{ sso_organization_id: null }]);
+    const rotated = refreshThirdParty(clientId, refreshToken);
+    const result = await rotated.result;
+    expect(result).toMatchObject({ outcome: 'issued', familyId, ssoOrganizationId: null });
   });
 
   it('creates a third-party family whose id is the grant id, with its first token', async () => {

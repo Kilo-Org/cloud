@@ -23,8 +23,10 @@ export type StaffSession = { accountId: string };
  * The approving operator's browser session, read like `readWebSession`: by its id, active and
  * unexpired, its account active and not revoked since the handle was issued. The key that signed
  * the operator's own token must not be revoked either: a compromised signing key cannot authorize
- * removing another. With `requireStepUp`, it also needs a passkey sign-in within the last 10
- * minutes (design 5.7, 5.14); the credential-recovery clear does not, because the Web action it
+ * removing another. With `requireStepUp`, it also needs a passkey proof within the last 10
+ * minutes that the staff step-up ceremony itself wrote (`handle_step_up_purpose = 'staff'`, design
+ * 5.7, 5.14): a generic step-up or a secret-CRUD confirmation never counts. The
+ * credential-recovery clear does not, because the Web action it
  * runs from binds a target-bound passkey step-up before it mints the operator's token. `null`
  * when no session satisfies every check.
  */
@@ -38,6 +40,7 @@ export async function readStaffSession(
     ? [
         sql`${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]`,
         sql`${browserSessions.handleAuthTime} > now() - interval '10 minutes'`,
+        eq(browserSessions.handleStepUpPurpose, 'staff'),
       ]
     : [];
   const [row] = await store.drizzle(db =>

@@ -43,10 +43,7 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
-import {
-  localSessionSyncPolicyQuery,
-  readLocalSessionSyncPolicy,
-} from './local-session-sync-policy';
+import { localSessionSyncPolicyQuery } from './local-session-sync-policy';
 import type { UtsTicketRedeemer } from './live/uts-ticket';
 
 export type { Principal };
@@ -133,6 +130,8 @@ const MODERN_CLAIMS: Record<string, true> = {
 };
 
 const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const grantLocalSessionSync = z.enum(['allow', 'deny', 'unavailable']);
+export type GrantLocalSessionSync = z.infer<typeof grantLocalSessionSync>;
 
 // The principal is validated separately so grants and exchange share one schema.
 const grantClaims = z
@@ -145,6 +144,7 @@ const grantClaims = z
     exp: numericDate,
     tenant: z.unknown(),
     env: z.string().min(1),
+    localSessionSync: grantLocalSessionSync.optional(),
   })
   .refine(claims => claims.exp > claims.iat && claims.exp - claims.iat <= GRANT_TTL_SECONDS);
 
@@ -206,6 +206,10 @@ function invalidCredential(message = 'The Kilo credential is invalid or expired'
 
 function unsupportedCredential(message: string): Response {
   return failure(403, 'unsupported_credential', message);
+}
+
+function normalizeLocalSessionSyncPolicy(policy: unknown): GrantLocalSessionSync {
+  return policy === 'allow' || policy === 'deny' ? policy : 'unavailable';
 }
 
 function localWritePolicyDecision(policy: unknown): Response | undefined {
@@ -341,18 +345,22 @@ async function verifyCredential(
   };
 }
 
+type AccountCheckResult =
+  | { denied: Response }
+  | { denied?: undefined; localSessionSync?: GrantLocalSessionSync };
+
 async function checkAccount(
   db: WorkerDb,
   credential: AccountCredential,
   organizationID: string | undefined,
   denial?: ExchangeDenial,
-  localWrite = false
-): Promise<Response | undefined> {
+  readLocalSyncPolicy = false
+): Promise<AccountCheckResult> {
   const deviceSessionID =
     credential.kind === 'uts' || credential.deviceSessionID === undefined
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
-  const checkPolicy = localWrite && organizationID !== undefined;
+  const readPolicy = readLocalSyncPolicy && organizationID !== undefined;
   const [user] = await db
     .select({
       pepper: kilocode_users.api_token_pepper,
@@ -381,7 +389,7 @@ async function checkAccount(
                 organizationId: organizationID,
               })
             ).mapWith(Boolean),
-      ...(checkPolicy && {
+      ...(readPolicy && {
         localSessionSyncPolicy: sql<
           string | null
         >`(${localSessionSyncPolicyQuery(db, organizationID)})`,
@@ -391,23 +399,25 @@ async function checkAccount(
     .where(eq(kilocode_users.id, credential.userID))
     .limit(1);
   if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
-    return invalidCredential();
+    return { denied: invalidCredential() };
   }
   if (user.blockedReason !== null || user.blockedAt !== null) {
     if (denial !== undefined) denial.code = 'account_blocked';
-    return failure(403, 'account_blocked', 'The account is blocked');
+    return { denied: failure(403, 'account_blocked', 'The account is blocked') };
   }
 
   if (deviceSessionID !== undefined) {
-    if (!deviceSessionID.success) return invalidCredential();
+    if (!deviceSessionID.success) return { denied: invalidCredential() };
     if (!user.deviceSessionActive) {
-      return invalidCredential('The device session is no longer active');
+      return { denied: invalidCredential('The device session is no longer active') };
     }
   }
 
   if (!user.organizationAccess) {
     if (denial !== undefined) denial.code = 'organization_access_denied';
-    return failure(403, 'organization_access_denied', 'Organization access is required');
+    return {
+      denied: failure(403, 'organization_access_denied', 'Organization access is required'),
+    };
   }
 
   // An interactive user token acting for an organization answers to that organization's live SSO
@@ -428,9 +438,11 @@ async function checkAccount(
     }))
   ) {
     if (denial !== undefined) denial.code = 'sso_required';
-    return failure(403, 'sso_required', 'Single sign-on is required');
+    return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
   }
-  return checkPolicy ? localWritePolicyDecision(user.localSessionSyncPolicy) : undefined;
+  return readPolicy
+    ? { localSessionSync: normalizeLocalSessionSyncPolicy(user.localSessionSyncPolicy) }
+    : {};
 }
 
 /** Recheck the account and organization on every directly admitted UTS request. */
@@ -448,17 +460,27 @@ export async function authorizeUtsAccount(
   },
   localWrite = false
 ): Promise<Response | undefined> {
+  const organizationID = principal.tenant.type === 'organization' ? principal.tenant.id : undefined;
   try {
-    return await checkAccount(
+    const account = await checkAccount(
       getWorkerDb(env.HYPERDRIVE.connectionString),
       { kind: 'uts', userID: principal.userID, ...identity },
-      principal.tenant.type === 'organization' ? principal.tenant.id : undefined,
+      organizationID,
       undefined,
       localWrite
     );
+    if (account.denied) return account.denied;
+    return localWrite && organizationID !== undefined
+      ? localWritePolicyDecision(account.localSessionSync)
+      : undefined;
   } catch (error) {
-    if (localWrite && principal.tenant.type === 'organization')
-      return localWritePolicyDecision(null);
+    if (localWrite && organizationID !== undefined) {
+      console.error('Session sync auth dependency failure', {
+        operation: 'authorize',
+        errorClass: error instanceof Error ? error.name : typeof error,
+      });
+      return localWritePolicyDecision('unavailable');
+    }
     return unavailable('authorize', error);
   }
 }
@@ -610,15 +632,16 @@ async function exchangeRequest(
     const metrics = requestMetrics(request);
     if (metrics) metrics.tenant = issued.data.tenant.type;
 
-    const denied = await timed(request, 'sqlMs', () =>
+    const account = await timed(request, 'sqlMs', () =>
       checkAccount(
         getWorkerDb(env.HYPERDRIVE.connectionString),
         credential,
         body.organizationID,
-        denial
+        denial,
+        true
       )
     );
-    if (denied) return denied;
+    if (account.denied) return account.denied;
 
     const now = Math.floor(Date.now() / 1000);
     if (credential.expiresAt <= now) return invalidCredential();
@@ -631,7 +654,14 @@ async function exchangeRequest(
       MIN_GRANT_SECRET_BYTES
     );
     const exp = Math.min(now + GRANT_TTL_SECONDS, credential.expiresAt);
-    const grant = await new SignJWT({ version: 1, tenant: issued.data.tenant, env: environment })
+    const grant = await new SignJWT({
+      version: 1,
+      tenant: issued.data.tenant,
+      env: environment,
+      ...(account.localSessionSync !== undefined && {
+        localSessionSync: account.localSessionSync,
+      }),
+    })
       .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
       .setIssuer(GRANT_ISSUER)
       .setAudience(GRANT_AUDIENCE)
@@ -655,7 +685,11 @@ async function exchangeRequest(
   }
 }
 
-export type SyncCredential = { principal: Principal; expiresAt: number };
+export type SyncCredential = {
+  principal: Principal;
+  expiresAt: number;
+  localSessionSync?: GrantLocalSessionSync;
+};
 
 /** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
 export async function verifyGrant(
@@ -684,7 +718,15 @@ export async function verifyGrant(
   }
   if (claims.data.env !== env.ENVIRONMENT) return undefined;
   const bound = principalSchema.safeParse({ userID: claims.data.sub, tenant: claims.data.tenant });
-  return bound.success ? { principal: bound.data, expiresAt: claims.data.exp } : undefined;
+  return bound.success
+    ? {
+        principal: bound.data,
+        expiresAt: claims.data.exp,
+        ...(claims.data.localSessionSync !== undefined && {
+          localSessionSync: claims.data.localSessionSync,
+        }),
+      }
+    : undefined;
 }
 
 /**
@@ -780,14 +822,10 @@ async function verifySyncToken(
   } catch (error) {
     return unavailable('authorize', error);
   }
-  const tenant = credential?.principal.tenant;
-  if (!localWrite || tenant?.type !== 'organization') return credential;
-  try {
-    const policy = await readLocalSessionSyncPolicy(env, tenant.id);
-    return localWritePolicyDecision(policy) ?? credential;
-  } catch {
-    return localWritePolicyDecision(null);
-  }
+  if (!credential || !localWrite || credential.principal.tenant.type !== 'organization')
+    return credential;
+  // Grants minted before this rollout omit the claim; the web toggle stays off during deploy.
+  return localWritePolicyDecision(credential.localSessionSync ?? 'allow') ?? credential;
 }
 
 /** Verifies the credential and retains its hard expiry for downstream delegation. */

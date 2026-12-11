@@ -91,9 +91,7 @@ A legacy Kilo credential receives a Worker-signed grant that lasts at most five 
 beyond the original credential, and has the dedicated `session-sync` audience. This bounds how
 long a revoked or blocked account keeps sync access through the legacy path and keeps exchange
 load on the account database low. Do not repeat the account-database lookup for every upload
-packet. The one exception is the organization local sync policy below: a local write to an
-organization tenant reads that single policy row, because a grant issued before an admin turns
-sync off must not admit the next upload.
+packet.
 `ENVIRONMENT` is required and must match the credential's `env` claim. Missing or
 empty configuration returns `auth_unavailable` (503) and logs a configuration error;
 a credential from another environment is rejected before account SQL.
@@ -133,10 +131,18 @@ The policy applies only to local producers writing to that organization tenant:
 
 The check runs after authentication and before the body is read, so a refused request reaches no
 Durable Object and no R2 object. The tenant comes from the verified grant or token, never from a
-body or header. A direct UTS request reads the policy in the same SQL statement as its account and
-membership check, so it adds no round trip. A Worker grant carries no policy, so each gated write
-reads the `organization_local_session_sync_policy` view once; reads, personal writes and hosted
-writes do not. Nothing caches an allow decision, and Hyperdrive caching must stay disabled.
+body or header. Both credential paths read `organization_local_session_sync_policy` in the same
+SQL statement as their existing account and membership check, so neither adds a database round
+trip:
+
+- **Worker grants (`POST /v1/auth/exchange`):** exchange reads the policy once and stamps
+  `localSessionSync` (`allow`, `deny`, or `unavailable`) into the five-minute signed grant.
+  Exchange still succeeds when the policy is `deny` or `unavailable`, so reads and deletion keep
+  working. Write routes verify the claim in memory with zero Postgres queries per upload packet.
+- **Direct UTS tokens:** each data request already runs the account query; write routes read and
+  enforce the live policy in that same statement.
+
+Hyperdrive caching must stay disabled so exchanges and direct UTS reads see committed changes.
 
 | Outcome | HTTP | `error.code` | Client action |
 |---|---|---|---|
@@ -144,8 +150,10 @@ writes do not. Nothing caches an allow decision, and Hyperdrive caching must sta
 | Policy cannot be read or is not a known value | 503 | `organization_session_sync_policy_unavailable` | Retry after `Retry-After`. Nothing was stored. |
 
 Responses use the usual `{"error": {"code", "message"}}` body. A write admitted before the policy
-change commits can finish, including a blob upload already streaming to R2; the next request is
-checked again. Turning the policy off keeps existing cloud copies, which stay readable and
+change commits can finish, including a blob upload already streaming to R2. A Worker grant minted
+before an admin turns sync off (or back on) keeps its stamped claim until it expires and the client
+re-exchanges (at most five minutes, the same bound used for blocked accounts and removed
+memberships). Turning the policy off keeps existing cloud copies, which stay readable and
 deletable. Turning it back on admits future writes only from clients that still choose to sync.
 
 Registration supplies `{version, sourceID}`.
@@ -1425,9 +1433,10 @@ The Hyperdrive configuration connects as `session_sync_reader`, a read-only role
 column grants on only the account, device-session, and membership columns that exchange reads.
 It also reads `public.organization_local_session_sync_policy`, which exposes only
 `organization_id` and the effective `policy`, never `organizations.settings`. Migration 0469
-creates the view and grants `session_sync_reader` SELECT on it in the same transaction, so the Worker never sees the view without access. A database whose reader
-role has another name needs that grant applied by hand; without it every gated organization write
-answers 503.
+creates the view and grants `session_sync_reader` SELECT on it in the same transaction, so the
+Worker never sees the view without access. A database whose reader role has another name needs that
+grant applied by hand; without it, organization credential exchanges and direct UTS organization
+writes answer 503.
 
 Roll out the organization local sync policy in this order, so the dashboard never offers a
 protection the Worker does not enforce:

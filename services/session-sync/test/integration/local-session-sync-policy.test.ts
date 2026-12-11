@@ -6,12 +6,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { app } from '../../src/app';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import type { Env } from '../../src/env';
-import { readLocalSessionSyncPolicy } from '../../src/local-session-sync-policy';
 import { exchangeResponseSchema } from '../../src/protocol';
 import {
   batch,
   blobPrefix,
   type Client,
+  grant,
   httpClient,
   member,
   newSessionID,
@@ -36,7 +36,7 @@ function bearerClient(token: string, env: Env, originProof?: string) {
   });
 }
 
-async function fixture(credential: 'prior grant' | 'direct UTS') {
+async function fixture(credential: 'exchanged grant' | 'direct UTS') {
   const { feed, mint } = await uts;
   const env = { ...testEnv, UTS_FEED: feed };
   const userID = `oauth/synthetic-${crypto.randomUUID()}`;
@@ -47,14 +47,8 @@ async function fixture(credential: 'prior grant' | 'direct UTS') {
     [organizationB, 'allow'],
   ]);
 
-  vi.mocked(readLocalSessionSyncPolicy).mockImplementation(async (_env, organizationID) => {
-    const policy = policies.get(organizationID);
-    if (policy !== 'deny' && policy !== 'allow') throw new Error('Policy unavailable');
-    return policy;
-  });
-
   // Real UTS signature, feed and account admission; only the SQL result rows are synthetic.
-  getWorkerDb.mockReturnValue(
+  getWorkerDb.mockReset().mockReturnValue(
     drizzle(async (sql, params) => {
       const org = params.find((p): p is string => typeof p === 'string' && policies.has(p));
       if (sql.includes('from "kilocode_users"')) {
@@ -84,16 +78,18 @@ async function fixture(credential: 'prior grant' | 'direct UTS') {
       body: JSON.stringify({ version: 1, organizationID }),
     });
     expect(exchange.status).toBe(200);
-    const grant = exchangeResponseSchema.parse(await exchange.json());
-    expect(grant.token).not.toBe(token);
-    return bearerClient(grant.token, env);
+    const issued = exchangeResponseSchema.parse(await exchange.json());
+    expect(issued.token).not.toBe(token);
+    return bearerClient(issued.token, env);
   }
 
   return {
+    env,
     principal: member(userID, organizationA),
     a: await api(organizationA),
     b: await api(organizationB),
     personal: await api(),
+    refreshA: () => api(organizationA),
     setPolicy: (value: Policy) => policies.set(organizationA, value),
   };
 }
@@ -111,7 +107,7 @@ async function readJson(response: Promise<Response>) {
   return result.json();
 }
 
-describe.each(['prior grant', 'direct UTS'] as const)(
+describe.each(['exchanged grant', 'direct UTS'] as const)(
   'organization-local writes with %s',
   credential => {
     it.each(['deny', 'unavailable'] as const)(
@@ -122,6 +118,7 @@ describe.each(['prior grant', 'direct UTS'] as const)(
         const fresh = newSessionID();
         const toDelete = newSessionID();
         const sourceID = crypto.randomUUID();
+        if (credential === 'exchanged grant') getWorkerDb.mockClear();
         expect((await f.a.register(id, sourceID)).status).toBe(201);
         expect((await f.a.register(toDelete, sourceID)).status).toBe(201);
         const original = new TextEncoder().encode('original cloud bytes');
@@ -135,6 +132,8 @@ describe.each(['prior grant', 'direct UTS'] as const)(
             )
           ).status
         ).toBe(200);
+        // Grant uploads verify the signed claim in memory and never touch Postgres.
+        if (credential === 'exchanged grant') expect(getWorkerDb).not.toHaveBeenCalled();
 
         const before = await readJson(f.a.state(id));
         const entities = await readJson(f.a.entities(id));
@@ -145,11 +144,16 @@ describe.each(['prior grant', 'direct UTS'] as const)(
         const hash = await sha256(bytes);
         f.setPolicy(policy);
 
+        // Exchanged grants pick up the changed policy on their next exchange (bounded by grant TTL);
+        // direct UTS rechecks live on the next request.
+        const activeA = credential === 'exchanged grant' ? await f.refreshA() : f.a;
+        if (credential === 'exchanged grant') getWorkerDb.mockClear();
+
         for (const response of [
-          await f.a.register(fresh, sourceID),
-          await f.a.apply(id, update),
-          await status(f.a, id, sourceID),
-          await f.a.putBlob(id, hash, bytes),
+          await activeA.register(fresh, sourceID),
+          await activeA.apply(id, update),
+          await status(activeA, id, sourceID),
+          await activeA.putBlob(id, hash, bytes),
         ]) {
           expect(response.status).toBe(policy === 'deny' ? 403 : 503);
           expect(await response.json()).toMatchObject({
@@ -163,16 +167,17 @@ describe.each(['prior grant', 'direct UTS'] as const)(
           if (policy === 'unavailable')
             expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
         }
+        if (credential === 'exchanged grant') expect(getWorkerDb).not.toHaveBeenCalled();
 
-        expect((await f.a.state(fresh)).status).toBe(404);
-        expect(await readJson(f.a.state(id))).toEqual(before);
-        expect(await readJson(f.a.entities(id))).toEqual(entities);
-        expect((await f.a.getBlob(id, hash)).status).toBe(404);
-        expect(await (await f.a.getBlob(id, oldHash)).text()).toBe('original cloud bytes');
+        expect((await activeA.state(fresh)).status).toBe(404);
+        expect(await readJson(activeA.state(id))).toEqual(before);
+        expect(await readJson(activeA.entities(id))).toEqual(entities);
+        expect((await activeA.getBlob(id, hash)).status).toBe(404);
+        expect(await (await activeA.getBlob(id, oldHash)).text()).toBe('original cloud bytes');
         const prefix = `${blobPrefix(f.principal, id)}${hash}/`;
         expect((await testEnv.SESSION_SYNC_R2.list({ prefix })).objects).toHaveLength(0);
-        expect((await f.a.remove(toDelete)).status).toBe(200);
-        expect(await readJson(f.a.state(toDelete))).toMatchObject({ deleted: true });
+        expect((await activeA.remove(toDelete)).status).toBe(200);
+        expect(await readJson(activeA.state(toDelete))).toMatchObject({ deleted: true });
 
         // Same user, same session and source IDs, different authenticated tenants.
         for (const other of [f.personal, f.b]) {
@@ -183,11 +188,14 @@ describe.each(['prior grant', 'direct UTS'] as const)(
         }
 
         f.setPolicy('allow');
-        expect((await f.a.register(fresh, sourceID)).status).toBe(201);
-        expect((await f.a.apply(id, update)).status).toBe(200);
-        expect((await status(f.a, id, sourceID)).status).toBe(200);
-        expect((await f.a.putBlob(id, hash, bytes)).status).toBe(201);
-        expect(await readJson(f.a.state(id))).toMatchObject({
+        const recoveredA = credential === 'exchanged grant' ? await f.refreshA() : f.a;
+        if (credential === 'exchanged grant') getWorkerDb.mockClear();
+        expect((await recoveredA.register(fresh, sourceID)).status).toBe(201);
+        expect((await recoveredA.apply(id, update)).status).toBe(200);
+        expect((await status(recoveredA, id, sourceID)).status).toBe(200);
+        expect((await recoveredA.putBlob(id, hash, bytes)).status).toBe(201);
+        if (credential === 'exchanged grant') expect(getWorkerDb).not.toHaveBeenCalled();
+        expect(await readJson(recoveredA.state(id))).toMatchObject({
           position: 2,
           status: { value: 'busy' },
         });
@@ -196,8 +204,19 @@ describe.each(['prior grant', 'direct UTS'] as const)(
   }
 );
 
+it('admits a pre-rollout organization grant that omits the policy claim without hitting Postgres', async () => {
+  getWorkerDb.mockReset();
+  const principal = member(`oauth/synthetic-${crypto.randomUUID()}`, crypto.randomUUID());
+  const legacyGrant = bearerClient(await grant(principal), testEnv);
+  const id = newSessionID();
+  const sourceID = crypto.randomUUID();
+  expect((await legacyGrant.register(id, sourceID)).status).toBe(201);
+  expect((await legacyGrant.apply(id, batch(sourceID, 0, 1, []))).status).toBe(200);
+  expect(getWorkerDb).not.toHaveBeenCalled();
+});
+
 it('admits a fenced Cloud Agent upload in an organization that denies local sync', async () => {
-  const f = await fixture('prior grant');
+  const f = await fixture('exchanged grant');
   f.setPolicy('deny');
   const id = newSessionID();
   const sourceID = crypto.randomUUID();

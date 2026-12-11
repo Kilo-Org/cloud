@@ -442,7 +442,7 @@ at the start of each entry.
 | `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as (`sts-minting-production`) ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
 | `CRUD_MANAGER_IDENTITY_ID` | The Infisical machine identity self-serve secret CRUD logs in as. Empty: every secret-crud route answers `503 not_configured`. Its role must deny `/ci/minting`. |
 | `SECRET_CRUD_SUPER_ADMINS` | Comma list of UTS subjects that may approve a production secret change. Empty: nobody can approve (fail closed). |
-| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use secret CRUD at all, in addition to the super admins. Empty (with the super admins empty): nobody. |
+| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use production secret CRUD or mutate `dev` secrets, in addition to the super admins. Any verified Kilo admin may list, reveal, and export `dev` secrets. Empty (with the super admins empty): nobody may mutate or read production metadata. |
 | `AXIOM_QUERY_TOKEN` | Axiom query token for the secret-delete gate's 30-day zero-read proof. Empty fails deletes closed. |
 | `AXIOM_EDGE_URL` | Axiom regional edge query endpoint, `https://us-east-1.aws.edge.axiom.co/v1/query/_apl`. |
 | `AXIOM_AUDIT_DATASET` | Explicit delete-gate Axiom dataset override. Empty derives it from the deployment, so a local run never queries the hosted dataset. |
@@ -2530,19 +2530,22 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every
   route, on top of the Infisical role's own deny.
-- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) gets 1-click
-  CRUD plus reveal for any verified staff UTS token, with no approval step; the admin page
-  exports `.env.local` keys from it.
+- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) lets any verified
+  Kilo admin list, reveal, and export `.env.local` keys with no approval step; creating, updating,
+  or deleting `dev` secrets remains on `SECRET_CRUD_STAFF` (and `SECRET_CRUD_SUPER_ADMINS`), and
+  every `dev` create/update requires the same `(folder, key)` to exist in `production` first (checked
+  metadata-only; missing `dev` folders are created lazily on `create`).
 - All Infisical work uses the dedicated CRUD machine identity `CRUD_MANAGER_IDENTITY_ID`
   (login subject `sts:<environment>:crud`). While it is empty every route answers
   `503 not_configured`, so deploying ahead of provisioning is safe. Provisioning checklist:
   create the Infisical machine identity with JWT Auth against the manager key set (as the
   refresher's, subject `sts:production:crud`), grant its role read/create/update/delete on
-  `/workloads`, `/shared` and `/ci` in both `production` and `dev` with an explicit inverted
-  deny on `/ci/minting` and everything below it, set `CRUD_MANAGER_IDENTITY_ID`,
-  `SECRET_CRUD_SUPER_ADMINS` and `SECRET_CRUD_STAFF` (comma lists of UTS subjects; STS checks
-  both itself on every route) and the `AXIOM_QUERY_TOKEN` secret
-  in `wrangler.jsonc`, deploy, then verify a dev write and a rejected `/ci/minting` request.
+  `/workloads`, `/shared` and `/ci` in both `production` and `dev` plus `secret-folders` create
+  scoped to `dev` only, with an explicit inverted deny on `/ci/minting` and everything below it,
+  set `CRUD_MANAGER_IDENTITY_ID`, `SECRET_CRUD_SUPER_ADMINS` and `SECRET_CRUD_STAFF` (comma lists
+  of UTS subjects; STS checks both itself on every production and dev-write/delete route) and the
+  `AXIOM_QUERY_TOKEN` secret in `wrangler.jsonc`, deploy, then verify a dev write and a rejected
+  `/ci/minting` request.
 
 ## Infisical setup, per environment
 

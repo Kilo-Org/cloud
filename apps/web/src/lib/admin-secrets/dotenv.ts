@@ -38,3 +38,95 @@ export function dotenvLine(key: string, value: string): string | null {
   const escaped = value.replace(/\r\n/g, '\\r\\n').replace(/\n/g, '\\n');
   return `${key}="${escaped}"`;
 }
+
+export type DotenvExportGroup = {
+  folder: string;
+  entries: readonly { key: string; value: string }[];
+};
+
+export type DotenvExportConflict = { key: string; folders: string[] };
+
+export type DotenvExport = {
+  text: string;
+  conflicts: DotenvExportConflict[];
+  skipped: string[];
+  count: number;
+};
+
+/**
+ * Merges per-folder dev exports into one `.env.local` body. Precedence per key: the
+ * `primaryFolder` when selected and holding the key; otherwise the non-`/shared` folders
+ * (one value when they agree, a conflict when they differ); otherwise `/shared`. Comments
+ * name folders only, never values, so a shadowed or conflicting secret never leaks into them.
+ */
+export function buildDotenvExport(
+  groups: readonly DotenvExportGroup[],
+  primaryFolder: string | null
+): DotenvExport {
+  const byKey = new Map<string, Array<{ folder: string; value: string }>>();
+  for (const group of groups) {
+    for (const entry of group.entries) {
+      const holders = byKey.get(entry.key) ?? [];
+      holders.push({ folder: group.folder, value: entry.value });
+      byKey.set(entry.key, holders);
+    }
+  }
+
+  const lines: string[] = [];
+  const conflicts: DotenvExportConflict[] = [];
+  const skipped: string[] = [];
+  let count = 0;
+
+  for (const key of [...byKey.keys()].sort((a, b) => a.localeCompare(b))) {
+    const holders = byKey.get(key) ?? [];
+    const nonShared = holders.filter(holder => holder.folder !== '/shared');
+    const shared = holders.filter(holder => holder.folder === '/shared');
+    const primary =
+      primaryFolder !== null ? holders.find(holder => holder.folder === primaryFolder) : undefined;
+
+    let chosen: { folder: string; value: string } | undefined;
+    let conflictFolders: string[] | undefined;
+    if (primary !== undefined) {
+      chosen = primary;
+    } else if (nonShared.length > 0) {
+      const distinctValues = new Set(nonShared.map(holder => holder.value));
+      if (distinctValues.size === 1) {
+        chosen = nonShared[0];
+      } else {
+        conflictFolders = nonShared.map(holder => holder.folder);
+      }
+    } else {
+      chosen = shared[0];
+    }
+
+    if (conflictFolders !== undefined || chosen === undefined) {
+      const folders = [...new Set(conflictFolders ?? [])].sort((a, b) => a.localeCompare(b));
+      conflicts.push({ key, folders });
+      lines.push(`# CONFLICT (differs in ${folders.join(', ')}; not exported): ${key}`);
+      continue;
+    }
+
+    const line = dotenvLine(key, chosen.value);
+    if (line === null) {
+      skipped.push(key);
+      lines.push(`# SKIPPED (unrepresentable value): ${key}`);
+      continue;
+    }
+    const shadowedFolders = [
+      ...new Set(
+        holders
+          .filter(holder => holder.folder !== chosen.folder && holder.value !== chosen.value)
+          .map(holder => holder.folder)
+      ),
+    ].sort((a, b) => a.localeCompare(b));
+    if (shadowedFolders.length > 0) {
+      lines.push(
+        `# SHADOWED (using ${chosen.folder}; also in ${shadowedFolders.join(', ')}): ${key}`
+      );
+    }
+    lines.push(line);
+    count += 1;
+  }
+
+  return { text: lines.join('\n'), conflicts, skipped, count };
+}

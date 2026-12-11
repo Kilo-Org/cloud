@@ -220,7 +220,10 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   self_approval:
     'A requester cannot approve their own production change. Ask a different super-admin to approve it.',
   not_super_admin: 'This action needs a super-admin. Ask a super-admin to perform it.',
-  not_staff: 'This action needs a staff session. Sign in through the staff path and try again.',
+  not_staff:
+    'Changing dev secrets and every production action is limited to the secret-CRUD staff allowlist. Every Kilo admin can list, reveal, and export dev secrets. Ask a super-admin to add you.',
+  not_in_production:
+    'Dev secrets mirror production: this folder and key do not exist in production, so STS refused the dev copy. Create the production secret first (Production tab → Request a production change), or use the exact folder and key production uses.',
   requester_limit_reached:
     'You already have 5 active production change requests. Wait for an existing request to settle (approved and executed, rejected, or expired) before submitting another one.',
   recent_reads_in_axiom:

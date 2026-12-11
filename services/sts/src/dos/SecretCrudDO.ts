@@ -138,6 +138,12 @@ const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
   denied: true,
 };
 
+const DEV_READ_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
+  dev_list: true,
+  dev_read: true,
+  dev_export: true,
+};
+
 function parseCursor(cursor: string | undefined): { createdAt: number; id: string } | null {
   if (cursor === undefined) return null;
   const split = cursor.indexOf(':');
@@ -365,7 +371,11 @@ export class SecretCrudDO extends DurableObject<Env> {
       throw new Error('invalid Worker secret-crud audit record');
     }
     if (record.outcome === 'success') {
-      const reason = this.#staffRefusal(record.actorSub);
+      const reason = Object.hasOwn(DEV_READ_AUDIT_ACTIONS, record.action)
+        ? this.#crudDisabled()
+          ? 'not_configured'
+          : null
+        : this.#staffRefusal(record.actorSub);
       if (reason !== null) {
         // Old Workers ignore the return value; they must not release data on an audit refusal.
         if (reportRefusal) return { reason };
@@ -419,10 +429,18 @@ export class SecretCrudDO extends DurableObject<Env> {
     return index.forEnvironment('production');
   }
 
-  /** Authorizes staff-only dev, metadata, and validation calls that read outside the ledger. */
+  /**
+   * Authorizes dev, metadata, and validation calls that read outside the ledger.
+   * `dev_read` access (list/read/export) needs only a configured CRUD identity:
+   * every verified Kilo admin may read dev secrets.
+   */
   async authorizeDev(params: {
     staffSub: string;
+    access?: 'dev_read';
   }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+    if (params.access === 'dev_read') {
+      return this.#crudDisabled() ? { ok: false, reason: 'not_configured' } : { ok: true };
+    }
     const reason = this.#staffRefusal(params.staffSub);
     return reason === null ? { ok: true } : { ok: false, reason };
   }

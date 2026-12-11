@@ -2481,6 +2481,64 @@ describe('createPreparationManager', () => {
     ]);
   });
 
+  it('checks out the repository default branch without creating the session branch', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
+      // The clone already created the local default branch.
+      if (args[0] === 'show-ref' && args[3] === 'refs/heads/main') return result(0);
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      branchMode: 'default',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls).toContainEqual([
+      'symbolic-ref',
+      '--quiet',
+      'refs/remotes/origin/HEAD',
+    ]);
+    expect(harness.gitCalls).toContainEqual(['checkout', '--progress', 'main']);
+    expect(harness.gitCalls).not.toContainEqual([
+      'checkout',
+      '--progress',
+      '-B',
+      'session/scope-1',
+      'origin/session/scope-1',
+    ]);
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.ready',
+      sessionId: spec.sessionId,
+      workspace: 'cloned',
+    });
+  });
+
+  it('reports a default branch the remote head does not name', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'symbolic-ref') return result(128, 'fatal: ref HEAD is not a symbolic ref');
+      if (args[0] === 'remote') return result(128, 'fatal: could not read from remote');
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      branchMode: 'default',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+    });
+  });
+
   it('reports a requested branch the fresh clone does not advertise', async () => {
     const harness = createHarness();
     harness.setGit(args => {

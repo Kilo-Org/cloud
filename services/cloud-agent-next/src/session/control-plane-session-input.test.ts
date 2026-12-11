@@ -57,6 +57,84 @@ describe('buildControlPlanePromptPayload', () => {
   });
 });
 
+describe('buildControlPlanePromptPayload finalization', () => {
+  it('carries autoCommit and autoPush into the wrapper payload', () => {
+    const payload = buildControlPlanePromptPayload({
+      messageId: 'message-1',
+      turn: { type: 'prompt', prompt: 'hi' },
+      attachments: [],
+      finalization: { autoCommit: true, autoPush: false },
+      agent: { mode: 'code', model: FULL_MODEL },
+    });
+    expect(payload.finalization).toEqual({ autoCommit: true, autoPush: false });
+  });
+
+  it('omits finalization when the turn names no behavior', () => {
+    const payload = buildControlPlanePromptPayload({
+      messageId: 'message-1',
+      turn: { type: 'prompt', prompt: 'hi' },
+      attachments: [],
+      agent: { mode: 'code', model: FULL_MODEL },
+    });
+    expect(payload.finalization).toBeUndefined();
+  });
+
+  it('accepts the new field in the strict control-plane contract', async () => {
+    const { controlPlanePromptPayloadSchema } = await import('../shared/control-plane-protocol.js');
+    const payload = buildControlPlanePromptPayload({
+      messageId: 'message-1',
+      turn: { type: 'prompt', prompt: 'hi' },
+      attachments: [],
+      finalization: { autoCommit: true, autoPush: false },
+      agent: { mode: 'code', model: FULL_MODEL },
+    });
+    expect(controlPlanePromptPayloadSchema.safeParse(payload).success).toBe(true);
+    expect(
+      controlPlanePromptPayloadSchema.safeParse({
+        ...payload,
+        finalization: { autoCommit: true, autoPush: false, unknown: true },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('buildControlPlaneMessagePayload automatic git defaults', () => {
+  const metadata = {
+    identity: { createdOnPlatform: 'cloud-agent-web' },
+    agent: { mode: 'code', model: 'kilo/anthropic/claude-sonnet-4' },
+    finalization: { autoCommit: false, autoPush: false },
+  } as SessionMetadata;
+
+  function build(finalization?: { autoCommit?: boolean; autoPush?: boolean }) {
+    return buildControlPlaneMessagePayload({
+      env: {} as Env,
+      userId: 'user-1',
+      sessionId: 'workspace_12345678-1234-4234-8234-123456789012' as never,
+      metadata,
+      turn: { type: 'prompt', prompt: 'Continue' },
+      ...(finalization === undefined ? {} : { finalization }),
+    });
+  }
+
+  it('uses the stored session finalization when the turn names none', async () => {
+    expect((await build()).finalization).toEqual({ autoCommit: false, autoPush: false });
+  });
+
+  it('lets one turn override the stored choice', async () => {
+    expect((await build({ autoCommit: true, autoPush: true })).finalization).toEqual({
+      autoCommit: true,
+      autoPush: true,
+    });
+  });
+
+  it('merges each field separately', async () => {
+    expect((await build({ autoPush: true })).finalization).toEqual({
+      autoCommit: false,
+      autoPush: true,
+    });
+  });
+});
+
 describe('buildControlPlaneMessagePayload variant inheritance', () => {
   const storedMetadata = {
     agent: { mode: 'code', model: 'kilo/anthropic/claude-sonnet-4', variant: 'high' },

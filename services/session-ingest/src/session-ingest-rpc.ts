@@ -847,6 +847,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         ['status', input.status],
         ['statusOccurredAt', input.occurredAt],
         ['statusTransitionId', input.transitionId],
+        ...(input.gitBranch === undefined ? [] : [['gitBranch', input.gitBranch] as const]),
       ]),
       this.ctx,
       input.cloudAgentSessionId,

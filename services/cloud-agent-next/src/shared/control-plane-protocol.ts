@@ -500,9 +500,18 @@ export const controlPlaneWorkspaceRootSchema = z
         platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS),
       })
       .strict(),
-    branch: z.string().min(1).max(256),
-    /** The branch is the session's generated one: create it when the remote has none. */
-    branchMode: z.literal('working').optional(),
+    branch: z.string().min(1).max(256).optional(),
+    /**
+     * The branch the user asked for at admission. The wrapper uses it only for
+     * the auto-commit main/master permission; checkout uses `branch`.
+     */
+    requestedBranch: z.string().min(1).max(256).optional(),
+    /**
+     * `working`: the session's generated branch; create it when the remote has
+     * none. `default`: leave out `branch` and check out the repository's
+     * default branch without creating one.
+     */
+    branchMode: z.enum(['working', 'default', 'observed']).optional(),
     /** Stacked workspace base of the launch repository; other roots never carry one. */
     baseBranch: z.string().min(1).max(256).optional(),
     baseSha: z
@@ -561,7 +570,9 @@ const routeSpecObjectSchema = z
       )
       .optional(),
     branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
+    /** The branch the user asked for at admission, for the auto-commit guard. */
+    requestedBranch: z.string().min(1).max(256).optional(),
+    branchMode: z.enum(['working', 'default', 'observed']).optional(),
     /** Stacked workspace base: create the working branch from origin/<baseBranch>. */
     baseBranch: z.string().min(1).max(256).optional(),
     /** The exact commit the working branch starts from, resolved by the web router. */
@@ -1014,6 +1025,7 @@ const controlPlanePromptPayloadBaseSchema = z
     finalization: z
       .object({
         autoCommit: z.boolean().optional(),
+        autoPush: z.boolean().optional(),
         condenseOnComplete: z.boolean().optional(),
       })
       .strict()
@@ -1149,19 +1161,36 @@ export const controlPlaneOutcomeSchema = z
   });
 
 /**
- * The wrapper's outcome frame adds the bounded native subtype. The Sandbox DO
- * never puts it in the first `onOutcome` argument: it passes the merge-base
- * outcome first and this diagnostic as the optional second argument, so a
- * Session DO from the merge base reads only the first argument and settles.
+ * The wrapper's outcome frame adds the bounded native subtype and the branch
+ * the agent is on when the turn settles. The Sandbox DO never puts those in the
+ * first `onOutcome` argument: it passes the merge-base outcome first and this
+ * diagnostic as the optional second argument, so a Session DO from the merge
+ * base reads only the first argument and settles.
  */
 export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeExtend({
   assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+  /**
+   * The branch the agent is on when the turn settles. The Session DO keeps it
+   * as the workspace's observed branch; it never changes the requested
+   * upstream branch that gates auto-commit on main/master.
+   */
+  branch: z.string().min(1).max(256).optional(),
+  /** The repository whose branch was observed; absent for a legacy single root. */
+  branchRepoFullName: z.string().min(1).max(500).optional(),
 });
 export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutcomeSchema>;
 
-/** The optional second `onOutcome` argument. Missing or invalid data is ignored. */
+/**
+ * The optional second `onOutcome` argument. Missing or invalid data is ignored.
+ * Every field is optional so a sender that carries only a branch, or only the
+ * native subtype, still reaches a receiver that understands that field.
+ */
 export const controlPlaneOutcomeDiagnosticSchema = z
-  .object({ assistantUnknownSubtype: AssistantUnknownSubtypeSchema })
+  .object({
+    assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+    branch: z.string().min(1).max(256).optional(),
+    branchRepoFullName: z.string().min(1).max(500).optional(),
+  })
   .strict();
 export type ControlPlaneOutcomeDiagnostic = z.infer<typeof controlPlaneOutcomeDiagnosticSchema>;
 
@@ -1486,6 +1515,14 @@ const controlPlaneHelloFrameSchema = z
      */
     gitFailureEvidence: z.literal(true).optional(),
     /**
+     * Optional capability: the wrapper understands the automatic-git fields:
+     * `finalization.autoPush`, `finalization.autoBranch`, the route
+     * `branchMode: 'default'`/`requestedBranch`, and the outcome `branch` /
+     * `branchRepoFullName`. The Worker sends and echoes those only when the
+     * wrapper advertised it, so an older wrapper never rejects a strict frame.
+     */
+    autoGit: z.literal(true).optional(),
+    /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
      * sent to a wrapper that did not advertise it.
@@ -1536,6 +1573,12 @@ const controlPlaneWelcomeFrameSchema = z
      * its strict failure schema rejects.
      */
     gitFailureEvidence: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `autoGit` capability. The wrapper sends the
+     * automatic-git fields and the outcome branch only after this echo, so an
+     * older Worker never reads a field its strict schemas reject.
+     */
+    autoGit: z.literal(true).optional(),
   })
   .strict();
 
@@ -2230,7 +2273,8 @@ export const sandboxPrepareSpecSchema = z
     environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
     git: controlPlaneRouteGitSchema.optional(),
     branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
+    requestedBranch: z.string().min(1).max(256).optional(),
+    branchMode: z.enum(['working', 'default', 'observed']).optional(),
     baseBranch: z.string().min(1).max(256).optional(),
     baseSha: z
       .string()

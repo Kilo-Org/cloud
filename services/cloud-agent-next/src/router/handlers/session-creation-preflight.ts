@@ -6,6 +6,7 @@ import {
 } from '../../environment-secret-reads.js';
 import {
   ENVIRONMENT_SETUP_LIMITS,
+  getAutoGitSettings,
   getBuiltinAgentSettings,
   getModelContextLimits,
   getWebSearchPreference,
@@ -19,6 +20,7 @@ import {
   profileMcpServersToClientRecord,
   ProfileNotFoundError,
   sameRepositoryIdentity,
+  type AutoGitSettings,
   type BuiltinAgentSettings,
   type EnvironmentForSession,
   type EnvironmentInlineArgs,
@@ -429,6 +431,39 @@ async function loadWebSearchPreferenceForSession(
   }
 }
 
+/**
+ * The user's automatic git defaults apply to the same origins that receive the
+ * user's implicit web profile. An automation origin such as code review keeps
+ * its own explicit choice, and an omitted value stays off.
+ *
+ * A failed read never declines the session (completion-rate policy). It keeps
+ * publication off until a later read succeeds, so a saved opt-out can never be
+ * bypassed by a database error.
+ */
+async function loadAutoGitSettingsForSession(
+  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  createdOnPlatform: string | undefined,
+  db?: WorkerDb
+): Promise<AutoGitSettings | undefined> {
+  if (
+    createdOnPlatform === undefined ||
+    !IMPLICIT_PROFILE_RESOLUTION_ORIGINS.has(createdOnPlatform)
+  )
+    return undefined;
+  try {
+    return await getAutoGitSettings(db ?? getPgDb(ctx.env), ctx.userId);
+  } catch (error) {
+    logger
+      .withFields({
+        event: 'cloud_agent_auto_git_preferences_read_failed',
+        userId: ctx.userId,
+        errorClass: error instanceof Error ? error.name : typeof error,
+      })
+      .warn('Unable to load automatic git preferences; keeping publication off');
+    return { autoCommit: false, autoPush: false, autoBranch: true };
+  }
+}
+
 export async function resolveEffectiveSessionConfiguration(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
@@ -450,16 +485,18 @@ export async function resolveEffectiveSessionConfiguration(
     launch: launchRepositoryIdentity(input.repository),
     requested: input.requestedEnvironment,
   });
-  const [resolved, builtinAgents, modelContextLimits, webSearchPreference] = await Promise.all([
-    environment !== null || shouldResolveProfile(input, policy)
-      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
-      : Promise.resolve(null),
-    loadBuiltinAgentSettingsForSession(ctx, db),
-    loadModelContextLimitsForSession(ctx, db),
-    input.options?.kilocodeOrganizationId
-      ? Promise.resolve('default' as const)
-      : loadWebSearchPreferenceForSession(ctx, db),
-  ]);
+  const [resolved, builtinAgents, modelContextLimits, webSearchPreference, autoGit] =
+    await Promise.all([
+      environment !== null || shouldResolveProfile(input, policy)
+        ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
+        : Promise.resolve(null),
+      loadBuiltinAgentSettingsForSession(ctx, db),
+      loadModelContextLimitsForSession(ctx, db),
+      input.options?.kilocodeOrganizationId
+        ? Promise.resolve('default' as const)
+        : loadWebSearchPreferenceForSession(ctx, db),
+      loadAutoGitSettingsForSession(ctx, input.options?.createdOnPlatform, db),
+    ]);
 
   // Drafts cannot use an environment snapshot, so their setup commands run in the session.
   const resolvedRequest = applyProfileResolution(
@@ -491,6 +528,16 @@ export async function resolveEffectiveSessionConfiguration(
   } = resolvedRequest;
   let effectiveRequest: SessionCreateRequest = {
     ...withoutEnvironment,
+    ...(autoGit
+      ? {
+          finalization: {
+            ...withoutEnvironment.finalization,
+            autoCommit: withoutEnvironment.finalization?.autoCommit ?? autoGit.autoCommit,
+            autoPush: withoutEnvironment.finalization?.autoPush ?? autoGit.autoPush,
+            autoBranch: withoutEnvironment.finalization?.autoBranch ?? autoGit.autoBranch,
+          },
+        }
+      : {}),
     ...(environment ? { environment: environment.reference } : {}),
     ...(environment?.sandboxAllocation
       ? { environmentSandboxAllocation: environment.sandboxAllocation }

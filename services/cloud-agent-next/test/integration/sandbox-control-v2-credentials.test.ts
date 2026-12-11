@@ -366,6 +366,7 @@ async function prepareWarmRoute(
     workspaceConfiguration?: boolean;
     runtimeInstructions?: boolean;
     reviewPublication?: boolean;
+    autoGit?: boolean;
   } = {}
 ): Promise<{
   wrapper: FakeWrapper;
@@ -387,9 +388,16 @@ async function prepareWarmRoute(
     runtimeContract,
     ...connectOptions,
   });
-  expect(await wrapper.hello({ wrapperId: 'wr_1', allocationId })).toEqual({
+  expect(
+    await wrapper.hello({
+      wrapperId: 'wr_1',
+      allocationId,
+      ...(connectOptions.autoGit ? { autoGit: true } : {}),
+    })
+  ).toEqual({
     type: 'welcome',
     protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+    ...(connectOptions.autoGit ? { autoGit: true } : {}),
   });
   const prepareFrame = await wrapper.next();
   wrapper.send({ type: 'session.ready', sessionId: input.spec.sessionId });
@@ -4963,5 +4971,222 @@ describe('SandboxControlV2 environment repository credentials', () => {
         project?.scm.alias
       )
     ).toBe(project?.scm.capability.credential);
+  });
+});
+
+describe('automatic git capability', () => {
+  it.each([false, true])(
+    'carries the default branch fields only to a capable wrapper: %s',
+    async autoGit => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider);
+      const input = prepareInput(SESSION, credentialsSource(SESSION), {
+        ...routeSpec(SESSION),
+        branchMode: 'default',
+        requestedBranch: 'main',
+      });
+
+      const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+        autoGit,
+      });
+      if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+      if (autoGit) {
+        expect(prepareFrame.spec).toMatchObject({
+          branchMode: 'default',
+          requestedBranch: 'main',
+        });
+      } else {
+        expect(prepareFrame.spec).not.toHaveProperty('branchMode');
+        expect(prepareFrame.spec).not.toHaveProperty('requestedBranch');
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'keeps every explicit root branch and gates only the new root fields: %s',
+    async autoGit => {
+      const provider = createFakeProvider();
+      const broker = createFakeCredentialBroker();
+      const stub = await setup(provider, broker);
+      const roots = [
+        {
+          directory: '/workspace/widgets',
+          repoFullName: 'acme/widgets',
+          git: { url: 'https://github.com/acme/widgets.git', platform: 'github' as const },
+          branch: 'kilo/session',
+          branchMode: 'working' as const,
+          requestedBranch: 'main',
+        },
+        {
+          directory: '/workspace/gadgets',
+          repoFullName: 'acme/gadgets',
+          git: { url: 'https://github.com/acme/gadgets.git', platform: 'github' as const },
+          branch: 'main',
+          branchMode: 'default' as const,
+        },
+      ];
+      const input = {
+        ...prepareInput(SESSION, credentialsSource(SESSION)),
+        spec: { ...routeSpec(SESSION), directory: '/workspace', roots },
+        environment: {
+          environmentId: '33333333-3333-4333-8333-333333333333',
+          owner: { type: 'user' as const, id: 'user_123' },
+          configurationRevision: 1,
+          repositories: ['acme/widgets', 'acme/gadgets'].map(repoFullName => ({
+            identity: { platform: 'github' as const, repoFullName },
+            repoFullName,
+            leaf: repoFullName.slice(repoFullName.indexOf('/') + 1),
+            branch: 'kilo/session',
+          })),
+        },
+      };
+
+      const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+        autoGit,
+      });
+      if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+      if (autoGit) {
+        expect(prepareFrame.spec.roots).toEqual(roots);
+      } else {
+        // A root's `branch` is required by every legacy prepare and attach
+        // frame; the new mode and admission branch are the only dropped parts.
+        expect(prepareFrame.spec.roots).toEqual([
+          {
+            directory: '/workspace/widgets',
+            repoFullName: 'acme/widgets',
+            git: { url: 'https://github.com/acme/widgets.git', platform: 'github' },
+            branch: 'kilo/session',
+            branchMode: 'working',
+          },
+          {
+            directory: '/workspace/gadgets',
+            repoFullName: 'acme/gadgets',
+            git: { url: 'https://github.com/acme/gadgets.git', platform: 'github' },
+            branch: 'main',
+          },
+        ]);
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'keeps push off from becoming a push on a non-capable wrapper: %s',
+    async autoGit => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider);
+      const { wrapper } = await prepareWarmRoute(
+        stub,
+        provider,
+        prepareInput(SESSION),
+        'worktree',
+        {
+          autoGit,
+        }
+      );
+
+      expect(
+        await stub.deliver({
+          sessionId: SESSION,
+          messages: [
+            { ...promptPayload('m1'), finalization: { autoCommit: true, autoPush: false } },
+          ],
+        })
+      ).toBe('sent');
+
+      const frame = await wrapper.nextSkipping(['session.credentials']);
+      if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
+      if (autoGit) {
+        expect(frame.payload.finalization).toEqual({ autoCommit: true, autoPush: false });
+      } else {
+        expect(frame.payload.finalization).toEqual({ autoCommit: false });
+      }
+    }
+  );
+
+  it.each([false, true])(
+    'keeps auto-commit off for an observed branch on a non-capable wrapper: %s',
+    async autoGit => {
+      const provider = createFakeProvider();
+      const stub = await setup(provider);
+      const { wrapper } = await prepareWarmRoute(
+        stub,
+        provider,
+        prepareInput(SESSION, credentialsSource(SESSION), {
+          ...routeSpec(SESSION),
+          branch: 'main',
+          requestedBranch: 'main',
+          branchMode: 'observed',
+        }),
+        'worktree',
+        { autoGit }
+      );
+
+      expect(
+        await stub.deliver({
+          sessionId: SESSION,
+          messages: [{ ...promptPayload('m1'), finalization: { autoCommit: true } }],
+        })
+      ).toBe('sent');
+
+      const frame = await wrapper.nextSkipping(['session.credentials']);
+      if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
+      expect(frame.payload.finalization).toEqual(
+        autoGit ? { autoCommit: true } : { autoCommit: false }
+      );
+    }
+  );
+
+  it('keeps auto-commit for an explicit requested branch on a non-capable wrapper', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider);
+    const { wrapper } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, credentialsSource(SESSION), {
+        ...routeSpec(SESSION),
+        branch: 'main',
+        requestedBranch: 'main',
+      }),
+      'worktree',
+      { autoGit: false }
+    );
+
+    expect(
+      await stub.deliver({
+        sessionId: SESSION,
+        messages: [{ ...promptPayload('m1'), finalization: { autoCommit: true } }],
+      })
+    ).toBe('sent');
+
+    const frame = await wrapper.nextSkipping(['session.credentials']);
+    if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
+    expect(frame.payload.finalization).toEqual({ autoCommit: true });
+  });
+
+  it('keeps auto-commit off when the branch differs from the requested branch without a mode', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider);
+    const { wrapper } = await prepareWarmRoute(
+      stub,
+      provider,
+      prepareInput(SESSION, credentialsSource(SESSION), {
+        ...routeSpec(SESSION),
+        branch: 'feature/switched',
+        requestedBranch: 'main',
+      }),
+      'worktree',
+      { autoGit: false }
+    );
+
+    expect(
+      await stub.deliver({
+        sessionId: SESSION,
+        messages: [{ ...promptPayload('m1'), finalization: { autoCommit: true } }],
+      })
+    ).toBe('sent');
+
+    const frame = await wrapper.nextSkipping(['session.credentials']);
+    if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
+    expect(frame.payload.finalization).toEqual({ autoCommit: false });
   });
 });

@@ -206,7 +206,9 @@ export const sessionAttachPayloadSchema = z
     snapshotIdentity: z.string().min(1).max(512).optional(),
     directory: z.string().min(1).max(1024).optional(),
     branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
+    /** The branch asked for at admission; the auto-commit guard reads it. */
+    requestedBranch: z.string().min(1).max(256).optional(),
+    branchMode: z.enum(['working', 'default', 'observed']).optional(),
     /** Stacked workspace base: the branch the working branch starts from. */
     baseBranch: z.string().min(1).max(256).optional(),
     /** The resolved commit the working branch starts from. */

@@ -808,6 +808,8 @@ const wrapperSocketAttachmentSchema = z.object({
   transferGrants: z.literal(true).optional(),
   previewTunnel: z.literal(true).optional(),
   supportsGitSigning: z.literal(true).optional(),
+  /** The wrapper advertised the automatic-git fields and the outcome branch. */
+  autoGit: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
@@ -836,7 +838,32 @@ async function readStoredOwner(storage: DurableObjectStorage): Promise<string | 
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
+  | 'wrapper_auto_git_unsupported'
   | 'frame_materialization_failed';
+
+/**
+ * Whether a stored route can be on a branch the agent switched to. Without the
+ * automatic-git capability a wrapper receives the observed branch as an
+ * explicit branch and cannot tell it from one the user requested, so its
+ * auto-commit must stay off.
+ */
+function hasObservedBranch(value: {
+  branch?: string;
+  branchMode?: 'working' | 'default' | 'observed';
+  requestedBranch?: string;
+}): boolean {
+  return (
+    value.branchMode === 'observed' ||
+    (value.requestedBranch !== undefined &&
+      value.branch !== undefined &&
+      value.requestedBranch !== value.branch)
+  );
+}
+
+function routeHasObservedBranch(spec: ControlPlaneRouteSpec): boolean {
+  if (hasObservedBranch(spec)) return true;
+  return spec.roots?.some(root => hasObservedBranch(root)) ?? false;
+}
 
 class PrepareFrameMaterializationError extends Error {
   constructor(
@@ -5586,6 +5613,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       attemptId: spec.attemptId,
       directory: payload.directory ?? spec.directory,
       ...(spec.branch === undefined ? {} : { branch: spec.branch }),
+      ...(spec.requestedBranch === undefined ? {} : { requestedBranch: spec.requestedBranch }),
       ...(spec.branchMode === undefined ? {} : { branchMode: spec.branchMode }),
       ...(spec.baseBranch === undefined ? {} : { baseBranch: spec.baseBranch }),
       ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),
@@ -5742,6 +5770,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const prompt = { ...(withNote ?? message) };
       if (prompt.wakeup !== undefined && this.readAttachment(socket)?.cloudWakeups !== true)
         delete prompt.wakeup;
+      // A wrapper without the automatic-git capability rejects `autoPush` and
+      // would publish a commit the user asked to keep local. The same wrapper
+      // receives an observed branch as an explicit branch and could permit an
+      // auto-commit after an agent switch, so keep auto-commit off there too.
+      if (prompt.finalization !== undefined && this.readAttachment(socket)?.autoGit !== true) {
+        const { autoPush, ...finalization } = prompt.finalization;
+        prompt.finalization = {
+          ...finalization,
+          ...(autoPush === false || routeHasObservedBranch(route.spec)
+            ? { autoCommit: false }
+            : {}),
+        };
+      }
       const sent = this.trySendFrame(socket, {
         type: 'session.prompt',
         sessionId: payload.sessionId,
@@ -6793,6 +6834,29 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // support receives it. The same boundary covers session.prepare, session.attach
     // and every repreparation after reconnect or credential renewal.
     if (attachment?.reviewPublication !== true) delete wireSpec.reviewPublicationTarget;
+    // Automatic-git fields are new in strict prepare/attach frames. Without the
+    // capability, keep the wrapper's `working` mode (it predates the feature)
+    // and drop the default/observed modes plus the admission branch used only by
+    // the auto-commit guard. A root keeps its `branch`: every legacy prepare and
+    // attach frame requires one, so dropping it would reject the whole frame.
+    if (attachment?.autoGit !== true) {
+      if (wireSpec.branchMode === 'observed') delete wireSpec.branch;
+      if (wireSpec.branchMode === 'default' || wireSpec.branchMode === 'observed')
+        delete wireSpec.branchMode;
+      delete wireSpec.requestedBranch;
+      if (wireSpec.roots !== undefined) {
+        wireSpec.roots = wireSpec.roots.map(root => {
+          const { branchMode, requestedBranch: _requestedBranch, ...rest } = root;
+          if (branchMode === 'working') return { ...rest, branchMode };
+          // A legacy root requires a `branch`. A default-mode root without one
+          // has no legacy representation, so fail fast instead of sending a
+          // frame the wrapper rejects while the route waits for its deadline.
+          if (rest.branch === undefined)
+            throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
+          return rest;
+        });
+      }
+    }
     // A restored workspace tail runs no commands, so the frame carries none. A
     // non-tail start sends the environment build boundary and start list.
     if (snapshotFrame.workspaceSnapshot !== undefined) {
@@ -7901,12 +7965,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return target.onRoute(notification.payload);
         case 'outcome': {
           // The first RPC argument is the merge-base outcome, byte-for-byte.
-          // The bounded subtype travels as the optional second argument, which
-          // a Session DO from the merge base ignores.
-          const { assistantUnknownSubtype, ...outcome } = notification.payload;
-          return assistantUnknownSubtype === undefined
+          // The bounded subtype and the observed branch travel as the optional
+          // second argument, which a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, branch, branchRepoFullName, ...outcome } =
+            notification.payload;
+          const diagnostic = {
+            ...(assistantUnknownSubtype === undefined ? {} : { assistantUnknownSubtype }),
+            ...(branch === undefined ? {} : { branch }),
+            ...(branchRepoFullName === undefined ? {} : { branchRepoFullName }),
+          };
+          return Object.keys(diagnostic).length === 0
             ? target.onOutcome(outcome)
-            : target.onOutcome(outcome, { assistantUnknownSubtype });
+            : target.onOutcome(outcome, diagnostic);
         }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);
@@ -9938,6 +10008,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.transferGrants ? { transferGrants: true } : {}),
       ...(frame.previewTunnel ? { previewTunnel: true } : {}),
       ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
+      ...(frame.autoGit ? { autoGit: true } : {}),
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
@@ -9966,6 +10037,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
       ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
       ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
+      ...(frame.autoGit ? { autoGit: true } : {}),
     });
     if (frame.processes !== undefined) {
       const reconciliation = reconcileSandboxProcesses(

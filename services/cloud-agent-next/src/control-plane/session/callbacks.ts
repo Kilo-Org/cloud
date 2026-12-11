@@ -171,7 +171,13 @@ function redactCallbackTargetUrl(callbackUrl: string): string {
 }
 
 export function lastSeenBranch(metadata: SessionMetadata): string | undefined {
-  return metadata.repository?.upstreamBranch ?? metadata.workspace?.branchName;
+  // The observed branch wins once the agent switches; the requested upstream
+  // branch only names what the user asked for at admission.
+  return (
+    metadata.workspace?.observedBranchName ??
+    metadata.workspace?.branchName ??
+    metadata.repository?.upstreamBranch
+  );
 }
 
 export function createMessageCallbacks(

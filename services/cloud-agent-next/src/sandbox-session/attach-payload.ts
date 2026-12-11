@@ -69,11 +69,19 @@ export function buildSessionAttachPayload(
       metadata.identity.sessionId
     );
   const git = gitFromMetadata(metadata);
-  const branch = metadata.workspace?.branchName ?? metadata.repository?.upstreamBranch;
+  const observedBranch = metadata.workspace?.observedBranchName;
+  const requestedBranch = metadata.repository?.upstreamBranch;
+  const branch = observedBranch ?? metadata.workspace?.branchName ?? requestedBranch;
   const branchMode =
-    branch && metadata.workspace?.branchName === branch && !metadata.repository?.upstreamBranch
-      ? 'working'
-      : undefined;
+    observedBranch !== undefined && branch === observedBranch
+      ? ('observed' as const)
+      : branch === undefined
+        ? metadata.finalization?.autoBranch === false
+          ? ('default' as const)
+          : undefined
+        : metadata.workspace?.branchName === branch && requestedBranch === undefined
+          ? ('working' as const)
+          : undefined;
   const profile = readProfileBundle(metadata);
   const readOnlyBitbucketReview = isReadOnlyBitbucketReview(metadata);
   validateControlSessionOptions(metadata);
@@ -85,6 +93,7 @@ export function buildSessionAttachPayload(
   return {
     directory,
     ...(branch ? { branch } : {}),
+    ...(requestedBranch === undefined ? {} : { requestedBranch }),
     ...(branchMode ? { branchMode } : {}),
     ...(metadata.repository?.baseBranch === undefined
       ? {}

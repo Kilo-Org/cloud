@@ -77,6 +77,9 @@ type CompletionInput = {
   interruptAndFinalize(client: Harness, nativeRuntimeId: string): void;
   autoCommit: (client: Harness, signal: AbortSignal) => Promise<void>;
   condense: (client: Harness, signal: AbortSignal) => Promise<void>;
+  /** Reads the branch the agent left checked out; it never throws. */
+  observeBranch(): Promise<{ branch: string; repoFullName?: string } | undefined>;
+  observedBranch(branch: { branch: string; repoFullName?: string }): void;
   finalizing(): void;
   log(message: string): void;
   warn(message: string): void;
@@ -382,6 +385,10 @@ export function createTurnCompletion(input: CompletionInput) {
         if (turn.publication?.recover()) continue;
         if (!isCurrent(turn, request)) continue;
         input.finalizing();
+        const observed = await input.observeBranch();
+        // A follow-up accepted during the read invalidated this completion.
+        if (!isCurrent(turn, request)) continue;
+        if (observed !== undefined) input.observedBranch(observed);
         if (
           ownsNativeClient(turn, request) &&
           turn.prompts.some(entry => entry.payload.finalization?.autoCommit)

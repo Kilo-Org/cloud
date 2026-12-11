@@ -199,6 +199,11 @@ export type ControlPlaneConnection = {
    * so a `session.failed` may carry the git classifier's closed evidence.
    */
   supportsGitFailureEvidence(): boolean;
+  /**
+   * True when the welcome echoed the wrapper's `autoGit` capability, so the
+   * automatic-git fields and the outcome branch may be sent.
+   */
+  supportsAutoGit(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
   sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
@@ -270,6 +275,7 @@ export function createControlPlaneConnection(
   let sandboxV1Supported = false;
   let assistantOutcomeSubtypeSupported = false;
   let gitFailureEvidenceSupported = false;
+  let autoGitSupported = false;
   const outbox: OutboxEntry[] = [];
   let outboxBytes = 0;
   let droppedEvents = 0;
@@ -325,30 +331,32 @@ export function createControlPlaneConnection(
         if (removed.kind === 'event') droppedEvents += 1;
       }
     }
-    const outcome =
-      frame.type === 'session.outcome' && frame.assistantUnknownSubtype !== undefined
-        ? frame
-        : undefined;
+    const outcome = frame.type === 'session.outcome' ? frame : undefined;
     outbox.push({ serialized, bytes, kind, ...(outcome === undefined ? {} : { outcome }) });
     outboxBytes += bytes;
   }
 
   /**
-   * One frame serialized for the receiving connection. The bounded native
-   * subtype is dropped when the connection's welcome did not echo the
-   * capability, so an old Worker's strict outcome parser never rejects the
-   * frame. Every other frame is unchanged.
+   * One frame serialized for the receiving connection. An outcome keeps only the
+   * fields the welcome echoed: the bounded native subtype needs
+   * `assistantOutcomeSubtype`, and the observed branch needs `autoGit`. An old
+   * Worker's strict parser therefore never rejects the frame. Every other frame
+   * is unchanged.
    */
   function serializeForCapability(frame: ControlPlaneWrapperFrame): string {
-    if (
-      assistantOutcomeSubtypeSupported ||
-      frame.type !== 'session.outcome' ||
-      frame.assistantUnknownSubtype === undefined
-    )
-      return JSON.stringify(frame);
-    const withoutSubtype = { ...frame };
-    delete withoutSubtype.assistantUnknownSubtype;
-    return JSON.stringify(withoutSubtype);
+    if (frame.type !== 'session.outcome') return JSON.stringify(frame);
+    const subtypeSupported =
+      assistantOutcomeSubtypeSupported || frame.assistantUnknownSubtype === undefined;
+    const branchSupported =
+      autoGitSupported || (frame.branch === undefined && frame.branchRepoFullName === undefined);
+    if (subtypeSupported && branchSupported) return JSON.stringify(frame);
+    const withoutUnsupported = { ...frame };
+    if (!subtypeSupported) delete withoutUnsupported.assistantUnknownSubtype;
+    if (!branchSupported) {
+      delete withoutUnsupported.branch;
+      delete withoutUnsupported.branchRepoFullName;
+    }
+    return JSON.stringify(withoutUnsupported);
   }
 
   function write(target: WebSocket, serialized: string): boolean {
@@ -378,7 +386,7 @@ export function createControlPlaneConnection(
       const entry = outbox[0];
       if (!entry) break;
       const serialized =
-        entry.outcome === undefined || assistantOutcomeSubtypeSupported
+        entry.outcome === undefined || (assistantOutcomeSubtypeSupported && autoGitSupported)
           ? entry.serialized
           : serializeForCapability(entry.outcome);
       if (!write(target, serialized)) return false;
@@ -485,6 +493,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     const previous = socket;
     socket = null;
     phase = 'idle';
@@ -511,6 +520,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     if (phase === 'closed') return;
     if (wasConnected) reportDisconnectEpisode('closed');
     else if (wasConnecting) reportDisconnectEpisode('connect_attempt');
@@ -553,6 +563,7 @@ export function createControlPlaneConnection(
       sandboxV1Supported = frame.sandboxV1 === true;
       assistantOutcomeSubtypeSupported = frame.assistantOutcomeSubtype === true;
       gitFailureEvidenceSupported = frame.gitFailureEvidence === true;
+      autoGitSupported = frame.autoGit === true;
       // The capability decides how a buffered outcome is replayed, so it must be
       // current before the outbox flush.
       if (!flushOutbox(target)) return;
@@ -589,6 +600,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
@@ -648,6 +660,7 @@ export function createControlPlaneConnection(
           redactsNamedSecrets: true,
           assistantOutcomeSubtype: true,
           gitFailureEvidence: true,
+          autoGit: true,
           installsSkillsSh: true,
           startCommands: true,
           worktreeGit: true,
@@ -714,6 +727,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -738,6 +752,7 @@ export function createControlPlaneConnection(
     supportsSandboxV1: () => sandboxV1Supported,
     supportsAssistantOutcomeSubtype: () => assistantOutcomeSubtypeSupported,
     supportsGitFailureEvidence: () => gitFailureEvidenceSupported,
+    supportsAutoGit: () => autoGitSupported,
     start,
     send,
     sendWakeupRequest,

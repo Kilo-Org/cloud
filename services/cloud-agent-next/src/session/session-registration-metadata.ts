@@ -196,7 +196,7 @@ function environmentReferenceFromRegistration(
     GroupedRegisterSessionInput,
     'environment' | 'repository' | 'requestedEnvironmentRepositories'
   >,
-  generatedBranch: string
+  generatedBranch: string | undefined
 ):
   | { ok: true; reference: SessionMetadata['environment'] | undefined }
   | { ok: false; error: string } {
@@ -249,15 +249,26 @@ export async function buildSessionMetadataFromRegistration(
   }
 
   const generatedBranch = input.generatedBranch;
-  const environment = environmentReferenceFromRegistration(input, generatedBranch);
+  // The generated branch is the session's own branch. Turning automatic branch
+  // creation off keeps an explicit webhook/API branch, a stacked base that
+  // still needs its working branch, or a hosted multi-repository workspace
+  // (whose metadata requires its generated branch), and otherwise leaves the
+  // checkout on the repository default branch.
+  const usesGeneratedBranch =
+    input.finalization?.autoBranch !== false ||
+    repository?.baseBranch !== undefined ||
+    input.hostedGitHubRepositories !== undefined;
+  const sessionGeneratedBranch = usesGeneratedBranch ? generatedBranch : undefined;
+  const environment = environmentReferenceFromRegistration(input, sessionGeneratedBranch);
   if (!environment.ok) return environment;
 
   const initialMessage = initialMessageFromRegistration(input.message);
-  const branchName = repository?.upstreamBranch ?? generatedBranch;
+  const branchName =
+    repository?.upstreamBranch ?? (usesGeneratedBranch ? generatedBranch : undefined);
   const appendSystemPrompt = withStackedWorkspaceInstruction(
     input.agent.appendSystemPrompt,
     repository?.baseBranch,
-    branchName
+    branchName ?? generatedBranch
   );
   const metadata: SessionMetadata = {
     metadataSchemaVersion: 2,
@@ -290,8 +301,9 @@ export async function buildSessionMetadataFromRegistration(
       ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
       sandboxProvider: input.workspace?.sandboxProvider ?? 'cloudflare',
       branchName,
-      ...(environment.reference?.repositories || input.hostedGitHubRepositories
-        ? { generatedBranchName: generatedBranch }
+      ...((environment.reference?.repositories || input.hostedGitHubRepositories) &&
+      sessionGeneratedBranch !== undefined
+        ? { generatedBranchName: sessionGeneratedBranch }
         : {}),
     },
     lifecycle: {

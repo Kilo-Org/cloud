@@ -232,7 +232,7 @@ function routeSpec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlane
 }
 
 type FinalizationExtra = {
-  finalization?: { autoCommit?: boolean; condenseOnComplete?: boolean };
+  finalization?: { autoCommit?: boolean; autoPush?: boolean; condenseOnComplete?: boolean };
 };
 
 function promptPayload(
@@ -286,6 +286,7 @@ function createHarness(
     clientThrowsWhileRestarting?: boolean;
     runCondense?: TurnManagerDeps['runCondense'];
     runAutoCommit?: TurnManagerDeps['runAutoCommit'];
+    readCurrentBranch?: (directory: string) => Promise<string>;
     flushArtifacts?: () => void;
     materializeAttachments?: (
       message: { prompt?: string; parts?: unknown[] },
@@ -345,6 +346,9 @@ function createHarness(
     runCondense:
       options.runCondense ?? (async () => ({ wasAborted: false, success: true }) as never),
     runAutoCommit: options.runAutoCommit ?? ((async () => ({ success: true })) as never),
+    ...(options.readCurrentBranch === undefined
+      ? {}
+      : { readCurrentBranch: options.readCurrentBranch }),
   });
 
   function observeDispatch(id: string, key?: string): void {
@@ -3132,9 +3136,10 @@ describe('turn finalization', () => {
       secretEnvKeys?: unknown;
       signal?: AbortSignal;
       messageId?: string;
+      autoPush?: boolean;
     }> = [];
     const h = createHarness({
-      runAutoCommit: (async (opts: { env?: unknown; signal?: AbortSignal }) => {
+      runAutoCommit: (async (opts: { env?: unknown; signal?: AbortSignal; autoPush?: boolean }) => {
         autoCommitCalls.push(opts);
         return new Promise(() => undefined);
       }) as never,
@@ -3142,16 +3147,152 @@ describe('turn finalization', () => {
     const spec = routeSpec({ secretEnvKeys: ['DATABASE_URL'] });
     h.registerRoute(spec);
     h.setEnv(spec, { FOO: 'bar', DATABASE_URL: 'db-secret' });
-    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    h.manager.submit(
+      SESSION_ID,
+      promptPayload('m1', { finalization: { autoCommit: true, autoPush: false } })
+    );
     await settle();
     h.manager.observeKiloEvent(completedKiloTurn());
     await settle();
     expect(autoCommitCalls).toHaveLength(1);
     expect(autoCommitCalls[0].messageId).toBe('m1');
+    expect(autoCommitCalls[0].autoPush).toBe(false);
     expect(autoCommitCalls[0].env).toEqual({ FOO: 'bar', DATABASE_URL: 'db-secret' });
     expect(autoCommitCalls[0].secretEnvKeys).toEqual(['DATABASE_URL']);
     h.manager.abort(SESSION_ID);
     expect(autoCommitCalls[0].signal?.aborted).toBe(true);
+  });
+});
+
+describe('branch observation', () => {
+  it('reports the current branch on a completed turn even when auto-commit is off', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/switched';
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: false } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual([spec.directory]);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      type: 'session.outcome',
+      status: 'completed',
+      branch: 'feature/switched',
+    });
+  });
+
+  it('observes the launch repository when an environment lists it second', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/launch';
+      },
+    });
+    const spec = routeSpec({
+      directory: '/workspace',
+      git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+      roots: [
+        {
+          directory: '/workspace/other',
+          repoFullName: 'acme/other',
+          git: { url: 'https://github.com/acme/other.git', platform: 'github' },
+          branch: 'feature/other',
+        },
+        {
+          directory: '/workspace/launch',
+          repoFullName: 'acme/launch',
+          git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+          branchMode: 'working',
+        },
+      ],
+    });
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual(['/workspace/launch']);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      branch: 'feature/launch',
+      branchRepoFullName: 'acme/launch',
+    });
+  });
+
+  it('does not settle the turn when a follow-up arrives during the branch read', async () => {
+    const read = Promise.withResolvers<string>();
+    const calls: string[] = [];
+    const h = createHarness({
+      nativeDrain: false,
+      readCurrentBranch: async directory => {
+        calls.push(directory);
+        return read.promise;
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(calls).toEqual([DIRECTORY]);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    read.resolve('feature/switched');
+    await settle();
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    const outcomes = h.frames.filter(frame => frame.type === 'session.outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+
+  it('does not auto-commit from a native branch read invalidated by a follow-up', async () => {
+    const firstRead = Promise.withResolvers<string>();
+    let reads = 0;
+    const commits: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async () => {
+        reads += 1;
+        return reads === 1 ? firstRead.promise : 'feature/follow-up';
+      },
+      runAutoCommit: (async () => {
+        commits.push('commit');
+        return { success: true };
+      }) as never,
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(reads).toBe(1);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2', { finalization: { autoCommit: true } }));
+    await settle();
+    firstRead.resolve('feature/stale');
+    await settle();
+
+    expect(commits).toEqual([]);
+    expect(outcomeFrames(h.frames)).toHaveLength(0);
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(commits).toHaveLength(1);
+    const outcomes = outcomeFrames(h.frames);
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
   });
 });
 

@@ -106,6 +106,7 @@ describe('ModelContextLimitsSection', () => {
       contextAllocation: null,
       builtinAgents: {},
       modelContextLimits: limits,
+      autoGit: { autoCommit: true, autoPush: true, autoBranch: true },
       repositories: [],
       capabilities: null,
       capabilitiesByPlatform: { github: null, gitlab: null },

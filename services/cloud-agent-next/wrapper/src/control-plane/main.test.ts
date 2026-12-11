@@ -64,6 +64,7 @@ function createFakeConnection(): {
       supportsSandboxV1: () => false,
       supportsAssistantOutcomeSubtype: () => false,
       supportsGitFailureEvidence: () => false,
+      supportsAutoGit: () => false,
       start: () => {
         started += 1;
       },

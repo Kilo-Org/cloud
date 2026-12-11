@@ -179,6 +179,25 @@ describe('publishCloudAgentSessionStatus', () => {
     }
   );
 
+  it('forwards an observed branch as a metadata change beside the status', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionStatus({ ...input, gitBranch: 'feature/switched' });
+    expect(applyMetadataChanges).toHaveBeenCalledWith(
+      env,
+      input.kiloUserId,
+      input.sessionId,
+      new Map([
+        ['status', 'busy'],
+        ['statusOccurredAt', input.occurredAt],
+        ['statusTransitionId', input.transitionId],
+        ['gitBranch', 'feature/switched'],
+      ]),
+      ctx,
+      input.cloudAgentSessionId,
+      { rename: undefined, liveSummary: undefined }
+    );
+  });
+
   it.each([
     { status: 'invented' },
     { transitionId: 'invalid' },

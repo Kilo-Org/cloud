@@ -115,7 +115,7 @@ export async function GET(request: NextRequest): Promise<Response> {
 
   switch (outcome.kind) {
     case 'signed_in': {
-      const [credential] = cookieValues(outcome.setCookies[0] ?? null, setup.cookies.session);
+      const credential = outcome.credential;
       const generation = crypto.randomUUID();
       const priorHandles = outcome.priorHandlesToEnd ?? [];
       let setCookies: readonly string[] | null = null;
@@ -193,7 +193,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         location: outcome.location,
         setCookies: [
           ...setCookies,
-          ...outcome.setCookies.slice(1),
+          ...outcome.setCookies,
           ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]

@@ -16,8 +16,6 @@ import { writeSessionAudit } from './session-audit';
 import { acceptClientAssertion, byteaParameter, subjectNotRevoked } from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
 
-const clock = z.object({ at: z.string() });
-
 export function currentHandleSession(row: typeof browserSessions.$inferSelect): WebSession {
   const current = z
     .object({
@@ -41,11 +39,13 @@ export function currentHandleSession(row: typeof browserSessions.$inferSelect): 
   };
 }
 
-async function tokenDetails(tx: UtsDb, row: typeof browserSessions.$inferSelect, scopes: string[]) {
+async function tokenDetails(
+  row: typeof browserSessions.$inferSelect,
+  scopes: string[],
+  at: string
+) {
   const session = currentHandleSession(row);
-  const mintTime = new Date(
-    clock.parse((await tx.execute(sql`SELECT now()::text AS at`)).rows[0]).at
-  );
+  const mintTime = new Date(at);
   const tokenIds = scopes.map(() => crypto.randomUUID());
   const lifetime = scopes.map(accessTokenLifetimeSeconds);
   const cap = Math.max(
@@ -166,8 +166,18 @@ export async function exchangeWebCode(
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   if (needsPerSessionMint(chosen.scopes, utsScopeEntry)) return { outcome: 'invalid_scope' };
   if (code.orgId !== null) await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
-  const [session] = await tx
-    .select()
+  // A step-up that completed after this code was issued already moved the session's proof
+  // forward. Exchanging the older code would mint a token from the stale proof, so the code is
+  // refused before it is consumed or the stepped-up handle is rotated; its timestamp and its
+  // methods stay one pair. Postgres compares both sides, so neither loses its microseconds to a
+  // JavaScript `Date`. The same lock statement carries the transaction clock the mint uses, so a
+  // second `SELECT now()` is unnecessary.
+  const [locked] = await tx
+    .select({
+      session: browserSessions,
+      at: sql<string>`now()::text`,
+      handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
+    })
     .from(browserSessions)
     .where(
       and(
@@ -181,19 +191,9 @@ export async function exchangeWebCode(
       )
     )
     .for('update');
-  if (!session) return { outcome: 'invalid_grant' };
-  // A step-up that completed after this code was issued already moved the session's proof
-  // forward. Exchanging the older code would mint a token from the stale proof, so the code is
-  // refused before it is consumed or the stepped-up handle is rotated; its timestamp and its
-  // methods stay one pair. Postgres compares both sides, so neither loses its microseconds to a
-  // JavaScript `Date`.
-  const [proof] = await tx
-    .select({
-      handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
-    })
-    .from(browserSessions)
-    .where(eq(browserSessions.id, session.id));
-  if (proof?.handleNewerThanCode === true) return { outcome: 'invalid_grant' };
+  if (!locked) return { outcome: 'invalid_grant' };
+  const session = locked.session;
+  if (locked.handleNewerThanCode) return { outcome: 'invalid_grant' };
   // The code, its session and its proof are valid here, so a prepared hold that masks an
   // otherwise active account answers its own retryable refusal and the code stays unconsumed: the
   // same callback completes once the hold aborts. Every invalid, expired, spent or revoked input
@@ -208,7 +208,6 @@ export async function exchangeWebCode(
   const standing = await accountStanding(tx, code.accountId);
   if (standing === 'held') return { outcome: 'account_held' };
   if (standing !== 'active') return { outcome: 'invalid_grant' };
-  if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {
     const [step] = await tx
@@ -248,7 +247,7 @@ export async function exchangeWebCode(
       .returning();
     live = updated;
   }
-  const { attributes, minted } = await tokenDetails(tx, live, chosen.scopes);
+  const { attributes, minted } = await tokenDetails(live, chosen.scopes, locked.at);
   await writeSessionAudit(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.token.issued',

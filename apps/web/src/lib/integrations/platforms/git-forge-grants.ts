@@ -23,7 +23,7 @@ import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -108,7 +108,7 @@ export async function createGitForgeGrant(
   userId: string,
   request: { scopes: string[]; org?: string }
 ): Promise<GitForgeGrantCreation> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (!setup) return { kind: 'unavailable' };
   if (headers.has('authorization')) return { kind: 'denied' };
   const selected = await readBrowserAuthority(

@@ -1,6 +1,6 @@
 import 'server-only';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { web_browser_authorities, web_browser_continuations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -143,14 +143,19 @@ export async function reconcileBrowserSessionRetirements(
       .orderBy(sql`${web_browser_continuations.facts}->>'retryAt'`)
       .limit(generation === undefined ? MAX_PENDING_PER_RUN : 1)
       .for('update', { skipLocked: true });
-    const retryAt = new Date(now + RETIREMENT_LEASE_MS).toISOString();
-    for (const { id } of candidates) {
+    if (candidates.length > 0) {
+      const retryAt = new Date(now + RETIREMENT_LEASE_MS).toISOString();
       await tx
         .update(web_browser_continuations)
         .set({
           facts: sql`jsonb_set(${web_browser_continuations.facts}, '{retryAt}', to_jsonb(${retryAt}::text))`,
         })
-        .where(eq(web_browser_continuations.proof_hash, id));
+        .where(
+          inArray(
+            web_browser_continuations.proof_hash,
+            candidates.map(candidate => candidate.id)
+          )
+        );
     }
     return candidates;
   });

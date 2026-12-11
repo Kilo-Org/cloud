@@ -10,7 +10,7 @@ import {
 import { NEXTAUTH_URL, USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -93,7 +93,7 @@ async function mintBrowserExportAssertion(
   ) {
     return null;
   }
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (
     setup === null ||
     worker.origin !== resourceOriginOf(setup.environment, USER_DATA_EXPORT_AUDIENCE) ||

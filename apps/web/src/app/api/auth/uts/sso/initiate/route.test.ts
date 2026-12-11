@@ -12,7 +12,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   return {
     ...actual,
     browserReservationIsLive: jest.fn(),
-    createBrowserBinding: jest.fn(),
+    createBrowserBindingWithAuthority: jest.fn(),
     readBrowserAuthority: jest.fn(),
     recoverBrowserAuthority: jest.fn(),
     staleBrowserAuthorityCookies: jest.fn(),
@@ -32,7 +32,7 @@ import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   browserReservationIsLive,
-  createBrowserBinding,
+  createBrowserBindingWithAuthority,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -45,7 +45,7 @@ import { GET } from './route';
 const state = jest.mocked(getBrowserSessionState);
 const authorityRead = jest.mocked(readBrowserAuthority);
 const staleCookies = jest.mocked(staleBrowserAuthorityCookies);
-const binding = jest.mocked(createBrowserBinding);
+const binding = jest.mocked(createBrowserBindingWithAuthority);
 const reservationLive = jest.mocked(browserReservationIsLive);
 const recover = jest.mocked(recoverBrowserAuthority);
 const store = jest.mocked(storeBrowserContinuation);
@@ -103,7 +103,10 @@ beforeEach(() => {
   staleCookies.mockReset();
   staleCookies.mockReturnValue([]);
   binding.mockReset();
-  binding.mockResolvedValue('kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax');
+  binding.mockResolvedValue({
+    authority: AUTHORITY,
+    cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
+  });
   reservationLive.mockReset();
   reservationLive.mockReturnValue(false);
   recover.mockReset();
@@ -197,17 +200,23 @@ describe('a signed-out browser', () => {
     expect(response.headers.getSetCookie()).toContain('kilo-web-authority-new=credential; Path=/');
   });
 
-  test('mints a browser binding first when the browser is unbound', async () => {
+  test('mints a browser binding and starts the same request when the browser is unbound', async () => {
     authorityRead.mockResolvedValue({ kind: 'unbound' });
     const response = await GET(initiate());
     expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe(
-      `${APP}/api/auth/uts/sso/initiate?connection_id=${CONNECTION}`
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.origin).toBe(ISSUER);
+    expect(location.pathname).toBe('/authorize');
+    expect(location.searchParams.get('connection_id')).toBe(CONNECTION);
+    const cookies = response.headers.getSetCookie();
+    expect(cookies[0]).toMatch(/^kilo-web-tx-/);
+    expect(cookies[1]).toBe('kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax');
+    expect(store).toHaveBeenCalledWith(
+      location.searchParams.get('state'),
+      AUTHORITY,
+      { kind: 'uts_start' },
+      600
     );
-    expect(response.headers.getSetCookie()).toEqual([
-      'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
-    ]);
-    expect(store).not.toHaveBeenCalled();
   });
 
   test('never starts a transaction while another tab holds a live reservation', async () => {
@@ -330,6 +339,32 @@ describe('another origin', () => {
   });
 });
 
+describe('Fetch Metadata', () => {
+  test('admits a cross-site WorkOS document navigation', async () => {
+    const response = await GET(
+      initiate(undefined, {
+        headers: { 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate' },
+      })
+    );
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location') ?? '').origin).toBe(ISSUER);
+  });
+
+  test('refuses an explicit subresource request before it writes anything', async () => {
+    const response = await GET(
+      initiate(undefined, {
+        headers: { 'sec-fetch-dest': 'image', 'sec-fetch-mode': 'no-cors' },
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(state).not.toHaveBeenCalled();
+    expect(authorityRead).not.toHaveBeenCalled();
+    expect(binding).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
+  });
+});
+
 describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
@@ -377,7 +412,7 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     });
   });
 
-  test('skips forwarding on unbound/signed-in/off paths and fails open on 404', async () => {
+  test('forwards on unbound start, skips on signed-in/off paths, and fails open on 404', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async input => {
       const url =
@@ -392,18 +427,21 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
 
     process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
-    await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
-    expect(calls).toHaveLength(0);
+    const unboundStart = await GET(
+      initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } })
+    );
+    expect(unboundStart.status).toBe(303);
+    expect(calls).toHaveLength(1);
 
     signedIn('uts');
     await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
 
     state.mockResolvedValue({ status: 'signed_out' });
     const failedOpen = await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
     expect(failedOpen.status).toBe(303);
     expect(new URL(failedOpen.headers.get('location') ?? '').origin).toBe(ISSUER);
     expect(failedOpen.headers.getSetCookie().length).toBeGreaterThan(0);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 });

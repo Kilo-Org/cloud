@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { controlPersonalRuntime } from './personal-runtime-control';
 
 const mockMint = jest.fn();
+const mockRequestMint = jest.fn();
 const mockSetup = jest.fn();
 const mockReadAuthority = jest.fn();
 
@@ -15,8 +16,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: (...args: unknown[]) => mockSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockSetup(...args),
+  mintFromRequestSession: (...args: unknown[]) => mockRequestMint(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
 }));
 
@@ -25,11 +29,18 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-worktree-owner' } as User;
 const webSessionId = randomUUID();
 const handle = 'A'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: randomUUID(),
+  reservationLive: false,
+};
 const ctx = {
   user,
   webSessionId,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
+  utsBrowserSession: browserSession,
 };
 const input = {
   worktreeId: 'worktree_84e4feae-4ad1-417d-8174-d733b7452a2f',
@@ -64,7 +75,15 @@ beforeEach(() => {
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
-    authority: { family: 'uts', user_id: user.id },
+    authority: {
+      family: 'uts',
+      user_id: user.id,
+      generation: browserSession.generation,
+      reservation_hash: null,
+      reservation_action: null,
+      reservation_expires_at: null,
+      reservation_rotated: false,
+    },
     credential: `${handle}.none`,
   });
 });
@@ -73,7 +92,12 @@ afterEach(() => jest.restoreAllMocks());
 
 it('sends one guarded POST to the canonical audience with no internal key or cookie', async () => {
   const token = await tokenWith();
-  mockMint.mockResolvedValue({ kind: 'ok', value: token });
+  mockRequestMint.mockResolvedValue({
+    kind: 'issued',
+    token,
+    expiresAt: new Date((browserSession.expiresAt - 60) * 1000).toISOString(),
+    sessionDeadline: browserSession.expiresAt,
+  });
   const data = {
     success: true,
     deletedSessionIds: [input.onlyIfSoleSessionId],
@@ -90,18 +114,71 @@ it('sends one guarded POST to the canonical audience with no internal key or coo
     return Response.json({ result: { data } });
   });
   await expect(deleteScopedSoleWorktree(ctx, input)).resolves.toEqual(data);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockRequestMint).toHaveBeenCalledWith({
+    session: browserSession,
+    userId: user.id,
+    webSessionId,
+    target: { scope },
+    setup: expect.objectContaining({ environment: 'development' }),
+  });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it('refuses an ended browser session without sending a request', async () => {
+  mockRequestMint.mockResolvedValue({ kind: 'invalid_session' });
+  const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  await expect(deleteScopedSoleWorktree(ctx, input)).rejects.toMatchObject({
+    code: 'UNAUTHORIZED',
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it.each([
-  { scope: 'cloud-agent-next:sessions.read' },
-  { sid: randomUUID() },
-  { sub: 'wrong-user' },
-  { org: randomUUID() },
-  { act: { sub: 'workload' } },
-])('sends no request for mismatched mint claims %j', async overrides => {
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith(overrides) });
+  [
+    'an ended authority',
+    {
+      kind: 'ended',
+      authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+    },
+  ],
+  [
+    'another generation',
+    {
+      kind: 'current',
+      authority: { family: 'uts', user_id: user.id, generation: randomUUID() },
+      credential: `${handle}.none`,
+    },
+  ],
+  [
+    'another handle',
+    {
+      kind: 'current',
+      authority: { family: 'uts', user_id: user.id, generation: browserSession.generation },
+      credential: `${'B'.repeat(43)}.none`,
+    },
+  ],
+] as const)('refuses %s before the mint', async (_name, authority) => {
+  mockReadAuthority.mockResolvedValue(authority);
+
+  await expect(deleteScopedSoleWorktree(ctx, input)).rejects.toMatchObject({
+    code: 'UNAUTHORIZED',
+  });
+  expect(mockRequestMint).not.toHaveBeenCalled();
+});
+
+it('refuses a binding another pepper rotated before the mint', async () => {
+  await expect(
+    deleteScopedSoleWorktree({ ...ctx, webSessionPepper: 'changed' }, input)
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(mockRequestMint).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an unavailable mint', { kind: 'refused', reason: 'unavailable' }],
+  ['a denied mint', { kind: 'refused', reason: 'denied' }],
+  ['a retryable mint', { kind: 'retryable', retryAfterSeconds: 3 }],
+] as const)('answers %s as unavailable', async (_, outcome) => {
+  mockRequestMint.mockResolvedValue(outcome);
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
   await expect(deleteScopedSoleWorktree(ctx, input)).rejects.toMatchObject({
     code: 'SERVICE_UNAVAILABLE',
@@ -109,13 +186,14 @@ it.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('refuses a stale browser binding before minting', async () => {
+it('refuses a request that carries an Authorization bearer', async () => {
   await expect(
-    deleteScopedSoleWorktree({ ...ctx, webSessionPepper: 'changed' }, input)
-  ).rejects.toMatchObject({
-    code: 'UNAUTHORIZED',
-  });
-  expect(mockMint).not.toHaveBeenCalled();
+    deleteScopedSoleWorktree(
+      { ...ctx, headersList: new Headers({ authorization: 'Bearer x' }) },
+      input
+    )
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(mockRequestMint).not.toHaveBeenCalled();
 });
 
 describe('personal runtime control transport', () => {

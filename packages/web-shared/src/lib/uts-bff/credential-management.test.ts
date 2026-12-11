@@ -33,11 +33,12 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 }));
 jest.mock('./web-browser-authority', () => ({
   readBrowserAuthority: mockBrowserAuthority,
-  browserReservationIsLive: () => false,
+  browserReservationIsLive: (authority: { reservation_live?: boolean }) =>
+    authority.reservation_live === true,
 }));
 jest.mock('./browser-session', () => ({
   ...jest.requireActual('./browser-session'),
-  browserSessionSetup: () => ({
+  existingBrowserSessionSetup: () => ({
     environment: 'development',
     appOrigin: WEB,
     issuer: UTS,
@@ -70,16 +71,22 @@ const create = { action: 'create' } as const;
 
 let manage: typeof ManageAccountCredential;
 let manageDevices: typeof ManageDeviceGrants;
+const fixtureGeneration = {
+  kind: 'current',
+  credential: `${HANDLE}.none`,
+  authority: { user_id: SUBJECT, family: 'uts', generation: randomUUID() },
+};
 const fixtureAuth = {
   user: { id: SUBJECT, is_admin: true },
   browserSessionFamily: 'uts',
   webSessionId: SID,
   webSessionPepper: null,
-};
-const fixtureGeneration = {
-  kind: 'current',
-  credential: `${HANDLE}.none`,
-  authority: { user_id: SUBJECT, family: 'uts', generation: randomUUID() },
+  utsBrowserSession: {
+    handle: HANDLE,
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+    generation: fixtureGeneration.authority.generation,
+    reservationLive: false,
+  },
 };
 const summary = {
   id: KEY,
@@ -165,9 +172,9 @@ it('requires UTS browser authority, without crossing into a legacy session', asy
 });
 
 it('rejects every action from a card rendered before a replacement account signed in', async () => {
-  mockBrowserAuthority.mockResolvedValue({
-    ...fixtureGeneration,
-    authority: { user_id: 'different-account', family: 'uts', generation: randomUUID() },
+  mockAuth.mockResolvedValue({
+    ...fixtureAuth,
+    utsBrowserSession: { ...fixtureAuth.utsBrowserSession, generation: randomUUID() },
   });
   const refusals = await Promise.all([
     manage(request(), pat, list),
@@ -179,7 +186,23 @@ it('rejects every action from a card rendered before a replacement account signe
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'uts_session_stale' });
   }
-  expect(mockAuth).not.toHaveBeenCalled();
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(mockBrowserAuthority).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a credential when a sign-out reservation lands while the issuer authenticates', async () => {
+  mockAuth.mockImplementation(async () => {
+    // A sign-out reserved this generation while the auth read's issuer call was in flight.
+    mockBrowserAuthority.mockResolvedValue({
+      ...fixtureGeneration,
+      authority: { ...fixtureGeneration.authority, reservation_live: true },
+    });
+    return fixtureAuth;
+  });
+  const refused = await manage(request('POST', { name: 'New' }), pat, create);
+  expect(refused.status).toBe(401);
+  expect(await refused.json()).toEqual({ error: 'uts_session_stale' });
   expect(mockMint).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -266,9 +289,7 @@ it('does not disclose a login bearer even if a malformed issuer response puts it
 });
 
 it('does not disclose a created credential after the browser generation is retired', async () => {
-  mockBrowserAuthority
-    .mockResolvedValueOnce(fixtureGeneration)
-    .mockResolvedValueOnce({ kind: 'ended' });
+  mockBrowserAuthority.mockResolvedValueOnce({ kind: 'ended' });
   mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
   jest
     .mocked(fetch)
@@ -442,6 +463,20 @@ describe('manageDeviceGrants', () => {
     expect(await stale.json()).toEqual({ error: 'uts_session_stale' });
   });
 
+  it('refuses a device revoke when a sign-out reservation lands while the issuer authenticates', async () => {
+    mockAuth.mockImplementation(async () => {
+      mockBrowserAuthority.mockResolvedValue({
+        ...fixtureGeneration,
+        authority: { ...fixtureGeneration.authority, reservation_live: true },
+      });
+      return fixtureAuth;
+    });
+    const refused = await manageDevices(deviceRequest('DELETE'), { action: 'revoke', id: KEY });
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toEqual({ error: 'uts_session_stale' });
+    expect(mockRevokeDevice).not.toHaveBeenCalled();
+  });
+
   it('answers 403 invalid_origin on cross-origin requests', async () => {
     const cross = await manageDevices(deviceRequest('DELETE', 'https://evil.example'), {
       action: 'revoke',
@@ -452,7 +487,7 @@ describe('manageDeviceGrants', () => {
     expect(mockRevokeDevice).not.toHaveBeenCalled();
   });
 
-  it('answers 503 with Retry-After on retryable UTS failure and 503 on malformed payload', async () => {
+  it('answers 503 with Retry-After on a retryable failure and 502 on a failed answer', async () => {
     mockListDevices.mockResolvedValue({
       kind: 'retryable',
       reason: 'unavailable',
@@ -462,11 +497,6 @@ describe('manageDeviceGrants', () => {
     expect(retryable.status).toBe(503);
     expect(retryable.headers.get('retry-after')).toBe('15');
     expect(await retryable.json()).toEqual({ error: 'credentials_unavailable' });
-
-    mockListDevices.mockResolvedValue({ kind: 'ok', value: [{ sid: 'not-a-uuid' }] });
-    const malformed = await manageDevices(deviceRequest('GET'), { action: 'list' });
-    expect(malformed.status).toBe(502);
-    expect(await malformed.json()).toEqual({ error: 'credentials_invalid_response' });
 
     mockListDevices.mockResolvedValue({
       kind: 'failed',

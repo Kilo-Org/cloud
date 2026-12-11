@@ -10,7 +10,7 @@ import type { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-si
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -37,7 +37,7 @@ export async function mintWorkspaceBrowserAdmission(
   ) {
     throw new TRPCError(stale);
   }
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
   if (!setup || !origin) throw new TRPCError(unavailable);
   const authority = await readBrowserAuthority(

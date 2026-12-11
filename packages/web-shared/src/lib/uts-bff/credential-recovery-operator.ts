@@ -4,7 +4,6 @@ import {
   ClearCredentialRecoveryAnswerSchema,
   ClearCredentialRecoveryRefusalSchema,
   ClearCredentialRecoveryRequestSchema,
-  UTS_ENDPOINTS,
   UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_STAFF_TOKEN_HEADER,
@@ -12,6 +11,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { postUtsStaffRequest } from './uts-staff-post';
 
 /**
  * The Web caller of the UTS credential-recovery clear (`POST /internal/recovery/clear`, 0051).
@@ -45,16 +45,15 @@ export type UtsCredentialRecoveryOperator = {
 };
 
 const ErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
-const CALL_TIMEOUT_MS = 8_000;
 /** Clean refusals the operator can act on; every other status is a retryable unavailability. */
 const REFUSAL_STATUSES = new Set([400, 401, 403, 404, 409]);
 /** The wait a block's 60-second floor needs, when the refusal names no other. */
 const DEFAULT_RETRY_SECONDS = 60;
 
 export function createUtsCredentialRecoveryOperator({
-  issuer = UTS_ENDPOINTS.production.issuer,
+  issuer,
   mintServiceToken,
-  fetchImpl = fetch,
+  fetchImpl,
 }: {
   issuer?: string;
   mintServiceToken: () => Promise<string>;
@@ -70,30 +69,22 @@ export function createUtsCredentialRecoveryOperator({
       if (!request.success) {
         return { outcome: 'refused', error: 'invalid_request', httpStatus: 400 };
       }
-      let serviceToken: string;
-      try {
-        serviceToken = await mintServiceToken();
-      } catch {
+      const posted = await postUtsStaffRequest({
+        issuer,
+        path: UTS_RECOVERY_CLEAR_PATH,
+        staffHeader: UTS_RECOVERY_STAFF_TOKEN_HEADER,
+        staffAccessToken: input.staffAccessToken,
+        body: request.data,
+        mintServiceToken,
+        fetchImpl,
+      });
+      if (posted.kind === 'mint_failed') {
         return { outcome: 'unavailable', error: 'mint' };
       }
-      let response: Response;
-      try {
-        response = await fetchImpl(`${issuer}${UTS_RECOVERY_CLEAR_PATH}`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${serviceToken}`,
-            [UTS_RECOVERY_STAFF_TOKEN_HEADER]: `Bearer ${input.staffAccessToken}`,
-            'content-type': 'application/json',
-            accept: 'application/json',
-          },
-          body: JSON.stringify(request.data),
-          cache: 'no-store',
-          redirect: 'error',
-          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-        });
-      } catch {
+      if (posted.kind === 'transport_failed') {
         return { outcome: 'unavailable', error: 'transport' };
       }
+      const { response } = posted;
       if (response.status === 200) {
         const answer = ClearCredentialRecoveryAnswerSchema.safeParse(
           await response.json().catch(() => null)
@@ -104,7 +95,10 @@ export function createUtsCredentialRecoveryOperator({
         }
         return { outcome: 'cleared', answer: answer.data };
       }
-      const body = ErrorBodySchema.safeParse(await response.json().catch(() => null));
+      // Parse the raw refusal: the strict refusal schema carries `retry_after_seconds`, which a
+      // narrower error schema would strip before it could read the floor.
+      const raw: unknown = await response.json().catch(() => null);
+      const body = ErrorBodySchema.safeParse(raw);
       const error = body.success ? body.data.error : 'refused';
       if (response.status === 503) {
         // A store failure or a failed feed publish: a retry is safe, but it is never the floor.
@@ -112,9 +106,7 @@ export function createUtsCredentialRecoveryOperator({
       }
       if (REFUSAL_STATUSES.has(response.status)) {
         if (error === UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT) {
-          const retry = ClearCredentialRecoveryRefusalSchema.safeParse(
-            body.success ? body.data : {}
-          );
+          const retry = ClearCredentialRecoveryRefusalSchema.safeParse(raw);
           return {
             outcome: 'block_too_recent',
             retryAfterSeconds: retry.success

@@ -159,7 +159,10 @@ async function signIn(subject = SUBJECT, cookieHeader = '') {
     admitAll
   );
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
-  const session = parseSetCookie(outcome.setCookies[0]);
+  const session = {
+    name: setup.cookies.session,
+    value: outcome.credential,
+  };
   return { outcome, sessionCookie: `${session.name}=${session.value}`, session, pending };
 }
 
@@ -279,7 +282,7 @@ describe('startBrowserSignIn', () => {
     expect(new URL(startBrowserSignIn(setup, '/profile').location).searchParams.has('mode')).toBe(
       false
     );
-    const recovered = await startBrowserRecovery(setup, '/profile', undefined, null, 'signup');
+    const recovered = await startBrowserRecovery(setup, '/profile', undefined, 'signup');
     if (recovered === null) throw new Error('expected a recovery start');
     expect(new URL(recovered.location).searchParams.get('mode')).toBe('signup');
   });
@@ -388,24 +391,24 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
-  test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
+  test('exchanges the code and returns the session credential to publish with cleanup cookies only', async () => {
     const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');
     expect(outcome.userId).toBe(SUBJECT);
     const [handle, binding] = session.value.split('.');
     expect(handle).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(binding).toBe(browserSessionPepperBinding('pepper-1'));
-    expect(session.name).toBe('kilo-web-session');
-    expect(session.attributes).toContain('HttpOnly');
-    expect(session.attributes).toContain('SameSite=Lax');
-    const maxAge = Number(session.attributes.find(a => a.startsWith('Max-Age='))?.slice(8));
-    expect(maxAge).toBeGreaterThan(30 * 24 * 3600 - 60);
-    expect(parseSetCookie(outcome.setCookies[1])).toMatchObject({
+    expect(setup.cookies.session).toBe('kilo-web-session');
+    expect(Date.parse(outcome.expiresAt)).toBeGreaterThan(
+      Date.now() + 30 * 24 * 3600 * 1000 - 60_000
+    );
+    expect(parseSetCookie(outcome.setCookies[0])).toMatchObject({
       name: `kilo-web-tx-${pending.state}`,
       value: '',
       attributes: expect.arrayContaining(['Max-Age=0']),
     });
     expect(outcome.setCookies.join(' ')).not.toContain('at-');
+    expect(outcome.setCookies.join(' ')).not.toContain(setup.cookies.session);
     expect(uts.calls).toEqual([{ path: '/token', status: 200 }]);
   });
 
@@ -702,7 +705,7 @@ describe('completeBrowserSignIn', () => {
       admitAll
     );
     if (first.kind !== 'signed_in' || second.kind !== 'signed_in') throw new Error('expected both');
-    expect(first.setCookies[0]).toBe(second.setCookies[0]);
+    expect(first.credential).toBe(second.credential);
   });
 
   test('a UTS held answer keeps the transaction and the same callback completes after the hold', async () => {
@@ -834,7 +837,7 @@ describe('completeBrowserSignIn', () => {
     const nextAuth =
       '__Secure-next-auth.session-token=a; next-auth.session-token.0=b; next-auth.csrf-token=c';
     const { outcome } = await signIn(SUBJECT, nextAuth);
-    const retired = outcome.setCookies.slice(2).map(parseSetCookie);
+    const retired = outcome.setCookies.slice(1).map(parseSetCookie);
     expect(retired).toEqual([
       {
         name: '__Secure-next-auth.session-token',

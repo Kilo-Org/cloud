@@ -3,13 +3,13 @@ import { STS_UTS_KEYS_REVOKE_KID } from '@kilocode/sts-contracts';
 import {
   RevokeKidAnswerSchema,
   RevokeKidRequestSchema,
-  UTS_ENDPOINTS,
   UTS_KEYS_REVOKE_KID_PATH,
   UTS_KEYS_STAFF_TOKEN_HEADER,
   type RevokeKidAnswer,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { postUtsStaffRequest } from './uts-staff-post';
 
 /**
  * The Web caller of the UTS emergency signing-key removal (`POST /internal/keys/revoke-kid`,
@@ -33,14 +33,13 @@ export type UtsSigningKeyOperator = {
 };
 
 const ErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
-const CALL_TIMEOUT_MS = 8_000;
 /** Clean refusals the operator can act on; every other status is a retryable unavailability. */
 const REFUSAL_STATUSES = new Set([400, 401, 403, 404]);
 
 export function createUtsSigningKeyOperator({
-  issuer = UTS_ENDPOINTS.production.issuer,
+  issuer,
   mintServiceToken,
-  fetchImpl = fetch,
+  fetchImpl,
 }: {
   issuer?: string;
   mintServiceToken: () => Promise<string>;
@@ -52,30 +51,17 @@ export function createUtsSigningKeyOperator({
       if (!request.success) {
         return { outcome: 'refused', error: 'invalid_request', httpStatus: 400 };
       }
-      let serviceToken: string;
-      try {
-        serviceToken = await mintServiceToken();
-      } catch {
-        return { outcome: 'unavailable' };
-      }
-      let response: Response;
-      try {
-        response = await fetchImpl(`${issuer}${UTS_KEYS_REVOKE_KID_PATH}`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${serviceToken}`,
-            [UTS_KEYS_STAFF_TOKEN_HEADER]: `Bearer ${input.staffAccessToken}`,
-            'content-type': 'application/json',
-            accept: 'application/json',
-          },
-          body: JSON.stringify(request.data),
-          cache: 'no-store',
-          redirect: 'error',
-          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-        });
-      } catch {
-        return { outcome: 'unavailable' };
-      }
+      const posted = await postUtsStaffRequest({
+        issuer,
+        path: UTS_KEYS_REVOKE_KID_PATH,
+        staffHeader: UTS_KEYS_STAFF_TOKEN_HEADER,
+        staffAccessToken: input.staffAccessToken,
+        body: request.data,
+        mintServiceToken,
+        fetchImpl,
+      });
+      if (posted.kind !== 'response') return { outcome: 'unavailable' };
+      const { response } = posted;
       if (response.status === 200) {
         const answer = RevokeKidAnswerSchema.safeParse(await response.json().catch(() => null));
         // A malformed or mismatched success proves nothing was confirmed for this key.

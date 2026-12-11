@@ -28,7 +28,7 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
   decodeBrowserSessionCookie: (...args: unknown[]) => mockBrowserCredential(...args),
 }));
 

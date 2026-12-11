@@ -6,7 +6,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://app.example.test',
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: jest.fn(),
+  existingBrowserSessionSetup: jest.fn(),
   decodeBrowserSessionCookie: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
@@ -21,7 +21,7 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
 
 import { BITBUCKET_REPOSITORIES_READ_SCOPE } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -79,7 +79,6 @@ beforeEach(() => {
   minted = { token: tokenWith(), sessionDeadline: DEADLINE };
   const client: KiloWebClient = {
     signRecoveryRequest: jest.fn(),
-    inspectCode: jest.fn(),
     exchangeCode: jest.fn(),
     readSession: jest.fn(),
     touchSession: jest.fn(),
@@ -100,7 +99,7 @@ beforeEach(() => {
     cookies: { session: 'kilo-web-session', transaction: 'kilo-web-transaction' },
     client,
   };
-  jest.mocked(browserSessionSetup).mockReturnValue(setup);
+  jest.mocked(existingBrowserSessionSetup).mockReturnValue(setup);
   jest.mocked(decodeBrowserSessionCookie).mockReturnValue({ handle: HANDLE, binding: 'binding' });
   jest
     .mocked(isBrowserSessionBindingCurrent)
@@ -141,7 +140,7 @@ it('refuses when the request did not arrive through a UTS browser session', asyn
   await expect(
     mintForgeAccountToken({ ...session, scopedUtsBrowserSession: false }, ORG)
   ).resolves.toEqual({ kind: 'refused' });
-  expect(browserSessionSetup).not.toHaveBeenCalled();
+  expect(existingBrowserSessionSetup).not.toHaveBeenCalled();
 });
 
 it('refuses a request that carries an Authorization bearer', async () => {
@@ -179,13 +178,7 @@ it('refuses an ended session and a retryable mint', async () => {
   await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'retryable' });
 });
 
-it('refuses a mint that carries no session deadline', async () => {
-  mintAccountTokenWithDeadline.mockResolvedValueOnce({
-    kind: 'ok',
-    value: { token: minted.token, sessionDeadline: null },
-  });
-  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
-
+it('refuses a malformed mint answer', async () => {
   mintAccountTokenWithDeadline.mockResolvedValueOnce({
     kind: 'failed',
     reason: 'malformed_response',
@@ -199,6 +192,14 @@ it('refuses a token that outlives the browser session', async () => {
   mintAccountTokenWithDeadline.mockResolvedValueOnce({
     kind: 'ok',
     value: { ...minted, sessionDeadline: NOW + 60 },
+  });
+  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
+});
+
+it('refuses a mint whose issuer omits the session deadline', async () => {
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({
+    kind: 'ok',
+    value: { token: minted.token, sessionDeadline: null },
   });
   await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
 });
@@ -254,7 +255,7 @@ it('refuses a deferred mint when the current pepper cannot be read', async () =>
 });
 
 it('never reads the session module when UTS browser sessions are off', async () => {
-  jest.mocked(browserSessionSetup).mockReturnValue(null);
+  jest.mocked(existingBrowserSessionSetup).mockReturnValue(null);
   await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
   expect(readBrowserAuthority).not.toHaveBeenCalled();
 });

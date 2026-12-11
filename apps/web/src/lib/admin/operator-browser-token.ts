@@ -9,7 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -72,15 +72,15 @@ function accessTokenClaims(token: string) {
 /**
  * The approving operator's own token for one staff scope, minted only from the browser session
  * this request authenticated with: the scoped authority cookie must name this admin, its pepper
- * binding must still be current, and the live UTS session behind the handle must be the very
- * session (`webSessionId`) and account the admin guard stepped up. Any mismatch is a stale browser
+ * binding must still be current, and the minted token must name the very session
+ * (`webSessionId`) and account the admin guard stepped up. Any mismatch is a stale browser
  * session, never a fallback to another credential.
  */
 export async function mintOperatorBrowserToken(
   ctx: OperatorBrowserContext,
   params: { scope: string; unavailable: () => TRPCError }
 ): Promise<string> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   // The STS grant and the staff token both exist only for the production issuer.
   if (setup === null || setup.environment !== 'production') throw params.unavailable();
   if (
@@ -103,12 +103,6 @@ export async function mintOperatorBrowserToken(
   }
   const credential = decodeBrowserSessionCookie(selected.credential);
   if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
-    throw staleBrowserSession();
-  }
-  const read = await setup.client.readSession(credential.handle);
-  if (read.kind === 'invalid_session') throw staleBrowserSession();
-  if (read.kind !== 'ok') throw params.unavailable();
-  if (read.value.session_id !== ctx.webSessionId || read.value.subject !== ctx.user.id) {
     throw staleBrowserSession();
   }
   const mint = await setup.client.mintAccountToken(credential.handle, { scope: params.scope });
@@ -135,13 +129,14 @@ export async function mintOperatorBrowserToken(
     claims.client_id !== KILO_WEB_CLIENT_ID ||
     claims.aud !== audienceOfScope(params.scope) ||
     claims.scope !== params.scope ||
-    claims.sid !== ctx.webSessionId ||
-    claims.sub !== ctx.user.id ||
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined
   ) {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
+  }
+  if (claims.sid !== ctx.webSessionId || claims.sub !== ctx.user.id) {
+    throw staleBrowserSession();
   }
   return mint.value;
 }

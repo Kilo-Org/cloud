@@ -57,7 +57,7 @@ beforeEach(() => {
     if (table === auth_audit_logs) return { values: () => ({ returning: async () => [] }) };
     if (table === web_browser_authorities) {
       return {
-        values: async (row: InitialAuthority) => {
+        values: (row: InitialAuthority) => {
           authority = {
             ...row,
             credential_hash: null,
@@ -69,6 +69,7 @@ beforeEach(() => {
             reservation_rotated: false,
             last_end_hash: null,
           };
+          return { returning: async () => [authority] };
         },
       };
     }

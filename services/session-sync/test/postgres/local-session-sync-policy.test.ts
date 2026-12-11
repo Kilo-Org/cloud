@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
@@ -19,6 +22,7 @@ const READER = 'session_sync_policy_test_reader';
 const READER_PASSWORD = 'synthetic-policy-reader';
 
 let admin: DrizzleClient;
+let adminUrl: string;
 let env: AuthEnv;
 let readerUrl: string;
 const users: string[] = [];
@@ -32,6 +36,7 @@ beforeAll(async () => {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
     throw new Error('The policy tests require a local PostgreSQL database');
   }
+  adminUrl = connectionString;
   admin = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   // The account, membership and SSO columns the Worker already reads, plus the one new grant on the
   // policy projection. The role never gets organizations.settings.
@@ -175,6 +180,14 @@ describe('local session sync policy against the account database', () => {
     const absent = await organization(user.id, { data_collection: 'deny' });
     const deny = await organization(user.id, { localSessionSync: 'deny' });
     const invalid = await organization(user.id, { localSessionSync: 'off' });
+    const arraySettings = await organization(user.id);
+    const stringSettings = await organization(user.id);
+    await admin.db.execute(
+      sql`UPDATE organizations SET settings = '[]'::jsonb WHERE id = ${arraySettings}`
+    );
+    await admin.db.execute(
+      sql`UPDATE organizations SET settings = '"deny"'::jsonb WHERE id = ${stringSettings}`
+    );
     const deleted = await organization(user.id, { localSessionSync: 'allow' });
     await admin.db
       .update(organizations)
@@ -184,6 +197,8 @@ describe('local session sync policy against the account database', () => {
     await expect(readLocalSessionSyncPolicy(env, absent)).resolves.toBe('allow');
     await expect(readLocalSessionSyncPolicy(env, deny)).resolves.toBe('deny');
     await expect(readLocalSessionSyncPolicy(env, invalid)).resolves.toBeNull();
+    await expect(readLocalSessionSyncPolicy(env, arraySettings)).resolves.toBeNull();
+    await expect(readLocalSessionSyncPolicy(env, stringSettings)).resolves.toBeNull();
     await expect(readLocalSessionSyncPolicy(env, deleted)).resolves.toBeUndefined();
 
     const reader = createDrizzleClient({
@@ -197,6 +212,84 @@ describe('local session sync policy against the account database', () => {
       ).rejects.toThrow();
     } finally {
       await reader.pool.end();
+    }
+  });
+
+  it('grants SELECT on the policy view (and not organizations.settings) when migration 0469 runs with session_sync_reader present', async () => {
+    const migrationPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../packages/db/src/migrations/0469_organization_local_session_sync_policy.sql'
+    );
+    const statements = readFileSync(migrationPath, 'utf8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim())
+      .filter(Boolean);
+    expect(statements.length).toBeGreaterThanOrEqual(2);
+
+    const scratchDb = `session_sync_0469_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const existingRole = await admin.db.execute(
+      sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
+    );
+    const createdRole = existingRole.rows.length === 0;
+    if (createdRole) {
+      await admin.db.execute(sql.raw('CREATE ROLE session_sync_reader NOLOGIN'));
+    }
+
+    await admin.db.execute(sql.raw(`CREATE DATABASE "${scratchDb}"`));
+    const scratchUrl = new URL(adminUrl);
+    scratchUrl.pathname = `/${scratchDb}`;
+    const scratch = createDrizzleClient({
+      connectionString: scratchUrl.toString(),
+      poolConfig: { max: 1 },
+      ssl: false,
+    });
+    try {
+      const orgId = randomUUID();
+      await scratch.db.execute(sql`
+        CREATE TABLE public.organizations (
+          id uuid PRIMARY KEY,
+          settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+          deleted_at timestamptz
+        )
+      `);
+      await scratch.db.execute(
+        sql`INSERT INTO public.organizations (id, settings) VALUES (${orgId}, '{"localSessionSync":"deny"}'::jsonb)`
+      );
+
+      // Run the exact migration statements in a single transaction, as drizzle-kit migrate does.
+      await scratch.db.transaction(async tx => {
+        for (const statement of statements) {
+          await tx.execute(sql.raw(statement));
+        }
+      });
+
+      const privileges = await scratch.db.execute(sql`
+        SELECT
+          has_table_privilege('session_sync_reader', 'public.organization_local_session_sync_policy', 'SELECT') AS view_select,
+          has_column_privilege('session_sync_reader', 'public.organizations', 'settings', 'SELECT') AS settings_select
+      `);
+      expect(privileges.rows[0]).toEqual({ view_select: true, settings_select: false });
+
+      await scratch.db.transaction(async tx => {
+        await tx.execute(sql.raw('SET LOCAL ROLE session_sync_reader'));
+        const rows = await tx.execute(
+          sql`SELECT organization_id, policy FROM public.organization_local_session_sync_policy WHERE organization_id = ${orgId}`
+        );
+        expect(rows.rows).toEqual([{ organization_id: orgId, policy: 'deny' }]);
+      });
+
+      await expect(
+        scratch.db.transaction(async tx => {
+          await tx.execute(sql.raw('SET LOCAL ROLE session_sync_reader'));
+          await tx.execute(sql`SELECT settings FROM public.organizations LIMIT 1`);
+        })
+      ).rejects.toThrow();
+    } finally {
+      await scratch.pool.end();
+      await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${scratchDb}"`));
+      if (createdRole) {
+        await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
+      }
     }
   });
 

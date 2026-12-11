@@ -405,7 +405,6 @@ export async function toInsertableDbUsageRecord(
     ...metadataFromContext,
     id,
     created_at,
-    message_id: usageStats.messageId ?? '<missing>',
     max_tokens: recordableMaxTokens(metadataFromContext.max_tokens, unrecordable),
     finish_reason: recordableFinishReason(usageStats.finish_reason, unrecordable),
     latency: usageStats.latency ?? ttfb_ms,
@@ -1213,7 +1212,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , metadata_ins AS (
             INSERT INTO microdollar_usage_metadata (
               id,
-              message_id,
               created_at,
               system_prompt_length,
               max_tokens,
@@ -1272,7 +1270,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             )
             SELECT
               ${metadataFields.id},
-              ${metadataFields.message_id ?? '<missing>'},
               ${metadataFields.created_at},
               ${metadataFields.system_prompt_length},
               ${metadataFields.max_tokens},

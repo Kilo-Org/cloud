@@ -110,7 +110,6 @@ async function insertUsage(input: UsageInput): Promise<void> {
   await db.insert(microdollar_usage_metadata).values({
     id,
     created_at: input.metadataCreatedAt ?? input.created_at,
-    message_id: `message-${id}`,
     mode_id: input.mode ? await modeId(input.mode) : null,
     is_user_byok: input.is_user_byok === undefined ? false : input.is_user_byok,
     is_free: input.is_free === undefined ? false : input.is_free,
@@ -396,10 +395,10 @@ largeOrgQa(
         FROM added_usage
       )
       INSERT INTO microdollar_usage_metadata (
-        id, created_at, message_id, auto_model_id, task_type, subtask_type, routing_outcome,
+        id, created_at, auto_model_id, task_type, subtask_type, routing_outcome,
         is_user_byok, is_free, market_cost
       )
-      SELECT id, created_at, id::text,
+      SELECT id, created_at,
         CASE WHEN kind BETWEEN 1 AND 3 THEN ${strategy.auto_model_id}::integer
           WHEN kind = 5 THEN ${custom.auto_model_id}::integer END,
         CASE WHEN kind BETWEEN 1 AND 3 THEN 1 END,

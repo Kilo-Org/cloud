@@ -34,9 +34,6 @@
   },
   "microdollar_usage_metadata": {
     "total_rows": 242008387,
-    "message_id_avg_len": 35.2322183610934112,
-    "message_id_min_len": 0,
-    "message_id_max_len": 60,
     "http_user_agent_id_null_pct": 0.14717051934237303933,
     "http_ip_id_null_pct": 2.1537245318692199,
     "vercel_ip_city_id_null_pct": 11.0145777716373111,

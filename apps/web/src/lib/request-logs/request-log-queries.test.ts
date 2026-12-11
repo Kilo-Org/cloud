@@ -144,9 +144,7 @@ describe('getRequestLogDetails upstream_id', () => {
       inference_provider: 'anthropic',
     });
     if (isUserByok !== null) {
-      await db
-        .insert(microdollar_usage_metadata)
-        .values({ id, message_id: `msg-${id}`, is_user_byok: isUserByok });
+      await db.insert(microdollar_usage_metadata).values({ id, is_user_byok: isUserByok });
     }
     return id;
   }

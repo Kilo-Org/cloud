@@ -212,7 +212,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     visible: false,
   },
   { key: 'id', title: 'ID', render: row => row.id, visible: false },
-  { key: 'message_id', title: 'Message ID', render: row => row.message_id ?? '', visible: false },
   {
     key: 'session_id',
     title: 'Session',

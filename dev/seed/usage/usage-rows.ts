@@ -681,7 +681,7 @@ async function insertRawUsage(rows: GeneratedRow[]): Promise<number> {
         sql`(${id}::uuid, ${scope.userId}, ${scope.organizationId}::uuid, ${costs[index]}::bigint, ${inputTokens[index]}::bigint, ${outputTokens[index]}::bigint, ${cacheWriteTokens[index]}::bigint, ${cacheHitTokens[index]}::bigint, ${createdAt}::timestamptz, ${traffic.provider}, ${traffic.model}, ${traffic.requestedModel ?? traffic.model}, ${index < row.error_count}::boolean, ${traffic.inferenceProvider}, ${traffic.project})`
       );
       metadataValues.push(
-        sql`(${id}::uuid, ${createdAt}::timestamptz, ${`dev-seed:${id}`}, ${row.feature_id ?? null}::integer, ${row.mode_id ?? null}::integer, ${row.auto_model_id ?? null}::integer, ${row.is_user_byok}::boolean, ${row.is_free}::boolean, ${index >= requests - row.cancelled_count}::boolean, ${measured ? latencies[index] : null}::real, ${measured ? generationTimes[index] : null}::real, ${marketCosts[index]}::bigint)`
+        sql`(${id}::uuid, ${createdAt}::timestamptz, ${row.feature_id ?? null}::integer, ${row.mode_id ?? null}::integer, ${row.auto_model_id ?? null}::integer, ${row.is_user_byok}::boolean, ${row.is_free}::boolean, ${index >= requests - row.cancelled_count}::boolean, ${measured ? latencies[index] : null}::real, ${measured ? generationTimes[index] : null}::real, ${marketCosts[index]}::bigint)`
       );
     }
   }
@@ -698,7 +698,7 @@ async function insertRawUsage(rows: GeneratedRow[]): Promise<number> {
     `);
     await db.execute(sql`
       INSERT INTO ${microdollar_usage_metadata} (
-        id, created_at, message_id, feature_id, mode_id, auto_model_id, is_user_byok, is_free,
+        id, created_at, feature_id, mode_id, auto_model_id, is_user_byok, is_free,
         cancelled, latency, generation_time, market_cost
       )
       VALUES ${sql.join(metadataValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}

@@ -508,6 +508,21 @@ describe('cloud agent reporting store', () => {
     expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
       initial_message_id: anchor.initialMessageId,
     });
+    const predicate = fake.updates.find(call => call.table === cloud_agent_sessions)?.where;
+    expect(predicate).toBeDefined();
+    if (!predicate) {
+      throw new Error('expected session parent repair update predicate');
+    }
+    const repair = getWorkerDb('postgres://unused:unused@localhost:0/unused')
+      .select()
+      .from(cloud_agent_sessions)
+      .where(predicate)
+      .toSQL();
+    expect(repair.sql).toMatch(/"cloud_agent_sessions"\."cloud_agent_session_id"\s*=\s*\$\d/i);
+    expect(repair.sql).toMatch(/"cloud_agent_sessions"\."initial_message_id"\s*=\s*\$\d/i);
+    expect(repair.params).toContain(cloudAgentSessionId);
+    expect(repair.params).toContain(plannedInitialMessageId);
+    expect(repair.params).not.toContain(anchor.initialMessageId);
     expect(
       fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
     ).toMatchObject({

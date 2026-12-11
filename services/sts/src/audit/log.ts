@@ -60,18 +60,19 @@ export class AuditLog {
   }
 
   /**
-   * The audit rows waiting past the relay watermark, counted up to `limit`: a backlog costs at
-   * most `limit` index steps, never a full-table scan.
+   * The audit rows waiting past the relay watermark, in O(1): `pruneIfDue` never deletes rows past
+   * the watermark and `seq` is an autoincrement primary key, so the backlog equals `latestSeq - watermark`
+   * (two single-row index reads instead of a range scan).
    */
-  unrelayedCount(limit: number): number {
-    const backlog = this.db
+  unrelayedCount(): number {
+    const latest = this.db
       .select({ seq: auditEvent.seq })
       .from(auditEvent)
-      .where(gt(auditEvent.seq, this.watermark()))
-      .limit(limit)
-      .as('backlog');
-    const row = this.db.select({ n: count() }).from(backlog).get();
-    return row?.n ?? 0;
+      .orderBy(desc(auditEvent.seq))
+      .limit(1)
+      .get();
+    if (latest === undefined) return 0;
+    return Math.max(0, latest.seq - this.watermark());
   }
 
   /** Sends every unrelayed row as batches of `stream`; throws when the queue refuses one. */

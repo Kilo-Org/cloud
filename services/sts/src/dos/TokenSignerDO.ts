@@ -218,8 +218,7 @@ export class TokenSignerDO extends DurableObject<Env> {
         );
       if (!granted) return { status: 'unavailable' };
     }
-    const cap = TokenSignerDO.maxUnrelayedRows;
-    if (this.#audit.unrelayedCount(cap) >= cap) {
+    if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
       return { status: 'unavailable' };
     }
     await this.#advanceIfDue();

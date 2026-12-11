@@ -59,7 +59,8 @@ import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
+import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -873,6 +874,7 @@ export const codeReviewRouter = createTRPCRouter({
               userId: cli_sessions_v2.kilo_user_id,
               organizationId: cli_sessions_v2.organization_id,
               version: cli_sessions_v2.version,
+              cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
             })
             .from(cli_sessions_v2)
             .where(
@@ -895,15 +897,61 @@ export const codeReviewRouter = createTRPCRouter({
             return successResult({ entries: [] });
           }
 
-          const snapshot = await fetchSessionTranscript(session);
-          if (!snapshot || snapshot.source === 'missing') {
-            return successResult({ entries: [] });
+          const read = await readSessionTranscriptForDisplay(session);
+          if (
+            read.messages.length === 0 &&
+            read.incompleteMessageCount === 0 &&
+            read.failures.length > 0
+          ) {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_session_log_read',
+                outcome: 'failed',
+                sources: read.failures.map(failure => failure.source),
+              })
+            );
+            return failureResult(
+              `Failed to load the session transcript: ${describeTranscriptFailure(
+                read.failures[0]?.error
+              )}`
+            );
+          }
+          if (
+            read.messages.length === 0 &&
+            read.incompleteMessageCount > 0 &&
+            read.failures.length > 0
+          ) {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_session_log_read',
+                outcome: 'incomplete',
+                failedSources: read.failures.map(failure => failure.source),
+              })
+            );
+          }
+          if (read.source === 'cloud-agent' || read.source === 'ingest-history') {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_session_log_read',
+                outcome: 'fallback',
+                source: read.source,
+                ...(read.failures.length > 0
+                  ? { failedSources: read.failures.map(failure => failure.source) }
+                  : {}),
+              })
+            );
           }
 
           return successResult({
-            entries: v2SnapshotToLogEntries(snapshot, {
-              includeFullAssistantText: isLocalKiloCodeReview(review),
-            }),
+            entries: v2SnapshotToLogEntries(
+              {
+                messages: read.messages,
+                incompleteMessageCount: read.incompleteMessageCount,
+              },
+              {
+                includeFullAssistantText: isLocalKiloCodeReview(review),
+              }
+            ),
           });
         }
 

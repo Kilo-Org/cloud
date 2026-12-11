@@ -111,18 +111,12 @@ export class TokenLedgerDO extends DurableObject<Env> {
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
-      if (this.ctx.storage.kv.get<string>(SERVICE_KEY) === undefined) {
-        const legacyService = await this.ctx.storage.get<string>(SERVICE_KEY);
-        if (legacyService !== undefined) {
-          this.ctx.storage.kv.put(SERVICE_KEY, legacyService);
-        }
-      }
     });
   }
 
   async mint(input: MintLedgerInput): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    const stream = this.#streamFor(input.service);
+    const stream = this.#bindStream(input.service);
 
     const floor = this.#db
       .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
@@ -131,13 +125,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
       .get();
     if (floor !== undefined && input.permissionGeneration < floor.minGeneration) {
       return this.#denyMint(
-        this.#bindStream(input.service),
+        stream,
         input.subject,
         input.service,
         'stale_permission_generation',
         now
       );
     }
+
     const activeRows = this.#db
       .select({ tokenId: schema.readProxyToken.tokenId })
       .from(schema.readProxyToken)
@@ -225,7 +220,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
             revokedReason: null,
           })
           .run();
-        this.#bindStream(input.service);
         commitAudit();
         return 'minted';
       }
@@ -233,7 +227,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
     if (outcome === 'stale_permission_generation') {
       return this.#denyMint(
-        this.#bindStream(input.service),
+        stream,
         input.subject,
         input.service,
         'stale_permission_generation',
@@ -244,12 +238,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'limit_reached', maxActive: INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE };
     }
 
-    try {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
-    } catch {
-      // Token row and outbox audit entry are durably committed; returning the raw token avoids
-      // stranding a 2-token slot while the next call or alarm relays the pending audit row.
-    }
+    await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
     return {
       status: 'minted',
       token: rawToken,
@@ -540,24 +529,13 @@ export class TokenLedgerDO extends DurableObject<Env> {
     return { status: 'revoked', revokedCount: txOutcome.revokedCount };
   }
 
-  async listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Promise<
-    Array<{
-      tokenId: string;
-      subject: string;
-      service: InternalReadProxyKnownService;
-      createdAt: number;
-    }>
-  > {
+  listActiveTokensForRevocationSweep(input: { nowMs?: number } = {}): Array<{
+    tokenId: string;
+    subject: string;
+    service: InternalReadProxyKnownService;
+    createdAt: number;
+  }> {
     const now = input.nowMs ?? Date.now();
-    // Recover any pending outbox rows whose initial post-commit alarm scheduling failed (including
-    // on otherwise idle ledgers) on the 5-minute cron sweep.
-    if (this.#outbox.hasPending()) {
-      try {
-        await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
-      } catch {
-        // Best-effort: next 5-minute sweep retries until the alarm is armed.
-      }
-    }
     const rows = this.#db
       .select({
         tokenId: schema.readProxyToken.tokenId,
@@ -933,21 +911,16 @@ export class TokenLedgerDO extends DurableObject<Env> {
    * ledger's audit rows onto the wrong stream. Synchronous, so the check and the first write never
    * interleave with another request; inside `transactionSync` a refusal also rolls back the call.
    */
-  #streamFor(service: InternalReadProxyKnownService): string {
+  #bindStream(service: InternalReadProxyKnownService): string {
     const stored = this.ctx.storage.kv.get<string>(SERVICE_KEY);
-    if (stored !== undefined && stored !== service) {
+    if (stored === undefined) {
+      this.ctx.storage.kv.put(SERVICE_KEY, service);
+    } else if (stored !== service) {
       throw new Error(`cross-service stream mismatch: ${service} on the ${stored} ledger`);
     }
     return INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger(this.#config.environment, service);
   }
 
-  #bindStream(service: InternalReadProxyKnownService): string {
-    const stream = this.#streamFor(service);
-    if (this.ctx.storage.kv.get<string>(SERVICE_KEY) === undefined) {
-      this.ctx.storage.kv.put(SERVICE_KEY, service);
-    }
-    return stream;
-  }
   #buildEvent(
     type: AuditEvent['type'],
     classUid: number,

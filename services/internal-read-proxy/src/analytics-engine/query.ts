@@ -33,7 +33,8 @@ const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 const SENSITIVE_KEY =
   /(?:token|secret|password|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key)/i;
 const AE_REDACTION = {
-  redactText: (text: string) => redactSensitive(text.replace(EMAIL, '[email]')).replace(IPV4, '[ip]'),
+  redactText: (text: string) =>
+    redactSensitive(text.replace(EMAIL, '[email]')).replace(IPV4, '[ip]'),
   isSensitiveKey: (key: string) => SENSITIVE_KEY.test(key),
 };
 

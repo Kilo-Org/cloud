@@ -392,11 +392,16 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+|(?<![.\w])authorization\s*:\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/i;
+  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
 // Case-sensitive: avoids false positives on lowercase `task-…` identifiers in query previews while
 // keeping provider key prefixes strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
   /\bsk-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}/;
+// Header-context auth check for non-SQL attributes (`requestPreview`, `reason`, `actor`). Lexed
+// `sqlPreview` already strips all string literals to `?`, so header syntax cannot match SQL slices.
+const SAFE_ATTR_HEADER_FORBIDDEN =
+  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/i;
+
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const TokenIssuedAttrsSchema = z.strictObject({
@@ -550,11 +555,17 @@ const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.Zo
   'ai.kilo.internal_read_proxy.query.failed': QueryFailedAttrsSchema,
 };
 
-function containsForbiddenSecretValue(value: unknown): boolean {
+function containsForbiddenSecretValue(value: unknown, checkAuthHeader = true): boolean {
   if (typeof value === 'string') {
-    return SAFE_ATTR_VALUE_FORBIDDEN.test(value) || SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value);
+    return (
+      SAFE_ATTR_VALUE_FORBIDDEN.test(value) ||
+      SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
+      (checkAuthHeader && SAFE_ATTR_HEADER_FORBIDDEN.test(value))
+    );
   }
-  if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
+  if (Array.isArray(value)) {
+    return value.some(item => containsForbiddenSecretValue(item, checkAuthHeader));
+  }
   return false;
 }
 
@@ -565,8 +576,8 @@ export function isInternalReadProxyAuditEvent(event: AuditEvent): boolean {
   if (containsForbiddenSecretValue(event.data.actor.kind)) return false;
   const schema = AUDIT_ATTRS_BY_TYPE[event.type as InternalReadProxyAuditEventType];
   if (!schema.safeParse(event.data.attributes).success) return false;
-  for (const value of Object.values(event.data.attributes)) {
-    if (containsForbiddenSecretValue(value)) return false;
+  for (const [key, value] of Object.entries(event.data.attributes)) {
+    if (containsForbiddenSecretValue(value, key !== 'sqlPreview')) return false;
   }
   return true;
 }

@@ -164,12 +164,30 @@ const JWT_RUN_RE = /\beyJ[A-Za-z0-9_.-]+/g;
 
 function redactJwts(text: string): string {
   return text.replace(JWT_RUN_RE, run => {
-    const firstDot = run.indexOf('.');
-    if (firstDot < 4) return run;
-    const secondDot = run.indexOf('.', firstDot + 1);
-    if (secondDot < firstDot + 2) return run;
-    const thirdDot = run.indexOf('.', secondDot + 1);
-    return thirdDot === -1 ? SECRET : `${SECRET}${run.slice(thirdDot)}`;
+    let out = '';
+    let pos = 0;
+    while (pos < run.length) {
+      if (run.startsWith('eyJ', pos)) {
+        const firstDot = run.indexOf('.', pos);
+        const secondDot = firstDot >= pos + 4 ? run.indexOf('.', firstDot + 1) : -1;
+        if (secondDot >= firstDot + 2) {
+          const thirdDot = run.indexOf('.', secondDot + 1);
+          out += SECRET;
+          if (thirdDot === -1) return out;
+          out += '.';
+          pos = thirdDot + 1;
+          continue;
+        }
+      }
+      const nextDot = run.indexOf('.', pos);
+      if (nextDot === -1) {
+        out += run.slice(pos);
+        break;
+      }
+      out += run.slice(pos, nextDot + 1);
+      pos = nextDot + 1;
+    }
+    return out;
   });
 }
 

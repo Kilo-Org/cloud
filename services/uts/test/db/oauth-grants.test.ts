@@ -2553,9 +2553,17 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     expect(disallowedScope).toEqual({ outcome: 'invalid_scope' });
 
     // Org-bound grant repeating its own org refreshes normally; a different org gets invalid_request.
-    const boundCode = await issueFirstPartyCode(accountId, { orgId: openOrg }, [
-      KILO_API_UTS_SCOPES.permissionPolicyRead,
-    ]);
+    const boundSessionId = randomUUID();
+    const boundAuthTime = new Date();
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at) VALUES ($1, $2, $3, $4, '{passkey}', now() + interval '1 day', now() + interval '2 days')`,
+      [boundSessionId, accountId, randomBytes(32), boundAuthTime]
+    );
+    const boundCode = await issueFirstPartyCode(
+      accountId,
+      { orgId: openOrg, browserSessionId: boundSessionId, authTime: boundAuthTime },
+      [KILO_API_UTS_SCOPES.permissionPolicyRead]
+    );
     const boundExchanged = exchangeInput(boundCode);
     expect((await grants.exchangeCode(boundExchanged)).outcome).toBe('issued');
 

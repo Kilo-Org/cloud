@@ -104,11 +104,30 @@ function isNoInputSchema(inputSchema: Record<string, unknown>): boolean {
   return Object.keys(inputSchema).filter(key => key !== '$schema').length === 0;
 }
 
+const MAX_SCHEMA_LOCATIONS = 5;
+
 function describeViolations(errors: OutputUnit[]): string[] {
   return errors.map(error => {
     const where = error.instanceLocation !== '#' ? error.instanceLocation : '(root)';
     return `${where} (${error.keyword}): ${error.error}`;
   });
+}
+
+/**
+ * Extract unique static JSON Schema keyword locations (e.g. `#/properties/query/type`)
+ * from validation failures. `keywordLocation` comes exclusively from the bundled
+ * catalog schema, never from caller input keys or values, so it is safe for
+ * server-side telemetry.
+ */
+function extractSchemaLocations(errors: OutputUnit[]): string[] {
+  const locations: string[] = [];
+  for (const error of errors) {
+    const location = error.keywordLocation;
+    if (!location || locations.includes(location)) continue;
+    locations.push(location);
+    if (locations.length >= MAX_SCHEMA_LOCATIONS) break;
+  }
+  return locations;
 }
 
 /**
@@ -301,17 +320,18 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
     throw new JsonRpcFailure(
       INVALID_PARAMS,
       `"${path}" takes no input; omit "input" for this endpoint.`,
-      { path }
+      { path, schemaLocations: ['#/noInput'] }
     );
   }
   if (sendInput && !schemaIsEmpty) {
     const { valid, errors } = validatorFor(row.inputSchema).validate(input);
     if (!valid) {
       const violations = describeViolations(errors);
+      const schemaLocations = extractSchemaLocations(errors);
       throw new JsonRpcFailure(
         INVALID_PARAMS,
         `Input does not match the published schema for "${path}": ${violations.join('; ')}`,
-        { path, violations }
+        { path, violations, ...(schemaLocations.length > 0 ? { schemaLocations } : {}) }
       );
     }
   }
@@ -323,10 +343,11 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
         `Input does not match the published schema for "${path}": (root): input is required (missing ${required
           .map(key => String(key))
           .join(', ')})`,
-        { path, violations: ['(root): input is required'] }
+        { path, violations: ['(root): input is required'], schemaLocations: ['#/required'] }
       );
     }
   }
+
   return sendInput;
 }
 

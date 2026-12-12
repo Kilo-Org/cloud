@@ -4,7 +4,9 @@ import {
   callArgsSchema,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
+  MAX_FEEDBACK_TEXT_LENGTH,
   searchArgsSchema,
+  sendFeedbackArgsSchema,
   submitOtpArgsSchema,
   toolsCallParamsSchema,
 } from './schemas';
@@ -211,3 +213,45 @@ describe('submitOtpArgsSchema', () => {
     ).toBe(false);
   });
 });
+
+describe('sendFeedbackArgsSchema', () => {
+  it('accepts feedback_text alone or with optional category, tool, and path', () => {
+    expect(sendFeedbackArgsSchema.safeParse({ feedback_text: 'Search missed credits' }).success).toBe(
+      true
+    );
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'Schema rejects valid input',
+        category: 'schema_issue',
+        tool: 'call',
+        path: 'organizations.list',
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects missing, blank, or over-long feedback_text', () => {
+    expect(sendFeedbackArgsSchema.safeParse({}).success).toBe(false);
+    expect(sendFeedbackArgsSchema.safeParse({ feedback_text: '   ' }).success).toBe(false);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: 'x'.repeat(MAX_FEEDBACK_TEXT_LENGTH + 1),
+      }).success
+    ).toBe(false);
+    expect(
+      sendFeedbackArgsSchema.safeParse({
+        feedback_text: '😀'.repeat(MAX_FEEDBACK_TEXT_LENGTH),
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects an unknown category or blank optional strings', () => {
+    expect(
+      sendFeedbackArgsSchema.safeParse({ feedback_text: 'hi', category: 'not_a_category' }).success
+    ).toBe(false);
+    expect(sendFeedbackArgsSchema.safeParse({ feedback_text: 'hi', tool: '   ' }).success).toBe(
+      false
+    );
+    expect(sendFeedbackArgsSchema.safeParse({ feedback_text: 'hi', path: '' }).success).toBe(false);
+  });
+});
+

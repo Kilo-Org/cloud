@@ -140,6 +140,8 @@ export type SearchCatalogOptions = {
 export type CatalogSearchOutcome = {
   results: SearchResult[];
   hiddenGuardedMatches: boolean;
+  /** Whether the semantic (Vectorize) stage ran and succeeded on this pass. */
+  usedSemantic: boolean;
 };
 
 /**
@@ -170,7 +172,9 @@ export async function searchCatalogDetailed(
   const limit = Math.max(1, Math.floor(options.limit ?? DEFAULT_SEARCH_LIMIT));
   const queryTokens = tokenize(query);
   const normalizedQuery = query.trim().toLowerCase();
-  if (queryTokens.length === 0) return { results: [], hiddenGuardedMatches: false };
+  if (queryTokens.length === 0) {
+    return { results: [], hiddenGuardedMatches: false, usedSemantic: false };
+  }
 
   type ScoredRow = SearchResult & { blobTokens: Set<string> };
   const rows: ScoredRow[] = [];
@@ -213,14 +217,18 @@ export async function searchCatalogDetailed(
   // Vectorize failure degrades to token-only results with a logged note —
   // search must keep serving (retryable unhappy state).
   let candidates: Array<{ path: string; score: number }> = [];
-  try {
-    candidates = await semanticCandidates(query, limit);
-  } catch (error) {
-    console.warn(
-      `[kilo-mcp] semantic search degraded to token-only results: ${
-        error instanceof Error ? error.message : String(error)
-      }`
-    );
+  let usedSemantic = false;
+  if (semanticCandidates !== noSemanticCandidates) {
+    try {
+      candidates = await semanticCandidates(query, limit);
+      usedSemantic = true;
+    } catch (error) {
+      console.warn(
+        `[kilo-mcp] semantic search degraded to token-only results: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
   }
   const minLexicalScore = OVERLAP_WEIGHT / Math.max(1, new Set(queryTokens).size);
   for (const candidate of candidates) {
@@ -261,5 +269,7 @@ export async function searchCatalogDetailed(
   return {
     results: rows.map(({ blobTokens: _blobTokens, ...result }) => result).slice(0, limit),
     hiddenGuardedMatches,
+    usedSemantic,
   };
+
 }

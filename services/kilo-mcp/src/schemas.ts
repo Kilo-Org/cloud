@@ -128,9 +128,39 @@ export const submitOtpArgsSchema = z
   })
   .strict();
 
+/** Maximum length in Unicode code points for `send_feedback.feedback_text`. */
+export const MAX_FEEDBACK_TEXT_LENGTH = 4000;
+
+/** Closed set of feedback categories published by the `send_feedback` tool. */
+export const FEEDBACK_CATEGORIES = [
+  'bug',
+  'missing_endpoint',
+  'schema_issue',
+  'confusing_error',
+  'feature_request',
+  'other',
+] as const;
+
+/**
+ * The `send_feedback` tool arguments: a required non-empty feedback message
+ * plus optional structured context (category, tool, catalog path). Unknown
+ * extra properties are accepted for MCP client compatibility and ignored before
+ * forwarding to `feedback.submit`.
+ */
+export const sendFeedbackArgsSchema = z
+  .object({
+    feedback_text: nonWhitespaceString('feedback_text', MAX_FEEDBACK_TEXT_LENGTH),
+    category: z.enum(FEEDBACK_CATEGORIES).optional(),
+    tool: nonWhitespaceString('tool', 128).optional(),
+    path: nonWhitespaceString('path', 256).optional(),
+  })
+  .passthrough();
+
 export type JsonRpcEnvelope = z.infer<typeof jsonRpcEnvelopeSchema>;
 export type InitializeParams = z.infer<typeof initializeParamsSchema>;
 export type ToolsCallParams = z.infer<typeof toolsCallParamsSchema>;
 export type SearchArgs = z.infer<typeof searchArgsSchema>;
 export type CallArgs = z.infer<typeof callArgsSchema>;
 export type SubmitOtpArgs = z.infer<typeof submitOtpArgsSchema>;
+export type SendFeedbackArgs = z.infer<typeof sendFeedbackArgsSchema>;
+

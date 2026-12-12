@@ -307,23 +307,78 @@ describe('callCatalogEndpoint', () => {
     const violations = (error as JsonRpcFailure).data?.['violations'] as string[];
     expect(violations.join('; ')).toContain('minLength');
     expect(violations.join('; ')).toContain('maximum');
+    const schemaLocations = (error as JsonRpcFailure).data?.['schemaLocations'] as string[];
+    expect(schemaLocations).toEqual(
+      expect.arrayContaining(['#/properties/query/minLength', '#/properties/limit/maximum'])
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('derives schemaLocations only from static schema pointers, never caller-controlled keys', async () => {
+    const strictCatalog: Catalog = {
+      'teams.create': {
+        path: 'teams.create',
+        kind: 'mutation',
+        summary: 'Create a team.',
+        inputSchema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: { name: { type: 'string', minLength: 1 } },
+          required: ['name'],
+          additionalProperties: false,
+        },
+        tags: ['teams'],
+        searchBlob: 'teams.create Create a team.',
+      },
+    };
+    const fetchImpl = vi.fn();
+    const error = await callCatalogEndpoint({
+      catalog: strictCatalog,
+      path: 'teams.create',
+      input: { name: 'ok', 'alice@secret.example': 'leak-value' },
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    const schemaLocations = (error as JsonRpcFailure).data?.['schemaLocations'] as string[];
+    expect(schemaLocations).toEqual(['#/additionalProperties']);
+    expect(JSON.stringify(schemaLocations)).not.toContain('alice@secret.example');
+    expect(JSON.stringify(schemaLocations)).not.toContain('leak-value');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('rejects a missing input for a procedure with required fields before any request', async () => {
     const fetchImpl = vi.fn();
-    await expect(
-      callCatalogEndpoint({
-        catalog: testCatalog,
-        path: 'cliSessions.search',
-        input: undefined,
-        auth,
-        webBaseUrl: WEB_BASE_URL,
-        fetchImpl,
-      })
-    ).rejects.toThrow(/input is required/);
+    const error = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'cliSessions.search',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).message).toMatch(/input is required/);
+    expect((error as JsonRpcFailure).data?.['schemaLocations']).toEqual(['#/required']);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('records #/noInput when input is passed to a procedure that takes no input', async () => {
+    const fetchImpl = vi.fn();
+    const error = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: { extra: true },
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(JsonRpcFailure);
+    expect((error as JsonRpcFailure).data?.['schemaLocations']).toEqual(['#/noInput']);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
 
   it('validates input without code generation, so calls work on Cloudflare Workers', async () => {
     // Workerd forbids `new Function` (code generation from strings), which is

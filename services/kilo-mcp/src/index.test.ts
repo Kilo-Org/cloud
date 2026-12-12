@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker, { apiHandler, canUseProtectedActions, createMcpHandler } from './index';
+import worker, {
+  apiHandler,
+  canUseProtectedActions,
+  canUseSendFeedback,
+  createMcpHandler,
+} from './index';
 import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { MAX_SEARCH_QUERY_LENGTH } from './search';
@@ -2759,4 +2764,281 @@ describe('analytics wiring (s2)', () => {
     });
     expect(propertiesOf(toolEvents[0]!)).not.toHaveProperty('$process_person_profile');
   });
+
+  it('emits topPaths, usedSemantic, schemaLocations, and a consistent hashed sessionHash', async () => {
+    const rawSessionId = 'secret-mcp-session-abc-123';
+    const captureFetch = vi.fn(() => Promise.resolve(new Response('{}', { status: 200 })));
+    const captured: Array<Record<string, unknown>> = [];
+    const trackingFetch = vi.fn((_input: string | URL, init?: RequestInit) => {
+      captured.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return captureFetch();
+    });
+    const promises: Promise<unknown>[] = [];
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: 'phc_test' },
+      ctx: {
+        waitUntil: promise => {
+          promises.push(promise);
+        },
+      },
+      fetchImpl: trackingFetch as unknown as typeof fetch,
+      log: () => {},
+    });
+    const handler = createMcpHandler({
+      catalog: testCatalog,
+      webBaseUrl: 'https://app.kilo.ai',
+      semanticCandidates: async () => [{ path: 'organizations.list', score: 0.9 }],
+      analytics,
+    });
+    const postWithSession = (body: unknown) =>
+      handler(
+        new Request('https://kilo-mcp.test/mcp', {
+          method: 'POST',
+          headers: { ...JSON_HEADERS, 'Mcp-Session-Id': rawSessionId },
+          body: JSON.stringify(body),
+        }),
+        AUTH
+      );
+
+    await postWithSession({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', clientInfo: { name: 'test-client' } },
+    });
+    await postWithSession({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'search', arguments: { query: 'organizations list' } },
+    });
+    await postWithSession({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'call', arguments: { path: 'cliSessions.search', input: { query: 12 } } },
+    });
+    await settle(promises);
+
+    const sessionEvents = eventsNamed(captured, 'kilo_mcp_session_started');
+    const searchEvents = eventsNamed(captured, 'kilo_mcp_search_performed');
+    const rejectedEvents = eventsNamed(captured, 'kilo_mcp_call_rejected');
+    const toolEvents = eventsNamed(captured, 'kilo_mcp_tool_called');
+
+    const sessionHash = propertiesOf(sessionEvents[0]!)['sessionHash'] as string;
+    expect(sessionHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.stringify(captured)).not.toContain(rawSessionId);
+
+    expect(propertiesOf(searchEvents[0]!)).toMatchObject({
+      topPaths: ['organizations.list'],
+      usedSemantic: true,
+      sessionHash,
+    });
+    expect(propertiesOf(rejectedEvents[0]!)).toMatchObject({
+      reason: 'schema_invalid',
+      path: 'cliSessions.search',
+      schemaLocations: ['#/properties/query/type'],
+      sessionHash,
+    });
+    const failedCall = toolEvents.find(event => propertiesOf(event)['tool'] === 'call')!;
+    expect(propertiesOf(failedCall)).toMatchObject({
+      schemaLocations: ['#/properties/query/type'],
+      sessionHash,
+    });
+  });
 });
+
+describe('send_feedback tool and feedback pointer gating', () => {
+  const catalogWithFeedback: Catalog = {
+    ...testCatalog,
+    'feedback.submit': {
+      path: 'feedback.submit',
+      kind: 'mutation',
+      summary: 'Submit feedback about Kilo.',
+      inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: {
+          feedback_text: { type: 'string' },
+          feedback_for: { type: 'string', minLength: 1 },
+          source: { type: 'string', minLength: 1 },
+          context_json: { type: 'object', additionalProperties: {} },
+        },
+      },
+      tags: ['feedback'],
+      searchBlob: 'feedback.submit Submit feedback about Kilo.',
+    },
+  };
+
+  it('exposes send_feedback in tools/list and instructions only when feedback.submit is in catalog', async () => {
+    const withFeedback = createMcpHandler({
+      catalog: catalogWithFeedback,
+      webBaseUrl: 'https://app.kilo.ai',
+    });
+    const withoutFeedback = createMcpHandler({
+      catalog: testCatalog,
+      webBaseUrl: 'https://app.kilo.ai',
+    });
+
+    expect(canUseSendFeedback(AUTH, catalogWithFeedback)).toBe(true);
+    expect(canUseSendFeedback(AUTH, testCatalog)).toBe(false);
+
+    const listWith = (await (
+      await rpc(withFeedback, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    ).json()) as { result: { tools: Array<{ name: string }> } };
+    expect(listWith.result.tools.map(t => t.name)).toEqual(['search', 'call', 'send_feedback']);
+
+    const listAdminWith = (await (
+      await rpc(withFeedback, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, AUTH_ADMIN)
+    ).json()) as { result: { tools: Array<{ name: string }> } };
+    expect(listAdminWith.result.tools.map(t => t.name)).toEqual([
+      'search',
+      'call',
+      'send_feedback',
+      'call_protected',
+      'submit_otp',
+    ]);
+
+    const initWith = (await (
+      await rpc(withFeedback, { jsonrpc: '2.0', id: 3, method: 'initialize', params: {} })
+    ).json()) as { result: { instructions: string } };
+    expect(initWith.result.instructions).toContain('send_feedback');
+    expect(initWith.result.instructions).not.toContain('https://app.kilo.ai/feedback');
+
+    const initWithout = (await (
+      await rpc(withoutFeedback, { jsonrpc: '2.0', id: 4, method: 'initialize', params: {} })
+    ).json()) as { result: { instructions: string } };
+    expect(initWithout.result.instructions).not.toContain('send_feedback');
+    expect(initWithout.result.instructions).not.toContain('https://app.kilo.ai/feedback');
+  });
+
+  it('forwards send_feedback to feedback.submit with source/feedback_for mcp and never leaks feedback_text to telemetry', async () => {
+    const upstream = vi.fn(async (_input: string | URL, _init?: RequestInit) =>
+      Response.json({ result: { data: { id: 'fb-1' } } })
+    );
+    const captured: Array<Record<string, unknown>> = [];
+    const promises: Promise<unknown>[] = [];
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: 'phc_test' },
+      ctx: {
+        waitUntil: promise => {
+          promises.push(promise);
+        },
+      },
+      fetchImpl: (async (_input: string | URL, init?: RequestInit) => {
+        captured.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return new Response('{}', { status: 200 });
+      }) as unknown as typeof fetch,
+      log: () => {},
+    });
+    const handler = createMcpHandler({
+      catalog: catalogWithFeedback,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl: upstream as unknown as typeof fetch,
+      analytics,
+    });
+
+    const secretReport = 'PRIVATE-REPORT-TEXT-xyz';
+    const response = await rpc(handler, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'send_feedback',
+        arguments: {
+          feedback_text: secretReport,
+          category: 'schema_issue',
+          tool: 'call',
+          path: 'organizations.list',
+          extraIgnored: 'must-not-be-forwarded',
+        },
+      },
+    });
+    await Promise.all(promises);
+
+    expect(response.status).toBe(200);
+    const json = (await response.json()) as { result: { content: Array<{ text: string }> } };
+    expect(json.result.content[0]!.text).toBe('{"id":"fb-1"}');
+
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(url).toBe('https://app.kilo.ai/api/trpc/feedback.submit');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      feedback_text: secretReport,
+      feedback_for: 'mcp',
+      source: 'mcp',
+      context_json: {
+        serverVersion: '1.0.0',
+        category: 'schema_issue',
+        tool: 'call',
+        path: 'organizations.list',
+      },
+    });
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!['properties']).toMatchObject({
+      tool: 'send_feedback',
+      path: 'organizations.list',
+      success: true,
+    });
+    expect(JSON.stringify(captured)).not.toContain(secretReport);
+  });
+
+  it('points failed calls to send_feedback when available, omits pointer on send_feedback failures or when unavailable', async () => {
+    const withFeedback = createMcpHandler({
+      catalog: catalogWithFeedback,
+      webBaseUrl: 'https://app.kilo.ai',
+    });
+    const withoutFeedback = createMcpHandler({
+      catalog: testCatalog,
+      webBaseUrl: 'https://app.kilo.ai',
+    });
+
+    const badCall = (await (
+      await rpc(withFeedback, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'call', arguments: { path: 'nope.missing' } },
+      })
+    ).json()) as { error: { data?: { feedback?: string } } };
+    expect(badCall.error.data?.feedback).toContain('send_feedback');
+    expect(badCall.error.data?.feedback).not.toContain('https://app.kilo.ai/feedback');
+
+    const badFeedback = (await (
+      await rpc(withFeedback, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'send_feedback', arguments: { feedback_text: '   ' } },
+      })
+    ).json()) as { error: { code: number; data?: { feedback?: string } } };
+    expect(badFeedback.error.code).toBe(-32602);
+    expect(badFeedback.error.data?.feedback).toBeUndefined();
+
+    const badCallNoFeedback = (await (
+      await rpc(withoutFeedback, {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'call', arguments: { path: 'nope.missing' } },
+      })
+    ).json()) as { error: { data?: { feedback?: string } } };
+    expect(badCallNoFeedback.error.data?.feedback).toBeUndefined();
+
+    const hiddenCall = (await (
+      await rpc(withoutFeedback, {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'send_feedback', arguments: { feedback_text: 'hello' } },
+      })
+    ).json()) as { error: { code: number; message: string } };
+    expect(hiddenCall.error.code).toBe(-32602);
+    expect(hiddenCall.error.message).toBe(
+      'Unknown tool "send_feedback". Available tools: search, call.'
+    );
+  });
+});
+

@@ -204,25 +204,21 @@ export const previewSchema = z
   })
   .describe('Open a browser preview of one listening port');
 
-export const createChatSchema = z
-  .strictObject({
-    prompt: z.string().min(1).max(200_000),
-    agent: z.string().min(1).max(100).optional(),
-    model: z.string().min(1).max(200).optional(),
-    effort: z.string().max(50).optional(),
-    unattendedMode: z.enum(['pause', 'fail']).optional(),
-  })
-  .describe('Create a chat and queue its first turn');
+/**
+ * One user turn, for a new chat or an existing one. `model` is optional here so a missing one is
+ * refused as `model_required` rather than a generic schema error.
+ */
+const userTurnSchema = z.strictObject({
+  prompt: z.string().min(1).max(200_000),
+  agent: z.string().min(1).max(100).optional(),
+  model: z.string().min(1).max(200).optional(),
+  effort: z.string().max(50).optional(),
+  unattendedMode: z.enum(['pause', 'fail']).optional(),
+});
 
-export const sendMessageSchema = z
-  .strictObject({
-    prompt: z.string().min(1).max(200_000),
-    agent: z.string().min(1).max(100).optional(),
-    model: z.string().min(1).max(200).optional(),
-    effort: z.string().max(50).optional(),
-    unattendedMode: z.enum(['pause', 'fail']).optional(),
-  })
-  .describe('Queue one user turn on a chat');
+export const createChatSchema = userTurnSchema.describe('Create a chat and queue its first turn');
+
+export const sendMessageSchema = userTurnSchema.describe('Queue one user turn on a chat');
 
 export const replyInteractionSchema = z
   .strictObject({

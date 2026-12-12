@@ -39,7 +39,14 @@ import {
   assertSandboxV1Enabled,
   assertWorkspaceEntitled,
 } from './admission.js';
-import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
+import {
+  V1Failure,
+  authenticationUnavailable,
+  forbidden,
+  invalid,
+  notFound,
+  unavailable,
+} from './errors.js';
 import type { ChatInfo } from './schemas.js';
 import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
@@ -313,8 +320,7 @@ export async function createChat(
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', executionCtx).catch(
     () => null
   );
-  if (secret === null)
-    throw unavailable('authentication_unavailable', 'Authentication unavailable', 2);
+  if (secret === null) throw authenticationUnavailable();
   const ownership = await env.SESSION_INGEST.createSessionForCloudAgent({
     sessionId: kiloSessionId,
     kiloUserId: auth.principal.userId,

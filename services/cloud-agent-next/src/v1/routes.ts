@@ -14,10 +14,12 @@ import { authenticateV1, type V1Auth } from './auth.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
 import type { V1Size } from './admission.js';
 import {
+  assertBillableBalance,
   assertSandboxV1Enabled,
   assertWorkspaceEntitled,
   assertWorkspaceInputOwnership,
   entitledProviders,
+  loadWorkspaceForOwner,
   PROVIDER_SIZES,
   sandboxV1Enabled,
   uncachedRead,
@@ -87,7 +89,7 @@ import {
   stopChat,
 } from './chats.js';
 import type { V1RouteId } from './scopes.js';
-import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES, V1_PUBLIC_ROUTE_IDS } from './scopes.js';
+import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES } from './scopes.js';
 import { v1OpenApiDocument } from './openapi.js';
 import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
 import { chatFeedHandlers } from './chat-feed-routes.js';
@@ -274,7 +276,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
               // replays the route's 404 rather than an unavailable artifact.
               beforeReplay: async resourceId => {
                 if (resourceId === null) return;
-                const { loadWorkspaceForOwner } = await import('./admission.js');
                 const row = await loadWorkspaceForOwner(
                   c.env,
                   auth.principal,
@@ -717,7 +718,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-        await assertBalance(c.env, auth);
+        await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
         const created = await createChat(
           c.env,
           auth,
@@ -841,7 +842,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, row.runtime?.workspace ?? null);
-        await assertBalance(c.env, auth);
+        await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
         const sent = await sendMessage(
           c.env,
           auth,
@@ -1011,11 +1012,6 @@ function processInfo(process: {
   };
 }
 
-async function assertBalance(env: Env, auth: V1Auth): Promise<void> {
-  const { assertBillableBalance } = await import('./admission.js');
-  await assertBillableBalance(env, auth.token, auth.principal.orgId);
-}
-
 function processInput(
   body: {
     argv: string[];
@@ -1092,5 +1088,3 @@ async function listChats(
       status: 'idle',
     }));
 }
-
-export { V1_PUBLIC_ROUTE_IDS };

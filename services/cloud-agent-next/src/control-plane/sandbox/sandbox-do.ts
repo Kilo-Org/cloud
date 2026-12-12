@@ -1476,14 +1476,6 @@ const sandboxProcessOutputChunksSchema = z
   })
   .strict();
 
-const sandboxChangesResultSchema = z
-  .object({
-    diff: z.string().max(2 * 1024 * 1024),
-    files: z.number().int().nonnegative(),
-    truncated: z.boolean(),
-  })
-  .strict();
-
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -13332,68 +13324,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
       };
     return files.remove(path);
-  }
-
-  async mkdirWorkspacePath(path: string) {
-    if (!this.workspaceMutable()) return this.fileRefusal('workspace_deleted');
-    const files = await this.sandboxFiles();
-    if (files === null)
-      return {
-        ok: false as const,
-        error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
-      };
-    return files.mkdir(path);
-  }
-
-  async renameWorkspacePath(from: string, to: string) {
-    if (!this.workspaceMutable()) return this.fileRefusal('workspace_deleted');
-    const files = await this.sandboxFiles();
-    if (files === null)
-      return {
-        ok: false as const,
-        error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
-      };
-    return files.rename(from, to);
-  }
-
-  /** Serves the workspace diff from the wrapper, with no chat route. */
-  async getWorkspaceChanges(): Promise<
-    | { ok: true; diff: string; files: number; truncated: boolean }
-    | { ok: false; error: ControlPlaneRequestError }
-  > {
-    await this.initialized;
-    const workspace = this.workspaceSpec();
-    if (
-      workspace !== null &&
-      workspace.spec.repositories.length === 0 &&
-      workspace.spec.mode === 'blank'
-    ) {
-      logControlDiagnostic('sandbox_v1_changes_refused', {
-        sandboxId: this.sandboxId,
-        workspaceId: workspace.workspaceId,
-        reason: 'sandbox_has_no_repository',
-      });
-      return {
-        ok: false,
-        error: {
-          code: 'sandbox_has_no_repository',
-          message: 'The workspace has no repository',
-          retryable: false,
-        },
-      };
-    }
-    const result = await this.requestSandbox(
-      { type: 'sandbox.changes', requestId: crypto.randomUUID() },
-      60_000
-    );
-    if (!result.ok) return { ok: false, error: result.error };
-    const parsed = sandboxChangesResultSchema.safeParse(result.result);
-    return parsed.success
-      ? { ok: true, ...parsed.data }
-      : {
-          ok: false,
-          error: { code: 'protocol_error', message: 'Invalid changes result', retryable: true },
-        };
   }
 
   /**

@@ -1,3 +1,4 @@
+import { getPgDb } from '../db/pg.js';
 import { and, eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { z } from 'zod';
@@ -49,7 +50,6 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
   agentPublicKeyForWrite,
-  configDb,
   isTrpcNotFound,
   isUuid,
   mapConfigServiceFailure,
@@ -102,7 +102,7 @@ export async function requireEnvironmentReference(
   environmentId: string
 ): Promise<EnvironmentReference> {
   if (!isUuid(environmentId)) throw notFound('No such environment');
-  const reference = await readEnvironmentReference(configDb(env), environmentId);
+  const reference = await readEnvironmentReference(getPgDb(env), environmentId);
   if (reference === null || !sameOwner(reference.owner, environmentOwner(auth))) {
     throw notFound('No such environment');
   }
@@ -118,7 +118,7 @@ export async function requireEnvironmentAccess(
 ): Promise<EnvironmentReference> {
   const reference = await requireEnvironmentReference(env, auth, environmentId);
   const access: EnvironmentActorAccess = await environmentActorAccess(
-    configDb(env),
+    getPgDb(env),
     reference.owner,
     auth.principal.userId
   );
@@ -134,7 +134,7 @@ export async function requireEnvironmentAccess(
 
 async function requireManageForOwner(env: Env, auth: V1Auth): Promise<EnvironmentOwner> {
   const owner = environmentOwner(auth);
-  const access = await environmentActorAccess(configDb(env), owner, auth.principal.userId);
+  const access = await environmentActorAccess(getPgDb(env), owner, auth.principal.userId);
   if (access !== 'manage') {
     throw forbidden(
       'insufficient_role',
@@ -378,7 +378,7 @@ function v1Identity(
 export const environmentHandlers = {
   'GET /v1/environments': async c => {
     const auth = requireAuth(c);
-    const items = await listEnvironmentsForOwner(configDb(c.env), environmentOwner(auth)).catch(
+    const items = await listEnvironmentsForOwner(getPgDb(c.env), environmentOwner(auth)).catch(
       mapConfigServiceFailure
     );
     return json(environmentListResponseSchema.parse({ items }));
@@ -413,7 +413,7 @@ export const environmentHandlers = {
       if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
       // A create replay must not advertise a resource that was deleted in between.
       const existing = await getEnvironment(
-        configDb(c.env),
+        getPgDb(c.env),
         claim.resourceId,
         environmentOwner(auth)
       ).catch(error => {
@@ -424,7 +424,7 @@ export const environmentHandlers = {
       return replayResponse(claim, `/v1/environments/${claim.resourceId}`);
     }
     try {
-      const database = configDb(c.env);
+      const database = getPgDb(c.env);
       // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
       const existing = await getEnvironment(database, claim.resourceId, owner).catch(error => {
         if (isTrpcNotFound(error)) return null;
@@ -439,7 +439,7 @@ export const environmentHandlers = {
       if (body.repositories !== undefined) {
         assertMultiRepositoryAllocation(body.sandboxAllocation);
       }
-      const entries = await repositoryEntries(configDb(c.env), owner, selections);
+      const entries = await repositoryEntries(getPgDb(c.env), owner, selections);
       if (body.sandboxAllocation) {
         await assertEnvironmentAllocationOffered(
           c.env,
@@ -502,7 +502,7 @@ export const environmentHandlers = {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
     await requireEnvironmentAccess(c.env, auth, id, 'read');
-    const environment = await getEnvironment(configDb(c.env), id, environmentOwner(auth)).catch(
+    const environment = await getEnvironment(getPgDb(c.env), id, environmentOwner(auth)).catch(
       mapConfigServiceFailure
     );
     return json(environmentResponseSchema.parse(environment));
@@ -517,7 +517,7 @@ export const environmentHandlers = {
       await readJsonBody(c.req.raw, ENVIRONMENT_BODY_BYTES)
     );
     const owner = environmentOwner(auth);
-    const database = configDb(c.env);
+    const database = getPgDb(c.env);
     const repositories =
       body.repositories === undefined
         ? undefined
@@ -586,7 +586,7 @@ export const environmentHandlers = {
     const reference = await requireEnvironmentAccess(c.env, auth, id, 'manage');
     const environmentId = reference.environmentId;
     const owner = environmentOwner(auth);
-    const database = configDb(c.env);
+    const database = getPgDb(c.env);
     const writes = networkSecretWrites(
       awsNetworkSecretStore(c.env, owner),
       environmentSecretPins(c.env, database, owner, environmentId)

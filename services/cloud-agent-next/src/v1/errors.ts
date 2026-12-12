@@ -100,6 +100,10 @@ export const conflict = (code: string, message: string) => new V1Failure(409, co
 export const invalid = (code: string, message: string, details?: Record<string, unknown>) =>
   new V1Failure(400, code, message, details === undefined ? {} : { details });
 
+/** A credential check that could not run, such as an unreachable revocation feed or secret. */
+export const authenticationUnavailable = (retryAfterSeconds?: number) =>
+  unavailable('authentication_unavailable', 'Authentication is unavailable', retryAfterSeconds);
+
 export const unavailable = (code: string, message: string, retryAfterSeconds?: number) =>
   new V1Failure(503, code, message, {
     retryable: true,

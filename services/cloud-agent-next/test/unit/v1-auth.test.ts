@@ -394,12 +394,6 @@ function installWorkspace() {
     })),
   };
   const control = {
-    getWorkspaceChanges: vi.fn().mockResolvedValue({
-      ok: true,
-      diff: 'fixture file contents',
-      files: 1,
-      truncated: false,
-    }),
     startWorkspaceProcess: vi.fn(async ({ processId }: { processId: string }) => ({
       ok: true,
       processId,

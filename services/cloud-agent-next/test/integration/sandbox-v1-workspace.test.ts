@@ -1661,17 +1661,16 @@ describe('sandbox v1 workspace spec', () => {
     await expect(failed).resolves.toMatchObject({ ok: false });
     expect((await stub.getAllocationState()).lastActivityAt).toBe(firstActivity);
 
-    const mkdir = stub.mkdirWorkspacePath('new-directory');
-    const createDirectory = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
-    if (createDirectory?.type !== 'sandbox.file.op') throw new Error('expected mkdir');
-    expect(createDirectory.op).toBe('mkdir');
+    const removed = stub.removeWorkspacePath('stale-file');
+    const removal2 = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (removal2?.type !== 'sandbox.file.op') throw new Error('expected remove');
     wrapper.send({
       type: 'sandbox.result',
-      requestId: createDirectory.requestId,
+      requestId: removal2.requestId,
       ok: true,
       result: {},
     });
-    await expect(mkdir).resolves.toMatchObject({ ok: true });
+    await expect(removed).resolves.toMatchObject({ ok: true });
     await waitFor(() => expect(provider.leases).toEqual([leaseMs, leaseMs]));
     await runInDurableObject(stub, async instance => {
       const state = await instance.getAllocationState();

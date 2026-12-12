@@ -57,7 +57,10 @@ import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encrypt
 import { SANDBOX_ERROR_CODES, type SandboxErrorCode, type SandboxInfo } from './schemas.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from './workspace-peer.js';
 
-/** How long one `POST /v1/sandboxes` may take before the client should poll. */
+/**
+ * How long one step of a create or wake (a layer resolution or a Durable Object call) may take
+ * before the client is told to retry. Each step gets its own budget, not the whole request.
+ */
 const CREATE_TIMEOUT_MS = 25_000;
 
 /** The public id of a sandbox is its worktree UUID; the prefixes stay internal. */

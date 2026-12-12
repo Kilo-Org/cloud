@@ -551,5 +551,3 @@ export function v1OpenApiDocument(): Record<string, unknown> {
     paths,
   };
 }
-
-export { replyInteractionSchema, sendMessageSchema, fileQuerySchema, fileListQuerySchema };

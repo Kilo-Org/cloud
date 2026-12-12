@@ -86,7 +86,7 @@ export function workspaceCwd(input: string | undefined, directory: string): stri
 export function mergeWorkspaceEnsure(
   workspace: WorkspaceSpecRecord | null,
   sandboxId: string,
-  input: EnsureAllocationInput | undefined
+  input?: EnsureAllocationInput
 ): EnsureAllocationInput {
   const base = workspacePlacementInput(workspace, sandboxId);
   if (input === undefined) return base;

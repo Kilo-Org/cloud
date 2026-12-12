@@ -297,7 +297,6 @@ async function prepareToReady(
   >[0]['credentials']
 ) {
   await stub.prepareWorkspaceSandbox({
-    ensure: {},
     spec: preparation,
     ...(credentials === undefined ? {} : { credentials }),
   });
@@ -679,7 +678,7 @@ describe('sandbox v1 admission and previews without chats', () => {
           ++checks === 1 ? { ok: true } : { ok: false, reason: 'managed_compute_not_paid' },
       });
     });
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     await waitFor(async () => {
       expect(checks).toBe(2);
       expect((await stub.getAllocationState()).kind).toBe('stopped');
@@ -893,7 +892,7 @@ describe('sandbox v1 workspace spec', () => {
       });
     });
 
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     if (frame?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
     expect(frame.spec.workspaceSnapshot).toEqual({
@@ -1445,7 +1444,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('refuses a wrapper without the workspace-first runtime', async () => {
     const { stub, provider } = await adoptedStub();
-    const prepared = await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    const prepared = await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     expect(prepared.state).toBe('preparing');
     const { wrapper, allocationId } = await connect(provider);
     const reply = await wrapper.hello({ wrapperId: 'wr_old', allocationId });
@@ -1455,7 +1454,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('prepares a blank workspace with no chat route', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     const welcome = await wrapper.hello({
       wrapperId: 'wr_new',
@@ -1510,7 +1509,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('runs a bounded command and returns its output', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     await wrapper.hello({ wrapperId: 'wr_new', allocationId, sandboxV1: true });
     const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -1556,7 +1555,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('writes and reads a workspace file over the wrapper', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     await wrapper.hello({ wrapperId: 'wr_new', allocationId, sandboxV1: true });
     const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -2932,7 +2931,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
     expect(deleted.deleted).toBe(true);
     expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
     const afterDelete = await stub
-      .prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec })
+      .prepareWorkspaceSandbox({ spec: prepareSpec })
       .catch(error => error as Error);
     expect(afterDelete).toBeInstanceOf(Error);
   });
@@ -2943,7 +2942,7 @@ describe('sandbox v1 process and prepare fencing', () => {
     'checks %s before admitting a retry with an expired process key',
     async code => {
       const { stub, provider } = await adoptedStub();
-      await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+      await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
       const { wrapper, allocationId } = await connect(provider);
       await wrapper.hello({ wrapperId: 'wr_retry', allocationId, sandboxV1: true });
       const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -3184,7 +3183,7 @@ describe('sandbox v1 process and prepare fencing', () => {
 
   it('does not complete a preparation after the workspace stopped', async () => {
     const { stub, provider } = await adoptedStub();
-    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     const { wrapper, allocationId } = await connect(provider);
     await wrapper.hello({ wrapperId: 'wr_fence', allocationId, sandboxV1: true });
     const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -3451,7 +3450,6 @@ describe('sandbox v1 workspace credential grant', () => {
   it('stores the least-privilege grant and revokes it with the workspace', async () => {
     const { stub, provider } = await adoptedStub();
     await stub.prepareWorkspaceSandbox({
-      ensure: {},
       spec: prepareSpec,
       credentials: {
         sessionId: prepareSpec.sessionId,

@@ -11364,7 +11364,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * workspace record for `ready` or `failed`, matching the public `202`.
    */
   async prepareWorkspaceSandbox(input: {
-    ensure?: EnsureAllocationInput;
     spec: SandboxPrepareSpec;
     credentials?: SandboxPrepareCredentials;
   }): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
@@ -11433,7 +11432,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         'The workspace needs a fresh Git credential to start',
         true
       );
-    const ensure = mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId, input.ensure);
+    const ensure = mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId);
     const secretError = networkSecretProviderError(
       ensure.provider ?? this.currentProvider(),
       credentials?.networkSecrets
@@ -12482,7 +12481,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * without those values.
    */
   async wakeWorkspaceSandbox(input: {
-    ensure?: EnsureAllocationInput;
     credentials?: SandboxPrepareCredentials;
     spec?: SandboxPrepareSpec;
   }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {

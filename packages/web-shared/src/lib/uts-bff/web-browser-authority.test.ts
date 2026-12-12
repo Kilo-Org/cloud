@@ -917,7 +917,6 @@ test.each([null, 'subject-bound-operation'])(
     }) as never);
 
     const result = await consumeBrowserContinuation('state', row, 'uts_start', 'issue', {
-      pending: 'ordinary-operation',
       onClaim: proof => {
         expect(proof).toBe(continuation);
         return claimedOperation;

@@ -17,7 +17,8 @@ import {
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
-  decideDomainAuthority,
+  ASCII_SSO_DOMAIN,
+  domainAuthorityFromClaims,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -186,153 +187,145 @@ export async function deliverSnapshot(
   const domain = getLowerDomainFromEmail(snapshot.primary_email);
   const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
   const inlineSsoDomain =
-    normalizedDomain !== null && /^[a-z0-9.-]+$/.test(normalizedDomain) ? normalizedDomain : null;
+    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
 
-  // Precompute the deletion-fence HMAC outside each transaction so periodic STS secret
-  // revalidation never blocks inside repeatable-read checks or the locked compensation writer,
-  // while recomputing fresh after delivery so a key rotation mid-delivery is never missed.
-  const ready = (hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>) =>
-    db.transaction(
-      async (tx): Promise<'ready' | 'retry' | 'deletion_requested'> => {
-        // Single statement reads user + deletion fence + authority version + pending authority +
-        // SSO claims + optional SSO membership in one snapshot (replaces 6 serial queries per
-        // check, 12 per delivery).
-        const { rows } = await tx.execute<{
-          blocked_at: string | null;
-          blocked_reason: string | null;
-          updated_at: string;
-          account_deletion_requested_at: string | null;
-          deletion_active: boolean;
-          auth_version: string | number | null;
-          auth_deleted: boolean | null;
-          auth_mailbox_unconfirmed: boolean | null;
-          pending_authority: boolean;
-          membership_role: string | null;
-          sso_claims: SsoAuthorityRow[] | null;
-        }>(sql`
-          SELECT
-            ${users.blocked_at}::text AS blocked_at,
-            ${users.blocked_reason} AS blocked_reason,
-            ${users.updated_at}::text AS updated_at,
-            ${users.account_deletion_requested_at}::text AS account_deletion_requested_at,
-            ${
-              hmac.ok
-                ? sql`EXISTS (
-                    SELECT 1 FROM ${user_deletion_requests}
-                    WHERE ${inArray(user_deletion_requests.status, ACTIVE_DELETION_REQUEST_STATUSES)}
-                      AND (${user_deletion_requests.target_email_hmac} = ${hmac.hmac}
-                        OR ${user_deletion_requests.user_id} = ${subject})
-                  )`
-                : sql`false`
-            } AS deletion_active,
-            ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
-            ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
-            ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
-            (
-              EXISTS (
-                SELECT 1 FROM ${uts_web_authority_intents}
-                WHERE ${uts_web_authority_intents.subject} = ${subject}
-              )
-              OR EXISTS (
-                SELECT 1 FROM ${uts_web_authority_outbox}
-                WHERE ${uts_web_authority_outbox.stream} = 'user'
-                  AND ${uts_web_authority_outbox.subject} = ${subject}
-                  AND ${uts_web_authority_outbox.kind} <> 'membership'
-                  AND ${uts_web_authority_outbox.dead_reason} IS NULL
-              )
-            ) AS pending_authority,
-            ${
-              ssoOrgId === null
-                ? sql`NULL::text`
-                : sql`(
-                    SELECT ${organization_memberships.role}
-                    FROM ${organization_memberships}
-                    WHERE ${organization_memberships.organization_id} = ${ssoOrgId}
-                      AND ${organization_memberships.kilo_user_id} = ${subject}
-                    LIMIT 1
-                  )`
-            } AS membership_role,
-            ${
-              inlineSsoDomain === null
-                ? sql`NULL::jsonb`
-                : sql`(
-                    SELECT jsonb_agg(jsonb_build_object(
-                      'id', ${organizations.id},
-                      'domain', ${organization_sso_domains.domain},
-                      'matchedDomain', lower(${organization_sso_domains.domain}),
-                      'parentOrganizationId', ${organizations.parent_organization_id},
-                      'workosOrganizationId', ${organizations.external_org_id}
-                    ))
-                    FROM ${organization_sso_domains}
-                    INNER JOIN ${organizations}
-                      ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                    WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
-                      AND ${organizations.deleted_at} IS NULL
-                  )`
-            } AS sso_claims
-          FROM ${users}
-          ${
-            authorityOn
-              ? sql`LEFT JOIN ${uts_web_authority_versions}
-                  ON ${uts_web_authority_versions.stream} = 'user'
-                  AND ${uts_web_authority_versions.subject} = ${users.id}`
-              : sql``
-          }
-          WHERE ${users.id} = ${subject}
-            AND ${webCopySubject(users.id, users.is_bot)}
-          LIMIT 1
-        `);
-        const row = rows[0];
-        if (!row || isBlockedAccount(row) || hasPendingDeletionRequest(row)) return 'retry';
-        // The fence rode this snapshot's SELECT above (same repeatable-read snapshot), so its
-        // answer is read here instead of spending a second query. A credential verdict keeps
-        // its exact meaning: unavailable retries, clear proceeds.
-        if (!hmac.ok) {
-          if (hmac.verdict === 'unavailable') return 'retry';
-        } else if (row.deletion_active) return 'deletion_requested';
-        const authVersion = row.auth_version === null ? null : Number(row.auth_version);
-        if (
-          row.auth_deleted ||
-          row.auth_mailbox_unconfirmed ||
-          (authVersion ?? Date.parse(row.updated_at)) !== snapshot.source_version ||
-          row.pending_authority
-        )
-          return 'retry';
-        if (domain === null) return 'retry';
-        let policy: SsoDomainAuthority;
-        if (inlineSsoDomain !== null) {
-          const match = decideDomainAuthority(
+  // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
+  // revalidation never blocks inside a check or the locked compensation writer, while
+  // recomputing fresh after delivery so a key rotation mid-delivery is never missed.
+  const evaluateReady = async (
+    executor: DrizzleConnection,
+    hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>,
+    txForFallback?: Parameters<typeof resolveSsoAuthorityForDomain>[1]
+  ): Promise<'ready' | 'retry' | 'deletion_requested'> => {
+    // Single statement reads user + deletion fence + authority version + pending authority +
+    // SSO claims + optional SSO membership in one MVCC snapshot (replaces 6 serial queries per
+    // check, 12 per delivery, plus BEGIN/COMMIT on the ASCII fast path).
+    const { rows } = await executor.execute<{
+      blocked_at: string | null;
+      blocked_reason: string | null;
+      updated_at: string;
+      account_deletion_requested_at: string | null;
+      deletion_active: boolean;
+      auth_version: string | number | null;
+      auth_deleted: boolean | null;
+      auth_mailbox_unconfirmed: boolean | null;
+      pending_authority: boolean;
+      membership_role: string | null;
+      sso_claims: SsoAuthorityRow[] | null;
+    }>(sql`
+      SELECT
+        ${users.blocked_at}::text AS blocked_at,
+        ${users.blocked_reason} AS blocked_reason,
+        ${users.updated_at}::text AS updated_at,
+        ${users.account_deletion_requested_at}::text AS account_deletion_requested_at,
+        ${
+          hmac.ok
+            ? sql`EXISTS (
+                SELECT 1 FROM ${user_deletion_requests}
+                WHERE ${inArray(user_deletion_requests.status, ACTIVE_DELETION_REQUEST_STATUSES)}
+                  AND (${user_deletion_requests.target_email_hmac} = ${hmac.hmac}
+                    OR ${user_deletion_requests.user_id} = ${subject})
+              )`
+            : sql`false`
+        } AS deletion_active,
+        ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
+        ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
+        ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
+        (
+          EXISTS (
+            SELECT 1 FROM ${uts_web_authority_intents}
+            WHERE ${uts_web_authority_intents.subject} = ${subject}
+          )
+          OR EXISTS (
+            SELECT 1 FROM ${uts_web_authority_outbox}
+            WHERE ${uts_web_authority_outbox.stream} = 'user'
+              AND ${uts_web_authority_outbox.subject} = ${subject}
+              AND ${uts_web_authority_outbox.kind} <> 'membership'
+              AND ${uts_web_authority_outbox.dead_reason} IS NULL
+          )
+        ) AS pending_authority,
+        ${
+          ssoOrgId === null
+            ? sql`NULL::text`
+            : sql`(
+                SELECT ${organization_memberships.role}
+                FROM ${organization_memberships}
+                WHERE ${organization_memberships.organization_id} = ${ssoOrgId}
+                  AND ${organization_memberships.kilo_user_id} = ${subject}
+                LIMIT 1
+              )`
+        } AS membership_role,
+        ${
+          inlineSsoDomain === null
+            ? sql`NULL::jsonb`
+            : sql`(
+                SELECT jsonb_agg(jsonb_build_object(
+                  'id', ${organizations.id},
+                  'domain', ${organization_sso_domains.domain},
+                  'matchedDomain', lower(${organization_sso_domains.domain}),
+                  'parentOrganizationId', ${organizations.parent_organization_id},
+                  'workosOrganizationId', ${organizations.external_org_id}
+                ))
+                FROM ${organization_sso_domains}
+                INNER JOIN ${organizations}
+                  ON ${organizations.id} = ${organization_sso_domains.organization_id}
+                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  AND ${organizations.deleted_at} IS NULL
+              )`
+        } AS sso_claims
+      FROM ${users}
+      ${
+        authorityOn
+          ? sql`LEFT JOIN ${uts_web_authority_versions}
+              ON ${uts_web_authority_versions.stream} = 'user'
+              AND ${uts_web_authority_versions.subject} = ${users.id}`
+          : sql``
+      }
+      WHERE ${users.id} = ${subject}
+        AND ${webCopySubject(users.id, users.is_bot)}
+      LIMIT 1
+    `);
+    const row = rows[0];
+    if (!row || isBlockedAccount(row) || hasPendingDeletionRequest(row)) return 'retry';
+    // The fence rode this snapshot's SELECT above (same MVCC snapshot), so its answer is read
+    // here instead of spending a second query. A credential verdict keeps its exact meaning:
+    // unavailable retries, clear proceeds.
+    if (!hmac.ok) {
+      if (hmac.verdict === 'unavailable') return 'retry';
+    } else if (row.deletion_active) return 'deletion_requested';
+    const authVersion = row.auth_version === null ? null : Number(row.auth_version);
+    if (
+      row.auth_deleted ||
+      row.auth_mailbox_unconfirmed ||
+      (authVersion ?? Date.parse(row.updated_at)) !== snapshot.source_version ||
+      row.pending_authority
+    )
+      return 'retry';
+    if (domain === null) return 'retry';
+    const policy: SsoDomainAuthority =
+      inlineSsoDomain !== null
+        ? domainAuthorityFromClaims(
+            inlineSsoDomain,
             (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
-          );
-          policy =
-            match.status === 'unmatched'
-              ? { status: 'not_required', domain: inlineSsoDomain }
-              : match.status === 'ambiguous'
-                ? { status: 'misconfigured', domain: inlineSsoDomain, reason: 'ambiguous_domain' }
-                : match.status === 'conflicting_child_policy'
-                  ? {
-                      status: 'misconfigured',
-                      domain: inlineSsoDomain,
-                      reason: 'conflicting_child_policy',
-                    }
-                  : {
-                      status: 'required',
-                      domain: inlineSsoDomain,
-                      sourceOrganizationId: match.sourceOrganizationId,
-                      workosOrganizationId: match.workosOrganizationId,
-                    };
-        } else {
-          policy = await resolveSsoAuthorityForDomain(domain, tx);
-        }
-        if (snapshot.sso_authority === null)
-          return policy.status === 'not_required' ? 'ready' : 'retry';
-        const sso = snapshot.sso_authority;
-        if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
-          return 'retry';
-        return row.membership_role === sso.role ? 'ready' : 'retry';
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' }
-    );
+          )
+        : await resolveSsoAuthorityForDomain(domain, txForFallback);
+    if (snapshot.sso_authority === null)
+      return policy.status === 'not_required' ? 'ready' : 'retry';
+    const sso = snapshot.sso_authority;
+    if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
+      return 'retry';
+    return row.membership_role === sso.role ? 'ready' : 'retry';
+  };
+  // A single PostgreSQL SELECT already reads one MVCC snapshot; skip BEGIN/COMMIT on the
+  // ASCII fast path (saving 4 round-trips per delivery) and retain REPEATABLE READ only when
+  // the non-ASCII fallback must execute a second statement for `resolveSsoAuthorityForDomain`.
+  const ready = (hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>) =>
+    inlineSsoDomain !== null
+      ? evaluateReady(db, hmac)
+      : db.transaction(tx => evaluateReady(tx, hmac, tx), {
+          isolationLevel: 'repeatable read',
+          accessMode: 'read only',
+        });
   const settle = (state: 'retry' | 'deletion_requested'): MirrorSettlement =>
     state === 'deletion_requested'
       ? { outcome: 'refused', reason: 'account_deletion_requested' }

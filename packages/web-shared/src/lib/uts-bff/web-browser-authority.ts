@@ -10,10 +10,11 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import {
-  decideDomainAuthority,
+  ASCII_SSO_DOMAIN,
+  domainAuthorityFromClaims,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
-} from '@kilocode/app-shared/organizations/sso-policy';
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
@@ -347,8 +348,6 @@ export type BrowserAuthorityWithUserRead =
       ssoAuthority?: SsoDomainAuthority;
     };
 
-const ASCII_DOMAIN = /^[a-z0-9.-]+$/;
-
 /**
  * The domain authority the live claim rows decide, exactly as the single-domain resolver
  * decides the same rows. Undefined when the decision needs no authority (gmail, no domain)
@@ -370,22 +369,11 @@ function ssoAuthorityForUser(
       domain: domain.trim().toLowerCase(),
       reason: 'invalid_domain',
     };
-  if (domain.trim() !== domain || !ASCII_DOMAIN.test(domain)) return undefined;
-  const match = decideDomainAuthority(
+  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain)) return undefined;
+  return domainAuthorityFromClaims(
+    normalized,
     (claims ?? []).filter(claim => claim.matchedDomain === normalized)
   );
-  return match.status === 'unmatched'
-    ? { status: 'not_required', domain: normalized }
-    : match.status === 'ambiguous'
-      ? { status: 'misconfigured', domain: normalized, reason: 'ambiguous_domain' }
-      : match.status === 'conflicting_child_policy'
-        ? { status: 'misconfigured', domain: normalized, reason: 'conflicting_child_policy' }
-        : {
-            status: 'required',
-            domain: normalized,
-            sourceOrganizationId: match.sourceOrganizationId,
-            workosOrganizationId: match.workosOrganizationId,
-          };
 }
 
 export async function readBrowserAuthority(
@@ -1104,9 +1092,7 @@ export async function consumeBrowserContinuation(
   expected: BrowserAuthority,
   kind: BrowserContinuation['kind'],
   action: BrowserAuthorityAction | null,
-  operation:
-    | string
-    | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
+  operation: string | { onClaim: (row: BrowserContinuation) => string | null } = proof,
   replaceOperation?: string,
   protectRotatedEndAll = true
 ): Promise<BrowserContinuation | undefined> {

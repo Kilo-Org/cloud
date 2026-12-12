@@ -112,30 +112,6 @@ async function revokeAbandonedSession(sessionId: string | undefined) {
   }
 }
 
-/** One in-flight or settled eligibility evaluation per exact lowercased address. */
-type EligibilityMemo = Map<string, Promise<DomainSignInEligibility>>;
-
-/**
- * Evaluates domain eligibility once per exact lowercased address during pre-settlement checks,
- * avoiding duplicate blacklist/SSO reads when the verified provider address and linked account
- * address match verbatim while preserving distinct domain policy evaluation (e.g.
- * `googlemail.com` vs `gmail.com`). Post-settlement eligibility is always evaluated fresh.
- */
-function checkEligibleOnce(
-  email: string,
-  memo: EligibilityMemo,
-  knownExistingUser?: { google_user_email: string }
-): Promise<DomainSignInEligibility> {
-  const key = email.toLowerCase();
-  const pending = memo.get(key);
-  if (pending) return pending;
-  const evaluation = knownExistingUser
-    ? checkDomainSignInEligibility(email, { knownExistingUser })
-    : checkDomainSignInEligibility(email);
-  memo.set(key, evaluation);
-  return evaluation;
-}
-
 function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok: true }>) {
   return NextResponse.json(
     {
@@ -243,11 +219,10 @@ async function verifyProviderToken<T>(verify: () => Promise<T | Response>): Prom
 async function checkProviderIdentity(
   provider: 'apple' | 'google',
   verified: { sub: string; email: string },
-  attempt: AuthAuditAttempt,
-  eligibilityMemo: EligibilityMemo
+  attempt: AuthAuditAttempt
 ): Promise<Response | undefined> {
   attempt.email = verified.email;
-  const eligibility = await checkEligibleOnce(verified.email, eligibilityMemo);
+  const eligibility = await checkDomainSignInEligibility(verified.email);
   if (!eligibility.ok) {
     return eligibilityResponse(eligibility);
   }
@@ -264,8 +239,13 @@ async function checkProviderIdentity(
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
-  const accountEligibility = await checkEligibleOnce(user.google_user_email, eligibilityMemo, {
-    google_user_email: user.google_user_email,
+  // Exact-address match (case-insensitive) already passed domain/SSO eligibility above;
+  // distinct addresses/domains (e.g. `googlemail.com` vs `gmail.com`) are checked live.
+  if (user.google_user_email.toLowerCase() === verified.email.toLowerCase()) {
+    return undefined;
+  }
+  const accountEligibility = await checkDomainSignInEligibility(user.google_user_email, {
+    knownExistingUser: { google_user_email: user.google_user_email },
   });
   return accountEligibility.ok ? undefined : eligibilityResponse(accountEligibility);
 }
@@ -283,7 +263,6 @@ async function settleNativeSignIn(params: {
   autoLinkToExistingUser: boolean;
   admission: VerifyAdmissionOk;
   attempt: AuthAuditAttempt;
-  eligibilityMemo: EligibilityMemo;
 }): Promise<StepResult<SettledSignIn>> {
   const { request, admission, attempt } = params;
   const result = await createOrUpdateUser(
@@ -596,17 +575,15 @@ async function runNativeTokenExchange(
   }
   const admissionVerification = admission.verification;
 
-  const eligibilityMemo: EligibilityMemo = new Map();
-
   // ── Step 3: Provider identity verification ───────────────────────────────
   switch (data.provider) {
     case 'passkey':
       return passkeySignIn(request, data, admissionVerification, attempt);
     case 'email':
-      return emailCodeSignIn(request, data, admissionVerification, attempt, eligibilityMemo);
+      return emailCodeSignIn(request, data, admissionVerification, attempt);
     case 'apple':
     case 'google':
-      return providerSignIn(request, data, admissionVerification, attempt, eligibilityMemo);
+      return providerSignIn(request, data, admissionVerification, attempt);
   }
 }
 
@@ -703,8 +680,7 @@ async function emailCodeSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'email' }>,
   admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt,
-  eligibilityMemo: EligibilityMemo
+  attempt: AuthAuditAttempt
 ): Promise<Response> {
   // The code is bound to the address it was delivered to, so the account is
   // resolved for that same address. An alias of another account's address is
@@ -732,11 +708,11 @@ async function emailCodeSignIn(
   let preparedSessionId: string | undefined;
 
   try {
-    const eligibility = await checkEligibleOnce(
-      email,
-      eligibilityMemo,
-      existingUser ? { google_user_email: existingUser.google_user_email } : undefined
-    );
+    const eligibility = existingUser
+      ? await checkDomainSignInEligibility(email, {
+          knownExistingUser: { google_user_email: existingUser.google_user_email },
+        })
+      : await checkDomainSignInEligibility(email);
     if (!eligibility.ok) {
       phase = 'release';
       return eligibilityResponse(eligibility);
@@ -758,7 +734,6 @@ async function emailCodeSignIn(
       autoLinkToExistingUser: true,
       admission,
       attempt,
-      eligibilityMemo,
     });
     if (!settled.ok) {
       phase = 'release';
@@ -823,15 +798,14 @@ async function emailCodeSignIn(
 /** The settlement arguments of a verified Apple or Google identity. */
 async function verifyProviderIdentity(
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
-  attempt: AuthAuditAttempt,
-  eligibilityMemo: EligibilityMemo
+  attempt: AuthAuditAttempt
 ): Promise<StepResult<{ args: CreateOrUpdateUserArgs; autoLinkToExistingUser: boolean }>> {
   if (data.provider === 'apple') {
     const { idToken, nonce } = data;
     const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
     if (!verified.ok) return verified;
     const identity = verified.value;
-    const refused = await checkProviderIdentity('apple', identity, attempt, eligibilityMemo);
+    const refused = await checkProviderIdentity('apple', identity, attempt);
     if (refused) return { ok: false, response: refused };
     return {
       ok: true,
@@ -870,7 +844,7 @@ async function verifyProviderIdentity(
   });
   if (!verified.ok) return verified;
   const identity = verified.value;
-  const refused = await checkProviderIdentity('google', identity, attempt, eligibilityMemo);
+  const refused = await checkProviderIdentity('google', identity, attempt);
   if (refused) return { ok: false, response: refused };
   return {
     ok: true,
@@ -898,10 +872,9 @@ async function providerSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
   admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt,
-  eligibilityMemo: EligibilityMemo
+  attempt: AuthAuditAttempt
 ): Promise<Response> {
-  const identity = await verifyProviderIdentity(data, attempt, eligibilityMemo);
+  const identity = await verifyProviderIdentity(data, attempt);
   if (!identity.ok) {
     return identity.response;
   }
@@ -912,7 +885,6 @@ async function providerSignIn(
     ...identity.value,
     admission,
     attempt,
-    eligibilityMemo,
   });
   if (!settled.ok) {
     return settled.response;

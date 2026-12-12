@@ -8,6 +8,7 @@ import {
   uts_account_import_outbox as outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -24,6 +25,7 @@ import {
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import { webCopySubject } from './account-import-marker';
 import type { SourceRefusal } from './account-snapshot';
+import { webAuthorityEnabled } from './web-authority-events';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -51,14 +53,17 @@ export async function enqueueUtsAccountImport(
 
 /**
  * Completes the pending, unclaimed, exact-version import row an immediate delivery already
- * satisfied, so the cron drain never has to claim and rebuild it. The claim and version fences
- * make a racing drain claim or a newer snapshot win: this update then matches no row and
- * answers false. The caller swallows errors; the cron retry path stays the backstop.
+ * satisfied, so the cron drain never has to claim and rebuild it. Only runs when monotonic web
+ * authority versioning is enabled (so every mirror mutation advances `source_version` via
+ * `markUtsAccountCopy`), and atomically verifies both the outbox row and live authority version
+ * with zero pending authority intents/outbox so a racing account change can never be erased.
+ * The caller swallows errors; the cron retry path stays the backstop.
  */
 export async function acknowledgeImmediateUtsAccountImport(
   userId: string,
   sourceVersion: number
 ): Promise<boolean> {
+  if (!webAuthorityEnabled()) return false;
   const [row] = await db
     .update(outbox)
     .set({
@@ -73,7 +78,26 @@ export async function acknowledgeImmediateUtsAccountImport(
         eq(outbox.user_id, userId),
         eq(outbox.status, 'pending'),
         isNull(outbox.claim_id),
-        eq(outbox.source_version, sourceVersion)
+        eq(outbox.source_version, sourceVersion),
+        sql`EXISTS (
+          SELECT 1 FROM ${uts_web_authority_versions}
+          WHERE ${uts_web_authority_versions.stream} = 'user'
+            AND ${uts_web_authority_versions.subject} = ${userId}
+            AND ${uts_web_authority_versions.source_version} = ${sourceVersion}
+            AND NOT ${uts_web_authority_versions.deleted}
+            AND NOT ${uts_web_authority_versions.mailbox_unconfirmed}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${uts_web_authority_intents}
+          WHERE ${uts_web_authority_intents.subject} = ${userId}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${uts_web_authority_outbox}
+          WHERE ${uts_web_authority_outbox.stream} = 'user'
+            AND ${uts_web_authority_outbox.subject} = ${userId}
+            AND ${uts_web_authority_outbox.kind} <> 'membership'
+            AND ${uts_web_authority_outbox.dead_reason} IS NULL
+        )`
       )
     )
     .returning({ status: outbox.status });

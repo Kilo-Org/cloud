@@ -16,6 +16,14 @@ import { serveBootstrap } from './bootstrap';
 import { readConfig, type Env } from './env';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import { FEED_RETRY_AFTER_SECONDS, serveHead, serveList } from './revocation';
+import { timedRpcCall } from './rpc';
+
+/**
+ * A widget-grant status read gives up after this long: twice a feed object's answer window
+ * (`FEED_OBJECT_TIMEOUT_MS` in `./revocation`), since the read runs one primary-store lookup,
+ * never a second object. A result that lands later is only disposed.
+ */
+export const WIDGET_READ_GUARD_MS = 2_000;
 
 /**
  * The key set this isolate holds (reading the mint Worker's `SignerKeys` as the key-set route
@@ -166,13 +174,13 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     const binding = this.env.UTS_WIDGET_GRANTS;
     if (binding === undefined) return UNAVAILABLE;
     const withHeld = WidgetGrantStatusOptionsSchema.safeParse(options).data?.held === true;
-    try {
-      return WidgetGrantRevocationsSchema.parse(
-        await binding.status(parsed.data, withHeld ? { held: true } : undefined)
-      );
-    } catch {
-      return UNAVAILABLE;
-    }
+    const timed = await timedRpcCall(
+      () => binding.status(parsed.data, withHeld ? { held: true } : undefined),
+      WidgetGrantRevocationsSchema,
+      WIDGET_READ_GUARD_MS,
+      'uts_feed.widget_revocations'
+    );
+    return timed.status === 'ok' ? timed.data : UNAVAILABLE;
   }
 
   async bootstrap(options?: unknown): Promise<FeedReaderBootstrap> {

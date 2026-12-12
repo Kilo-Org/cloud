@@ -140,13 +140,13 @@ export type FeedRead =
 
 export type RevocationFeed = {
   /**
-   * The held list when its signed head is at most `maxHeadAgeMs` old, after the request-driven
-   * revalidation of design 7: a background refresh 10 s after the last fetch, a wait once the head
-   * is over 30 s old.
+   * The held list when its signed head is at most `FEED_MAX_HEAD_AGE_MS` old, after the
+   * request-driven revalidation of design 7: a background refresh 10 s after the last fetch, a
+   * wait once the head is over 30 s old.
    */
-  read(maxHeadAgeMs: number, scope: CallScope, requireFresh?: boolean): Promise<FeedRead>;
+  read(scope: CallScope, requireFresh?: boolean): Promise<FeedRead>;
   /** Reads the held verified list without starting or waiting for a refresh. */
-  held(maxHeadAgeMs: number): FeedRead;
+  held(): FeedRead;
   /** Whether no copy was ever held. */
   cold(): boolean;
   /** Takes a head and list loaded elsewhere (the UTS bootstrap); false when the head does not count. */
@@ -261,16 +261,12 @@ export function createRevocationFeed(
     };
   }
 
-  function held(maxHeadAgeMs: number, now = Date.now()): FeedRead {
-    if (copy === null || now - copy.headAt > maxHeadAgeMs) return unavailable(now);
+  function held(now = Date.now()): FeedRead {
+    if (copy === null || now - copy.headAt > FEED_MAX_HEAD_AGE_MS) return unavailable(now);
     return { status: 'ok', list: copy.list, headAt: copy.headAt };
   }
 
-  async function read(
-    maxHeadAgeMs: number,
-    scope: CallScope,
-    requireFresh = false
-  ): Promise<FeedRead> {
+  async function read(scope: CallScope, requireFresh = false): Promise<FeedRead> {
     const initialCopy = copy;
     let waited = false;
     for (;;) {
@@ -300,7 +296,7 @@ export function createRevocationFeed(
         start(scope, now);
       }
 
-      return needsRefresh ? unavailable(now) : held(maxHeadAgeMs, now);
+      return needsRefresh ? unavailable(now) : held(now);
     }
   }
 

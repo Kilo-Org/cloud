@@ -1,4 +1,4 @@
-import { disposeRpcResult } from '@kilocode/uts-contracts';
+import { withRpcResult } from '@kilocode/uts-contracts';
 import { getManagerAuthStub } from '../dos/stubs';
 import type {
   ManagerJwks,
@@ -59,11 +59,7 @@ async function plain<Result extends object>(
   copy: (result: Result) => Result
 ): Promise<Result> {
   const result = await call();
-  try {
-    return copy(result);
-  } finally {
-    disposeRpcResult(result);
-  }
+  return withRpcResult(result, () => copy(result));
 }
 
 function unavailable(): Response {

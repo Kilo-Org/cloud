@@ -5,8 +5,8 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   UTS_SECRET_CRUD_CONFIRM_PATH,
-  disposeRpcResult,
   resourceOriginOf,
+  withRpcResult,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { jsonResponse } from '../responses';
@@ -55,13 +55,11 @@ export function secretCrudChallengeLookup(
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
     const raw: unknown = await binding.secretCrudChallenge(request);
-    try {
+    return withRpcResult(raw, () => {
       const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
       if (!parsed.success) throw new Error('Invalid secret challenge broker response');
       return parsed.data;
-    } finally {
-      disposeRpcResult(raw);
-    }
+    });
   };
 }
 
@@ -105,13 +103,24 @@ async function canonicalOf(
   }
 }
 
+/** The Web (`kilo-api`) origin plus `path`, or the bare `path` when the environment names no origin. */
+function kiloApiHref(deps: SignInDeps, path: string): string {
+  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
+  return origin === null ? path : `${origin}${path}`;
+}
+
 function webReturnUrl(
   deps: SignInDeps,
   code: string,
   confirmed: { requestId: string; action: string }
 ): string {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const base = origin === null ? '' : `${origin}/admin/secrets`;
+  // A null origin keeps the fragment-only return (no `/admin/secrets` path): the code
+  // reached only the fragment there before this helper existed, and no origin names a
+  // Web page to carry it.
+  const base =
+    resourceOriginOf(deps.config.environment, 'kilo-api') === null
+      ? ''
+      : kiloApiHref(deps, '/admin/secrets');
   // Fragment, never query: the browser strips it from every request, so the single-use
   // code reaches no server, proxy or platform log on the way back.
   const fragment = new URLSearchParams({
@@ -123,10 +132,8 @@ function webReturnUrl(
 }
 
 function invalidLinkPage(deps: SignInDeps): Response {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const href = origin === null ? '/admin/secrets' : `${origin}/admin/secrets`;
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
-  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+  const href = kiloApiHref(deps, '/admin/secrets');
+  const signInHref = kiloApiHref(deps, '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets');
   return page(
     'Confirm secret change',
     'message',
@@ -148,11 +155,8 @@ function invalidLinkPage(deps: SignInDeps): Response {
  * second link goes straight to Web sign-in with the same return path.
  */
 function webRecoveryPage(deps: SignInDeps): Response {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const recovery = '/admin/secrets?reauth_required=1';
-  const href = origin === null ? recovery : `${origin}${recovery}`;
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
-  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+  const href = kiloApiHref(deps, '/admin/secrets?reauth_required=1');
+  const signInHref = kiloApiHref(deps, '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets');
   return page(
     'Confirm secret change',
     'message',
@@ -189,7 +193,6 @@ export async function handleSecretCrudConfirmPage(
   if (canonical === null || canonical.approverSub !== session.accountId) {
     return invalidLinkPage(deps);
   }
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
   const body = `<p>You are confirming a production secret change decision.</p>
 <dl class="details">
 <dt>Decision</dt><dd><strong>${escapeHtml(canonical.decision.toUpperCase())}</strong></dd>
@@ -203,7 +206,9 @@ export async function handleSecretCrudConfirmPage(
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>
 <button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
 <a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
-<a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(`${origin}/admin/secrets?reauth_required=1`)}" hidden>Return to the admin secrets page</a>`;
+<a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets'))}" hidden>Sign in to Kilo</a>
+<a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, '/admin/secrets?reauth_required=1'))}" hidden>Return to the admin secrets page and sign in again</a>
+<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, '/admin/secrets'))}" hidden>Return to the admin secrets page</a>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 

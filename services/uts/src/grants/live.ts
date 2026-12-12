@@ -48,6 +48,14 @@ const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
   held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
 });
 
+/**
+ * The largest body this route reads: the contract's maximum batch
+ * (`UTS_GRANTS_LIVE_MAX_PAIRS` pairs) with a 255-character subject per pair encoded as
+ * 4-byte UTF-8 (`SubjectSchema`'s 255 max), plus each pair's UUID and JSON overhead —
+ * 200 × (255 × 4 + 36 + ~25) ≈ 216,200 bytes, rounded up to 256 KiB.
+ */
+export const MAX_GRANTS_LIVE_BODY_BYTES = 262_144;
+
 /** Seconds a caller waits after a retryable store failure or a read past its deadline. */
 const RETRY_AFTER_SECONDS = 2;
 
@@ -159,7 +167,7 @@ export async function handleGrantsLiveRequest(
   );
   if (caller instanceof Response) return caller;
   if (deps.read === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  const body = await readBoundedJsonResult(request, 64 * 1024);
+  const body = await readBoundedJsonResult(request, MAX_GRANTS_LIVE_BODY_BYTES);
   const parsed = GrantsLiveRequest.safeParse(body.status === 'ok' ? body.value : undefined);
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
   // A caller asks for `held` explicitly so a caller of an earlier release, which parses the

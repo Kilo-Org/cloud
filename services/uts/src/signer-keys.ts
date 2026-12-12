@@ -1,5 +1,4 @@
 import {
-  disposeRpcResult,
   feedOfFeedKid,
   signerOfTokenKid,
   UTS_FEED_COUNT,
@@ -7,6 +6,7 @@ import {
   UTS_SIGNER_KEYS_HOLD_MS,
   SignerKeysRequestSchema,
   UtsPublicJwkSchema,
+  withRpcResult,
   type FeedKeysEntry,
   type SignerKeysAnswer,
   type SignerKeysBinding,
@@ -336,12 +336,8 @@ export async function signerKeysAnswer(
  */
 async function plainResult<Result extends object>(call: () => Promise<Result>): Promise<Result> {
   const result = await call();
-  try {
-    // The disposer is non-enumerable, so the spread leaves it behind.
-    return { ...result };
-  } finally {
-    disposeRpcResult(result);
-  }
+  // The disposer is non-enumerable, so the spread leaves it behind.
+  return withRpcResult(result, () => ({ ...result }));
 }
 
 /**
@@ -498,7 +494,6 @@ export function shardAccessTokenKeys(
     copies.set(policy, held);
   }
   return cachedAccessTokenKeys(
-    config,
     held,
     () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard)),
     options

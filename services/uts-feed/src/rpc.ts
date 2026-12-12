@@ -1,4 +1,4 @@
-import { disposeRpcResult } from '@kilocode/uts-contracts';
+import { disposeRpcResult, withRpcResult } from '@kilocode/uts-contracts';
 
 type SafeParseSchema<T> = {
   safeParse(input: unknown): { success: true; data: T } | { success: false };
@@ -43,8 +43,7 @@ export async function timedRpcCall<T>(
     return { status: 'timed_out' };
   }
   // The parse copies the plain data out; the result is then disposed, whatever the parse said.
-  const parsed = schema.safeParse(result);
-  disposeRpcResult(result);
+  const parsed = withRpcResult(result, raw => schema.safeParse(raw));
   if (!parsed.success) {
     console.error(JSON.stringify({ event: `${event}.invalid_answer` }));
     return { status: 'invalid' };

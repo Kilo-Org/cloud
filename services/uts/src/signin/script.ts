@@ -896,20 +896,55 @@ const SCRIPT = `'use strict';
       if (!box) return;
       const refuse = data => {
         const error = failure(data);
-        const noPasskey = error.message === 'no_passkey';
-        if (!noPasskey && !['no_session', 'wrong_account', 'unknown_challenge', 'challenge_used'].includes(error.message)) {
+        // Each terminal failure names the one recovery that can succeed from it: no passkey
+        // goes to account settings, a signed-out operator to Web sign-in (never the admin
+        // page's access-denied screen), another account's approval to re-authentication,
+        // and an expired or spent confirmation to the ordinary admin page, with no forced
+        // sign-out. Any other error keeps the retry path the `on` helper gives it.
+        const recoveries = {
+          no_passkey: [
+            'secret-crud-account-settings',
+            'This account has no passkey. Add one in your Kilo account settings, then start this approval again.',
+          ],
+          no_session: [
+            'secret-crud-sign-in',
+            'Your sign-in has ended. Sign in to Kilo again, then start this approval again.',
+          ],
+          wrong_account: [
+            'secret-crud-admin-recovery',
+            'This approval was started by another account. Return to the admin secrets page and sign in again through Kilo, then start this approval again.',
+          ],
+          unknown_challenge: [
+            'secret-crud-admin-secrets',
+            'This confirmation link has expired. Return to the admin secrets page and start this approval again.',
+          ],
+          challenge_used: [
+            'secret-crud-admin-secrets',
+            'This confirmation was already used. Return to the admin secrets page and start this approval again.',
+          ],
+        };
+        const recoveryEntry = Object.hasOwn(recoveries, error.message) ? recoveries[error.message] : null;
+        if (recoveryEntry === null) {
           throw error;
         }
+        const [linkId, message] = recoveryEntry;
         const button = document.getElementById('secret-crud-confirm-button');
-        const recovery = document.getElementById(noPasskey ? 'secret-crud-account-settings' : 'secret-crud-admin-recovery');
         if (button) button.hidden = true;
+        for (const id of [
+          'secret-crud-account-settings',
+          'secret-crud-sign-in',
+          'secret-crud-admin-recovery',
+          'secret-crud-admin-secrets',
+        ]) {
+          const link = document.getElementById(id);
+          if (link) link.hidden = id !== linkId;
+        }
+        const recovery = document.getElementById(linkId);
         if (recovery) {
           recovery.hidden = false;
           if (typeof recovery.focus === 'function') recovery.focus();
         }
-        status(noPasskey
-          ? 'This account has no passkey. Add one in your Kilo account settings, then start this approval again.'
-          : 'This confirmation is no longer valid for this sign-in. Return to the admin secrets page and start again.');
+        status(message);
       };
       const binding = {
         requestId: box.dataset.requestId,

@@ -1,4 +1,4 @@
-import { disposeRpcResult, UTS_FEED_COUNT } from '@kilocode/uts-contracts';
+import { UTS_FEED_COUNT, withRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { WaitUntil } from '../db/client';
 import { getFeedStub } from '../dos/stubs';
@@ -40,11 +40,7 @@ export function feedPublisher(env: Env, config: UtsConfig, context: WaitUntil): 
       const result = await withCallScope({ deadlineAt }, async (): Promise<FeedPublishResult> => {
         const stub = getFeedStub(env, config, feed, { retry });
         const answered: FeedPublishResult = await stub.publish(entries);
-        try {
-          return { ...answered };
-        } finally {
-          disposeRpcResult(answered);
-        }
+        return withRpcResult(answered, () => ({ ...answered }));
       });
       if (result.status !== 'stored') {
         throw new Error(`feed ${feed} answered ${result.status}: ${result.reason}`);

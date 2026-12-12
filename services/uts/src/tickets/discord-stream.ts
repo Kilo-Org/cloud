@@ -11,7 +11,7 @@ import { type UtsDb, withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { botRunBinding, discordRunIdOf } from '../sso-authority/prefetch';
 import {
@@ -69,13 +69,7 @@ export async function handleDiscordStream(
   const environment = config.environment;
   const invalid = () => oauthError('invalid_grant', 403);
   try {
-    const body = await readBoundedText(request.body, 8192);
-    let data: unknown;
-    try {
-      data = body === null ? null : JSON.parse(body);
-    } catch {
-      return oauthError('invalid_request', 400);
-    }
+    const data: unknown = await readBoundedJson(request, 8192);
     switch (path) {
       case '/internal/discord-stream/register': {
         const input = discordStreamRegistration.safeParse(data);

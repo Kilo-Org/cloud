@@ -85,7 +85,6 @@ export const ACCESS_TOKEN_KEYS_RECHECK_MS = 2 * 1000;
  */
 export type AccessTokenKeyCopy = {
   copy: {
-    environment: UtsConfig['environment'];
     keys: UtsPublicJwk[];
     /**
      * The signers the read could not answer for, whose keys it does not hold. A `kid` of one of
@@ -115,7 +114,6 @@ export type KeySetRead = () => Promise<SignerKeysRead>;
  * `unavailable` too, so a token of an outage-affected signer gets a retry, not a sign-out.
  */
 export function cachedAccessTokenKeys(
-  config: UtsConfig,
   held: AccessTokenKeyCopy,
   read: KeySetRead,
   {
@@ -138,14 +136,22 @@ export function cachedAccessTokenKeys(
   };
   return async kid => {
     const startedAt = Date.now();
-    const copy = held.copy?.environment === config.environment ? held.copy : null;
+    const copy = held.copy;
     const age = copy === null ? Infinity : startedAt - copy.readAt;
     const found = copy === null ? undefined : find(copy.keys, copy.unavailableSigners, kid);
     if (found !== undefined && (age < recheckMs || (age < freshMs && found.status === 'found'))) {
       return found;
     }
-    const unavailable = (): KeyLookup =>
-      age < failureHoldMs && found?.status === 'found' ? found : { status: 'unavailable' };
+    // The failure hold is counted from the copy's read, at the moment the failure settles: a
+    // read that started inside the hold but settles after it must not serve the expired copy.
+    const unavailable = (): KeyLookup => {
+      const current = held.copy;
+      if (current === null || Date.now() - current.readAt >= failureHoldMs) {
+        return { status: 'unavailable' };
+      }
+      const currentFound = find(current.keys, current.unavailableSigners, kid);
+      return currentFound.status === 'found' ? currentFound : { status: 'unavailable' };
+    };
     if (failureHoldMs > 0 && held.failedAt !== undefined && startedAt - held.failedAt < recheckMs) {
       return unavailable();
     }
@@ -181,7 +187,7 @@ export function cachedAccessTokenKeys(
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
     if ((held.readOrder ?? 0) < readOrder) {
       held.readOrder = readOrder;
-      held.copy = { environment: config.environment, keys, unavailableSigners, readAt: startedAt };
+      held.copy = { keys, unavailableSigners, readAt: startedAt };
       if ((held.failedAt ?? -Infinity) <= startedAt) delete held.failedAt;
     }
     return find(keys, unavailableSigners, kid);

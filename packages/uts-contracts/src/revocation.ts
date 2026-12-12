@@ -314,6 +314,15 @@ export function disposeRpcResult(result: unknown): void {
   if (typeof dispose === 'function') dispose.call(result);
 }
 
+/** Runs `use(result)` and disposes `result` in a `finally` block, whether `use` returns or throws. */
+export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
+  try {
+    return use(result);
+  } finally {
+    disposeRpcResult(result);
+  }
+}
+
 /**
  * The validated result of one RPC call, or a rejection when `signal` aborts first. The parse
  * copies the result, which is then disposed exactly once: an arrived result in the `finally`
@@ -335,11 +344,7 @@ async function rpcCall<Schema extends z.ZodType>(
   try {
     const result = await Promise.race([pending, aborted.promise]);
     held = true;
-    try {
-      return schema.parse(result);
-    } finally {
-      disposeRpcResult(result);
-    }
+    return withRpcResult(result, raw => schema.parse(raw));
   } catch (error) {
     if (!held) void pending.then(disposeRpcResult, () => undefined);
     throw error;

@@ -80,6 +80,11 @@ type Route =
   | { kind: 'bot_key'; orgId: string; keyId: string }
   | { kind: 'bot_key_keep'; orgId: string; keyId: string };
 
+/** Whether `pathname` names an account route, by the same matching `routeOf` answers with. */
+export function isAccountPath(pathname: string): boolean {
+  return routeOf(pathname) !== null;
+}
+
 function routeOf(pathname: string): Route | null {
   if (pathname === UTS_PATS_PATH) return { kind: 'pats' };
   const pat = PAT_ITEM.exec(pathname);

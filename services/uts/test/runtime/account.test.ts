@@ -378,7 +378,7 @@ describe('account API authentication', () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
     try {
-      const keys = cachedAccessTokenKeys(config, copy, read);
+      const keys = cachedAccessTokenKeys(copy, read);
       for (let request = 0; request < 50; request += 1) {
         expect(await keys(unknownKid)).toEqual({ status: 'unknown' });
       }
@@ -411,7 +411,7 @@ describe('account API authentication', () => {
       .mockImplementationOnce(() => old.promise)
       .mockResolvedValue(answer);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-    const lookup = cachedAccessTokenKeys(config, { copy: null }, read, {
+    const lookup = cachedAccessTokenKeys({ copy: null }, read, {
       freshMs: 300_000,
       recheckMs: 10_000,
       failureHoldMs: 3_600_000,
@@ -451,7 +451,7 @@ describe('account API authentication', () => {
       .fn<() => Promise<SignerKeysRead>>()
       .mockResolvedValueOnce(answer)
       .mockResolvedValue({ status: 'misconfigured' });
-    const lookup = cachedAccessTokenKeys(config, { copy: null }, read, {
+    const lookup = cachedAccessTokenKeys({ copy: null }, read, {
       freshMs: 300_000,
       recheckMs: 10_000,
       failureHoldMs: 3_600_000,
@@ -472,9 +472,41 @@ describe('account API authentication', () => {
     }
   });
 
+  it('does not serve the held copy when a shard failure settles after the failure hold', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const failed = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => failed.promise);
+    const lookup = cachedAccessTokenKeys({ copy: null }, read, {
+      freshMs: 300_000,
+      recheckMs: 10_000,
+      failureHoldMs: 3_600_000,
+    });
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      // The re-read starts inside the hold, so the pre-read age still allows the held copy...
+      clock.mockReturnValue(now + 3_600_000 - 1);
+      const pending = lookup(kid);
+      // ...but it settles after the hold, so the expired copy must not be served.
+      clock.mockReturnValue(now + 3_600_000);
+      failed.resolve({ status: 'misconfigured' });
+      await expect(pending).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      failed.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
   it('keeps no copy of a failed key-set read', async () => {
     let reads = 0;
-    const keys = cachedAccessTokenKeys(config, { copy: null }, async () => {
+    const keys = cachedAccessTokenKeys({ copy: null }, async () => {
       reads += 1;
       return { status: 'misconfigured' };
     });
@@ -491,7 +523,7 @@ describe('account API authentication', () => {
       entry.signer === 5 ? { signer: 5, status: 'unavailable' as const } : entry
     );
     let reads = 0;
-    const keys = cachedAccessTokenKeys(config, { copy: null }, async () => {
+    const keys = cachedAccessTokenKeys({ copy: null }, async () => {
       reads += 1;
       return { status: 'answered', answer: { signers } } satisfies SignerKeysRead;
     });
@@ -564,7 +596,6 @@ describe('account API authentication', () => {
         : entry
     );
     const keys = cachedAccessTokenKeys(
-      config,
       { copy: null },
       async () =>
         ({
@@ -590,7 +621,6 @@ describe('account API authentication', () => {
         : entry
     );
     const keys = cachedAccessTokenKeys(
-      config,
       { copy: null },
       async () =>
         ({

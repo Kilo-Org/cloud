@@ -57,10 +57,10 @@ export function replicaAccountCheck(
   context: WaitUntil
 ): AccountCheckRead {
   return appUserId =>
-    readPrimaryBoolean(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
+    readExists(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
 }
 
-function readPrimaryBoolean(
+function readExists(
   connectionString: string,
   context: WaitUntil,
   text: string,
@@ -78,7 +78,7 @@ export function primaryAccountEmailCheck(
   context: WaitUntil
 ): AccountCheckRead {
   return email =>
-    readPrimaryBoolean(
+    readExists(
       connectionString,
       context,
       `SELECT EXISTS (SELECT 1 FROM uts.accounts
@@ -94,7 +94,7 @@ export function primaryMailboxReservationCheck(
   context: WaitUntil
 ): MailboxReservationRead {
   return (subject, email) =>
-    readPrimaryBoolean(
+    readExists(
       connectionString,
       context,
       `SELECT EXISTS (
@@ -120,6 +120,15 @@ function unavailable(retryAfterSeconds: number): Response {
   });
 }
 
+/** Whether `pathname` names one of this module's three check routes. */
+export function isAccountCheckPath(pathname: string): boolean {
+  return (
+    pathname === UTS_ACCOUNT_CHECK_PATH ||
+    pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH ||
+    pathname === UTS_ACCOUNT_EMAIL_RESERVED_PATH
+  );
+}
+
 /** Answers `POST /internal/accounts/check`, or null when `pathname` is another route. */
 export async function handleAccountCheckRequest(
   request: Request,
@@ -128,7 +137,7 @@ export async function handleAccountCheckRequest(
 ): Promise<Response | null> {
   const byEmail = pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH;
   const reservation = pathname === UTS_ACCOUNT_EMAIL_RESERVED_PATH;
-  if (!byEmail && !reservation && pathname !== UTS_ACCOUNT_CHECK_PATH) return null;
+  if (!isAccountCheckPath(pathname)) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }

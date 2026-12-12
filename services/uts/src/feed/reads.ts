@@ -1,8 +1,8 @@
 import {
-  disposeRpcResult,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   UtsFeedIndexSchema,
+  withRpcResult,
   type FeedReadsBinding,
   type FeedReadsHead,
   type FeedReadsList,
@@ -52,11 +52,7 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
         retry: stubRetryForDeadline(deadlineAt),
       });
       const result = await call(stub);
-      try {
-        return schema.parse(result);
-      } finally {
-        disposeRpcResult(result);
-      }
+      return withRpcResult(result, raw => schema.parse(raw));
     });
   } catch (error) {
     console.error(

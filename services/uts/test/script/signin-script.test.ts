@@ -1367,30 +1367,49 @@ describe('secret change confirmation recovery', () => {
       `<div id="secret-crud-confirm" data-request-id="sample" data-nonce="sample" hidden></div>
 <button id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
 <a id="secret-crud-account-settings" href="/profile" hidden>Open account settings</a>
-<a id="secret-crud-admin-recovery" href="/admin/secrets?reauth_required=1" hidden>Return to the admin secrets page</a>`,
+<a id="secret-crud-sign-in" href="/users/sign_in?callbackPath=%2Fadmin%2Fsecrets" hidden>Sign in to Kilo</a>
+<a id="secret-crud-admin-recovery" href="/admin/secrets?reauth_required=1" hidden>Return to the admin secrets page and sign in again</a>
+<a id="secret-crud-admin-secrets" href="/admin/secrets" hidden>Return to the admin secrets page</a>`,
       RP_ID
     );
   const start = '/confirm/secret-crud/start';
   const finish = '/confirm/secret-crud/finish';
   const button = 'secret-crud-confirm-button';
+  const recoveryLinks = [
+    'secret-crud-account-settings',
+    'secret-crud-sign-in',
+    'secret-crud-admin-recovery',
+    'secret-crud-admin-secrets',
+  ];
 
   it.each([
-    ['no_passkey', 'secret-crud-account-settings'],
-    ['wrong_account', 'secret-crud-admin-recovery'],
-    ['unknown_challenge', 'secret-crud-admin-recovery'],
-  ])('links to recovery for %s instead of starting again', async (error, link) => {
+    ['no_passkey', 'secret-crud-account-settings', 'start'],
+    ['no_passkey', 'secret-crud-account-settings', 'finish'],
+    ['no_session', 'secret-crud-sign-in', 'start'],
+    ['no_session', 'secret-crud-sign-in', 'finish'],
+    ['wrong_account', 'secret-crud-admin-recovery', 'start'],
+    ['wrong_account', 'secret-crud-admin-recovery', 'finish'],
+    ['unknown_challenge', 'secret-crud-admin-secrets', 'start'],
+    ['unknown_challenge', 'secret-crud-admin-secrets', 'finish'],
+    ['challenge_used', 'secret-crud-admin-secrets', 'start'],
+    ['challenge_used', 'secret-crud-admin-secrets', 'finish'],
+  ])('links to recovery for %s from %s instead of starting again', async (error, link, stage) => {
     const page = await load(confirm(), {
       capabilities: { relatedOrigins: true },
       get: assertionCredential,
       replies:
-        error === 'unknown_challenge'
+        stage === 'finish'
           ? { [start]: [OPTIONS_REPLY], [finish]: [{ status: 400, data: { error } }] }
           : { [start]: [{ status: 400, data: { error } }] },
     });
     await page.click(button);
     expect(page.element(button).hidden).toBe(true);
     expect(page.element(link).hidden).toBe(false);
+    for (const other of recoveryLinks.filter(id => id !== link)) {
+      expect(page.element(other).hidden).toBe(true);
+    }
     expect(page.focused()).toBe(link);
+    expect(page.element('status').textContent).not.toBe('');
   });
 
   it('lets the operator retry after cancelling or after a temporary failure', async () => {

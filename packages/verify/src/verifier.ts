@@ -52,7 +52,6 @@ import {
   type PatResolver,
 } from './pat';
 import {
-  FEED_MAX_HEAD_AGE_MS,
   createRevocationFeed,
   type FeedRead,
   type RevocationFeed,
@@ -567,7 +566,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (keys.status === 'unavailable') {
       return failures.unavailable('jwks_unavailable', keys.retryAfterSeconds);
     }
-    const early = await issuer.feed.read(FEED_MAX_HEAD_AGE_MS, scope);
+    const early = await issuer.feed.read(scope);
     return early.status === 'unavailable'
       ? failures.unavailable('feed_unavailable', early.retryAfterSeconds)
       : null;
@@ -732,7 +731,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
 
     // Rows 10, 11 and 13 against the feed.
-    const read = await issuer.feed.read(FEED_MAX_HEAD_AGE_MS, scope, refreshFeed);
+    const read = await issuer.feed.read(scope, refreshFeed);
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
@@ -777,54 +776,62 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
 
   /**
    * The decision the PAT and bot-key paths share after their lookup resolves: the feed as it is
-   * now (so a revocation installed during the lookup counts), the credential's feed entry, an
-   * optional blocked-account check (PATs only), the credential's own expiry as of now, then the
-   * audience, scope, org and session rows for its one audience and scope. `onRevoked` runs when
-   * the feed entry refuses the credential, before its failure returns.
+   * now (so a revocation installed during the lookup counts), the credential's feed entry, a
+   * blocked-account check (PATs only), the credential's own expiry as of now, then the
+   * audience, scope, org and session rows for its one audience and scope. A revoked PAT's
+   * `forget` runs when the feed entry refuses it, before its failure returns.
    */
   async function checkResolvedCredential(
     issuer: UtsIssuer,
     route: Route,
     scope: CallScope,
     refreshFeed: boolean,
-    resolved: {
-      revokedId: string;
-      blockedSubject: string | null;
-      expiredNow: () => boolean;
-      audience: string;
-      credentialScope: string;
-      org: string | null;
-      revokedReason: 'pat_revoked' | 'bot_key_revoked';
-      expiredReason: 'pat_expired' | 'bot_key_expired';
-      notEligibleReason: 'pat_not_eligible' | 'bot_key_not_eligible';
-      onRevoked?: () => void;
-    }
+    credential:
+      | { kind: 'pat'; record: PatRecord; hash: string; forget: () => void }
+      | { kind: 'bot_key'; record: BotKeyRecord }
   ): Promise<VerifyFailure | null> {
-    const read = await issuer.feed.read(FEED_MAX_HEAD_AGE_MS, scope, refreshFeed);
+    const read = await issuer.feed.read(scope, refreshFeed);
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
     // The feed entry for this credential id overrides every cache layer.
-    if (read.list.revokedPatIds.has(resolved.revokedId)) {
-      resolved.onRevoked?.();
-      return failures.invalidToken(resolved.revokedReason);
+    const revokedId =
+      credential.kind === 'pat' ? credential.record.patId : credential.record.botKeyId;
+    if (read.list.revokedPatIds.has(revokedId)) {
+      if (credential.kind === 'pat') credential.forget();
+      return failures.invalidToken(
+        credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked'
+      );
     }
     if (
-      resolved.blockedSubject !== null &&
-      read.list.blockedAccounts.has(resolved.blockedSubject)
+      credential.kind === 'pat' &&
+      read.list.blockedAccounts.has(credential.record.subject)
     ) {
       return failures.invalidToken('blocked_account');
     }
-    if (resolved.expiredNow()) return failures.invalidToken(resolved.expiredReason);
+    const expired =
+      credential.kind === 'pat'
+        ? credential.record.expiresAt <= Date.now() / 1000
+        : credential.record.validUntil <= Math.floor(Date.now() / 1000);
+    if (expired) {
+      return failures.invalidToken(
+        credential.kind === 'pat' ? 'pat_expired' : 'bot_key_expired'
+      );
+    }
 
-    if (resolved.audience !== audience) return failures.insufficientScope('audience', route.scope);
-    const entry = issuer.scopeRegistry(audience, resolved.credentialScope);
+    if (credential.record.audience !== audience)
+      return failures.insufficientScope('audience', route.scope);
+    const entry = issuer.scopeRegistry(audience, credential.record.scope);
     if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
-    if (!entry.patEligible)
-      return failures.insufficientScope(resolved.notEligibleReason, route.scope);
-    if (resolved.credentialScope !== route.scope)
+    if (!entry.patEligible) {
+      return failures.insufficientScope(
+        credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
+        route.scope
+      );
+    }
+    if (credential.record.scope !== route.scope)
       return failures.insufficientScope('scope_mismatch', route.scope);
-    if (!orgMatches(route, resolved.org)) return failures.orgMismatch();
+    if (!orgMatches(route, credential.record.org)) return failures.orgMismatch();
     // A PAT or bot key names no session, so a session-bound route or scope refuses it.
     if (route.requiresSession === true || entry.requiresSession) {
       return failures.invalidToken('session_required');
@@ -875,16 +882,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     // The shared-cache read or the lookup may have waited: decide on the feed as it is now, so a
     // revocation installed meanwhile counts and the head is still at most 60 s old.
     const failed = await checkResolvedCredential(issuer, route, scope, refreshFeed, {
-      revokedId: record.patId,
-      blockedSubject: record.subject,
-      expiredNow: () => record.expiresAt <= Date.now() / 1000,
-      audience: record.audience,
-      credentialScope: record.scope,
-      org: record.org,
-      revokedReason: 'pat_revoked',
-      expiredReason: 'pat_expired',
-      notEligibleReason: 'pat_not_eligible',
-      onRevoked: () => pats.forget(hash),
+      kind: 'pat',
+      record,
+      hash,
+      forget: () => pats.forget(hash),
     });
     if (failed !== null) return failed;
     return {
@@ -935,15 +936,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     // Decide on the feed as it is now, so a revocation installed during the lookup counts. Bot
     // key revocations publish under the PAT id set (design 5.3, revocation entries).
     const failed = await checkResolvedCredential(issuer, route, scope, refreshFeed, {
-      revokedId: record.botKeyId,
-      blockedSubject: null,
-      expiredNow: () => record.validUntil <= Math.floor(Date.now() / 1000),
-      audience: record.audience,
-      credentialScope: record.scope,
-      org: record.org,
-      revokedReason: 'bot_key_revoked',
-      expiredReason: 'bot_key_expired',
-      notEligibleReason: 'bot_key_not_eligible',
+      kind: 'bot_key',
+      record,
     });
     if (failed !== null) return failed;
     return {
@@ -979,7 +973,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const keys = await issuer.keySet.ready(scope);
     if (keys.status === 'unavailable') return keys;
-    return await issuer.feed.read(FEED_MAX_HEAD_AGE_MS, scope, requireFresh && !wasCold);
+    return await issuer.feed.read(scope, requireFresh && !wasCold);
   }
 
   function checkRecordAgainstFeed(
@@ -1015,14 +1009,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
     if (ctx.feed === 'held-only') {
-      return checkRecordAgainstFeed(issuer.feed.held(FEED_MAX_HEAD_AGE_MS), record, kid);
+      return checkRecordAgainstFeed(issuer.feed.held(), record, kid);
     }
     const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
       const read = await recordFeed(issuer, scope, requireFresh);
       if (read.status === 'unavailable') {
-        const held = checkRecordAgainstFeed(issuer.feed.held(FEED_MAX_HEAD_AGE_MS), record, kid);
+        const held = checkRecordAgainstFeed(issuer.feed.held(), record, kid);
         if (!held.ok && held.status === 401) return held;
       }
       return checkRecordAgainstFeed(read, record, kid, requireFresh);

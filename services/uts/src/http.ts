@@ -6,17 +6,12 @@ import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
-  UTS_ACCOUNT_CHECK_PATH,
-  UTS_ACCOUNT_EMAIL_EXISTS_PATH,
-  UTS_ACCOUNT_EMAIL_RESERVED_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_GRANTS_LIVE_PATH,
-  UTS_ORGS_PATH,
-  UTS_PATS_PATH,
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UTS_BOT_KEY_LOOKUP_PATH,
@@ -70,6 +65,7 @@ import { handleClearCredentialRecovery } from './recovery/clear';
 import { clearCredentialRecovery } from './recovery/store';
 import {
   handleAccountCheckRequest,
+  isAccountCheckPath,
   primaryAccountEmailCheck,
   primaryMailboxReservationCheck,
   replicaAccountCheck,
@@ -79,7 +75,7 @@ import { isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
 import { type HandleWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
-import { type AccountDeps, handleAccountRequest } from './account/routes';
+import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
 import { type AccountPorts, identityStoreAccount } from './account/store';
 import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
@@ -894,11 +890,7 @@ async function handleMintRequest(
     });
     if (internal !== null) return internal;
   }
-  if (
-    pathname === UTS_ACCOUNT_CHECK_PATH ||
-    pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH ||
-    pathname === UTS_ACCOUNT_EMAIL_RESERVED_PATH
-  ) {
+  if (isAccountCheckPath(pathname)) {
     const replica = env.IDENTITY_STORE_REPLICA;
     const accountCheck = await handleAccountCheckRequest(request, pathname, {
       serviceTokens: mintOf().serviceTokens,
@@ -1110,11 +1102,7 @@ async function handleMintRequest(
         revokeGitForgeGrant(connectionString, ctx, config.environment, grantId, scope),
     });
   }
-  if (
-    pathname === UTS_PATS_PATH ||
-    pathname.startsWith(`${UTS_PATS_PATH}/`) ||
-    pathname.startsWith(`${UTS_ORGS_PATH}/`)
-  ) {
+  if (isAccountPath(pathname)) {
     const account = accountDeps(env, ctx, config, secrets, mintOf());
     if (account !== null) {
       const response = await handleAccountRequest(request, pathname, account);

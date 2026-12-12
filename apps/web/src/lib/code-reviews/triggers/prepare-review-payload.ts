@@ -69,6 +69,7 @@ import {
   findPreviousCompletedReview,
   updatePreviousReviewSummary,
   updateRepositoryReviewInstructionsMetadata,
+  type PreviousReviewLookupOptions,
 } from '../db/code-reviews';
 import type { GitLabLegacyReviewIdentity } from '../db/gitlab-review-identity';
 import { DEFAULT_CODE_REVIEW_MODEL, DEFAULT_CODE_REVIEW_MODE } from '../core/constants';
@@ -98,6 +99,8 @@ import {
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
+import { manualThreadResolutionRefusal } from '../thread-resolution/manual-eligibility';
+import { THREAD_RESOLUTION_EVENTS } from '../thread-resolution/events';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -214,9 +217,10 @@ export type CodeReviewPayload = {
    */
   reviewAgents: ReviewAgentsConfig;
   /**
-   * Automatic follow-up only: the dispatch-time binding the completion callback
-   * may resolve fixed threads against. Absent when the setting is off, the run
-   * is manual, or the provider cannot prove ownership.
+   * The dispatch-time binding the completion callback may resolve fixed threads
+   * against: an automatic follow-up, or a manual run that publishes to a GitHub
+   * pull request. Absent when the setting is off, the run is Kilo-only or a
+   * manual GitLab review, or the provider cannot prove ownership.
    */
   threadResolution?: CodeReviewThreadResolutionBinding;
 };
@@ -761,32 +765,35 @@ export async function prepareReviewPayload(
     // Keep previousHeadSha for prompt diff context, but disable session continuation
     // for synthetic review refs: sendMessageV2 does not refetch refs/pull/<n>/head
     // or refs/merge-requests/<iid>/head.
+    const findPriorReview = (options: PreviousReviewLookupOptions = {}) =>
+      findPreviousCompletedReview(
+        {
+          owner,
+          platform,
+          repoFullName: review.repo_full_name,
+          prNumber: review.pr_number,
+          ...(platform === PLATFORM.GITLAB
+            ? {
+                providerRepositoryId: review.provider_repository_id,
+                gitLabInstanceUrl: gitlabInstanceUrl,
+                gitLabLegacyReview,
+              }
+            : {}),
+          platformIntegrationId: requireProviderIntegrationId(
+            review.platform_integration_id,
+            reviewId
+          ),
+        },
+        existingReviewState?.headCommitSha ?? review.head_sha,
+        options
+      );
+
     let previousHeadSha: string | null = null;
     let previousCloudAgentSessionId: string | undefined;
     try {
-      const previousReview =
-        manualConfig === null
-          ? await findPreviousCompletedReview(
-              {
-                owner,
-                platform,
-                repoFullName: review.repo_full_name,
-                prNumber: review.pr_number,
-                ...(platform === PLATFORM.GITLAB
-                  ? {
-                      providerRepositoryId: review.provider_repository_id,
-                      gitLabInstanceUrl: gitlabInstanceUrl,
-                      gitLabLegacyReview,
-                    }
-                  : {}),
-                platformIntegrationId: requireProviderIntegrationId(
-                  review.platform_integration_id,
-                  reviewId
-                ),
-              },
-              existingReviewState?.headCommitSha ?? review.head_sha
-            )
-          : null;
+      // A manual run always reviews the full change; only an automatic follow-up
+      // continues from the previous review.
+      const previousReview = manualConfig === null ? await findPriorReview() : null;
       previousHeadSha = previousReview?.head_sha ?? null;
 
       if (previousReview?.session_id) {
@@ -845,16 +852,54 @@ export async function prepareReviewPayload(
       );
     }
 
-    // 4b. Bind fixed-thread resolution only for an opt-in automatic follow-up. The
-    // binding pins this attempt's head and the prior reviewed head; the completion
-    // callback can resolve only a thread from this shortlist.
+    // 4b. Bind fixed-thread resolution for an opt-in automatic follow-up, or for
+    // a manual review that publishes to GitHub. A Kilo-only or GitLab manual run
+    // binds nothing. The binding pins this attempt's head and the prior reviewed
+    // head; the completion callback can resolve only a thread from this shortlist.
+    let threadResolutionPreviousHeadSha = previousHeadSha;
+    let threadResolutionConfig: CodeReviewAgentConfig | null = config;
+    if (manualConfig !== null && manualThreadResolutionRefusal(review) === null) {
+      // A manual review carries the settings from creation in its prompt. Thread
+      // resolution follows the owner's current settings instead, so a repository
+      // or branch removed after the review was queued cannot bind.
+      const currentConfig = await getAgentConfigForOwner(owner, 'code_review', platform)
+        .then(current => current?.config as CodeReviewAgentConfig | undefined)
+        .catch(() => undefined);
+      if (currentConfig?.auto_resolve_fixed_threads !== true) {
+        threadResolutionConfig = null;
+        logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+          reviewId,
+          platform,
+          reason: currentConfig ? 'setting_off' : 'owner_config_unavailable',
+        });
+      } else {
+        threadResolutionConfig = currentConfig;
+        try {
+          // This attempt is the review at the current head, so its prior head is
+          // the latest completed review at a different head. A prior manual review
+          // counts: it can be the one that published the threads.
+          threadResolutionPreviousHeadSha =
+            (await findPriorReview({ includeManualReviews: true }))?.head_sha ?? null;
+        } catch (error) {
+          // Non-critical: without a prior head the review resolves nothing.
+          threadResolutionPreviousHeadSha = null;
+          logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+            reviewId,
+            platform,
+            reason: 'prior_head_lookup_failed',
+            error,
+          });
+        }
+      }
+    }
+
     const threadResolution =
-      manualConfig === null && providerIntegration && previousHeadSha
+      providerIntegration && threadResolutionPreviousHeadSha && threadResolutionConfig
         ? await buildThreadResolutionBinding({
             review,
-            config,
-            isManualReview: false,
-            previousHeadSha,
+            config: threadResolutionConfig,
+            isManualReview: manualConfig !== null,
+            previousHeadSha: threadResolutionPreviousHeadSha,
             integration: providerIntegration,
             gitlab:
               platform === PLATFORM.GITLAB && gitlabToken && gitlabInstanceUrl

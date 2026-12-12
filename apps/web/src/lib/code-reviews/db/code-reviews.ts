@@ -149,9 +149,19 @@ function providerRepositoryCondition(id: string | null | undefined) {
       : eq(cloud_agent_code_reviews.provider_repository_id, id);
 }
 
+export type PreviousReviewLookupOptions = {
+  /**
+   * Prompt continuation is automatic-only, so the previous-review lookup
+   * excludes manual rows by default. The fixed-thread binding can also follow a
+   * manual review that published to the provider.
+   */
+  includeManualReviews?: boolean;
+};
+
 function reviewScopeConditions(
   scope: ReviewScope,
-  gitLabLegacyReview?: GitLabLegacyReviewIdentity
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity,
+  options: PreviousReviewLookupOptions = {}
 ) {
   const identity = and(
     providerRepositoryCondition(scope.providerRepositoryId),
@@ -179,7 +189,7 @@ function reviewScopeConditions(
     ...(scope.platformIntegrationId
       ? [
           eq(cloud_agent_code_reviews.platform_integration_id, scope.platformIntegrationId),
-          isNull(cloud_agent_code_reviews.manual_config),
+          options.includeManualReviews ? undefined : isNull(cloud_agent_code_reviews.manual_config),
         ]
       : []),
   ];
@@ -3006,10 +3016,15 @@ export function cancelActiveReviewsForPRInTransaction(
  * Finds the most recent completed review in an exact, integration-scoped review
  * scope with a different SHA. Returns the previous HEAD SHA and session ID from
  * the same row.
+ *
+ * Prompt continuation is automatic-only (the default). The fixed-thread binding
+ * passes `includeManualReviews` because a manual review that publishes to GitHub
+ * can follow an earlier manual review.
  */
 export async function findPreviousCompletedReview(
   scope: IntegrationReviewScope & { gitLabLegacyReview?: GitLabLegacyReviewIdentity },
-  excludeSha: string
+  excludeSha: string,
+  options: PreviousReviewLookupOptions = {}
 ): Promise<{ head_sha: string; session_id: string | null } | null> {
   try {
     const [review] = await db
@@ -3020,7 +3035,7 @@ export async function findPreviousCompletedReview(
       .from(cloud_agent_code_reviews)
       .where(
         and(
-          ...reviewScopeConditions(scope, scope.gitLabLegacyReview),
+          ...reviewScopeConditions(scope, scope.gitLabLegacyReview, options),
           ne(cloud_agent_code_reviews.head_sha, excludeSha),
           eq(cloud_agent_code_reviews.status, 'completed')
         )

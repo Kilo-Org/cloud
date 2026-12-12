@@ -143,8 +143,87 @@ describe('buildThreadResolutionBinding', () => {
     expect(mockReadGitHubState).not.toHaveBeenCalled();
   });
 
-  it('skips a manual review', async () => {
-    await expect(buildThreadResolutionBinding(input({ isManualReview: true }))).resolves.toBeNull();
+  it('skips a manual review that does not publish to the provider', async () => {
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'kilo' },
+          }),
+        })
+      )
+    ).resolves.toBeNull();
+    expect(mockReadGitHubState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'manual_review' })
+    );
+  });
+
+  it('binds a manual review that publishes to the provider', async () => {
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'provider' },
+          }),
+        })
+      )
+    ).resolves.toEqual({
+      version: 1,
+      platform: 'github',
+      ownerType: 'user',
+      ownerId: 'user-1',
+      integrationId: integration().id,
+      providerRepositoryId: '123',
+      repoFullName: 'o/r',
+      prNumber: 1,
+      previousHeadSha: PREVIOUS,
+      pinnedHeadSha: PINNED,
+      candidates: [candidate],
+    });
+  });
+
+  it('skips a manual GitLab review while automatic GitLab resolution stays on', async () => {
+    const gitlabReview = {
+      platform: 'gitlab' as const,
+      provider_repository_id: '1:o/r',
+      platform_project_id: 77,
+      gitlab_instance_url: 'https://gitlab.example.com',
+    };
+    const gitlabIntegration = integration({ platform: 'gitlab' });
+    const gitlabToken = { accessToken: 'prat', instanceUrl: 'https://gitlab.example.com' };
+
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          isManualReview: true,
+          review: review({
+            ...gitlabReview,
+            manual_config: { agentConfig: config(), instructions: null, outputMode: 'provider' },
+          }),
+          integration: gitlabIntegration,
+          gitlab: gitlabToken,
+        })
+      )
+    ).resolves.toBeNull();
+    expect(mockReadGitLabState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'manual_platform_unsupported' })
+    );
+
+    await expect(
+      buildThreadResolutionBinding(
+        input({
+          review: review(gitlabReview),
+          integration: gitlabIntegration,
+          gitlab: gitlabToken,
+        })
+      )
+    ).resolves.toEqual(expect.objectContaining({ platform: 'gitlab', candidates: [candidate] }));
   });
 
   it('skips with a stable reason when the app identity is not verified', async () => {

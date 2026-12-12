@@ -202,11 +202,32 @@ beforeEach(() => {
 });
 
 describe('resolveConfirmedReviewThreads', () => {
-  it('does nothing for a manual review', async () => {
-    mockGetManualConfig.mockReturnValue({ outputMode: 'provider' });
+  it('does nothing for a manual review that does not publish to the provider', async () => {
+    mockGetManualConfig.mockReturnValue({ outputMode: 'kilo' });
     await resolveConfirmedReviewThreads(params());
     expect(mockGetAgentConfig).not.toHaveBeenCalled();
     expect(mockResolveGitHub).not.toHaveBeenCalled();
+  });
+
+  it('does nothing for a manual GitLab review that publishes', async () => {
+    mockGetManualConfig.mockReturnValue({ outputMode: 'provider' });
+    await resolveConfirmedReviewThreads(
+      params({ review: review({ platform: 'gitlab' }), threadResolution: binding() })
+    );
+    expect(mockGetAgentConfig).not.toHaveBeenCalled();
+    expect(mockResolveGitLab).not.toHaveBeenCalled();
+  });
+
+  it('resolves a confirmed fixed thread for a manual review that publishes', async () => {
+    mockGetManualConfig.mockReturnValue({ outputMode: 'provider' });
+    await resolveConfirmedReviewThreads(params());
+    expect(mockResolveGitHub).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'THREAD_1' })
+    );
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_resolved',
+      expect.objectContaining({ reviewId: 'review-1' })
+    );
   });
 
   it('stops when the owner turned the setting off after dispatch', async () => {

@@ -2881,11 +2881,13 @@ export const CodeReviewAgentConfigSchema = z.object({
   gate_threshold: z.enum(GATE_THRESHOLDS).optional(),
   review_memory_enabled: z.boolean().optional(),
   review_analytics_enabled: z.boolean().optional(),
-  // Default-off: resolve Kilo's own inline review threads when a later automatic
-  // review confirms the reported problem is fixed at the reviewed head. Absent or
-  // non-boolean values mean off. Repository selection and branch exclusions are
-  // honored before a review binds resolution candidates, and the completion
-  // callback rechecks the live thread, head and opt-in before any write.
+  // Default-off: resolve Kilo's own inline review threads when a later review
+  // confirms the reported problem is fixed at the reviewed head. This covers an
+  // automatic follow-up and a manual GitHub review that publishes to the pull
+  // request; manual GitLab reviews and Kilo-only runs never touch provider thread
+  // state. Absent or non-boolean values mean off. Repository selection and branch
+  // exclusions are honored before a review binds resolution candidates, and the
+  // completion callback rechecks the live thread, head and opt-in before any write.
   auto_resolve_fixed_threads: z.boolean().optional(),
   // Cloud Agent compute allocation this platform's reviews run on. Absent or null
   // keeps the dedicated Kilo review container. Organization settings only; a

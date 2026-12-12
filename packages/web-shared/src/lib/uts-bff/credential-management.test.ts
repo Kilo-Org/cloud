@@ -407,6 +407,30 @@ it('skips membership lookup when the rollout cannot admit an organization', asyn
   }
 });
 
+it.each([
+  { enabled: ORG, personal: false },
+  { enabled: SUBJECT, personal: true },
+])(
+  'keeps personal access $personal when the organization lookup fails',
+  async ({ enabled, personal }) => {
+    process.env.SANDBOX_V1_ENABLED_IDS = enabled;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockUserMemberships.mockRejectedValueOnce(new Error('database unavailable'));
+      expect(await getSandboxAccess(SUBJECT)).toEqual({
+        personal,
+        organizations: [],
+        organizationsUnavailable: true,
+      });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'web.uts_bff.sandbox_memberships_unavailable' })
+      );
+    } finally {
+      delete process.env.SANDBOX_V1_ENABLED_IDS;
+    }
+  }
+);
+
 it('creates an org sandbox PAT for an admitted effective member with an org-bound bearer', async () => {
   process.env.SANDBOX_V1_ENABLED_IDS = ORG;
   try {
@@ -543,20 +567,18 @@ it('does not disclose an org PAT when the issuer returns another organization', 
   try {
     mockOrgMembership.mockResolvedValue([{ organizationId: ORG }]);
     mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE, ORG) });
-    jest
-      .mocked(fetch)
-      .mockResolvedValueOnce(
-        Response.json(
-          {
-            ...summary,
-            audience: 'cloud-agent-next',
-            scope: SANDBOX_USE,
-            org: OTHER_ORG,
-            token: PAT,
-          },
-          { status: 201 }
-        )
-      );
+    jest.mocked(fetch).mockResolvedValueOnce(
+      Response.json(
+        {
+          ...summary,
+          audience: 'cloud-agent-next',
+          scope: SANDBOX_USE,
+          org: OTHER_ORG,
+          token: PAT,
+        },
+        { status: 201 }
+      )
+    );
     const response = await manage(
       request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
       pat,
@@ -579,6 +601,37 @@ it('rejects client-selected organizations for inference PATs and bot keys', asyn
   );
   expect(mockMint).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('requires live membership for a wildcard organization sandbox PAT', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = '*';
+  try {
+    const input = { name: 'Sandbox', scope: SANDBOX_USE, org: ORG };
+    const denied = await manage(request('POST', input), pat, create);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'credential_access_denied' });
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+
+    mockOrgMembership.mockResolvedValueOnce([{ organizationId: ORG }]);
+    mockMint.mockResolvedValueOnce({ kind: 'ok', value: await accountBearer(PAT_SCOPE, ORG) });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { ...summary, audience: 'cloud-agent-next', scope: SANDBOX_USE, org: ORG, token: PAT },
+          { status: 201 }
+        )
+      );
+    const created = await manage(request('POST', input), pat, create);
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ token: PAT });
+    expect(mockOrgMembership).toHaveBeenCalledTimes(2);
+    expect(mockOrgMembership).toHaveBeenLastCalledWith(SUBJECT, ORG);
+    expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: PAT_SCOPE, org: ORG });
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
 });
 
 it('allows a wildcard personal sandbox PAT', async () => {

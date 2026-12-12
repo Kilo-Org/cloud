@@ -25,6 +25,7 @@ export type CredentialScope = (typeof CREDENTIAL_SCOPE_OPTIONS)[number];
 export type SandboxCredentialAccess = {
   personal: boolean;
   organizations: Array<{ id: string; name: string }>;
+  organizationsUnavailable?: true;
 };
 
 export const CreateCredentialSchema = z.strictObject({

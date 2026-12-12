@@ -22,6 +22,7 @@ import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/c
 import {
   loadEffectiveMembershipRowsForUser,
   loadEffectiveMembershipRowsWithOrganization,
+  type CallerRoleRowWithOrganization,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
@@ -79,7 +80,13 @@ export async function getSandboxCredentialAccess(userId: string): Promise<Sandbo
     }
     if (!hasOrganizationId) return { personal, organizations: [] };
   }
-  const rows = await loadEffectiveMembershipRowsForUser(userId);
+  let rows: CallerRoleRowWithOrganization[];
+  try {
+    rows = await loadEffectiveMembershipRowsForUser(userId);
+  } catch {
+    console.error(JSON.stringify({ event: 'web.uts_bff.sandbox_memberships_unavailable' }));
+    return { personal, organizations: [], organizationsUnavailable: true };
+  }
   const organizations = new Map<string, { id: string; name: string }>();
   for (const row of rows) {
     if (sandboxV1AllowlistAdmits(allowlist, userId, row.organizationId)) {

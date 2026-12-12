@@ -481,6 +481,146 @@ describe('AccountCredentialsCard create panel', () => {
     }
   });
 
+  it('requires a new organization when the selected membership is removed', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });
+    try {
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      select(mounted.container, 'Account or organization', orgs[0].id);
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: false, organizations: [orgs[1]] },
+          })
+        )
+      );
+      expect(button(mounted.container, 'Create token').disabled).toBe(true);
+      await submit(mounted.container);
+      expect(mockFetch).not.toHaveBeenCalled();
+      select(mounted.container, 'Account or organization', orgs[1].id);
+      expect(button(mounted.container, 'Create token').disabled).toBe(false);
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toMatchObject({
+        scope: SANDBOX_V1_SCOPES.use,
+        org: orgs[1].id,
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('requires an organization when personal sandbox access is removed', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: true, organizations: [orgs[0]] } });
+    try {
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.read);
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: false, organizations: [orgs[0]] },
+          })
+        )
+      );
+      expect(button(mounted.container, 'Create token').disabled).toBe(true);
+      await submit(mounted.container);
+      expect(mockFetch).not.toHaveBeenCalled();
+      select(mounted.container, 'Account or organization', orgs[0].id);
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toMatchObject({
+        scope: SANDBOX_V1_SCOPES.read,
+        org: orgs[0].id,
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('requires personal account selection when the last organization is removed', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: true, organizations: [orgs[0]] } });
+    try {
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      select(mounted.container, 'Account or organization', orgs[0].id);
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: true, organizations: [] },
+          })
+        )
+      );
+      expect(button(mounted.container, 'Create token').disabled).toBe(true);
+      await submit(mounted.container);
+      expect(mockFetch).not.toHaveBeenCalled();
+      select(mounted.container, 'Account or organization', 'personal');
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scope: SANDBOX_V1_SCOPES.use,
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('does not replace a selected sandbox scope with inference when access is removed', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({ sandboxAccess: { personal: false, organizations: [orgs[0]] } });
+    try {
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      act(() =>
+        mounted.root.render(
+          createElement(AccountCredentialsCard, {
+            ...BASE,
+            sandboxAccess: { personal: false, organizations: [] },
+          })
+        )
+      );
+      expect(mounted.container.textContent).toContain('Sandbox access is unavailable');
+      expect(button(mounted.container, 'Create token').disabled).toBe(true);
+      await submit(mounted.container);
+      expect(mockFetch).not.toHaveBeenCalled();
+      select(mounted.container, 'Scope', 'kilo-gateway:inference');
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scope: 'kilo-gateway:inference',
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
+  it('reports an unavailable organization lookup without blocking personal sandbox tokens', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
+    const mounted = mountCard({
+      sandboxAccess: { personal: true, organizations: [], organizationsUnavailable: true },
+    });
+    try {
+      expect(mounted.container.textContent).toContain(
+        'Organization sandbox access is unavailable. Reload the page to try again.'
+      );
+      select(mounted.container, 'Scope', SANDBOX_V1_SCOPES.use);
+      await submit(mounted.container);
+      const request = mockFetch.mock.calls[0][1] as { body: string };
+      expect(JSON.parse(request.body)).toEqual({
+        name: 'CI',
+        expires_in_days: 90,
+        scope: SANDBOX_V1_SCOPES.use,
+      });
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
   it('does not offer sandbox scopes to ineligible users or organization bots', () => {
     for (const props of [
       { sandboxAccess: { personal: false, organizations: [] } },

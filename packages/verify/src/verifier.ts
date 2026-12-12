@@ -799,14 +799,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential.kind === 'pat' ? credential.record.patId : credential.record.botKeyId;
     if (read.list.revokedPatIds.has(revokedId)) {
       if (credential.kind === 'pat') credential.forget();
-      return failures.invalidToken(
-        credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked'
-      );
+      return failures.invalidToken(credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked');
     }
-    if (
-      credential.kind === 'pat' &&
-      read.list.blockedAccounts.has(credential.record.subject)
-    ) {
+    if (credential.kind === 'pat' && read.list.blockedAccounts.has(credential.record.subject)) {
       return failures.invalidToken('blocked_account');
     }
     const expired =
@@ -814,9 +809,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
         ? credential.record.expiresAt <= Date.now() / 1000
         : credential.record.validUntil <= Math.floor(Date.now() / 1000);
     if (expired) {
-      return failures.invalidToken(
-        credential.kind === 'pat' ? 'pat_expired' : 'bot_key_expired'
-      );
+      return failures.invalidToken(credential.kind === 'pat' ? 'pat_expired' : 'bot_key_expired');
     }
 
     if (credential.record.audience !== audience)

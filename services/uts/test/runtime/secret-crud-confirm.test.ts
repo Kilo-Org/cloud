@@ -57,11 +57,15 @@ describe('secret-crud confirmation page and start', () => {
     expect(html).toContain('secret-crud-confirm-button');
     const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
     expect(html).toContain(`id="secret-crud-account-settings" href="${webOrigin}/profile" hidden`);
-    expect(html).toContain(`id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?reauth_required=1" hidden`);
+    expect(html).toContain(
+      `id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?reauth_required=1" hidden`
+    );
     expect(html).toContain(
       `id="secret-crud-sign-in" href="${webOrigin}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets" hidden`
     );
-    expect(html).toContain(`id="secret-crud-admin-secrets" href="${webOrigin}/admin/secrets" hidden`);
+    expect(html).toContain(
+      `id="secret-crud-admin-secrets" href="${webOrigin}/admin/secrets" hidden`
+    );
     expect(html).toContain('<dl class="details">');
     expect(html).toContain(
       `id="secret-crud-confirm" data-request-id="${REQUEST_ID}" data-nonce="${NONCE}" hidden`

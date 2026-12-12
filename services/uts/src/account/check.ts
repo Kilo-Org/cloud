@@ -56,16 +56,10 @@ export function replicaAccountCheck(
   connectionString: string,
   context: WaitUntil
 ): AccountCheckRead {
-  return appUserId =>
-    readExists(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
+  return appUserId => readExists(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
 }
 
-function readExists(
-  connectionString: string,
-  context: WaitUntil,
-  text: string,
-  values: string[]
-) {
+function readExists(connectionString: string, context: WaitUntil, text: string, values: string[]) {
   return withIdentityStore(connectionString, context, async store => {
     const row = await store.maybeOne({ text, values }, ExistsRowSchema);
     if (row === null) throw new Error('the account check returned no row');

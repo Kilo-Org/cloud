@@ -52,7 +52,11 @@ const FROZEN_LEGACY_WORKSPACE_FAILURE_SUBTYPES = [
 const FrozenLegacySubtypeSchema = z.enum(FROZEN_LEGACY_WORKSPACE_FAILURE_SUBTYPES);
 
 /** The current enum is the frozen one plus exactly the reviewed subtypes. */
-const REVIEWED_SUBTYPES = ['commit_read_timeout', 'git_ip_allow_list_blocked'] as const;
+const REVIEWED_SUBTYPES = [
+  'commit_read_timeout',
+  'git_ip_allow_list_blocked',
+  'git_remote_server_error',
+] as const;
 
 const FrozenLegacyRunSchema = CloudAgentQueueReportSchema.shape.run.safeExtend({
   workspaceFailureSubtype: FrozenLegacySubtypeSchema.optional(),
@@ -156,6 +160,7 @@ describe('commit-read subtype legacy reader compatibility', () => {
   it.each([
     ['commit_read_timeout', 'workspace_setup_unknown', 'Reading the repository commit timed out'],
     ['git_ip_allow_list_blocked', 'git_authentication_failed', 'IP allow list'],
+    ['git_remote_server_error', 'git_network_failed', 'Repository server error'],
   ] as const)(
     'projects the reviewed subtype %s to a public failure an old reader still accepts',
     (subtype, publicSubtype, message) => {

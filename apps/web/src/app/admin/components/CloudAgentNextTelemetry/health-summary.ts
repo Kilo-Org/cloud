@@ -59,6 +59,7 @@ const FAILURE_REASON_LABELS = {
   content_filter: 'Content filter',
   structured_output: 'Invalid structured output',
   source_control_network: 'Source control network',
+  source_control_server_error: 'Source control server error',
   wrapper_disconnected: 'Wrapper disconnected',
   wrapper_startup: 'Wrapper startup failure',
   wrapper_crash: 'Wrapper crash after activity',

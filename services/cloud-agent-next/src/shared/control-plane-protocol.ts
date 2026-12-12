@@ -370,6 +370,7 @@ export const CONTROL_PLANE_WORKSPACE_FAILURE_SUBTYPES = [
   'git_ip_allow_list_blocked',
   'git_rate_limited',
   'git_network_failed',
+  'git_remote_server_error',
   'git_pack_corrupt',
   'git_checkout_conflict',
   'git_branch_missing',

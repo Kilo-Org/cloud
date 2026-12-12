@@ -35,6 +35,7 @@ const WORKSPACE_SUBTYPE_REASONS = {
   commit_read_timeout: 'workspace_setup_failed',
   git_rate_limited: 'repository_clone_failed',
   git_network_failed: 'repository_clone_failed',
+  git_remote_server_error: 'repository_clone_failed',
   git_authentication_failed: 'repository_auth_failed',
   git_ip_allow_list_blocked: 'repository_auth_failed',
   git_pack_corrupt: 'repository_checkout_failed',

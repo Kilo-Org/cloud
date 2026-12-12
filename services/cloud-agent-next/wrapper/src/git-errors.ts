@@ -52,10 +52,14 @@ const GIT_FAILURE_PATTERNS = [
 
 type GitFailurePatternSubtype = (typeof GIT_FAILURE_PATTERNS)[number]['subtype'];
 
-/** Which classifier branch fired: a timeout, a checkout conflict, a pattern's subtype, or none. */
+/**
+ * Which classifier branch fired: a timeout, a checkout conflict, a remote HTTP
+ * 5xx refusal, a pattern's subtype, or none.
+ */
 export type GitFailureMatcher =
   | 'timeout'
   | 'checkout_conflict'
+  | 'git_remote_server_error'
   | GitFailurePatternSubtype
   | 'unmatched';
 
@@ -170,8 +174,17 @@ function classifyGitFailure(
   const matched = GIT_FAILURE_PATTERNS.find(entry => entry.pattern.test(output));
   if (!matched) {
     // The unmatched branch is the one with no subtype to name its cause, so it
-    // carries the remote status that separates access, missing and provider refusals.
+    // carries the remote status that separates access and missing refusals. A
+    // real 5xx needs no evidence: the subtype names it, and it is the transient
+    // remote class the retry budget covers.
     const httpStatus = remoteHttpStatus(output);
+    if (httpStatus !== undefined && httpStatus >= 500) {
+      return {
+        subtype: 'git_remote_server_error',
+        matcher: 'git_remote_server_error',
+        httpStatus,
+      };
+    }
     return {
       subtype: 'workspace_setup_unknown',
       matcher: 'unmatched',

@@ -17,7 +17,7 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
   const headingId = useId();
   const mutation = useSetAutoGitMutation(organizationId);
   const { autoGit } = settings;
-  const commitAndPush = autoGit.autoCommit;
+  const failedSettings = mutation.isError ? mutation.variables : undefined;
 
   const rows = [
     {
@@ -25,8 +25,8 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
       label: 'Automatic commit and push',
       description:
         'Commit the agent’s changes after each message and push them to the session’s branch. When off, changes stay in the workspace.',
-      checked: commitAndPush,
-      onChange: (checked: boolean) => mutation.mutate({ ...autoGit, autoCommit: checked }),
+      checked: autoGit.autoCommit,
+      onChange: (checked: boolean) => mutation.mutate({ autoCommit: checked }),
     },
     {
       key: 'autoBranch' as const,
@@ -34,7 +34,7 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
       description:
         'Create a new branch for each new session. When off, a session works on the repository’s default branch.',
       checked: autoGit.autoBranch,
-      onChange: (checked: boolean) => mutation.mutate({ ...autoGit, autoBranch: checked }),
+      onChange: (checked: boolean) => mutation.mutate({ autoBranch: checked }),
     },
   ];
 
@@ -63,14 +63,10 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
           />
         ))}
       </div>
-      {mutation.isError && (
+      {failedSettings && (
         <div className="flex flex-wrap items-center gap-2" role="alert">
           <p className="text-sm">Could not save the Git settings. Try again.</p>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => mutation.mutate(mutation.variables ?? autoGit)}
-          >
+          <Button size="sm" variant="outline" onClick={() => mutation.mutate(failedSettings)}>
             Retry
           </Button>
         </div>

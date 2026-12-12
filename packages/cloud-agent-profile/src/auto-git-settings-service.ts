@@ -13,6 +13,17 @@ export const autoGitSettingsSchema = z.object({
 });
 export type AutoGitSettings = z.infer<typeof autoGitSettingsSchema>;
 
+/**
+ * A save carries only the settings the user changed, so a stale client cannot
+ * overwrite the other setting with an old copy.
+ */
+export const autoGitSettingsUpdateSchema = autoGitSettingsSchema
+  .partial()
+  .refine(settings => settings.autoCommit !== undefined || settings.autoBranch !== undefined, {
+    message: 'Set at least one automatic git setting.',
+  });
+export type AutoGitSettingsUpdate = z.infer<typeof autoGitSettingsUpdateSchema>;
+
 export const DEFAULT_AUTO_GIT_SETTINGS: AutoGitSettings = {
   autoCommit: true,
   autoBranch: true,
@@ -39,11 +50,11 @@ export async function getAutoGitSettings(
 export async function setAutoGitSettings(
   db: ProfileDatabase,
   userId: string,
-  settings: AutoGitSettings
+  settings: AutoGitSettingsUpdate
 ): Promise<void> {
   const values = {
-    auto_commit: settings.autoCommit,
-    auto_branch: settings.autoBranch,
+    ...(settings.autoCommit === undefined ? {} : { auto_commit: settings.autoCommit }),
+    ...(settings.autoBranch === undefined ? {} : { auto_branch: settings.autoBranch }),
   };
   await db
     .insert(cloud_agent_user_settings)

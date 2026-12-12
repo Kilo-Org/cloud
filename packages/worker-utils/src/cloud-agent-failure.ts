@@ -318,6 +318,7 @@ export const CLOUD_AGENT_ASSISTANT_FAILURE_REASONS = [
   'structured_output',
   'model_catalog_unavailable',
   'chatgpt_usage_limit',
+  'account_quota_exceeded',
   'organization_unavailable',
   'variant_unsupported',
   'unknown',
@@ -461,6 +462,12 @@ function classifyAssistantFailure(input: RunFailureFacts): CloudAgentFailureClas
     return classified('platform', 'model_catalog_unavailable');
   }
   if (input.assistantReason === 'rate_limited') return classified('provider', 'rate_limited');
+  // A confirmed account quota is a limit on the model-serving path, so it keeps
+  // the same responsibility and reporting reason as a rate limit. Only the
+  // Code Review outcome reads the finer assistant reason.
+  if (input.assistantReason === 'account_quota_exceeded') {
+    return classified('provider', 'rate_limited');
+  }
   if (input.assistantReason === 'chatgpt_usage_limit') {
     return classified('user', 'chatgpt_usage_limit');
   }

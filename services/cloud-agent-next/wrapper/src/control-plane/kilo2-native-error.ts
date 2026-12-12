@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
+  assistantFailureMessage,
   classifyAssistantFailure,
+  hasAccountQuotaBodyEvidence,
   NATIVE_CHATGPT_USAGE_LIMIT_TYPE,
 } from '../../../src/shared/assistant-failure.js';
 import { assistantUnknownSubtype } from '../../../src/shared/assistant-unknown-subtype.js';
@@ -9,6 +11,12 @@ export const nativeErrorSchema = z.object({
   type: z.string(),
   message: z.string(),
   status: z.number().int().optional(),
+  // The pinned runtime's `providerError` puts the provider or gateway HTTP body
+  // here. It is the only place a rate-limit type keeps the quota evidence.
+  response: z
+    .object({ body: z.string() })
+    .optional()
+    .catch(() => undefined),
   name: z
     .string()
     .optional()
@@ -53,10 +61,28 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   // the plan limit as `provider.chatgpt-limit`; the other limit texts arrive with
   // other types or a 200 stream status. The status must not turn it into a
   // provider rate limit that code review retries.
-  if (message.reason === 'chatgpt_usage_limit') {
+  //
+  // A native account-quota type has the same shape of problem: the status-only
+  // second pass below would read 429 as a generic rate limit, and the type token
+  // is the only evidence. Keeping the canonical message in `data` lets that pass
+  // recover the reason instead of losing it.
+  if (message.reason === 'chatgpt_usage_limit' || message.reason === 'account_quota_exceeded') {
     return {
       name,
       data: { ...data, message: `${byokPrefix}${message.safeMessage}` },
+    };
+  }
+  // The gateway's free-model refusal arrives as a generic rate-limit type whose
+  // body names the spent allowance, and a shared provider can return an explicit
+  // insufficient_quota code. Keep the canonical quota message so the later
+  // classification recovers the reason the type alone cannot name.
+  if (hasAccountQuotaBodyEvidence(error.response?.body, status)) {
+    return {
+      name,
+      data: {
+        ...data,
+        message: `${byokPrefix}${assistantFailureMessage('account_quota_exceeded')}`,
+      },
     };
   }
   // Generic request rejections omit the native context-overflow classification.

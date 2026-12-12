@@ -45,6 +45,68 @@ describe('Kilo v2 message activity', () => {
     });
   });
 
+  it('keeps the gateway account-quota evidence in an assistant error', () => {
+    const activity = kilo2MessageActivity(
+      'ses_local',
+      parse({
+        id: 'msg_quota',
+        type: 'assistant',
+        time: { created: 2 },
+        error: {
+          type: 'provider.rate-limit',
+          message: 'Rate limited',
+          status: 429,
+          response: {
+            body: JSON.stringify({
+              error_type: 'rate_limit_exceeded',
+              account_quota: true,
+            }),
+          },
+        },
+      })
+    );
+
+    expect(activity?.error).toEqual({
+      name: 'APIError',
+      data: {
+        statusCode: 429,
+        message: 'The usage limit for this account is reached. Try again later',
+      },
+    });
+  });
+
+  it('drops an unusable or oversized provider response body', () => {
+    for (const response of [{}, { body: 42 }, { body: 'x'.repeat(4097) }]) {
+      const message = parse({
+        id: 'msg_bad_body',
+        type: 'assistant',
+        time: { created: 2 },
+        error: {
+          type: 'provider.rate-limit',
+          message: 'Rate limited',
+          status: 429,
+          response,
+        },
+      });
+
+      expect(message.error?.response).toBeUndefined();
+    }
+
+    const kept = parse({
+      id: 'msg_bounded_body',
+      type: 'assistant',
+      time: { created: 2 },
+      error: {
+        type: 'provider.rate-limit',
+        message: 'Rate limited',
+        status: 429,
+        response: { body: 'x'.repeat(4096) },
+      },
+    });
+
+    expect(kept.error?.response?.body).toHaveLength(4096);
+  });
+
   it('reports a streaming tool as pending, a subagent child, and a tool error', () => {
     const activity = kilo2MessageActivity(
       'ses_local',

@@ -24,7 +24,9 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
 }));
 
 const mockTokenGetHeld = jest.fn<
-  { status: 'token'; token: string } | { status: 'not_held' } | { status: 'unavailable'; error: unknown },
+  | { status: 'token'; token: string }
+  | { status: 'not_held' }
+  | { status: 'unavailable'; error: unknown },
   [unknown, { waitUntil?: (promise: Promise<unknown>) => void }?]
 >();
 const mockCreateHttpServiceTokens = jest.fn((_options: { stsUrl: string }) => ({

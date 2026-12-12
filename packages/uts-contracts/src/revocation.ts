@@ -222,6 +222,12 @@ export const WidgetGrantRevocationsSchema = z.discriminatedUnion('status', [
 ]);
 export type WidgetGrantRevocations = z.infer<typeof WidgetGrantRevocationsSchema>;
 
+/** The sids one widget-grant status read accepts: 1 to 200 grant ids. */
+export const WidgetGrantStatusSidsSchema = z.array(z.uuid()).min(1).max(200);
+
+/** The options of one widget-grant status read: `held` only when the caller asks for held grants. */
+export const WidgetGrantStatusOptionsSchema = z.object({ held: z.boolean().optional() });
+
 /** The `WidgetGrantReads` entrypoint as the feed Worker's binding exposes it. */
 export type WidgetGrantReadsBinding = {
   status(sids: readonly string[], options?: { held?: boolean }): Promise<unknown>;
@@ -302,7 +308,7 @@ const DISPOSE = typeof runtimeDispose === 'symbol' ? runtimeDispose : undefined;
  * result that is not an object carries none, nor does any result where the runtime has no
  * `Symbol.dispose`.
  */
-function disposeResult(result: unknown): void {
+export function disposeRpcResult(result: unknown): void {
   if (DISPOSE === undefined || typeof result !== 'object' || result === null) return;
   const dispose: unknown = Reflect.get(result, DISPOSE);
   if (typeof dispose === 'function') dispose.call(result);
@@ -332,10 +338,10 @@ async function rpcCall<Schema extends z.ZodType>(
     try {
       return schema.parse(result);
     } finally {
-      disposeResult(result);
+      disposeRpcResult(result);
     }
   } catch (error) {
-    if (!held) void pending.then(disposeResult, () => undefined);
+    if (!held) void pending.then(disposeRpcResult, () => undefined);
     throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);

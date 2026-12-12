@@ -1,4 +1,5 @@
 import { UTS_EXCHANGE_LIMITS } from '@kilocode/uts-contracts';
+import { type Window, windowRetryAfter } from '../windows';
 
 /**
  * The broker exchange's limits in each UTS isolate (design 3, "Kilo MCP exchange"): attempt
@@ -10,13 +11,11 @@ import { UTS_EXCHANGE_LIMITS } from '@kilocode/uts-contracts';
  * the feed stay the real bounds. A 429 counts nothing and costs no SQL or signing.
  */
 
-const WINDOW_MS = 60_000;
-/** Each map holds at most this many windows; past it, the oldest window is dropped first. */
-const MAX_WINDOWS = 10_000;
+
 
 export type ExchangeLimit = keyof typeof UTS_EXCHANGE_LIMITS;
 
-type Window = { startedAt: number; count: number };
+
 
 /** Per isolate: the open windows of each limit, by key. */
 export type ExchangeWindows = Record<ExchangeLimit, Map<string, Window>>;
@@ -39,25 +38,4 @@ export function exchangeRetryAfter(
   return windowRetryAfter(open, UTS_EXCHANGE_LIMITS[limit], key, now);
 }
 
-export function windowRetryAfter(
-  open: Map<string, Window>,
-  maximum: number,
-  key: string,
-  now: number
-): number | null {
-  const current = open.get(key);
-  if (current === undefined || now - current.startedAt >= WINDOW_MS) {
-    open.delete(key);
-    if (open.size >= MAX_WINDOWS) {
-      const oldest = open.keys().next();
-      if (!oldest.done) open.delete(oldest.value);
-    }
-    open.set(key, { startedAt: now, count: 1 });
-    return null;
-  }
-  if (current.count < maximum) {
-    current.count += 1;
-    return null;
-  }
-  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
-}
+

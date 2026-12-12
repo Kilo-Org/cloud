@@ -1,7 +1,7 @@
 import { UTS_NOTICE_KINDS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
-import { NOTICE_KINDS } from '../../src/db/enums';
+import { noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
@@ -104,19 +104,19 @@ function deps(store: NoticeStore, answers: FakeAnswers, outbox: RecordedMessage[
 
 describe('notice kinds', () => {
   it('match the identity-store enum and the contract list', () => {
-    expect([...UTS_NOTICE_KINDS]).toEqual([...NOTICE_KINDS]);
-    expect(Object.keys(NOTICE_CHANNEL_PLAN).sort()).toEqual([...NOTICE_KINDS].sort());
+    expect([...UTS_NOTICE_KINDS]).toEqual([...noticeKind.enumValues]);
+    expect(Object.keys(NOTICE_CHANNEL_PLAN).sort()).toEqual([...noticeKind.enumValues].sort());
   });
 
   it('send every design 5.13 event by push and then email, and the code stop by push only', () => {
-    for (const kind of NOTICE_KINDS) {
+    for (const kind of noticeKind.enumValues) {
       expect(NOTICE_CHANNEL_PLAN[kind]).toEqual(
         kind === 'sign_in_code_stopped' ? ['push'] : ['push', 'email']
       );
     }
   });
 
-  it.each(NOTICE_KINDS)(
+  it.each(noticeKind.enumValues)(
     'render %s without a link or a producer word, even from hostile details',
     kind => {
       for (const details of [{}, HOSTILE_DETAILS, { deviceLabel: 42, country: 'not a code' }]) {

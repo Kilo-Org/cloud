@@ -1,8 +1,12 @@
 import {
+  SecurityCredentialsSchema,
+  SecurityNoticeAttemptSchema,
+  SecurityNoticeSchema,
+  SecuritySessionSchema,
+  SecuritySignInSchema,
   type SecurityView,
   UTS_SECURITY_LIST_LIMIT,
   UTS_SECURITY_PATH,
-  UtsNoticeKindSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import {
@@ -172,109 +176,20 @@ FROM caller`;
 
 /** A JSON timestamp of the session's time zone, as an ISO string in UTC. */
 const Time = z.iso.datetime({ offset: true }).transform(value => new Date(value).toISOString());
-const Network = z.strictObject({
-  asn: z.number().int().positive().nullable(),
-  country: z.string().nullable(),
-  city: z.string().nullable(),
-});
-
+const credentials = SecurityCredentialsSchema.shape;
 const ViewJsonSchema = z.strictObject({
-  sign_ins: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      signed_in_at: Time,
-      session_kind: z.enum(['browser', 'device']),
-      device_label: z.string().nullable(),
-      platform: z.string().nullable(),
-      methods: z.array(z.string()),
-      network: Network,
-      new_device: z.boolean(),
-      new_network: z.boolean(),
-    })
-  ),
-  sessions: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      kind: z.enum(['browser', 'device']),
-      client_class: z.enum(['desktop', 'mobile']).nullable(),
-      device_label: z.string().nullable(),
-      platform: z.string().nullable(),
-      signed_in_at: Time,
-      last_seen_at: Time,
-      methods: z.array(z.string()),
-      network: Network,
-    })
-  ),
-  passkeys: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      name: z.string(),
-      backed_up: z.boolean(),
-      added_at: Time,
-      last_used_at: Time.nullable(),
-    })
-  ),
-  sign_in_methods: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      provider: z.string(),
-      added_at: Time,
-      last_used_at: Time.nullable(),
-    })
-  ),
-  pats: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      name: z.string(),
-      audience: z.string(),
-      scope: z.string(),
-      last_four: z.string(),
-      created_at: Time,
-      expires_at: Time,
-      last_used_at: Time.nullable(),
-    })
-  ),
-  third_party_clients: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      client_id: z.string(),
-      client_name: z.string(),
-      scopes: z.array(z.string()),
-      granted_at: Time,
-    })
-  ),
-  ci_trust_policies: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      repository: z.string(),
-      audience: z.string(),
-      scopes: z.array(z.string()),
-      created_at: Time,
-    })
-  ),
-  notices: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      kind: UtsNoticeKindSchema,
-      details: z.record(z.string(), z.unknown()),
-      created_at: Time,
-      delivery: z.enum(['pending', 'sending', 'delivered', 'failed']),
-      attempts: z.array(
-        z.strictObject({
-          round: z.number().int().min(1).max(3),
-          channel: z.enum(['push', 'email']),
-          outcome: z.enum([
-            'sent',
-            'no_target',
-            'not_configured',
-            'retryable_failure',
-            'permanent_failure',
-          ]),
-          attempted_at: Time,
-        })
-      ),
-    })
-  ),
+  sign_ins: z.array(SecuritySignInSchema.extend({ signed_in_at: Time })),
+  sessions: z.array(SecuritySessionSchema.extend({ signed_in_at: Time, last_seen_at: Time })),
+  passkeys: z.array(credentials.passkeys.element.extend({ added_at: Time, last_used_at: Time.nullable() })),
+  sign_in_methods: z.array(credentials.sign_in_methods.element.extend({ added_at: Time, last_used_at: Time.nullable() })),
+  pats: z.array(credentials.pats.element.extend({ created_at: Time, expires_at: Time, last_used_at: Time.nullable() })),
+  third_party_clients: z.array(credentials.third_party_clients.element.extend({ granted_at: Time })),
+  ci_trust_policies: z.array(credentials.ci_trust_policies.element.extend({ created_at: Time })),
+  notices: z.array(SecurityNoticeSchema.omit({ title: true, text: true }).extend({
+    details: z.record(z.string(), z.unknown()),
+    created_at: Time,
+    attempts: z.array(SecurityNoticeAttemptSchema.extend({ attempted_at: Time })),
+  })),
 });
 
 const ViewRowSchema = z.discriminatedUnion('live', [

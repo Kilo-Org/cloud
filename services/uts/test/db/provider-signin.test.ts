@@ -10,7 +10,7 @@ import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { sendLimitAddress } from '../../src/signin/email/address';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
-import { ssoConnectionOf } from '../../src/signin/providers/flow-store';
+import { ssoConnectionCard, ssoConnectionOf, ssoDispatchOf } from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
 import { countEmailStartPlayDecode } from '../../src/signin/rate-store';
 import {
@@ -25,7 +25,7 @@ import {
 import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store';
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { localSsoActivation } from '../../src/subjects/selected-sso';
-import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
+import { ssoAuthorityForConnection, type OrgsDirectory, type SsoAuthority } from '../../src/sso-authority/ports';
 import {
   TestDatabase,
   insertAccount,
@@ -883,8 +883,12 @@ describe('WorkOS SSO', () => {
     ]);
     expect(stored.rows).toEqual([{ status: 'issued' }]);
     // The callback's pre-exchange check reads that same live authority first.
-    expect(await down.ssoAuthorityOf?.(connection)).toEqual({ kind: 'unavailable' });
-    expect(await store.ssoAuthorityOf?.(connection)).toMatchObject({ kind: 'ok' });
+    expect(await ssoAuthorityForConnection(unavailableSsoAuthority, connection)).toEqual({
+      kind: 'unavailable',
+    });
+    expect(await ssoAuthorityForConnection(authorityFixture.sso, connection)).toMatchObject({
+      kind: 'ok',
+    });
   });
 
   it('starts only for a verified domain with one active connection', async () => {
@@ -941,13 +945,13 @@ describe('WorkOS SSO', () => {
   });
 
   it('shows only the cards of connections the start would serve', async () => {
-    expect(await store.ssoConnectionCard(connection)).toEqual({
+    expect(await ssoConnectionCard(authorityFixture.sso, connection)).toEqual({
       connectionId: connection,
       organizationId: workosOrg,
       domains: [domain],
       appOrganizationId: orgId,
     });
-    expect(await store.ssoConnectionCard(optionalConnection)).toEqual({
+    expect(await ssoConnectionCard(authorityFixture.sso, optionalConnection)).toEqual({
       connectionId: optionalConnection,
       organizationId: optionalWorkosOrg,
       domains: [optionalDomain],
@@ -955,14 +959,14 @@ describe('WorkOS SSO', () => {
     });
     // An `off` policy still has a live connection with an organization and a verified domain, so
     // the provider's own tile serves it; the address dispatch is the path that refuses its domain.
-    expect(await store.ssoConnectionCard(offConnection)).toEqual({
+    expect(await ssoConnectionCard(authorityFixture.sso, offConnection)).toEqual({
       connectionId: offConnection,
       organizationId: offWorkosOrg,
       domains: [offDomain],
       appOrganizationId: offOrg,
     });
     for (const named of [`conn_${randomUUID()}`, 'conn_not_a_connection']) {
-      expect(await store.ssoConnectionCard(named)).toBeUndefined();
+      expect(await ssoConnectionCard(authorityFixture.sso, named)).toBeUndefined();
     }
   });
 
@@ -975,7 +979,7 @@ describe('WorkOS SSO', () => {
     authorityFixture.policy(plainOrg, 'required');
     // The card would offer a flow whose return can never name the authority it showed, so it is
     // never shown, and the named start answers exactly like an unknown connection.
-    expect(await store.ssoConnectionCard(plainConnection)).toBeUndefined();
+    expect(await ssoConnectionCard(authorityFixture.sso, plainConnection)).toBeUndefined();
     expect((await startFlow('workos', { ssoConnectionId: plainConnection })).result).toEqual({
       outcome: 'no_sso_connection',
     });
@@ -1020,27 +1024,23 @@ describe('WorkOS SSO', () => {
   it('tells the address dispatch how each domain takes SSO', async () => {
     // A required org starts SSO for its addresses; an optional org offers the choice instead; an
     // org whose enforcement is off keeps its connection and domain but signs in with the email.
-    expect(await store.ssoDispatchOf(domain)).toBe('sso');
+    expect(await ssoDispatchOf(authorityFixture.sso, domain)).toBe('sso');
     // The address dispatch starts only a domain whose policy requires SSO; an optional or off
     // organization reaches its identity provider through its own tile (`connection_id`).
-    expect(await store.ssoDispatchOf(optionalDomain)).toBe('none');
-    expect(await store.ssoDispatchOf(offDomain)).toBe('none');
-    expect(await store.ssoDispatchOf('unverified.example.org')).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, optionalDomain)).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, offDomain)).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, 'unverified.example.org')).toBe('none');
     const pendingOrg = randomUUID();
     const pendingDomain = `${randomBytes(4).toString('hex')}.example.org`;
     authorityFixture.connection(pendingOrg, {
       workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
     });
     authorityFixture.domain(pendingOrg, pendingDomain, 'pending');
-    expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, pendingDomain)).toBe('none');
   });
 
   it('answers unavailable, not none, when the SSO authority cannot be read', async () => {
-    const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
-      freshSso: unavailableSsoAuthority,
-      orgs: authorityFixture.orgs,
-    });
-    expect(await down.ssoDispatchOf(domain)).toBe('unavailable');
+    expect(await ssoDispatchOf(unavailableSsoAuthority, domain)).toBe('unavailable');
   });
 
   it('resolves a domain SSO start only where exactly one connection serves it', async () => {
@@ -2088,7 +2088,7 @@ describe('email sign-in', () => {
     const settle = async (email: string, result: StartEmailResult, delivered: boolean) => {
       expect(result.outcome).toBe('stored');
       if (result.outcome !== 'stored') return;
-      await store.settleEmailStart?.({
+      await store.settleEmailStart({
         emailHash: keyed('kilo-uts-email', email),
         sendLimitHash: limitKey(email),
         id: result.id,
@@ -2139,7 +2139,7 @@ describe('email sign-in', () => {
       throw new Error('expected both starts stored');
     }
     const settle = (id: string) =>
-      store.settleEmailStart?.({
+      store.settleEmailStart({
         emailHash: keyed('kilo-uts-email', email),
         sendLimitHash: limitKey(email),
         id,
@@ -2210,7 +2210,7 @@ describe('email sign-in', () => {
     const first = await sendEmail(email, '111111');
     const second = await sendEmail(email, '222222');
     if (second.result.outcome !== 'stored') throw new Error('expected a stored start');
-    await store.settleEmailStart?.({
+    await store.settleEmailStart({
       emailHash: keyed('kilo-uts-email', email),
       sendLimitHash: limitKey(email),
       id: second.result.id,

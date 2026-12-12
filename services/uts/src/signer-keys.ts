@@ -13,7 +13,8 @@ import {
   type SignerKeysRead,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
-import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import {
+  disposeRpcResult, stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { callerOf } from './callers';
@@ -328,15 +329,14 @@ export async function signerKeysAnswer(
  * copy stays readable. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
  */
 async function plainResult<Result extends object>(
-  call: () => Promise<Result & Partial<Disposable>>
+  call: () => Promise<Result>
 ): Promise<Result> {
-  // Partial: only a workerd RPC result carries a disposer.
   const result = await call();
   try {
     // The disposer is non-enumerable, so the spread leaves it behind.
     return { ...result };
   } finally {
-    result[Symbol.dispose]?.();
+    disposeRpcResult(result);
   }
 }
 

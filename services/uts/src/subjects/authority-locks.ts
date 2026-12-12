@@ -15,6 +15,13 @@ export function lockSubjectShared(tx: UtsDb, subject: string) {
   );
 }
 
+export async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ locked: boolean }>(sql`
+    SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked
+  `);
+  return rows[0]?.locked === true;
+}
+
 /**
  * The shared organization lock a membership read or a session bind takes, so no organization
  * authority write commits between its reads and its own write.

@@ -3,19 +3,21 @@ import {
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
-import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { UTS_SECRET_CRUD_CONFIRM_PATH, disposeRpcResult, resourceOriginOf } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import { escapeHtml, page, secretCrudConfirmPage } from './pages';
+import { appProfileHref, escapeHtml, page, secretCrudConfirmPage, unavailablePage } from './pages';
 import {
   AuthenticationResponseSchema,
+  PASSKEY_CEREMONY_TIMEOUT_MS,
   challengeHashOf,
+  newChallenge,
+  sessionHashOf,
   verifyAssertion,
 } from './passkey/assertion';
 import { readSameOriginJson } from './requests';
-import { sessionCookieValue } from './session';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from './limits';
@@ -48,25 +50,18 @@ export function secretCrudChallengeLookup(
 ): SignInDeps['secretCrudChallenge'] {
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
+    const raw: unknown = await binding.secretCrudChallenge(request);
     try {
-      const raw: unknown = await binding.secretCrudChallenge(request);
-      try {
-        const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
-        return parsed.success ? parsed.data : null;
-      } finally {
-        // workerd puts a disposer on an RPC result object; dropping it would hold STS's context.
-        const disposer: unknown =
-          typeof raw === 'object' && raw !== null ? Reflect.get(raw, Symbol.dispose) : undefined;
-        if (typeof disposer === 'function') disposer.call(raw);
-      }
-    } catch {
-      return null;
+      const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
+      if (!parsed.success) throw new Error('Invalid secret challenge broker response');
+      return parsed.data;
+    } finally {
+      disposeRpcResult(raw);
     }
   };
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
-const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
 
 const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
@@ -85,11 +80,6 @@ function challengeRefOf(url: URL): ChallengeRef | null {
   return parsed.success ? parsed.data : null;
 }
 
-async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
-  const value = sessionCookieValue(request);
-  return value === null ? null : await sha256(value);
-}
-
 function hexOf(bytes: Uint8Array): string {
   return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -97,17 +87,16 @@ function hexOf(bytes: Uint8Array): string {
 async function canonicalOf(
   deps: SignInDeps,
   ref: ChallengeRef
-): Promise<Exclude<SecretCrudChallengeLookupResult, null> | null> {
-  if (deps.secretCrudChallenge === undefined) return null;
-  return deps.secretCrudChallenge({
-    requestId: ref.requestId,
-    nonceHash: hexOf(await sha256(ref.nonce)),
-  });
-}
-
-async function newChallenge(): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
-  const value = crypto.getRandomValues(new Uint8Array(32));
-  return { value, hash: await sha256(base64url(value)) };
+): Promise<{ status: 'answered'; change: SecretCrudChallengeLookupResult } | { status: 'unavailable' }> {
+  try {
+    const change = await deps.secretCrudChallenge?.({
+      requestId: ref.requestId,
+      nonceHash: hexOf(await sha256(ref.nonce)),
+    });
+    return { status: 'answered', change: change ?? null };
+  } catch {
+    return { status: 'unavailable' };
+  }
 }
 
 function webReturnUrl(
@@ -185,10 +174,16 @@ export async function handleSecretCrudConfirmPage(
   // minute, whatever it names.
   const retryAfter = anonymousWriteRetryAfter(session.accountId, 'secret_crud_lookup');
   if (retryAfter !== null) return rateLimitedPage(retryAfter, null);
-  const canonical = await canonicalOf(deps, ref);
+  const lookup = await canonicalOf(deps, ref);
+  if (lookup.status === 'unavailable') {
+    const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
+    return unavailablePage(true, `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry}`);
+  }
+  const canonical = lookup.change;
   if (canonical === null || canonical.approverSub !== session.accountId) {
     return invalidLinkPage(deps);
   }
+  const origin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
   const body = `<p>You are confirming a production secret change decision.</p>
 <dl class="details">
 <dt>Decision</dt><dd><strong>${escapeHtml(canonical.decision.toUpperCase())}</strong></dd>
@@ -200,7 +195,9 @@ export async function handleSecretCrudConfirmPage(
 <dt>Nonce</dt><dd><code>${escapeHtml(ref.nonce)}</code></dd>
 </dl>
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>
-<button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>`;
+<button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
+<a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
+<a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(`${origin}/admin/secrets?reauth_required=1`)}" hidden>Return to the admin secrets page</a>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 
@@ -219,7 +216,11 @@ export async function handleSecretCrudConfirmStart(
   // for the approver that challenge was issued to.
   const limited = anonymousWriteRefusal(session.accountId, 'secret_crud_lookup');
   if (limited !== null) return limited;
-  const canonical = await canonicalOf(deps, body);
+  const lookup = await canonicalOf(deps, body);
+  if (lookup.status === 'unavailable') {
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '2' });
+  }
+  const canonical = lookup.change;
   if (canonical === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
   if (canonical.approverSub !== session.accountId) {
     return jsonResponse({ error: 'wrong_account' }, 403);
@@ -254,7 +255,7 @@ export async function handleSecretCrudConfirmStart(
   const options = await generateAuthenticationOptions({
     rpID: rpId,
     challenge: challenge.value,
-    timeout: CEREMONY_TIMEOUT_MS,
+    timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
     userVerification: 'required',
     allowCredentials: created.passkeys.map(passkey => ({
       id: base64url(passkey.credentialId),
@@ -274,13 +275,14 @@ export async function handleSecretCrudConfirmFinish(
   if (sessionTokenHash === null) return jsonResponse({ error: 'no_session' }, 401);
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
-  const pending = await deps.signIn(store =>
-    store.readSecretCrudConfirmation({ sessionTokenHash, challengeHash: challenge.hash })
-  );
-  if (pending === null || pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
-    return jsonResponse({ error: 'unknown_challenge' }, 400);
-  }
   const outcome = await deps.signIn(async store => {
+    const pending = await store.readSecretCrudConfirmation({
+      sessionTokenHash,
+      challengeHash: challenge.hash,
+    });
+    if (pending === null || pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
+      return 'unknown_challenge' as const;
+    }
     const local = await store.readAssertion({
       ceremony: 'step_up',
       challengeHash: challenge.hash,
@@ -316,7 +318,7 @@ export async function handleSecretCrudConfirmFinish(
       backedUp: result.backedUp,
       codeHash: await sha256(code),
     });
-    if (completed.outcome === 'confirmed') return { outcome: 'confirmed', code } as const;
+    if (completed.outcome === 'confirmed') return { code, pending };
     return completed.outcome === 'no_session' ? completed.outcome : ('challenge_used' as const);
   });
   if (typeof outcome === 'string') {
@@ -325,10 +327,7 @@ export async function handleSecretCrudConfirmFinish(
   return jsonResponse(
     {
       outcome: 'confirmed',
-      redirect_to: webReturnUrl(deps, outcome.code, {
-        requestId: pending.requestId,
-        action: pending.action,
-      }),
+      redirect_to: webReturnUrl(deps, outcome.code, outcome.pending),
     },
     200
   );

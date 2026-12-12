@@ -6,7 +6,8 @@ import {
   type FeedReadsHead,
   type FeedReadsList,
 } from '@kilocode/uts-contracts';
-import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import {
+  disposeRpcResult, stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import { callerOf } from '../callers';
@@ -54,10 +55,7 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
       try {
         return schema.parse(result);
       } finally {
-        if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-          const dispose = result[Symbol.dispose];
-          if (typeof dispose === 'function') dispose.call(result);
-        }
+        disposeRpcResult(result);
       }
     });
   } catch (error) {

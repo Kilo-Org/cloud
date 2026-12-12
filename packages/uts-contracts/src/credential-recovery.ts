@@ -46,8 +46,6 @@ export const ClearCredentialRecoveryRequestSchema = z.strictObject({
    */
   operation_id: z.uuid(),
 });
-export type ClearCredentialRecoveryRequest = z.infer<typeof ClearCredentialRecoveryRequestSchema>;
-
 /**
  * The refusals the route answers with 409, by name: an account that needs no clear, one the store
  * does not hold, one with a prepared authority hold, an unresolved mailbox move, or an authority
@@ -79,8 +77,6 @@ export const ClearCredentialRecoveryRefusalSchema = z.strictObject({
   error: z.enum([...UTS_RECOVERY_CLEAR_REFUSAL_ERRORS, UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT]),
   retry_after_seconds: z.number().int().min(1).max(3_600).optional(),
 });
-export type ClearCredentialRecoveryRefusal = z.infer<typeof ClearCredentialRecoveryRefusalSchema>;
-
 /**
  * What the route answers: the account it cleared. An account that is not quarantined, or missing,
  * is a refusal (`not_quarantined`, `unknown_subject`); a prepared authority hold or an unresolved

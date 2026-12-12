@@ -19,15 +19,8 @@ import {
   withIdentityStore,
 } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
-import {
-  AccountRowSchema,
-  AuditEventRowSchema,
-  AuditRelayWatermarkRowSchema,
-  AuthorizationCodeRowSchema,
-  BrowserSessionRowSchema,
-  GatePassRowSchema,
-} from '../../src/db/rows';
-import { accounts, auditEvents, authorizationCodes } from '../../src/db/schema';
+import { AuditEventRowSchema } from '../../src/audit/outbox';
+import { accounts, auditEvents, auditRelayWatermarks, authorizationCodes, browserSessions, gatePasses } from '../../src/db/schema';
 import { hexOfHash } from '../pat-format-support';
 import { handlePatLookup } from '../../src/pat/http';
 import { identityStorePatLookup, lookupPatHash } from '../../src/pat/lookup';
@@ -374,7 +367,7 @@ describe('identity-store client', () => {
     });
   });
 
-  it('decodes enum arrays, domain arrays, bytea, xid8 and int8 into the row schemas', async () => {
+  it('decodes domain arrays, enum arrays, bytea and 64-bit values without losing data', async () => {
     const owner = await db.connectAsOwner();
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);
@@ -400,36 +393,18 @@ describe('identity-store client', () => {
     ]);
 
     await run('uts_app_a', async store => {
-      const select = (table: string) => ({
-        text: `SELECT * FROM uts.${table} WHERE account_id = $1`,
-        values: [accountId],
-      });
       const [account] = await store.rows(
-        { text: 'SELECT * FROM uts.accounts WHERE id = $1', values: [accountId] },
-        AccountRowSchema
+        { text: 'SELECT id, status, event_version FROM uts.accounts WHERE id = $1', values: [accountId] },
+        ProbeRowSchema
       );
-      expect(account).toMatchObject({
-        id: accountId,
-        status: 'active',
-        event_version: 9007199254740993n,
-      });
-      const [code] = await store.rows(select('authorization_codes'), AuthorizationCodeRowSchema);
-      expect(code.resources).toEqual(['gateway', 'kilo-chat']);
-      expect(code.amr).toEqual(['oauth', 'passkey']);
-      expect(code.code_hash).toHaveLength(32);
-      const [session] = await store.rows(select('browser_sessions'), BrowserSessionRowSchema);
-      expect(session.amr).toEqual(['oauth']);
-      const [gatePass] = await store.rows(select('gate_passes'), GatePassRowSchema);
-      expect(gatePass.satisfied_by).toEqual(['recent_sign_in']);
-      const [audit] = await store.rows(select('audit_events'), AuditEventRowSchema);
+      expect(account).toEqual({ id: accountId, status: 'active', event_version: 9007199254740993n });
+      const [audit] = await store.rows(
+        { text: 'SELECT * FROM uts.audit_events WHERE account_id = $1', values: [accountId] },
+        AuditEventRowSchema
+      );
       expect(typeof audit.txid).toBe('bigint');
       expect(audit.shard).toBe(Number(audit.id % 8n));
       expect(audit.event).toEqual(event);
-      const watermarks = await store.rows(
-        { text: 'SELECT * FROM uts.audit_relay_watermarks', values: [] },
-        AuditRelayWatermarkRowSchema
-      );
-      expect(watermarks).toHaveLength(8);
 
       const typedAccount = await store.drizzle(db =>
         db
@@ -451,12 +426,24 @@ describe('identity-store client', () => {
       );
       expect(typedCode).toEqual([
         {
-          resources: code.resources,
-          scopes: code.scopes,
-          amr: code.amr,
-          hash: code.code_hash,
+          resources: ['gateway', 'kilo-chat'],
+          scopes: ['gateway:models.read'],
+          amr: ['oauth', 'passkey'],
+          hash: expect.any(Uint8Array),
         },
       ]);
+      expect(typedCode[0].hash).toHaveLength(32);
+      await expect(store.drizzle(db => db
+        .select({ amr: browserSessions.amr })
+        .from(browserSessions)
+        .where(eq(browserSessions.id, sessionId))
+      )).resolves.toEqual([{ amr: ['oauth'] }]);
+      await expect(store.drizzle(db => db
+        .select({ satisfiedBy: gatePasses.satisfiedBy })
+        .from(gatePasses)
+        .where(eq(gatePasses.accountId, accountId))
+      )).resolves.toEqual([{ satisfiedBy: ['recent_sign_in'] }]);
+      await expect(store.drizzle(db => db.$count(auditRelayWatermarks))).resolves.toBe(8);
       const typedAudit = await store.drizzle(db =>
         db
           .select({ id: auditEvents.id, xid: auditEvents.txid })

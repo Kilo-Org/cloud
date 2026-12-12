@@ -1,7 +1,7 @@
 import { and, eq, gt, inArray, isNotNull, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { AUTH_METHODS } from '../db/enums';
+import { authMethod } from '../db/tables';
 import {
   accounts,
   browserSessions,
@@ -15,7 +15,7 @@ import {
 import type { AccountSession } from './store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 
-const AuthMethods = z.array(z.enum(AUTH_METHODS)).nullable();
+const AuthMethods = z.array(z.enum(authMethod.enumValues)).nullable();
 const now = sql`now()`;
 type AuthMethod = (typeof deviceSessions.$inferSelect)['amr'][number];
 export type CredentialHolder = {

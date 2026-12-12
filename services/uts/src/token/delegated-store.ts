@@ -131,7 +131,7 @@ export async function exchangeDelegated(
     // refuses the exchange for every client, not only the extension. A pre-read that found no
     // organization proves nothing here, and a prepared subject hold fences the mint.
     authorityForBoundRow(input.orgId, authority);
-    await lockSelectedOrgAuthority(tx, accountId, input.orgId);
+    await lockSelectedOrgAuthority(tx, accountId);
     const current =
       'amr' in grantState
         ? await familyOrgAuthorityIsCurrent(

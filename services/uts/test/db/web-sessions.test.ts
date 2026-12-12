@@ -21,6 +21,8 @@ import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
 import { accessTokenClaims } from '../../src/token/mint';
+import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
+import { workSources } from '../../src/workflow-grants/work-source-store';
 import {
   TestDatabase,
   insertAccount,
@@ -400,6 +402,28 @@ async function abortCredentialRemoval(
     })
   ).toMatchObject({ outcome: 'aborted' });
 }
+
+it.each(['plain', 'source-bound'] as const)('leaves a %s workflow assertion reusable during a hold', async kind => {
+  const { accountId, handle } = await webSession();
+  const input = {
+    ...handleInput(handle),
+    purpose: 'code-review',
+    requestingWorkload: 'kilo-code-review-worker',
+    scopes: ['cloud-agent-next:review-session.start'],
+    orgId: null,
+  };
+  const create = kind === 'plain'
+    ? () => identityStoreWorkflowGrants(new IdentityStore(app), authorityFixture.ports).create(input)
+    : () => workSources(db.url('uts_app_a'), { waitUntil: () => undefined }, authorityFixture.ports).create({
+        ...input, source: 'installation', subjectAudience: 'code-review',
+        target: 'installation/example', principal: 'session',
+      });
+  const held = await prepareCredentialRemoval(accountId);
+  expect(await create()).toEqual({ outcome: 'account_held' });
+  await abortCredentialRemoval(accountId, held);
+  expect(await create()).toMatchObject({ outcome: 'created' });
+  expect(await create()).toEqual({ outcome: 'assertion_replay' });
+});
 
 it('keeps invalid_session for an ended or expired session during a prepared hold', async () => {
   for (const ending of ['revoked', 'expired'] as const) {
@@ -1915,13 +1939,14 @@ describe('end, end-all and device revoke', () => {
 
     // A prepared authority hold masks the active account as retryable temporarily_unavailable for both list and revoke.
     const held = await prepareCredentialRemoval(accountId);
-    expect(await sessions.listDevices(handleInput(handle))).toEqual({
-      outcome: 'temporarily_unavailable',
-    });
+    const heldList = handleInput(handle);
+    expect(await sessions.listDevices(heldList)).toEqual({ outcome: 'temporarily_unavailable' });
     expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toEqual({
       outcome: 'temporarily_unavailable',
     });
     await abortCredentialRemoval(accountId, held);
+    expect(await sessions.listDevices(heldList)).toMatchObject({ outcome: 'listed' });
+    expect(await sessions.listDevices(heldList)).toEqual({ outcome: 'assertion_replay' });
 
     // A subject revocation feed row rejects an active browser session handle.
     await owner.query(

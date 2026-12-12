@@ -24,6 +24,20 @@ import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/c
 
 jest.mock('@/lib/admin/operator-browser-token', () => ({
   mintOperatorBrowserToken: jest.fn(),
+  utsRefusalCode: (httpStatus: number) => {
+    switch (httpStatus) {
+      case 400:
+        return 'BAD_REQUEST' as const;
+      case 401:
+        return 'UNAUTHORIZED' as const;
+      case 403:
+        return 'FORBIDDEN' as const;
+      case 404:
+        return 'NOT_FOUND' as const;
+      default:
+        return 'CONFLICT' as const;
+    }
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-recovery-operator', () => ({
   utsCredentialRecoveryOperator: { clearCredentialRecovery: jest.fn() },

@@ -86,6 +86,7 @@ const SCRIPT = `'use strict';
   })();
 
   let passkeysUnavailable = false;
+  let syncConsentStepUp = null;
   const showUnavailable = () => {
     passkeysUnavailable = true;
     const passkeys = document.querySelectorAll('[data-passkey]');
@@ -96,6 +97,7 @@ const SCRIPT = `'use strict';
       const notice = document.getElementById('passkey-unavailable');
       if (notice) notice.hidden = false;
     }
+    if (syncConsentStepUp) syncConsentStepUp();
     status('');
   };
   if (RP_ID !== undefined) {
@@ -627,10 +629,10 @@ const SCRIPT = `'use strict';
   const deviceNoPasskeySignInForm = document.getElementById('device-no-passkey-sign-in-form');
   // The refusal of a first-party organization's SSO offer navigates away the same way.
   const deviceOrganizationSsoForm = document.getElementById('device-organization-sso-form');
-  const deviceNoPasskeyButtons = [];
-  for (const form of [deviceNoPasskeySsoForm, deviceNoPasskeySignInForm]) {
+  const deviceRecoveryButtons = [];
+  for (const form of [deviceNoPasskeySsoForm, deviceNoPasskeySignInForm, deviceOrganizationSsoForm]) {
     if (!form) continue;
-    for (const button of form.querySelectorAll('button')) deviceNoPasskeyButtons.push(button);
+    for (const button of form.querySelectorAll('button')) deviceRecoveryButtons.push(button);
   }
   const deviceLinkNotice = document.getElementById('device-link-notice');
   const deviceApprove = document.getElementById('device-approve');
@@ -655,7 +657,7 @@ const SCRIPT = `'use strict';
   let deviceNoPasskey = false;
   const deviceSet = disabled => {
     for (const element of deviceControls) element.disabled = disabled;
-    for (const element of deviceNoPasskeyButtons) element.disabled = disabled;
+    for (const element of deviceRecoveryButtons) element.disabled = disabled;
   };
   const deviceRelease = () => {
     deviceInFlight = false;
@@ -891,6 +893,24 @@ const SCRIPT = `'use strict';
   if (PAGE === 'secret-crud-confirm') {
     on('secret-crud-confirm-button', async () => {
       const box = document.getElementById('secret-crud-confirm');
+      if (!box) return;
+      const refuse = data => {
+        const error = failure(data);
+        const noPasskey = error.message === 'no_passkey';
+        if (!noPasskey && !['no_session', 'wrong_account', 'unknown_challenge', 'challenge_used'].includes(error.message)) {
+          throw error;
+        }
+        const button = document.getElementById('secret-crud-confirm-button');
+        const recovery = document.getElementById(noPasskey ? 'secret-crud-account-settings' : 'secret-crud-admin-recovery');
+        if (button) button.hidden = true;
+        if (recovery) {
+          recovery.hidden = false;
+          if (typeof recovery.focus === 'function') recovery.focus();
+        }
+        status(noPasskey
+          ? 'This account has no passkey. Add one in your Kilo account settings, then start this approval again.'
+          : 'This confirmation is no longer valid for this sign-in. Return to the admin secrets page and start again.');
+      };
       const binding = {
         requestId: box.dataset.requestId,
         nonce: box.dataset.nonce,
@@ -898,7 +918,7 @@ const SCRIPT = `'use strict';
       await requireSupport();
       status('Confirm with your passkey.');
       const started = await post(CONFIRM_START, binding);
-      if (!started.ok) throw failure(started.data);
+      if (!started.ok) return refuse(started.data);
       const publicKey = started.data.options;
       const credential = await webauthn(() => navigator.credentials.get({
         publicKey: {
@@ -908,7 +928,7 @@ const SCRIPT = `'use strict';
         },
       }));
       const finished = await post(CONFIRM_FINISH, { ...binding, response: assertionJson(credential) });
-      if (!finished.ok) throw failure(finished.data);
+      if (!finished.ok) return refuse(finished.data);
       window.location.assign(finished.data.redirect_to);
     });
   }
@@ -1416,6 +1436,7 @@ const SCRIPT = `'use strict';
       form === signOutForm ||
       form === deviceNoPasskeySsoForm ||
       form === deviceNoPasskeySignInForm ||
+      form === deviceOrganizationSsoForm ||
       !form.querySelector('button')
     ) {
       continue;
@@ -1452,71 +1473,49 @@ const SCRIPT = `'use strict';
     const signInAgain = document.getElementById('consent-sign-in-again');
     const stepUpNotice = document.getElementById('consent-step-up-notice');
     let allowing = false;
-    let noPasskey = false;
+    const blockedAtRender = signInAgain !== null && signInAgain.dataset.stepUpBlocked !== 'false';
+    let noPasskey = blockedAtRender;
     let choice = null;
-    // The selected organization decides whether Allow needs the step-up: one whose exact consent
-    // the store reuses allows at once. A page with no picker has no selection to read, so this
-    // answers null there. On a step-up-blocked page both actions render and this toggles them:
-    // an organization that needs the check shows the fresh sign-in, a reused consent shows Allow.
+    const initialNeedsStepUp =
+      allowButton?.hasAttribute('data-step-up') || (signInAgain !== null && !signInAgain.hidden);
+    const unavailable = document.getElementById('passkey-unavailable');
     const syncStepUp = () => {
-      if (orgSelect === null || allowButton === null) {
-        return null;
-      }
-      const selected = orgSelect.selectedOptions?.[0] ?? null;
-      const needed = selected !== null && selected.hasAttribute('data-step-up');
-      if (signInAgain !== null) {
-        signInAgain.hidden = !needed;
-        allowButton.hidden = needed;
-        allowButton.removeAttribute('data-step-up');
-        allowButton.removeAttribute('data-passkey');
-        allowButton.textContent = 'Allow';
-        if (stepUpNotice) {
-          stepUpNotice.hidden = !needed;
-          stepUpNotice.removeAttribute('data-passkey');
-        }
-        if (!allowing) allowButton.disabled = noPasskey && needed;
-        return needed;
-      }
-      if (needed) {
+      if (allowButton === null) return;
+      const needed = orgSelect === null
+        ? initialNeedsStepUp
+        : orgSelect.selectedOptions?.[0]?.hasAttribute('data-step-up') === true;
+      const available = !noPasskey && !passkeysUnavailable;
+      const armed = needed && available;
+      if (armed) {
         allowButton.setAttribute('data-step-up', '');
         allowButton.setAttribute('data-passkey', '');
-        allowButton.textContent = 'Allow with passkey';
       } else {
         allowButton.removeAttribute('data-step-up');
         allowButton.removeAttribute('data-passkey');
-        allowButton.textContent = 'Allow';
       }
-      if (stepUpNotice) {
-        stepUpNotice.hidden = !needed || passkeysUnavailable;
-        if (needed) stepUpNotice.setAttribute('data-passkey', '');
-        else stepUpNotice.removeAttribute('data-passkey');
-      }
-      // A browser that cannot run the ceremony keeps Allow only for the organization that needs
-      // no passkey; the notice stands in for the one that does.
-      if (passkeysUnavailable) {
-        allowButton.hidden = needed;
-        const unavailable = document.getElementById('passkey-unavailable');
-        if (unavailable) unavailable.hidden = !needed;
-      }
+      allowButton.textContent = armed ? 'Allow with passkey' : 'Allow';
+      allowButton.hidden = needed && (passkeysUnavailable || (noPasskey && signInAgain !== null));
       if (!allowing) allowButton.disabled = noPasskey && needed;
-      return needed;
+      if (signInAgain !== null) signInAgain.hidden = !needed || available;
+      if (stepUpNotice) stepUpNotice.hidden = !needed || (!armed && !blockedAtRender);
+      if (unavailable) unavailable.hidden = !needed || !passkeysUnavailable || noPasskey;
     };
-    if (orgSelect !== null) {
-      orgSelect.addEventListener('change', syncStepUp);
+    syncConsentStepUp = syncStepUp;
+    if (orgSelect !== null) orgSelect.addEventListener('change', () => {
       syncStepUp();
-    }
-    const release = () => {
+      if (noPasskey) status('');
+    });
+    syncStepUp();
+    const release = (sync = true) => {
       allowing = false;
       dropChoice(choice);
       choice = null;
       consentForm.removeAttribute('aria-busy');
       enable(false);
       if (orgSelect !== null) orgSelect.disabled = false;
-      // Allowing needs a passkey this account does not have: an organization that reuses a
-      // consent still allows without one, so only a step-up option keeps Allow out.
-      if (noPasskey && allowButton !== null) allowButton.disabled = syncStepUp() ?? true;
+      if (sync) syncStepUp();
     };
-    onRestore(release);
+    onRestore(() => release());
     const submitChoice = submitter => {
       choice = keepChoice(consentForm, submitter);
       consentForm.submit();
@@ -1555,7 +1554,7 @@ const SCRIPT = `'use strict';
           return;
         }
         submitter.removeAttribute('data-step-up');
-        release();
+        release(false);
         consentForm.requestSubmit(submitter);
       } catch (error) {
         if (error instanceof Error && error.message === 'no_passkey') {
@@ -1564,8 +1563,8 @@ const SCRIPT = `'use strict';
           status(
             'This account has no passkey. Sign in again to allow this app.'
           );
-          const deny = document.getElementById('consent-deny');
-          if (deny && typeof deny.focus === 'function') deny.focus();
+          const recovery = signInAgain ?? document.getElementById('consent-deny');
+          if (recovery && typeof recovery.focus === 'function') recovery.focus();
           return;
         }
         release();

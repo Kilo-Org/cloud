@@ -34,10 +34,7 @@ type DeviceListRow = {
  * sign-in of its own. Listing writes no audit row, like the PAT list.
  */
 export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<DeviceListResult> {
-  const { jkt, jti, expiresAt } = input.assertion;
-  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
-    return { outcome: 'assertion_replay' };
-  }
+
   const { rows } = await tx.execute<DeviceListRow>(sql`
     WITH session_state AS (
       SELECT
@@ -104,12 +101,14 @@ export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<Dev
     LEFT JOIN live_grants AS g ON true
   `);
   const first = rows[0];
-  if (first === undefined || !first.session_live) return { outcome: 'invalid_session' };
-  if (!first.account_active) {
-    return first.account_held
-      ? { outcome: 'temporarily_unavailable' }
-      : { outcome: 'invalid_session' };
+  if (first?.session_live && !first.account_active && first.account_held) {
+    return { outcome: 'temporarily_unavailable' };
   }
+  const { jkt, jti, expiresAt } = input.assertion;
+  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
+    return { outcome: 'assertion_replay' };
+  }
+  if (!first?.session_live || !first.account_active) return { outcome: 'invalid_session' };
   const devices: DeviceGrant[] = [];
   for (const row of rows) {
     if (

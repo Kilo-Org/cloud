@@ -311,6 +311,14 @@ describe('POST /account/workflow-grants', () => {
     });
   });
 
+  it('returns account_held with a two-second retry for a held authorizer', async () => {
+    const store = recordingGrants(async () => ({ outcome: 'account_held' }));
+    const response = await call({}, grantDeps({ grants: store.access }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await response.json()).toEqual({ error: 'account_held' });
+  });
+
   it('requires a configuration or installation root instead of direct enrollment of an automated job', async () => {
     await expect(
       call({

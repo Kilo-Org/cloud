@@ -6,7 +6,7 @@ import {
   audienceOfScope,
   endpointScopesOfResource,
 } from '@kilocode/uts-contracts';
-import { readBoundedText } from '../request-body';
+import { readMediaBody } from '../request-body';
 
 /**
  * Request parameters of the OAuth endpoints (RFC 6749 section 3.1): a parameter sent without a
@@ -45,16 +45,15 @@ export type FormRead =
 
 /** Reads an `application/x-www-form-urlencoded` POST body (RFC 6749 sections 4.1.3 and 6). */
 export async function readForm(request: Request): Promise<FormRead> {
-  const contentType = request.headers.get('Content-Type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
+  const body = await readMediaBody(request, 'form', MAX_FORM_BYTES);
+  if (body.status === 'wrong_type') {
     return { status: 'invalid', description: 'the body must be application/x-www-form-urlencoded' };
   }
-  if (Number(request.headers.get('Content-Length') ?? '0') > MAX_FORM_BYTES) {
-    return { status: 'invalid', description: 'the body is too large' };
+  if (body.status === 'too_large') return { status: 'invalid', description: 'the body is too large' };
+  if (body.status === 'unreadable') {
+    return { status: 'invalid', description: 'the body could not be read' };
   }
-  const body = await readBoundedText(request.body, MAX_FORM_BYTES);
-  if (body === null) return { status: 'invalid', description: 'the body is too large' };
-  return { status: 'ok', params: paramsOf(new URLSearchParams(body)) };
+  return { status: 'ok', params: paramsOf(new URLSearchParams(body.text)) };
 }
 
 /**

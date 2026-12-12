@@ -451,7 +451,6 @@ export async function decideDeviceCode(
         orgId,
         scopes: code.scopes,
       },
-      true,
       authority
     );
     if (consent.outcome !== 'granted') {

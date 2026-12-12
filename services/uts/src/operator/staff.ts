@@ -1,5 +1,5 @@
 import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { bearerTokenKid, checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
+import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
@@ -53,14 +53,13 @@ export function staffAdmission(params: {
     if (check.status === 'unavailable') return { status: 'unavailable' };
     if (check.status !== 'ok') return { status: 'invalid' };
     if (!params.config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
-    const kid = bearerTokenKid(authorization);
-    if (kid === null) return { status: 'invalid' };
+
     let session: StaffSession | null;
     try {
       session = await withIdentityStore(
         params.connectionString,
         params.context,
-        store => readStaffSession(store, check.caller.grantId, kid, { requireStepUp }),
+        store => readStaffSession(store, check.caller.grantId, check.caller.kid),
         { connectionTimeoutMillis: 5_000 }
       );
     } catch {
@@ -69,6 +68,7 @@ export function staffAdmission(params: {
     if (session === null || session.accountId !== check.caller.accountId) {
       return { status: 'invalid' };
     }
+    if (requireStepUp && !session.stepUpSatisfied) return { status: 'step_up_required' };
     return {
       status: 'ok',
       accountId: check.caller.accountId,

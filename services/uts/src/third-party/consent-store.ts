@@ -1,7 +1,7 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { and, count, eq, exists, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
-import { IdentityStoreError, type UtsDb } from '../db/client';
+import type { UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
@@ -12,17 +12,11 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { revokeThirdPartyFamilies } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount } from '../subjects/authority-locks';
-import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
-import {
-  orgMembershipOf,
-  proofMatches,
-  ssoAuthorityForOrganization,
-  type OrgAuthorityAnswer,
-} from '../sso-authority/ports';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { browserSessionSatisfiesOrgSso, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type {
@@ -39,6 +33,8 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
       accountId: browserSessions.accountId,
       primaryEmail: accounts.primaryEmail,
       authTime: browserSessions.authTime,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
     })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
@@ -55,56 +51,9 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
   return session;
 }
 
-/**
- * The live proof a browser session carries for an organization, read before the grant's
- * transaction so the organization's authority can be resolved outside it.
- */
-export type SessionProof = {
-  ssoConnectionId: string | null;
-  ssoOrganizationId: string | null;
-};
-
-/**
- * A failed live read on the consent path: the page shows its try-again state instead of granting
- * or refusing on a guess.
- */
-function consentAuthorityUnavailable() {
-  return new IdentityStoreError('retryable', {
-    sqlState: '40001',
-    constraint: undefined,
-    table: undefined,
-    systemCode: undefined,
-  });
-}
-
-/**
- * Whether the account may grant a consent for `orgId`: the organization is in its live Web list,
- * and a policy that requires SSO is satisfied by the session's own WorkOS proof. The caller reads
- * the session before its transaction; a read that failed throws retryable instead of granting.
- */
-export async function consentOrgAllowed(
-  orgs: OrgsDirectory | null,
-  sso: SsoAuthority | null,
-  input: { orgId: string | null; accountId: string | null; proof: SessionProof }
-): Promise<boolean> {
-  if (input.orgId === null) return true;
-  if (input.accountId === null || orgs === null || sso === null) return false;
-  const membership = await orgMembershipOf(orgs, input.accountId, input.orgId);
-  if (membership.kind === 'unavailable') throw consentAuthorityUnavailable();
-  if (membership.kind !== 'ok') return false;
-  if (membership.organization.ssoEnforcement !== 'required') return true;
-  const authority = await ssoAuthorityForOrganization(sso, input.orgId);
-  if (authority.kind === 'unavailable') throw consentAuthorityUnavailable();
-  return proofMatches(authority, {
-    connection: input.proof.ssoConnectionId,
-    organization: input.proof.ssoOrganizationId,
-  });
-}
-
 export async function grantConsent(
   tx: UtsDb,
   input: GrantConsentInput,
-  orgAllowed: boolean,
   authority: OrgAuthorityAnswer | null
 ): Promise<GrantConsentResult> {
   const { clientId, orgId, scopes, environment } = input;
@@ -116,7 +65,9 @@ export async function grantConsent(
     .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
   if (!client) return { outcome: 'unknown_client' };
   await lockAccount(tx, session.accountId, 'no key update');
-  if (orgId !== null && !orgAllowed) return { outcome: 'org_denied' };
+  if (orgId !== null && (authority === null || !browserSessionSatisfiesOrgSso(authority, session))) {
+    return { outcome: 'org_denied' };
+  }
   let selectedSso = null;
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
     if (orgId === null || scopes.length !== 1) return { outcome: 'org_denied' };
@@ -241,21 +192,12 @@ export async function withdrawConsent(
     )
     .returning({ clientId: thirdPartyConsents.clientId });
   if (!withdrawn) return { outcome: 'not_found' };
-  const families = await tx
-    .select({ id: thirdPartyGrantFamilies.id })
-    .from(thirdPartyGrantFamilies)
-    .where(
-      and(
-        eq(thirdPartyGrantFamilies.consentId, input.consentId),
-        eq(thirdPartyGrantFamilies.status, 'active')
-      )
-    )
-    .orderBy(thirdPartyGrantFamilies.id)
-    .for('update');
-  let endedFamilies = 0;
-  for (const family of families) {
-    if ((await endGrant(tx, 'third_party', family.id, 'user_revoke')) !== null) endedFamilies++;
-  }
+  const ended = await revokeThirdPartyFamilies(
+    tx,
+    eq(thirdPartyGrantFamilies.consentId, input.consentId),
+    'user_revoke'
+  );
+  const endedFamilies = ended.length;
   const [remaining] = await tx
     .select({ size: count() })
     .from(thirdPartyConsents)

@@ -25,7 +25,7 @@ import {
 } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import { webClientUnavailable } from '../bff/responses';
-import type { AUTH_METHODS } from '../db/enums';
+import type { authMethod } from '../db/tables';
 import type { UtsConfig } from '../env';
 import type { GrantsAccess, IssueCodeInput } from '../grants/store';
 import {
@@ -148,7 +148,7 @@ type ApprovalSubject = {
   /** The browser session the user approved in, when there is one. */
   browserSessionId: string | null;
   authTime: Date;
-  amr: ReadonlyArray<(typeof AUTH_METHODS)[number]>;
+  amr: ReadonlyArray<(typeof authMethod.enumValues)[number]>;
   orgId: string | null;
 };
 

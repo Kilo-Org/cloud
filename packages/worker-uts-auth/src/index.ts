@@ -6,6 +6,7 @@ import {
   WidgetGrantRevocationsSchema,
   ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
+  decodeBase64Url,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
@@ -36,10 +37,11 @@ export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_
 function base64UrlJson(segment: string): unknown {
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
   try {
-    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
-    const binary = atob(padded.padEnd(padded.length + ((4 - (padded.length % 4)) % 4), '='));
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
+        decodeBase64Url(segment)
+      )
+    );
   } catch {
     return null;
   }

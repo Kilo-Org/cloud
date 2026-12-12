@@ -29,6 +29,28 @@ export type ServiceTokenVerifier = (
   scope: string
 ) => Promise<ServiceTokenCheck>;
 
+export function refuseServiceWorkload(scope: string, workload: string | null, event = 'uts.internal.workload_refused'): Response {
+  console.warn(JSON.stringify({ event, scope, workload }));
+  return jsonResponse({ error: 'insufficient_scope' }, 403);
+}
+
+export async function admitServiceCaller(
+  request: Request,
+  verify: ServiceTokenVerifier,
+  scope: string,
+  admits?: (workload: string) => boolean,
+  refuse: (scope: string, workload: string | null) => Response = refuseServiceWorkload
+): Promise<{ workload: string } | Response> {
+  const check = await verify(request.headers.get('Authorization'), scope);
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, scope);
+  }
+  if (check.status !== 'verified' || (admits !== undefined && !admits(check.workload))) {
+    return refuse(scope, check.workload);
+  }
+  return { workload: check.workload };
+}
+
 /** How long a caller waits while a route cannot serve it (no identity store, a refused caller). */
 export const NO_VERIFIER_RETRY_SECONDS = 60;
 

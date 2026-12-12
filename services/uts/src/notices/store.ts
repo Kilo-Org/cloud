@@ -7,7 +7,7 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { NOTICE_ATTEMPT_OUTCOMES, NOTICE_CHANNELS, NOTICE_KINDS } from '../db/enums';
+import { noticeAttemptOutcome, noticeChannel, noticeKind } from '../db/tables';
 import { accounts, knownDevices, knownNetworks, noticeAttempts, notices } from '../db/schema';
 import type { NoticeKind, OutOfBandChannel } from './kinds';
 import type { ChannelOutcome } from './transports';
@@ -68,7 +68,7 @@ export type NoticesAccess = <Result>(
   work: (store: NoticeStore) => Promise<Result>
 ) => Promise<Result>;
 
-const OUT_OF_BAND = NOTICE_CHANNELS.filter(
+const OUT_OF_BAND = noticeChannel.enumValues.filter(
   (channel): channel is OutOfBandChannel => channel !== 'in_app'
 );
 
@@ -84,7 +84,7 @@ const ClaimedRowSchema = z
     notice_id: z.uuid(),
     claim_id: z.uuid(),
     account_id: z.string(),
-    kind: z.enum(NOTICE_KINDS),
+    kind: z.enum(noticeKind.enumValues),
     details: z.record(z.string(), z.unknown()),
     created_at: z
       .string()
@@ -229,7 +229,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
         noticeId,
         position: index + 1,
         channel: attempt.channel,
-        outcome: z.enum(NOTICE_ATTEMPT_OUTCOMES).parse(attempt.outcome),
+        outcome: z.enum(noticeAttemptOutcome.enumValues).parse(attempt.outcome),
         attemptedAt: attempt.attemptedAt.toISOString(),
       }));
       return store.transaction<FinishResult>(async tx => {

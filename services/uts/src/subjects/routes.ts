@@ -60,9 +60,9 @@ import {
 } from './operations';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
-  type ServiceTokenCheck,
+  admitServiceCaller,
+  refuseServiceWorkload,
+
   type ServiceTokenVerifier,
 } from './service-tokens';
 
@@ -144,6 +144,10 @@ function routeOf(pathname: string): Route | null {
   if (pathname === UTS_ACCOUNT_IMPORT_PATH) return { kind: 'import' };
   if (pathname === UTS_ACCOUNT_IMPORT_CONTINUITY_PATH) return { kind: 'import_continuity' };
   return null;
+}
+
+export function isInternalSubjectPath(pathname: string): boolean {
+  return routeOf(pathname) !== null;
 }
 
 function scopeOf(route: Route): string {
@@ -290,19 +294,7 @@ async function routeResponse(
   }
 }
 
-/**
- * A valid token for the route's scope from a caller that may not call it: a bare 403, since the
- * scope is not what the caller lacks.
- */
-function workloadRefused(
-  scope: string,
-  check: Extract<ServiceTokenCheck, { status: 'verified' | 'workload_refused' }>
-): Response {
-  console.warn(
-    JSON.stringify({ event: 'uts.internal.workload_refused', scope, workload: check.workload })
-  );
-  return callerFailure(check);
-}
+
 
 function importCohort(deps: InternalDeps, subjects: SubjectDeps, appUserId: string) {
   const pinned = accountCanaryAdmits(deps.canary, appUserId);
@@ -330,17 +322,14 @@ export async function handleInternalRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   const scope = scopeOf(route);
-  const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, scope);
-  }
-  const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
-  if (check.status !== 'verified' || !workloads.includes(check.workload)) {
-    return workloadRefused(scope, check);
-  }
+  const caller = await admitServiceCaller(request, deps.serviceTokens, scope, workload =>
+    UTS_INTERNAL_WORKLOADS.some(allowed => allowed === workload)
+  );
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
   const body = await readBoundedJson(request, MAX_INTERNAL_BODY_BYTES);
   if (route.kind === 'selected_org_mcp_current') {
-    if (check.workload !== 'web') return workloadRefused(scope, check);
+    if (workload !== 'web') return refuseServiceWorkload(scope, workload);
     const parsed = SelectedOrganizationMcpCurrentRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
     if (deps.selectedOrganizationMcpCurrent === undefined) {
@@ -355,7 +344,7 @@ export async function handleInternalRequest(
     }
   }
   if (route.kind === 'selected_org_mobile_current') {
-    if (check.workload !== 'web') return workloadRefused(scope, check);
+    if (workload !== 'web') return refuseServiceWorkload(scope, workload);
     const parsed = SelectedOrganizationMobileCurrentRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
     if (deps.selectedOrganizationMobileCurrent === undefined)
@@ -403,7 +392,7 @@ export async function handleInternalRequest(
     const importSubjects = deps.importSubjects;
     if (importSubjects == null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     if (typeof body === 'object' && body !== null && 'mode' in body) {
-      if (check.workload !== 'web') return workloadRefused(scope, check);
+      if (workload !== 'web') return refuseServiceWorkload(scope, workload);
       const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
       if (!writer) return bulkNotReady();
       const mirror = WebMirrorImportRequestSchema.safeParse(body);
@@ -415,11 +404,11 @@ export async function handleInternalRequest(
     const cohort = importCohort(deps, importSubjects, snapshot.app_user_id);
     if (cohort instanceof Response) return cohort;
     return importResponse(
-      await runAccountImport(cohort.subjects, snapshot, check.workload, {
+      await runAccountImport(cohort.subjects, snapshot, workload, {
         enforceSsoPolicy: cohort.enforceSsoPolicy,
       })
     );
   }
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  return await routeResponse(route, body, deps.subjects, check.workload);
+  return await routeResponse(route, body, deps.subjects, workload);
 }

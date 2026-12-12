@@ -14,6 +14,7 @@ import {
   messagePage,
   passkeyStepUpPage,
   passkeysPage,
+  secretCrudConfirmPage,
   signInPage,
   signUpCardPage,
   unavailablePage,
@@ -1071,6 +1072,32 @@ describe('device approval on the issuer host', () => {
     expect(page.element('device-deny').disabled).toBe(false);
   });
 
+  it('locks the organization SSO button while signing out, then releases it on restoration', async () => {
+    const page = await load(
+      deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID, APPROVAL_SESSION, false,
+        undefined, APPROVAL_BINDING, {
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          name: 'Acme',
+          member: true,
+          roleDenied: false,
+          ssoRequired: true,
+          eligible: false,
+          ssoAvailable: true,
+        }),
+      { capabilities: { relatedOrigins: true } }
+    );
+    const sso = page.element('device-organization-sso');
+    expect((await page.submitForm('device-sign-out-form', 'device-sign-out')).defaultPrevented).toBe(false);
+    expect(sso.disabled).toBe(true);
+    expect((await page.submitForm('device-organization-sso-form', 'device-organization-sso')).defaultPrevented).toBe(true);
+    expect(page.element('device-organization-sso-form').getAttribute('aria-busy')).toBeNull();
+    await page.pageShow();
+    expect(sso.disabled).toBe(false);
+    expect((await page.submitForm('device-organization-sso-form', 'device-organization-sso')).defaultPrevented).toBe(false);
+    expect(sso.disabled).toBe(true);
+    expect(page.element('device-sign-out').disabled).toBe(true);
+  });
+
   it('explains a passkey the step-up could not find, and offers typing the code instead', async () => {
     const page = await load(approval('link'), {
       capabilities: { relatedOrigins: true },
@@ -1316,6 +1343,52 @@ describe('passkey restoration', () => {
   });
 });
 
+describe('secret change confirmation recovery', () => {
+  const confirm = () => secretCrudConfirmPage(
+    `<div id="secret-crud-confirm" data-request-id="sample" data-nonce="sample" hidden></div>
+<button id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
+<a id="secret-crud-account-settings" href="/profile" hidden>Open account settings</a>
+<a id="secret-crud-admin-recovery" href="/admin/secrets?reauth_required=1" hidden>Return to the admin secrets page</a>`,
+    RP_ID
+  );
+  const start = '/confirm/secret-crud/start';
+  const finish = '/confirm/secret-crud/finish';
+  const button = 'secret-crud-confirm-button';
+
+  it.each([
+    ['no_passkey', 'secret-crud-account-settings'],
+    ['wrong_account', 'secret-crud-admin-recovery'],
+    ['unknown_challenge', 'secret-crud-admin-recovery'],
+  ])('links to recovery for %s instead of starting again', async (error, link) => {
+    const page = await load(confirm(), {
+      capabilities: { relatedOrigins: true },
+      get: assertionCredential,
+      replies: error === 'unknown_challenge'
+        ? { [start]: [OPTIONS_REPLY], [finish]: [{ status: 400, data: { error } }] }
+        : { [start]: [{ status: 400, data: { error } }] },
+    });
+    await page.click(button);
+    expect(page.element(button).hidden).toBe(true);
+    expect(page.element(link).hidden).toBe(false);
+    expect(page.focused()).toBe(link);
+  });
+
+  it('lets the operator retry after cancelling or after a temporary failure', async () => {
+    const page = await load(confirm(), {
+      capabilities: { relatedOrigins: true },
+      get: async () => { throw new DOMException('Cancelled', 'NotAllowedError'); },
+      replies: { [start]: [OPTIONS_REPLY, { status: 503, data: { error: 'temporarily_unavailable' } }] },
+    });
+    await page.click(button);
+    expect(page.element('status').textContent).toBe('');
+    expect(page.element(button).disabled).toBe(false);
+    await page.click(button);
+    expect(page.element('status').textContent).toContain('Try again');
+    expect(page.element(button).disabled).toBe(false);
+    expect(page.element('secret-crud-admin-recovery').hidden).toBe(true);
+  });
+});
+
 const app = {
   consentId: 'consent-1',
   clientName: 'Example App',
@@ -1357,7 +1430,7 @@ describe('one decision per form', () => {
     const pages: [string, Response][] = [
       ['email-form', bothMethods()],
       ['sso-form', addressPage(null)],
-      ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
+      ['confirm-app-form', confirmAppPage({ appName: 'Kilo', redirectUri: 'com.kilocode.kiloapp:/oauth/callback' })],
       ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
       ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', null)],
       ['withdraw-0', appsPage([app], null)],
@@ -1556,6 +1629,7 @@ describe('consent step-up per organization', () => {
       state: 'ask',
       stepUp: true,
       consentedOrgs: new Set([ORG_A]),
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
     });
 
   const blocked = (selected: string) =>
@@ -1653,15 +1727,16 @@ describe('consent step-up per organization', () => {
 
   it('keeps Allow working for a consented organization in a browser without passkeys', async () => {
     const page = await load(picked(null), { capabilities: { relatedOrigins: false } });
-    // The personal account has no consent: the ceremony is needed and this browser cannot run
-    // it, so the notice stands in for Allow.
+    // The personal account has no reusable consent; the browser cannot run its ceremony.
     expect(page.element('consent-allow').hidden).toBe(true);
     expect(page.element('passkey-unavailable').hidden).toBe(false);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
     page.element('consent-organization').value = ORG_A;
     await page.fire('consent-organization', 'change');
     expect(page.element('consent-allow').hidden).toBe(false);
     expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
     expect(page.element('passkey-unavailable').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
     await page.submitForm('consent-form', 'consent-allow');
     expect(page.requests).toEqual([]);
     expect(page.element('consent-form').submits).toBe(1);
@@ -1672,6 +1747,7 @@ describe('consent step-up per organization', () => {
     expect(page.passkeyElements).toEqual([]);
     expect(page.element('consent-allow').hidden).toBe(false);
     expect(page.element('passkey-unavailable').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
     await page.submitForm('consent-form', 'consent-allow');
     expect(page.requests).toEqual([]);
     expect(page.element('consent-form').submits).toBe(1);
@@ -1686,10 +1762,15 @@ describe('consent step-up per organization', () => {
         ],
       },
     });
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
     await page.submitForm('consent-form', 'consent-allow');
-    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.focused()).toBe('consent-sign-in-again');
     page.element('consent-organization').value = ORG_A;
     await page.fire('consent-organization', 'change');
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
     expect(page.element('consent-allow').disabled).toBe(false);
     expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
     await page.submitForm('consent-form', 'consent-allow');

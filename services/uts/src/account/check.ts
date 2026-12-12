@@ -16,8 +16,8 @@ import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
+  admitServiceCaller,
+  refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import {
@@ -56,15 +56,7 @@ export function replicaAccountCheck(
   connectionString: string,
   context: WaitUntil
 ): AccountCheckRead {
-  return appUserId =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await store.maybeOne(
-        { text: ACCOUNT_EXISTS_STATEMENT, values: [appUserId] },
-        ExistsRowSchema
-      );
-      if (row === null) throw new Error('the account check returned no row');
-      return row.exists;
-    });
+  return appUserId => readPrimaryBoolean(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
 }
 
 function readPrimaryBoolean(
@@ -139,22 +131,12 @@ export async function handleAccountCheckRequest(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await deps.serviceTokens(
-    request.headers.get('Authorization'),
-    UTS_ACCOUNT_CHECK_SCOPE
+  const caller = await admitServiceCaller(
+    request, deps.serviceTokens, UTS_ACCOUNT_CHECK_SCOPE,
+    workload => UTS_INTERNAL_WORKLOADS.some(allowed => allowed === workload),
+    (scope, workload) => refuseServiceWorkload(scope, workload, 'uts.account_check.workload_refused')
   );
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, UTS_ACCOUNT_CHECK_SCOPE);
-  }
-  if (
-    check.status !== 'verified' ||
-    !UTS_INTERNAL_WORKLOADS.some(workload => workload === check.workload)
-  ) {
-    console.warn(
-      JSON.stringify({ event: 'uts.account_check.workload_refused', workload: check.workload })
-    );
-    return callerFailure(check);
-  }
+  if (caller instanceof Response) return caller;
   if (reservation) {
     const readReservation = deps.emailReserved;
     if (!readReservation) return unavailable(NO_VERIFIER_RETRY_SECONDS);

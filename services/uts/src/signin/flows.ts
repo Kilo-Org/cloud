@@ -12,10 +12,11 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
-import { readBoundedText } from '../request-body';
+import { readMediaBody } from '../request-body';
 import { classifyFailure } from '../oauth/errors';
 import { base64url, isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import type { OrgAuthority } from '../sso-authority/ports';
+import { uniqueCookie } from './cookies';
 import {
   cliOrgSsoReturnTo,
   readCliOrgSsoBinder,
@@ -50,7 +51,7 @@ import {
 import type { SignInCreator, SignInResolver } from './lazy-import';
 import type { SignInConfig, SsoConfig } from './providers/config';
 import { type FlowValues, type IdentityResult, workosAuthorizationUrl } from './providers/exchange';
-import type { SsoConnectionCard } from './providers/flow-store';
+import type { SsoConnectionCard, SsoDispatch } from './providers/flow-store';
 import type {
   FlowIntent,
   FlowProvider,
@@ -78,6 +79,9 @@ export type SignInMethods = {
    * answers without opening a database connection.
    */
   ssoStartAvailable?: (domain: string) => Promise<boolean>;
+  ssoDispatchOf?: (domain: string) => Promise<SsoDispatch>;
+  ssoConnectionCard?: (connectionId: string) => Promise<SsoConnectionCard | undefined>;
+  ssoAuthorityOf?: (connectionId: string) => Promise<OrgAuthority | null>;
   /** The Web create a new account's card calls; absent where the Web API is unreachable. */
   create?: SignInCreator;
   signupJa4?: SignupJa4BrowserAccess;
@@ -317,14 +321,9 @@ export function cookieHeaderBinder(
   name: string,
   allowCliOrgSso = false
 ): string | null {
-  const values = header
-    .split(';')
-    .map(part => part.trim())
-    .filter(part => part.startsWith(`${name}=`))
-    .map(part => part.slice(name.length + 1));
-  if (values.length !== 1) return null;
-  const [value] = values;
-  return isRandomCredential(value) || (allowCliOrgSso && readCliOrgSsoBinder(value) !== null)
+  const value = uniqueCookie(header, name);
+  return value !== null &&
+    (isRandomCredential(value) || (allowCliOrgSso && readCliOrgSsoBinder(value) !== null))
     ? value
     : null;
 }
@@ -575,11 +574,11 @@ export function signedInRedirect(
   method: LastMethod,
   extraCookies: readonly string[] = []
 ): Response {
-  const headers = new Headers({ Location: returnTo, 'Cache-Control': 'no-store' });
-  headers.append('Set-Cookie', sessionCookie(sessionToken));
-  headers.append('Set-Cookie', lastMethodCookie(method));
-  for (const cookie of extraCookies) headers.append('Set-Cookie', cookie);
-  return new Response(null, { status: 303, headers });
+  return redirectWithCookies(returnTo, [
+    sessionCookie(sessionToken),
+    lastMethodCookie(method),
+    ...extraCookies,
+  ]);
 }
 
 /** A redirect that sets or clears cookies, such as a flow's start or a finished link. */
@@ -605,13 +604,8 @@ const MAX_FORM_BYTES = 8 * 1024;
 
 /** The fields of a URL-encoded form post, or null for another content type or a large body. */
 export async function readForm(request: Request): Promise<URLSearchParams | null> {
-  const contentType = request.headers.get('Content-Type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
-    return null;
-  }
-  if (Number(request.headers.get('Content-Length') ?? '0') > MAX_FORM_BYTES) return null;
-  const text = await readBoundedText(request.body, MAX_FORM_BYTES);
-  return text === null ? null : new URLSearchParams(text);
+  const body = await readMediaBody(request, 'form', MAX_FORM_BYTES);
+  return body.status === 'ok' ? new URLSearchParams(body.text) : null;
 }
 
 /**
@@ -1111,9 +1105,7 @@ export async function finishFlow(
     // run again; spending the code first would leave only a dead retry.
     let authority: OrgAuthority | null;
     try {
-      authority = await methods.store(async store =>
-        store.ssoAuthorityOf === undefined ? null : await store.ssoAuthorityOf(connection)
-      );
+      authority = (await methods.ssoAuthorityOf?.(connection)) ?? null;
     } catch (error) {
       classifyFailure(error, 'signin_authority');
       return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);

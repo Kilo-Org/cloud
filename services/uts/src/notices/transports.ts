@@ -1,5 +1,5 @@
 import type { UtsNoticeKind } from '@kilocode/uts-contracts';
-import type { NOTICE_ATTEMPT_OUTCOMES } from '../db/enums';
+import type { noticeAttemptOutcome } from '../db/tables';
 import { isMailAddress } from '../signin/email/address';
 
 /**
@@ -16,7 +16,7 @@ import { isMailAddress } from '../signin/email/address';
  * | `permanent_failure` | The provider refused the message; a retry would fail the same way |
  */
 
-export type ChannelOutcome = (typeof NOTICE_ATTEMPT_OUTCOMES)[number];
+export type ChannelOutcome = (typeof noticeAttemptOutcome.enumValues)[number];
 
 export type PushMessage = {
   accountId: string;

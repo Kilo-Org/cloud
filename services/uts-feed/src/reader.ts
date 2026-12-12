@@ -5,7 +5,11 @@ import type {
   FeedReaderJwks,
   FeedReaderList,
 } from '@kilocode/uts-contracts';
-import { WidgetGrantRevocationsSchema } from '@kilocode/uts-contracts';
+import {
+  WidgetGrantRevocationsSchema,
+  WidgetGrantStatusOptionsSchema,
+  WidgetGrantStatusSidsSchema,
+} from '@kilocode/uts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { serveBootstrap } from './bootstrap';
@@ -157,12 +161,11 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
 
   async widgetRevocations(sids: unknown, options?: unknown): Promise<unknown> {
     if (!this.#admitted('widgetRevocations')) return { status: 'refused' };
-    const parsed = z.array(z.uuid()).min(1).max(200).safeParse(sids);
+    const parsed = WidgetGrantStatusSidsSchema.safeParse(sids);
     if (!parsed.success) return { status: 'refused' };
     const binding = this.env.UTS_WIDGET_GRANTS;
     if (binding === undefined) return UNAVAILABLE;
-    const withHeld =
-      z.object({ held: z.boolean().optional() }).safeParse(options).data?.held === true;
+    const withHeld = WidgetGrantStatusOptionsSchema.safeParse(options).data?.held === true;
     try {
       return WidgetGrantRevocationsSchema.parse(
         await binding.status(parsed.data, withHeld ? { held: true } : undefined)

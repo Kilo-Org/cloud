@@ -1,4 +1,5 @@
 import { jsonResponse } from '../responses';
+import { type Window, windowRetryAfter } from '../windows';
 import { anonymousWriter } from './network';
 
 /**
@@ -58,11 +59,6 @@ const ALLOWANCES = {
   secret_crud_lookup: 10,
   signup_card_read: 10,
 } as const;
-const WINDOW_MS = 60_000;
-/** The map holds at most this many windows; past it, the oldest window is dropped first. */
-const MAX_WRITERS = 10_000;
-
-type Window = { startedAt: number; count: number };
 const windows = new Map<string, Window>();
 
 export type AnonymousWrite =
@@ -130,24 +126,12 @@ export function anonymousWriteRetryAfter(
       ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
       : (anonymousWriter(address) ?? 'unknown');
   const key = `${allowance}:${writer}`;
-  const current = windows.get(key);
-  if (current === undefined || now - current.startedAt >= WINDOW_MS) {
-    windows.delete(key);
-    if (windows.size >= MAX_WRITERS) {
-      const oldest = windows.keys().next();
-      if (!oldest.done) windows.delete(oldest.value);
-    }
-    windows.set(key, { startedAt: now, count: 1 });
-    return null;
-  }
-  if (current.count < ALLOWANCES[allowance]) {
-    current.count += 1;
-    return null;
-  }
+  const retryAfter = windowRetryAfter(windows, ALLOWANCES[allowance], key, now);
+  if (retryAfter === null) return null;
   console.log(
     JSON.stringify({ event: 'auth_action', action, outcome: 'rate_limited', stored: false })
   );
-  return Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000));
+  return retryAfter;
 }
 
 /** `anonymousWriteRetryAfter` for the JSON calls: null, or the 429 to answer. */
@@ -164,7 +148,7 @@ export function anonymousWriteRefusal(
 /** The Play Integrity decodes one isolate spares the unauthenticated native email start a minute. */
 const EMAIL_START_PLAY_DECODES = 60;
 /** One isolate's Play Integrity decodes of the native email start, over one minute. */
-let emailStartDecodes: Window = { startedAt: 0, count: 0 };
+const emailStartDecodes = new Map<string, Window>();
 
 /**
  * Counts one Play Integrity decode of the unauthenticated native email start; false once this
@@ -172,14 +156,7 @@ let emailStartDecodes: Window = { startedAt: 0, count: 0 };
  * a signed-in app owns, so a flood of email starts must never starve `POST /token`'s own decodes.
  */
 export function emailStartPlayDecodeAllowed(now = Date.now()): boolean {
-  if (now - emailStartDecodes.startedAt >= WINDOW_MS) {
-    emailStartDecodes = { startedAt: now, count: 1 };
-    return true;
-  }
-  if (emailStartDecodes.count < EMAIL_START_PLAY_DECODES) {
-    emailStartDecodes.count += 1;
-    return true;
-  }
+  if (windowRetryAfter(emailStartDecodes, EMAIL_START_PLAY_DECODES, '', now) === null) return true;
   console.log(
     JSON.stringify({
       event: 'auth_action',

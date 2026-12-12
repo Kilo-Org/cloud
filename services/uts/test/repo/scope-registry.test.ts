@@ -45,7 +45,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ORG_ROLES } from '../../src/db/enums';
+
 import { FIRST_PARTY_CLIENTS, identifyClient } from '../../src/oauth/clients';
 import { audiencesOfResources, targetMismatch } from '../../src/oauth/params';
 import {
@@ -758,9 +758,7 @@ describe('the UTS scope registry', () => {
     ]);
   });
 
-  it('names the membership roles of the identity store', () => {
-    expect([...UTS_ORG_ROLES]).toEqual([...ORG_ROLES]);
-  });
+
 
   it('refuses at the authorization and token endpoints every org-claim scope without an organization', () => {
     const orgScopes = Object.entries(UTS_SCOPE_REGISTRY)

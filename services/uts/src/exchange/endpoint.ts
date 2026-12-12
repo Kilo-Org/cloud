@@ -8,7 +8,7 @@ import {
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
-  UTS_ACCESS_TOKEN_TYPE,
+
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
@@ -16,16 +16,16 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
-  UtsTokenKidSchema,
+
   UtsWorkGrantTargetSchema,
   audienceOfScope,
   isGuardedMcpTarget,
   resourceOriginOf,
   utsExchangeRules,
 } from '@kilocode/uts-contracts';
-import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+
 import { z } from 'zod';
-import type { AccessTokenKeys } from '../account/bearer';
+import { BEARER, type AccessTokenKeys, verifyUtsAccessToken } from '../account/bearer';
 import type { UtsConfig } from '../env';
 import type { DelegatedExchangeInput, GrantsAccess } from '../grants/store';
 import { identifyClient } from '../oauth/clients';
@@ -70,9 +70,8 @@ import type { PepperProof, RuntimeDelegations } from './delegations';
  * `Retry-After`, and on 429 per its `limit`.
  */
 
-/** RFC 6750 section 2.1: `Bearer` and a b64token. */
-const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/;
-const SKEW_SECONDS = 60;
+
+
 
 /** The caller's STS token as the verification port reads it. */
 export type StsCaller = { workload: string; scope: string };
@@ -157,47 +156,15 @@ export async function verifySubject(
   nowSeconds: number,
   kind: 'direct' | 'work_launch' = 'direct'
 ): Promise<SubjectCheck> {
-  let header;
-  try {
-    header = decodeProtectedHeader(token);
-  } catch {
+  const checked = await verifyUtsAccessToken(token, config, keys, audience, nowSeconds);
+  if (checked.status !== 'ok') return checked;
+  const { claims, kid } = checked;
+  if ((kind === 'direct' && claims.act !== undefined) || audienceOfScope(claims.scope) !== audience) {
     return { status: 'invalid' };
   }
-  const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (header.alg !== 'EdDSA' || header.typ !== UTS_ACCESS_TOKEN_TYPE || !kid.success) {
-    return { status: 'invalid' };
-  }
-  const found = await keys(kid.data);
-  if (found.status === 'unavailable') return { status: 'unavailable' };
-  if (found.status === 'unknown') return { status: 'invalid' };
-  let payload;
-  try {
-    const verified = await jwtVerify(token, await importJWK(found.key, 'EdDSA'), {
-      algorithms: ['EdDSA'],
-      typ: UTS_ACCESS_TOKEN_TYPE,
-      issuer: config.endpoints.issuer,
-      audience,
-      clockTolerance: SKEW_SECONDS,
-      currentDate: new Date(nowSeconds * 1000),
-    });
-    payload = verified.payload;
-  } catch {
-    return { status: 'invalid' };
-  }
-  const parsed = UtsAccessTokenClaimsSchema.safeParse(payload);
-  if (
-    !parsed.success ||
-    parsed.data.env !== config.environment ||
-    parsed.data.iat > nowSeconds + SKEW_SECONDS ||
-    (kind === 'direct' && parsed.data.act !== undefined) ||
-    parsed.data.aud !== audience ||
-    audienceOfScope(parsed.data.scope) !== audience
-  ) {
-    return { status: 'invalid' };
-  }
-  const { sid } = parsed.data;
+  const { sid } = claims;
   if (sid === undefined) return { status: 'invalid' };
-  return { status: 'ok', subject: { claims: { ...parsed.data, sid }, kid: kid.data } };
+  return { status: 'ok', subject: { claims: { ...claims, sid }, kid } };
 }
 
 export async function handleTokenExchange(

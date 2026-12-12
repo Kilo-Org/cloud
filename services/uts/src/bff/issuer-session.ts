@@ -1,6 +1,6 @@
-import { and, eq, gt, isNotNull, lt, sql } from 'drizzle-orm';
-import { IdentityStoreError, type UtsDb } from '../db/client';
-import { accounts, authorityHolds, browserSessions } from '../db/schema';
+import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import type { UtsDb } from '../db/client';
+import { accounts, browserSessions } from '../db/schema';
 import {
   browserSessionProofMatches,
   type OrgAuthority,
@@ -10,6 +10,7 @@ import {
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
+  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 import { byteaParameter, subjectNotRevoked } from './session-queries';
 
@@ -52,28 +53,13 @@ export async function touchLiveSession(
  * How a read treats the session beyond finding it. `renew: false` is for a passive read (a
  * cross-site top-level GET of a page): it never extends the idle deadline, which only an
  * origin-checked request may do. `sessionSso` is the live authority of the WorkOS connection the
- * session signed in through, resolved before the transaction (`issuerSessionConnection`); a
+ * session signed in through, resolved before the transaction; a
  * session whose stored proof no longer names it reads as ended, so a disabled or rotated
  * connection stops admitting its sessions. A caller that did not resolve it leaves it out.
  */
 export type IssuerSessionRead = { renew?: boolean; sessionSso?: OrgAuthority | null };
 
-/** The WorkOS connection a live session signed in through, for the pre-read of its authority. */
-export async function issuerSessionConnection(
-  db: UtsDb,
-  tokenHash: Uint8Array
-): Promise<string | null> {
-  const [row] = await db
-    .select({ connection: browserSessions.ssoConnectionId })
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.tokenHash, byteaParameter(tokenHash)),
-        isNotNull(browserSessions.ssoConnectionId)
-      )
-    );
-  return row?.connection ?? null;
-}
+
 
 export async function readIssuerBrowserSession(
   tx: UtsDb,
@@ -97,27 +83,7 @@ export async function readIssuerBrowserSession(
       .from(browserSessions)
       .where(match);
     if (!candidate) return null;
-    const {
-      rows: [lock],
-    } = await tx.execute<{ acquired: boolean }>(sql`
-      SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${candidate.subject}::text, 0)) AS acquired`);
-    const [hold] = lock.acquired
-      ? await tx
-          .select({ subject: authorityHolds.subject })
-          .from(authorityHolds)
-          .where(
-            and(eq(authorityHolds.subject, candidate.subject), eq(authorityHolds.state, 'prepared'))
-          )
-          .limit(1)
-      : [];
-    if (!lock.acquired || hold) {
-      throw new IdentityStoreError('retryable', {
-        sqlState: '40001',
-        constraint: undefined,
-        table: undefined,
-        systemCode: undefined,
-      });
-    }
+    if (await subjectAuthorityHeld(tx, candidate.subject)) orgAuthorityUnavailable();
   }
   const [live] = await tx
     .select({

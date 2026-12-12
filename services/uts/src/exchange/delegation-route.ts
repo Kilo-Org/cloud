@@ -13,12 +13,13 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { ExchangeService } from './endpoint';
-import { type ExchangeWindows, windowRetryAfter } from './limits';
+import { windowRetryAfter } from '../windows';
+import type { ExchangeWindows } from './limits';
 import { renewBotRuntime, type BotRuntime } from './bot-runtime';
 
 function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Response {
@@ -68,19 +69,8 @@ export async function handleRuntimeDelegation(
       nowMs
     );
     if (callerWait !== null) return slowDown('caller', callerWait);
-    let body: unknown;
-    const contentType = request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-    if (contentType === 'application/json') {
-      const text = await readBoundedText(request.body, 1024);
-      if (text !== null) {
-        try {
-          body = JSON.parse(text);
-        } catch {
-          return oauthError('invalid_request', 400);
-        }
-      }
-    }
-    const parsed = RuntimeDelegationRequestSchema.safeParse(body);
+    const body = await readBoundedJsonResult(request, 1024, { requireJsonContentType: true });
+    const parsed = RuntimeDelegationRequestSchema.safeParse(body.status === 'ok' ? body.value : undefined);
     if (!parsed.success) return oauthError('invalid_request', 400);
     const id = parsed.data.delegation_id.toLowerCase();
     const delegationWait = windowRetryAfter(

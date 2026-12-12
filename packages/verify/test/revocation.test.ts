@@ -1,18 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FEED_FETCH_TIMEOUT_MS,
-  FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+  FEED_MAX_HEAD_AGE_MS,
   FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
   FEED_MAX_RETRY_MS,
   FEED_REFRESH_AFTER_MS,
   FEED_RETRY_MS,
-  FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
   FEED_WAIT_AFTER_MS,
   createVerifier,
   type VerifyResult,
 } from '../src/index';
-import { maxHeadAgeForLifetime } from '../src/revocation';
 import {
   SCOPE,
   UTS_FEED_KID,
@@ -346,7 +344,7 @@ describe('heads from the future (design 5.6 clock skew)', () => {
     expect(await verify(3600)).toMatchObject({ ok: true });
     h.feed.mode = 'fail';
     // A 1-hour token refuses 60 s after the fetch, not 65 s.
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    advance(FEED_MAX_HEAD_AGE_MS + 1);
     expect(await verify(3600)).toMatchObject(unavailable);
   });
 });
@@ -365,7 +363,7 @@ describe('head-age limits while the feed is down', () => {
       expect(await use()).toMatchObject({ ok: true });
       h.feed.list = { ...emptyList(), revokedSids: new Set(['durable-grant-1']) };
       h.feed.mode = 'fail';
-      advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+      advance(FEED_MAX_HEAD_AGE_MS + 1);
       expect(await use()).toMatchObject(unavailable);
       // One ceiling for every credential: a direct short bearer refuses the same head.
       expect(await verify(300)).toMatchObject(unavailable);
@@ -379,25 +377,25 @@ describe('head-age limits while the feed is down', () => {
     [
       'a 10-minute token accepts a head at its ceiling',
       600,
-      FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
+      FEED_MAX_HEAD_AGE_MS,
       { ok: true },
     ],
     [
       'a 10-minute token refuses a head past its ceiling',
       600,
-      FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
+      FEED_MAX_HEAD_AGE_MS + 1,
       unavailable,
     ],
     [
       'a 1-hour CI token accepts a head at its ceiling',
       3600,
-      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+      FEED_MAX_HEAD_AGE_MS,
       { ok: true },
     ],
     [
       'a 1-hour CI token refuses a head past its ceiling',
       3600,
-      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
+      FEED_MAX_HEAD_AGE_MS + 1,
       unavailable,
     ],
   ])('%s', async (_name, lifetime, headAge, expected) => {
@@ -410,7 +408,7 @@ describe('head-age limits while the feed is down', () => {
   it('refuses a long-lived credential past its ceiling even when the copy was just checked', async () => {
     await verify(3600);
     h.feed.mode = 'fail';
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS - 1);
+    advance(FEED_MAX_HEAD_AGE_MS - 1);
     expect(await verify(3600)).toMatchObject({ ok: true });
     advance(2);
     expect(await verify(3600)).toMatchObject(unavailable);
@@ -419,7 +417,7 @@ describe('head-age limits while the feed is down', () => {
   it('sends Retry-After until the next fetch and does not retry inside the backoff', async () => {
     await verify(3600);
     h.feed.mode = 'fail';
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    advance(FEED_MAX_HEAD_AGE_MS + 1);
     const refused = await verify(3600);
     if (refused.ok) throw new Error('expected a failure');
     expect(refused.headers['retry-after']).toBe(String(FEED_RETRY_MS / 1000));
@@ -434,7 +432,7 @@ describe('head-age limits while the feed is down', () => {
     head.mockRejectedValueOnce(
       Object.assign(new Error('feed answered HTTP 503'), { retryAfterSeconds: 10 })
     );
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    advance(FEED_MAX_HEAD_AGE_MS + 1);
     expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '10' } });
     advance(FEED_RETRY_MS);
     expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '5' } });
@@ -478,11 +476,6 @@ describe('head-age limits while the feed is down', () => {
     if (closed.ok) throw new Error('expected a failure');
     expect(closed).toMatchObject(unavailable);
     expect(closed.headers['retry-after']).toBe('5');
-  });
-
-  it('chooses the limit by token lifetime', () => {
-    expect(maxHeadAgeForLifetime(600)).toBe(FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS);
-    expect(maxHeadAgeForLifetime(601)).toBe(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS);
   });
 });
 

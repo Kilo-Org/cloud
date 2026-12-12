@@ -1,3 +1,4 @@
+import { disposeRpcResult } from '@kilocode/uts-contracts';
 import { getManagerAuthStub } from '../dos/stubs';
 import type {
   ManagerJwks,
@@ -54,14 +55,14 @@ export function resetManagerKeySet(): void {
 
 /** Copies a workerd RPC result into plain data, then releases the result's disposer. */
 async function plain<Result extends object>(
-  call: () => Promise<Result & Partial<Disposable>>,
+  call: () => Promise<Result>,
   copy: (result: Result) => Result
 ): Promise<Result> {
   const result = await call();
   try {
     return copy(result);
   } finally {
-    result[Symbol.dispose]?.();
+    disposeRpcResult(result);
   }
 }
 

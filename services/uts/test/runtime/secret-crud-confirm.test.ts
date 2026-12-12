@@ -55,6 +55,11 @@ describe('secret-crud confirmation page and start', () => {
     expect(html).toContain(NONCE);
     expect(html).not.toContain('PWN');
     expect(html).toContain('secret-crud-confirm-button');
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
+    expect(html).toContain(`id="secret-crud-account-settings" href="${webOrigin}/profile" hidden`);
+    expect(html).toContain(
+      `id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?reauth_required=1" hidden`
+    );
     expect(html).toContain('<dl class="details">');
     expect(html).toContain(
       `id="secret-crud-confirm" data-request-id="${REQUEST_ID}" data-nonce="${NONCE}" hidden`
@@ -206,6 +211,31 @@ describe('secret-crud confirmation page and start', () => {
       deps
     );
     expect(response.status).toBe(403);
+    expect(calls.map(call => call.method)).not.toContain('createSecretCrudConfirmation');
+  });
+
+  it('keeps a failed broker call retryable instead of reporting an expired challenge', async () => {
+    const { deps, calls } = fakeSignIn({
+      readSession: async () => ({ ...session(), accountId: `oauth/${crypto.randomUUID()}` }),
+    });
+    deps.secretCrudChallenge = async () => {
+      throw new Error('RPC failed');
+    };
+    const response = await handleSecretCrudConfirmStart(
+      new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+      }),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
     expect(calls.map(call => call.method)).not.toContain('createSecretCrudConfirmation');
   });
 

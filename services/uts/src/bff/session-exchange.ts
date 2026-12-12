@@ -168,7 +168,7 @@ export async function exchangeWebCode(
   if (needsPerSessionMint(chosen.scopes, utsScopeEntry)) return { outcome: 'invalid_scope' };
   if (code.orgId !== null) {
     authorityForBoundRow(code.orgId, authority);
-    await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
+    await lockSelectedOrgAuthority(tx, code.accountId);
   }
   // A step-up that completed after this code was issued already moved the session's proof
   // forward. Exchanging the older code would mint a token from the stale proof, so the code is

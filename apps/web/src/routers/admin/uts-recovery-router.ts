@@ -8,7 +8,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
-import { mintOperatorBrowserToken } from '@/lib/admin/operator-browser-token';
+import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
@@ -23,7 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/user/account-status';
 import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
 import { utsCredentialRecoveryOperator } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-operator';
-import { readUserAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 function recoveryUnavailable(): TRPCError {
   return new TRPCError({
@@ -31,21 +31,6 @@ function recoveryUnavailable(): TRPCError {
     message: 'UTS did not confirm the credential-recovery clear. Retrying is safe.',
   });
 }
-
-const refuseCode = (httpStatus: number) => {
-  switch (httpStatus) {
-    case 400:
-      return 'BAD_REQUEST' as const;
-    case 401:
-      return 'UNAUTHORIZED' as const;
-    case 403:
-      return 'FORBIDDEN' as const;
-    case 404:
-      return 'NOT_FOUND' as const;
-    default:
-      return 'CONFLICT' as const;
-  }
-};
 
 /** A named UTS refusal, answered with the code the operator can act on. */
 function refusalError(error: string, httpStatus: number): TRPCError {
@@ -75,7 +60,7 @@ function refusalError(error: string, httpStatus: number): TRPCError {
       });
     default:
       return new TRPCError({
-        code: refuseCode(httpStatus),
+        code: utsRefusalCode(httpStatus),
         message: `UTS refused the credential-recovery clear: ${error}.`,
       });
   }
@@ -114,6 +99,7 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
       holdRequired: uts_web_authority_versions.hold_required,
       deleted: uts_web_authority_versions.deleted,
       mailboxUnconfirmed: uts_web_authority_versions.mailbox_unconfirmed,
+      sourceVersion: uts_web_authority_versions.source_version,
     })
     .from(uts_web_authority_versions)
     .where(
@@ -151,7 +137,7 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
         'A credential removal is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
     });
   }
-  return (await readUserAuthorityVersion(tx, userId))?.version ?? 0;
+  return webAuthorityEnabled() ? (authority?.sourceVersion ?? 0) : 0;
 }
 
 // The base guard binds the operation step-up proof to the requested account before this role

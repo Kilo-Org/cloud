@@ -1,7 +1,6 @@
 import { SignJWT } from 'jose';
 import { and, eq } from 'drizzle-orm';
 import { rootRouter } from '@/routers/root-router';
-import { utsStepUpUrl } from '@/lib/admin/operator-browser-token';
 import {
   ALLOWED_ADMIN_ADDRESS,
   withAdminStepUpEnabled,
@@ -324,39 +323,5 @@ describe('admin.signingKeys.revoke', () => {
       })
     );
     expect(revokeKid).not.toHaveBeenCalled();
-  });
-});
-
-describe('utsStepUpUrl', () => {
-  const SESSION_ID = '11111111-1111-4111-8111-111111111111';
-
-  it('builds the issuer step-up URL for an admin path', () => {
-    expect(utsStepUpUrl('/admin/signing-keys')).toBe(
-      `${ISSUER}/signin/passkey/step-up?return_to=%2Fadmin%2Fsigning-keys`
-    );
-  });
-
-  it('binds the URL to the Web session when one is given', () => {
-    expect(utsStepUpUrl('/admin/signing-keys', SESSION_ID)).toBe(
-      `${ISSUER}/signin/passkey/step-up?return_to=%2Fadmin%2Fsigning-keys&session_id=${SESSION_ID}`
-    );
-  });
-
-  it('omits a malformed session id', () => {
-    expect(utsStepUpUrl('/admin', 'not-a-uuid')).toBe(
-      `${ISSUER}/signin/passkey/step-up?return_to=%2Fadmin`
-    );
-  });
-
-  it('falls back to /admin for anything that is not an admin path', () => {
-    for (const path of [
-      '/users/sign_in',
-      'https://evil.test/admin',
-      '/admin//evil.test',
-      '/admin@evil.test',
-      String.raw`/\evil.test/admin`,
-    ]) {
-      expect(utsStepUpUrl(path)).toBe(`${ISSUER}/signin/passkey/step-up?return_to=%2Fadmin`);
-    }
   });
 });

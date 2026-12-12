@@ -69,7 +69,7 @@ async function idpChoice(
   session: BrowserSession | null
 ): Promise<IdpChoice | null> {
   try {
-    const card = await deps.methods.store(store => store.ssoConnectionCard(connectionId));
+    const card = await deps.methods.ssoConnectionCard?.(connectionId);
     if (card === undefined) return null;
     const url = new URL(request.url);
     const alternative = new URL(url);
@@ -229,29 +229,21 @@ async function cliOrgHandoff(
     const { session } = preflight;
     const stage = preflight.kind === 'needs_sso' ? `sso:${preflight.activation}` : 'consent';
     const binding = await authorizationFormBinding(`${stage}:${session.sessionId}`, request);
-    if (!isSameOriginPost(request)) {
-      return {
-        status: 'interaction',
-        response:
-          preflight.kind === 'needs_sso'
-            ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
-            : confirmAppPage(
-                pending.client.name,
-                pending.redirectUri,
-                pending.scopes,
-                {
-                  organizationId: orgId,
-                  binding,
-                  allowDenial: true,
-                  organizationName: preflight.organizationName,
-                },
-                undefined,
-                undefined,
-                undefined,
-                preflight.organizationName
-              ),
-      };
-    }
+    const review = (): HandoffResult => ({
+      status: 'interaction',
+      response: preflight.kind === 'needs_sso'
+        ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
+        : confirmAppPage({
+            appName: pending.client.name,
+            redirectUri: pending.redirectUri,
+            scopes: pending.scopes,
+            selected: { organizationId: orgId, binding },
+            signedInAs: session.primaryEmail ?? null,
+            organizationName: preflight.organizationName,
+            allowDenial: true,
+          }),
+    });
+    if (!isSameOriginPost(request)) return review();
     const body = await readBoundedText(request.body, 256);
     const form = new URLSearchParams(body ?? '');
     const confirmations = form.getAll('confirmation');
@@ -262,17 +254,7 @@ async function cliOrgHandoff(
       // worker hashes the marker it derives itself, so the token no longer matches. Show the
       // current form again instead of ending the sign-in: nothing is approved until the fresh
       // form is submitted, and a stale deny still needs its own explicit confirmation.
-      return preflight.kind === 'needs_sso'
-        ? {
-            status: 'interaction',
-            response: cliOrgSsoPage(
-              orgId,
-              binding,
-              pending.redirectUri,
-              preflight.organizationName
-            ),
-          }
-        : refused;
+      return preflight.kind === 'needs_sso' ? review() : refused;
     }
     if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
     if (decisions.length !== 0) return refused;
@@ -585,22 +567,20 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       selectedOrganizationId === undefined
         ? undefined
         : { organizationId: selectedOrganizationId, binding: confirmation };
-    if (!isSameOriginPost(request)) {
-      return {
-        status: 'interaction',
-        response: confirmAppPage(
-          pending.client.name,
-          pending.redirectUri,
-          pending.scopes,
-          selected,
-          confirmation,
-          approval.orgId ?? undefined,
-          session.primaryEmail ?? null,
-          null,
-          true
-        ),
-      };
-    }
+    const review = (): HandoffResult => ({
+      status: 'interaction',
+      response: confirmAppPage({
+        appName: pending.client.name,
+        redirectUri: pending.redirectUri,
+        scopes: pending.scopes,
+        selected,
+        confirmation,
+        organizationId: approval.orgId ?? undefined,
+        signedInAs: session.primaryEmail ?? null,
+        allowDenial: true,
+      }),
+    });
+    if (!isSameOriginPost(request)) return review();
     const body = await readBoundedText(request.body, 256);
     const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
     if (values.length !== 1 || values[0] !== confirmation) {
@@ -608,20 +588,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       // The form came from another tab that has since signed into a different account, so it
       // approves nothing here: the account signed in now reviews the request under its own
       // session, and nothing is issued for it until its own confirm page is submitted.
-      return {
-        status: 'interaction',
-        response: confirmAppPage(
-          pending.client.name,
-          pending.redirectUri,
-          pending.scopes,
-          undefined,
-          confirmation,
-          approval.orgId ?? undefined,
-          session.primaryEmail ?? null,
-          null,
-          true
-        ),
-      };
+      return review();
     }
     const decisions = body === null ? [] : new URLSearchParams(body).getAll('decision');
     if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };

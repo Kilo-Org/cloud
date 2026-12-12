@@ -56,6 +56,15 @@ const PAIRS: GrantPair[] = [
 ];
 
 describe('POST /internal/grants/live', () => {
+  it('rejects a valid JSON body over 64 KiB before the liveness read', async () => {
+    const request = new Request(post({ pairs: PAIRS }), {
+      body: JSON.stringify({ pairs: PAIRS }) + ' '.repeat(64 * 1024),
+    });
+    const read = vi.fn(async () => ({ live: [], held: [] }));
+    const response = await call(request, { serviceTokens: tokens, read });
+    expect(response.status).toBe(400);
+    expect(read).not.toHaveBeenCalled();
+  });
   it('answers the live subset for notifications and the web app', async () => {
     const read = vi.fn(async (pairs: readonly GrantPair[]) => ({
       live: [pairs[0]!],

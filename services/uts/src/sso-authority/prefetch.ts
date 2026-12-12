@@ -295,16 +295,16 @@ export async function accountEmail(db: UtsDb, accountId: string): Promise<string
   return row?.email ?? null;
 }
 
-/** The account a live browser-session token belongs to, read before its transaction. */
-export async function sessionAccountIdByToken(
-  db: UtsDb,
-  tokenHash: Uint8Array
-): Promise<string | null> {
+/** The identity and WorkOS connection a browser-session token names before its transaction. */
+export async function sessionAuthorityTarget(db: UtsDb, tokenHash: Uint8Array) {
   const [row] = await db
-    .select({ accountId: browserSessions.accountId })
+    .select({
+      accountId: browserSessions.accountId,
+      connection: browserSessions.ssoConnectionId,
+    })
     .from(browserSessions)
-    .where(eq(browserSessions.tokenHash, bytes(tokenHash)));
-  return row?.accountId ?? null;
+    .where(and(eq(browserSessions.tokenHash, bytes(tokenHash)), eq(browserSessions.status, 'active')));
+  return row ?? null;
 }
 
 /**

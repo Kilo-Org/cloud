@@ -46,6 +46,7 @@ import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
+import { cookies } from '../cookies';
 import {
   deviceFlowCookieCode,
   deviceFlowOf,
@@ -55,7 +56,8 @@ import {
 } from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
 import { emailHashes, newCode } from './codes';
-import type { RedeemedEmail, ResolvedEmailSignIn, SsoDispatch } from '../providers/store';
+import { sendSignInEmail } from './delivery';
+import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 import { startSso } from '../sso/routes';
 
@@ -64,7 +66,7 @@ import { startSso } from '../sso/routes';
  * address, a six-digit code; both live 10 minutes.
  *
  * * `POST /signin/email/start` (the sign-in page's one address form) first counts one lookup in
- *   its own window and asks the identity store how the address's domain takes SSO
+ *   its own window and asks the authority port how the address's domain takes SSO
  *   (`ssoDispatchOf`) while SSO is on; a failed lookup answers 503 so the user can retry. A domain
  *   whose org requires SSO starts SSO at once; a domain whose org does not require it gets the
  *   email sign-in, and an `optional` org offers the choice between the two (`ssoChoicePage`,
@@ -125,14 +127,11 @@ const MAX_EMAIL_BINDERS = 10;
  * browser made. A code entry follows a start's stored return path only with that start's binder.
  */
 async function emailBinderHashes(request: Request): Promise<Uint8Array[]> {
-  const binders = (request.headers.get('Cookie') ?? '')
-    .split(';')
-    .map(part => part.trim())
-    .filter(part => part.startsWith(EMAIL_COOKIE_PREFIX))
-    .map(part => part.slice(part.indexOf('=') + 1))
-    .filter(isRandomCredential)
-    .slice(-MAX_EMAIL_BINDERS);
-  return await Promise.all(binders.map(binder => sha256(binder)));
+  const binders = [];
+  for (const [name, value] of cookies(request.headers.get('Cookie'))) {
+    if (name.startsWith(EMAIL_COOKIE_PREFIX) && isRandomCredential(value)) binders.push(value);
+  }
+  return await Promise.all(binders.slice(-MAX_EMAIL_BINDERS).map(binder => sha256(binder)));
 }
 
 const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
@@ -288,9 +287,9 @@ export async function handleEmailRequest(
       // lookup window first: its own window, so the start it may lead to still has its own slot.
       const ssoRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'sso_domain_lookup');
       if (ssoRetryAfter !== null) return rateLimitedPage(ssoRetryAfter, returnTo);
-      let dispatch: SsoDispatch;
+      let dispatch;
       try {
-        dispatch = await methods.store(store => store.ssoDispatchOf(email.split('@')[1]));
+        dispatch = await methods.ssoDispatchOf?.(email.split('@')[1]);
       } catch (error) {
         return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }
@@ -371,29 +370,14 @@ export async function handleEmailRequest(
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return refusalPage(stored.outcome, returnTo);
     }
-    const sent = await delivery.mailer({
-      to: email,
-      link: `${endpoints.issuer}${UTS_EMAIL_LINK_PATH}#t=${linkToken}`,
-      code: stored.withCode ? code : null,
-      expiresAt: stored.expiresAt,
+    const sent = await sendSignInEmail(methods.store, delivery.mailer, stored, {
+      issuer: endpoints.issuer,
+      email,
+      emailHash,
+      sendLimitHash,
+      linkToken,
+      code,
     });
-    // Only a delivered start supersedes the code already in the inbox; a failed send exhausts
-    // just this start. A settlement failure leaves both codes valid, which only widens, so it
-    // is logged and never fails a mail the user already holds.
-    await methods
-      .store(async store => {
-        await store.settleEmailStart?.({
-          emailHash,
-          sendLimitHash,
-          id: stored.id,
-          delivered: sent === 'sent',
-        });
-      })
-      .catch((error: unknown) =>
-        console.error(
-          JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })
-        )
-      );
     if (sent !== 'sent') {
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
       return upstreamFailurePage(sent === 'retryable', returnTo);

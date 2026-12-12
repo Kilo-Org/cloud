@@ -82,13 +82,20 @@ function httpsOf(environment: UtsEnvironment, vars: z.infer<typeof EnvVarsSchema
   return { status: 'on', stsIssuer, workloads: UTS_FEED_HTTPS_WORKLOADS[environment] };
 }
 
-/** Validates every plain configuration var. Called at the start of each entry. */
+/** One parsed config per env object; a Worker deployment's env is fixed for the isolate. */
+const configByEnv = new WeakMap<object, FeedConfig>();
+
+/** Validates every plain configuration var once per env object. Called at the start of each entry. */
 export function readConfig(env: Env): FeedConfig {
+  const held = configByEnv.get(env);
+  if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
-  return {
+  const config: FeedConfig = {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     cacheSegment: vars.CF_VERSION_METADATA.id,
     https: httpsOf(vars.UTS_ENVIRONMENT, vars),
   };
+  configByEnv.set(env, config);
+  return config;
 }

@@ -56,66 +56,24 @@ async function session(
 }
 
 describe('the staff session read', () => {
-  it('admits a live SSO session without a passkey step-up, and refuses it where one is required', async () => {
+  it.each([
+    ['sso', '2 hours', undefined, false],
+    ['passkey', '2 minutes', 'staff', true],
+    ['passkey', '2 minutes', undefined, false],
+    ['passkey', '11 minutes', 'staff', false],
+  ] as const)('reports step-up proof for %s at age %s (purpose %s)', async (amr, signedInAgo, purpose, stepUpSatisfied) => {
     const accountId = await insertAccount(owner);
-    const sessionId = await session(accountId, { amr: 'sso', signedInAgo: '2 hours' });
-    await expect(
-      readStaffSession(store, sessionId, KID, { requireStepUp: false })
-    ).resolves.toEqual({ accountId });
-    await expect(
-      readStaffSession(store, sessionId, KID, { requireStepUp: true })
-    ).resolves.toBeNull();
+    const sessionId = await session(accountId, { amr, signedInAgo, ...(purpose && { purpose }) });
+    await expect(readStaffSession(store, sessionId, KID)).resolves.toEqual({ accountId, stepUpSatisfied });
   });
 
-  it('admits a fresh staff step-up under either policy', async () => {
-    const accountId = await insertAccount(owner);
-    const sessionId = await session(accountId, {
-      amr: 'passkey',
-      signedInAgo: '2 minutes',
-      purpose: 'staff',
-    });
-    for (const requireStepUp of [false, true]) {
-      await expect(readStaffSession(store, sessionId, KID, { requireStepUp })).resolves.toEqual({
-        accountId,
-      });
-    }
-  });
-
-  it('B3-33: refuses a fresh passkey proof no staff step-up wrote where the scope needs one', async () => {
-    const accountId = await insertAccount(owner);
-    const sessionId = await session(accountId, { amr: 'passkey', signedInAgo: '2 minutes' });
-    await expect(
-      readStaffSession(store, sessionId, KID, { requireStepUp: false })
-    ).resolves.toEqual({ accountId });
-    await expect(
-      readStaffSession(store, sessionId, KID, { requireStepUp: true })
-    ).resolves.toBeNull();
-  });
-
-  it('refuses an aged staff step-up where the scope needs a fresh one', async () => {
-    const accountId = await insertAccount(owner);
-    const sessionId = await session(accountId, {
-      amr: 'passkey',
-      signedInAgo: '11 minutes',
-      purpose: 'staff',
-    });
-    await expect(
-      readStaffSession(store, sessionId, KID, { requireStepUp: false })
-    ).resolves.toEqual({ accountId });
-    await expect(
-      readStaffSession(store, sessionId, KID, { requireStepUp: true })
-    ).resolves.toBeNull();
-  });
-
-  it('refuses a session the operator ended under either policy', async () => {
+  it('refuses a session the operator ended', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await session(accountId, {
       amr: 'sso',
       signedInAgo: '2 hours',
       status: 'revoked',
     });
-    for (const requireStepUp of [false, true]) {
-      await expect(readStaffSession(store, sessionId, KID, { requireStepUp })).resolves.toBeNull();
-    }
+    await expect(readStaffSession(store, sessionId, KID)).resolves.toBeNull();
   });
 });

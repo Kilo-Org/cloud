@@ -73,7 +73,7 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
       const revocable = ciBot || isEnsurableInternalBotAccount(input.accountId);
       return store.transaction<BotTokenResult>(async tx => {
         if (revocable) await lockSubject(tx, input.accountId);
-        await lockSelectedOrgAuthority(tx, input.accountId, orgId);
+        await lockSelectedOrgAuthority(tx, input.accountId);
         const [state] = await tx
           .select({
             accountStatus: accounts.status,

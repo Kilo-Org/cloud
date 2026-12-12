@@ -6,6 +6,7 @@ import {
   UtsTokenKidSchema,
   signerOfTokenKid,
   type SignerKeysRead,
+  type UtsAccessTokenClaims,
   type UtsPublicJwk,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -30,7 +31,7 @@ import { readKeySetShard, readThroughIsolateShard } from '../signer-keys';
 
 const SKEW_SECONDS = 60;
 /** RFC 6750 section 2.1: `Bearer` and a b64token. */
-const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/;
+export const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/;
 
 export type KeyLookup =
   | { status: 'found'; key: UtsPublicJwk }
@@ -94,9 +95,40 @@ export type AccessTokenKeyCopy = {
     unavailableSigners: number[];
     readAt: number;
   } | null;
+  failedAt?: number;
+  readOrder?: number;
 };
 
-const ISOLATE_KEY_COPY: AccessTokenKeyCopy = { copy: null };
+let nextReadOrder = 0;
+
+type KeyCopyOptions = { freshMs?: number; recheckMs?: number; failureHoldMs?: number };
+const isolateCopies = new WeakMap<UtsConfig, Map<string, AccessTokenKeyCopy>>();
+
+export function shardAccessTokenKeys(
+  env: Env,
+  config: UtsConfig,
+  options?: KeyCopyOptions
+): AccessTokenKeys {
+  let copies = isolateCopies.get(config);
+  if (copies === undefined) {
+    copies = new Map();
+    isolateCopies.set(config, copies);
+  }
+  const policy = options === undefined
+    ? 'default'
+    : `${options.freshMs}:${options.recheckMs}:${options.failureHoldMs}`;
+  let held = copies.get(policy);
+  if (held === undefined) {
+    held = { copy: null };
+    copies.set(policy, held);
+  }
+  return cachedAccessTokenKeys(
+    config,
+    held,
+    () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard)),
+    options
+  );
+}
 
 /** One read of the signer keys a key-set shard holds. */
 export type KeySetRead = () => Promise<SignerKeysRead>;
@@ -110,11 +142,11 @@ export type KeySetRead = () => Promise<SignerKeysRead>;
  * `unavailable` and leaves the copy as it was. A `kid` a signer did not answer for is
  * `unavailable` too, so a token of an outage-affected signer gets a retry, not a sign-out.
  */
-export function shardAccessTokenKeys(
-  env: Env,
+export function cachedAccessTokenKeys(
   config: UtsConfig,
-  held: AccessTokenKeyCopy = ISOLATE_KEY_COPY,
-  read: KeySetRead = () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard))
+  held: AccessTokenKeyCopy,
+  read: KeySetRead,
+  { freshMs = ACCESS_TOKEN_KEYS_FRESH_MS, recheckMs = ACCESS_TOKEN_KEYS_RECHECK_MS, failureHoldMs = 0 }: KeyCopyOptions = {}
 ): AccessTokenKeys {
   const find = (
     keys: readonly UtsPublicJwk[],
@@ -131,20 +163,29 @@ export function shardAccessTokenKeys(
   return async kid => {
     const startedAt = Date.now();
     const copy = held.copy?.environment === config.environment ? held.copy : null;
-    if (copy !== null) {
-      const age = startedAt - copy.readAt;
-      const found = find(copy.keys, copy.unavailableSigners, kid);
-      if (age < ACCESS_TOKEN_KEYS_FRESH_MS && found.status === 'found') return found;
-      if (age < ACCESS_TOKEN_KEYS_RECHECK_MS) return found;
+    const age = copy === null ? Infinity : startedAt - copy.readAt;
+    const found = copy === null ? undefined : find(copy.keys, copy.unavailableSigners, kid);
+    if (found !== undefined && (age < recheckMs || (age < freshMs && found.status === 'found'))) {
+      return found;
     }
-    let result;
+    const unavailable = (): KeyLookup =>
+      age < failureHoldMs && found?.status === 'found' ? found : { status: 'unavailable' };
+    if (failureHoldMs > 0 && held.failedAt !== undefined && startedAt - held.failedAt < recheckMs) {
+      return unavailable();
+    }
+    const readOrder = ++nextReadOrder;
+    let result: SignerKeysRead | undefined;
     try {
       result = await read();
     } catch (error) {
       console.error(JSON.stringify({ event: 'uts.account.keys_failed', error: String(error) }));
-      return { status: 'unavailable' };
     }
-    if (result.status !== 'answered') return { status: 'unavailable' };
+    if (result?.status !== 'answered') {
+      if (failureHoldMs > 0 && (held.readOrder ?? 0) < readOrder) {
+        held.failedAt = Math.max(startedAt, held.failedAt ?? -Infinity);
+      }
+      return unavailable();
+    }
     const latestReadAt = Math.max(
       0,
       ...result.answer.signers.flatMap(entry => (entry.status === 'ok' ? [entry.readAt] : []))
@@ -162,44 +203,27 @@ export function shardAccessTokenKeys(
         : []
     );
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
-    if (held.copy === null || held.copy.readAt <= startedAt) {
+    if ((held.readOrder ?? 0) < readOrder) {
+      held.readOrder = readOrder;
       held.copy = { environment: config.environment, keys, unavailableSigners, readAt: startedAt };
+      if ((held.failedAt ?? -Infinity) <= startedAt) delete held.failedAt;
     }
     return find(keys, unavailableSigners, kid);
   };
 }
 
-/** The `kid` of the UTS access token in `authorization`, or null when it names none. */
-export function bearerTokenKid(authorization: string | null): string | null {
-  const token = authorization === null ? undefined : BEARER.exec(authorization)?.[1];
-  if (token === undefined) return null;
-  try {
-    const header = decodeProtectedHeader(token);
-    const kid = UtsTokenKidSchema.safeParse(header.kid);
-    return header.alg === 'EdDSA' && header.typ === UTS_ACCESS_TOKEN_TYPE && kid.success
-      ? kid.data
-      : null;
-  } catch {
-    return null;
-  }
-}
+type AccessTokenCheck =
+  | { status: 'ok'; claims: UtsAccessTokenClaims; kid: string }
+  | { status: 'invalid' }
+  | { status: 'unavailable' };
 
-export async function checkAccountBearer(
-  authorization: string | null,
-  requiredScope: string,
+export async function verifyUtsAccessToken(
+  token: string,
   config: UtsConfig,
   keys: AccessTokenKeys,
+  audience: string,
   nowSeconds: number
-): Promise<BearerCheck> {
-  const entry = utsScopeEntry(requiredScope);
-  if (entry === null || !entry.requiresSession) {
-    // A route definition error, not a request error: every account statement needs the grant.
-    throw new Error(`account route scope ${requiredScope} is not registered as session-bound`);
-  }
-  if (authorization === null) return { status: 'missing' };
-  const token = BEARER.exec(authorization)?.[1];
-  if (token === undefined || token.startsWith(PAT_PREFIX)) return { status: 'invalid' };
-
+): Promise<AccessTokenCheck> {
   let header;
   try {
     header = decodeProtectedHeader(token);
@@ -220,7 +244,7 @@ export async function checkAccountBearer(
       algorithms: ['EdDSA'],
       typ: UTS_ACCESS_TOKEN_TYPE,
       issuer: config.endpoints.issuer,
-      audience: UTS_ACCOUNT_AUDIENCE,
+      audience,
       clockTolerance: SKEW_SECONDS,
       currentDate: new Date(nowSeconds * 1000),
     });
@@ -231,19 +255,42 @@ export async function checkAccountBearer(
   const claims = UtsAccessTokenClaimsSchema.safeParse(payload);
   if (
     !claims.success ||
+    claims.data.aud !== audience ||
     claims.data.env !== config.environment ||
     claims.data.iat > nowSeconds + SKEW_SECONDS
   ) {
     return { status: 'invalid' };
   }
+  return { status: 'ok', claims: claims.data, kid: kid.data };
+}
+
+export async function checkAccountBearer(
+  authorization: string | null,
+  requiredScope: string,
+  config: UtsConfig,
+  keys: AccessTokenKeys,
+  nowSeconds: number
+): Promise<BearerCheck> {
+  const entry = utsScopeEntry(requiredScope);
+  if (entry === null || !entry.requiresSession) {
+    // A route definition error, not a request error: every account statement needs the grant.
+    throw new Error(`account route scope ${requiredScope} is not registered as session-bound`);
+  }
+  if (authorization === null) return { status: 'missing' };
+  const token = BEARER.exec(authorization)?.[1];
+  if (token === undefined || token.startsWith(PAT_PREFIX)) return { status: 'invalid' };
+
+  const verified = await verifyUtsAccessToken(token, config, keys, UTS_ACCOUNT_AUDIENCE, nowSeconds);
+  if (verified.status !== 'ok') return verified;
+  const { claims, kid } = verified;
   // The scope requires a session (checked above), and a token names its session by `sid`.
-  const grantId = claims.data.sid;
+  const grantId = claims.sid;
   if (grantId === undefined) return { status: 'invalid' };
-  if (claims.data.scope !== requiredScope) return { status: 'insufficient_scope' };
+  if (claims.scope !== requiredScope) return { status: 'insufficient_scope' };
   // An organization scope acts for the organization its token names; a token without one cannot
   // reach the route at all, so the request fails before any store statement runs.
-  if (entry.requiresOrgClaim && claims.data.org === undefined) return { status: 'invalid_scope' };
-  const clientId = claims.data.client_id;
+  if (entry.requiresOrgClaim && claims.org === undefined) return { status: 'invalid_scope' };
+  const clientId = claims.client_id;
   if (
     !entry.allowedClients.includes(clientId) &&
     !(
@@ -259,6 +306,6 @@ export async function checkAccountBearer(
   }
   return {
     status: 'ok',
-    caller: { accountId: claims.data.sub, grantId, orgId: claims.data.org ?? null, kid: kid.data },
+    caller: { accountId: claims.sub, grantId, orgId: claims.org ?? null, kid },
   };
 }

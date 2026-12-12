@@ -104,6 +104,22 @@ describe('TRPCContext transport', () => {
     expect(JSON.parse(String(options?.body))).toEqual(input);
   });
 
+  it('sends models.autoModelPreview queries in a POST body instead of the URL', async () => {
+    const input = {
+      prompt: 'Refactor the authentication helper to handle expired tokens and add tests.',
+      agent: 'code',
+      profile: 'efficient' as const,
+    };
+
+    await client.models.autoModelPreview.query(input);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, options] = mockFetch.mock.calls[0];
+    expect(url).toBe('/api/trpc/models.autoModelPreview');
+    expect(options?.method).toBe('POST');
+    expect(JSON.parse(String(options?.body))).toEqual(input);
+  });
+
   it('keeps normal queries as batched GET requests', async () => {
     await Promise.all([
       client.admin.gatewayConfig.getOrganizationFeatures.query(),

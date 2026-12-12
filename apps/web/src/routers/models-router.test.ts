@@ -15,6 +15,7 @@ const mockGetPersonalModelList = jest.fn();
 const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
+const mockFetchGatewayAutoRoutingPreview = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -44,6 +45,17 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => ({
   addAutoRoutingModels: (...args: unknown[]) => mockAddAutoRoutingModels(...args),
 }));
+jest.mock('@/lib/auto-model-preview/gateway-client', () => {
+  const actual = jest.requireActual('@/lib/auto-model-preview/gateway-client') as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...actual,
+    fetchGatewayAutoRoutingPreview: (...args: unknown[]) =>
+      mockFetchGatewayAutoRoutingPreview(...args),
+  };
+});
 
 let modelsRouter: typeof ModelsRouter;
 let createCallerFactory: typeof CreateCallerFactory;
@@ -272,6 +284,167 @@ describe('modelsRouter.selectorList', () => {
     await expect(caller().selectorList({ organizationId: ORGANIZATION_ID })).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+  });
+});
+
+describe('modelsRouter.autoModelPreview', () => {
+  it('returns live gateway classification, attributes, and resolved catalog model name', async () => {
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: 'google/gemini-2.5-flash-lite',
+      taskType: 'implementation',
+      subtaskType: 'feature_development',
+      classifierAttributes: {
+        contextComplexity: 'medium',
+        reasoningComplexity: 'medium',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: true,
+      },
+    });
+    mockGetPersonalModelList.mockResolvedValueOnce({
+      data: [{ id: 'google/gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash Lite' }],
+    });
+
+    const result = await caller().autoModelPreview({
+      prompt: 'Add a draft routing preview.',
+      agent: 'code',
+      currentModel: {
+        providerID: 'kilo',
+        id: 'anthropic/claude-opus-4.6',
+        name: 'Claude Opus 4.6',
+      },
+    });
+
+    expect(mockFetchGatewayAutoRoutingPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: 'Add a draft routing preview.',
+        profile: 'efficient',
+      })
+    );
+    expect(result).toEqual({
+      profile: 'efficient',
+      task: {
+        category: 'Implementation · Feature Development',
+        summary: 'Adding user-facing or system-facing behavior with product or runtime impact.',
+      },
+      attributes: {
+        contextComplexity: 'Medium',
+        reasoningComplexity: 'Medium',
+        risk: { level: 'low' },
+        executionMode: 'Code change',
+        toolsRequired: true,
+      },
+      selection: {
+        modelID: 'google/gemini-2.5-flash-lite',
+        modelName: 'Gemini 2.5 Flash Lite',
+        rationale: null,
+      },
+      candidates: [],
+      recommendation: null,
+      illustrative: false,
+    });
+
+    await expect(caller().autoModelPreview({ prompt: '   ' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
+  it('returns null selection when the gateway finds no eligible model and falls back to raw model ID if catalog fails', async () => {
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: null,
+      taskType: 'planning_design',
+      subtaskType: 'technical_planning',
+      classifierAttributes: {
+        contextComplexity: 'large',
+        reasoningComplexity: 'high',
+        riskLevel: 'high',
+        executionMode: 'answer_only',
+        requiresTools: false,
+      },
+    });
+
+    const unavailable = await caller().autoModelPreview({
+      prompt: 'Design an air-gapped deployment plan.',
+      profile: 'frontier',
+    });
+    expect(unavailable.selection).toBeNull();
+    expect(unavailable.task.category).toBe('Planning and Design · Technical Planning');
+    expect(unavailable.illustrative).toBe(false);
+
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: 'anthropic/claude-sonnet-4.6',
+      taskType: 'debugging',
+      subtaskType: 'bug_fixing',
+      classifierAttributes: {
+        contextComplexity: 'small',
+        reasoningComplexity: 'medium',
+        riskLevel: 'medium',
+        executionMode: 'code_change',
+        requiresTools: true,
+      },
+    });
+    mockGetPersonalModelList.mockRejectedValueOnce(new Error('catalog down'));
+
+    const fallbackName = await caller().autoModelPreview({
+      prompt: 'Fix the flaky retry timer.',
+      profile: 'efficient',
+    });
+    expect(fallbackName.selection).toEqual({
+      modelID: 'anthropic/claude-sonnet-4.6',
+      modelName: 'anthropic/claude-sonnet-4.6',
+      rationale: null,
+    });
+  });
+
+  it('propagates gateway rate-limit errors without caching them', async () => {
+    mockFetchGatewayAutoRoutingPreview.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'TOO_MANY_REQUESTS',
+        message: 'Preview rate limit reached. Try again in a moment.',
+      })
+    );
+
+    await expect(
+      caller().autoModelPreview({ prompt: 'Rate limited prompt.', profile: 'efficient' })
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+
+    mockFetchGatewayAutoRoutingPreview.mockResolvedValueOnce({
+      model: 'google/gemini-2.5-flash-lite',
+      taskType: 'implementation',
+      subtaskType: 'code_generation',
+      classifierAttributes: {
+        contextComplexity: 'small',
+        reasoningComplexity: 'low',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: false,
+      },
+    });
+    mockGetPersonalModelList.mockResolvedValueOnce({ data: [] });
+
+    await expect(
+      caller().autoModelPreview({ prompt: 'Rate limited prompt.', profile: 'efficient' })
+    ).resolves.toMatchObject({
+      selection: { modelID: 'google/gemini-2.5-flash-lite' },
+    });
+  });
+
+  it('enforces organization access when organizationId is supplied', async () => {
+    mockResolveOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+
+    await expect(
+      caller().autoModelPreview({
+        organizationId: ORGANIZATION_ID,
+        prompt: 'Explain how session inbox delivery works.',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockFetchGatewayAutoRoutingPreview).not.toHaveBeenCalled();
     expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 });

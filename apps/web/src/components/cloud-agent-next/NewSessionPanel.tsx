@@ -32,6 +32,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { MobileSidebarToggle } from './MobileSidebarToggle';
 import { MobileToolbarPopover } from './MobileToolbarPopover';
 import { BrowseCommandsDialog } from './BrowseCommandsDialog';
+import {
+  AutoModelPreviewButton,
+  AutoModelPreviewDock,
+} from './auto-model-preview/AutoModelPreview';
+import { useAutoModelPreview } from './auto-model-preview/useAutoModelPreview';
 
 import { useProfiles, useCombinedProfiles, useProfile } from '@/hooks/useCloudAgentProfiles';
 import { useRefreshRepositories } from '@/hooks/useRefreshRepositories';
@@ -1129,6 +1134,27 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
 
   const isPromptTooLong = prompt.length > CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
+  const autoPreview = useAutoModelPreview({
+    prompt,
+    model: displayModel,
+    models: modelOptions,
+    agent: mode,
+    organizationId,
+    disabled: isPromptTooLong,
+    surface: 'cloud_new_session',
+  });
+
+  useEffect(() => {
+    if (!autoPreview.open) return;
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      autoPreview.close();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [autoPreview.close, autoPreview.open]);
+
   // Submit readiness follows the submitted model and the composer's catalog
   // rules, matching what the session creation request sends.
   const limitedAccessModelIsAllowed =
@@ -1307,6 +1333,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         };
     if (!hasAgentModelOverride) setLastUsedModel(model, organizationId);
     if (!hasAgentModelOverride && variant) setLastUsedVariant(model, variant, organizationId);
+    autoPreview.recordPromptSubmitted(displayModel);
 
     // The chat opens at once from local data; the store owns the request, so it
     // continues after this panel unmounts and the chat page shows its outcome.
@@ -1333,9 +1360,11 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     router.push(`${basePath}/chat?sessionId=${kiloSessionId}`);
   }, [
     attachmentUpload,
+    autoPreview,
     bitbucketRepo,
     createLocalSession,
     creationInput,
+    displayModel,
     hasAgentModelOverride,
     hasPublicRepo,
     model,
@@ -1437,7 +1466,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   }
 
   return (
-    <div className="relative flex h-full flex-col items-center px-4 pt-16">
+    <div className="relative flex h-full flex-col items-center overflow-y-auto px-4 pt-16 pb-8">
       <SetPageTitle title="Cloud Agent">
         <Badge variant="new">new</Badge>
       </SetPageTitle>
@@ -1467,6 +1496,8 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             }}
           />
         )}
+
+        <AutoModelPreviewDock controller={autoPreview} />
 
         {/* Textarea + model toolbar container */}
         <div
@@ -1673,6 +1704,8 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             )}
 
             <div className="flex-1" />
+
+            <AutoModelPreviewButton controller={autoPreview} />
 
             <UIButton
               type="button"

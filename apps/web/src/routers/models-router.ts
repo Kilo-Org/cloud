@@ -3,6 +3,10 @@ import { KILO_API_MCP_READ_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-cont
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
+  AutoModelPreviewInputSchema,
+  AutoModelPreviewResultSchema,
+} from '@kilocode/auto-routing-contracts';
+import {
   baseProcedure,
   createTRPCRouter,
   type TRPCContext,
@@ -17,6 +21,45 @@ import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { resolveOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { createAutoModelPreviewCache } from '@/lib/auto-model-preview/cache';
+import {
+  fetchGatewayAutoRoutingPreview,
+  mapGatewayAutoRoutingPreviewToResult,
+} from '@/lib/auto-model-preview/gateway-client';
+import { normalizePreviewModelId, profileForAutoModel } from '@/lib/auto-model-preview/model-utils';
+
+const autoModelPreviewCache = createAutoModelPreviewCache();
+
+async function resolveCatalogModelName(
+  modelId: string,
+  organizationId: string | undefined,
+  ctx: TRPCContext
+): Promise<string | undefined> {
+  const normalizedId = normalizePreviewModelId(modelId);
+  if (!normalizedId) return undefined;
+
+  try {
+    const catalog = organizationId
+      ? await loadAvailableModelsForOrganization({
+          userId: ctx.user.id,
+          organizationId,
+          audience: 'member',
+          headersList: ctx.headersList,
+          fromDb: ctx.fromDb,
+        })
+      : await getPersonalModelList({
+          user: ctx.user,
+          countryCode: requestCountryCode(ctx.headersList),
+          fromDb: ctx.fromDb,
+        });
+    const found = catalog.data.find(
+      item => item.id === modelId || normalizePreviewModelId(item.id) === normalizedId
+    );
+    return found?.name?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 async function loadSelectorList(
   input: {
@@ -134,5 +177,46 @@ export const modelsRouter = createTRPCRouter({
         }
         throw error;
       }
+    }),
+
+  /**
+   * Previews how Auto Model classifies a prompt and which model it would pick
+   * using the live AI gateway draft preview endpoint (`POST /api/v1/auto-routing/preview`).
+   * Candidate cost/fit comparisons remain empty until T26 lands.
+   */
+  autoModelPreview: baseProcedure
+    .input(
+      AutoModelPreviewInputSchema.extend({
+        organizationId: z.uuid().optional(),
+      })
+    )
+    .output(AutoModelPreviewResultSchema)
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await resolveOrganizationAccess(ctx, input.organizationId);
+      }
+      const profile = input.profile ?? profileForAutoModel(input.currentModel?.id) ?? 'efficient';
+      const scope = `${ctx.user.id}:${input.organizationId ?? ''}`;
+      return autoModelPreviewCache.getOrCompute(
+        scope,
+        { prompt: input.prompt, profile },
+        async ({ prompt, profile: targetProfile }) => {
+          const gateway = await fetchGatewayAutoRoutingPreview({
+            user: ctx.user,
+            headersList: ctx.headersList,
+            organizationId: input.organizationId,
+            prompt,
+            profile: targetProfile,
+          });
+          const resolvedName = gateway.model
+            ? await resolveCatalogModelName(gateway.model, input.organizationId, ctx)
+            : undefined;
+          return mapGatewayAutoRoutingPreviewToResult({
+            profile: targetProfile,
+            gateway,
+            resolveModelName: () => resolvedName,
+          });
+        }
+      );
     }),
 });

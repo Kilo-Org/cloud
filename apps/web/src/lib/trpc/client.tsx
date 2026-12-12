@@ -16,6 +16,13 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { createNoRetryEventSource } from '@/lib/trpc/noRetryEventSource';
 import { stepUpLink } from '@/lib/trpc/step-up-link';
 
+const POST_QUERY_PATHS = new Set([
+  'admin.gatewayConfig.previewOrganizationFeatures',
+  'organizations.requestLogs.list',
+  'requestLogs.list',
+  'models.autoModelPreview',
+]);
+
 function getUrl(endpoint: string) {
   const base = (() => {
     if (typeof window !== 'undefined') return '';
@@ -79,10 +86,7 @@ export function TRPCContext(props: { children: React.ReactNode; endpoint?: strin
       links: [
         stepUpLink(),
         splitLink({
-          condition: op =>
-            op.path === 'admin.gatewayConfig.previewOrganizationFeatures' ||
-            op.path === 'organizations.requestLogs.list' ||
-            op.path === 'requestLogs.list',
+          condition: op => POST_QUERY_PATHS.has(op.path),
           true: httpLink({ url: getUrl(endpoint), methodOverride: 'POST' }),
           false: links,
         }),

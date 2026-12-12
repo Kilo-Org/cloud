@@ -501,8 +501,9 @@ export async function drainUtsAccounts(
           else batchable.push({ row: planned[i], decision });
         }
 
-        // Settle all cooldown-free rows in one bulk UPDATE; fall back to independent per-row
-        // settlements if the batch write errors so one bad row never strands peer rows.
+        // Settle all cooldown-free rows in one atomic bulk UPDATE; if it fails, record the error
+        // and settle peer rows independently so a transient failure never silently hides a bug or
+        // strands already-delivered rows.
         if (batchable.length > 0) {
           let batchStatuses: Map<string, UtsImportStatus> | null = null;
           try {
@@ -512,7 +513,8 @@ export async function drainUtsAccounts(
                 settlement: decision.settlement,
               }))
             );
-          } catch {
+          } catch (error) {
+            recordFailure(error);
             batchStatuses = null;
           }
           if (batchStatuses !== null) {

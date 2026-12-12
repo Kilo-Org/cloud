@@ -168,23 +168,24 @@ export async function lookupLiveSso(
 ): Promise<LiveWorkosAuthority> {
   const workos = await getWorkOsClient();
   if (knownWorkosOrganizationId) {
-    const [organization, speculativeConnections] = await Promise.all([
+    const [orgResult, connResult] = await Promise.allSettled([
       workosOrganization(workos, appOrganizationId),
-      activeWorkosConnections(workos, knownWorkosOrganizationId, maxActiveConnections).catch(
-        (error: unknown) => {
-          if (isWorkosNotFound(error)) return null;
-          throw error;
-        }
-      ),
+      activeWorkosConnections(workos, knownWorkosOrganizationId, maxActiveConnections),
     ]);
+    if (orgResult.status === 'rejected') throw orgResult.reason;
+    const organization = orgResult.value;
     if (!organization) return { status: 'not_found' };
-    if (organization.id === knownWorkosOrganizationId && speculativeConnections !== null) {
-      if (speculativeConnections.exceeded) return { status: 'too_many_connections' };
+    if (organization.id === knownWorkosOrganizationId) {
+      if (connResult.status === 'rejected') {
+        if (!isWorkosNotFound(connResult.reason)) throw connResult.reason;
+        return readWorkosAuthority(workos, organization, maxActiveConnections);
+      }
+      if (connResult.value.exceeded) return { status: 'too_many_connections' };
       return {
         status: 'ok',
         authority: {
           id: organization.id,
-          connectionIds: speculativeConnections.connectionIds,
+          connectionIds: connResult.value.connectionIds,
           verifiedDomains: verifiedDomainsOf(organization),
         },
       };

@@ -338,6 +338,74 @@ export async function readBrowserAuthority(
   return selectBrowserAuthority(cookieHeader, secure, undefined, connection);
 }
 
+function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
+  rows: readonly T[],
+  bindings: Map<string, string>,
+  credentials: Map<string, string>
+):
+  | Exclude<BrowserAuthorityRead, { kind: 'current' }>
+  | { kind: 'current'; chosen: T; credential: string } {
+  if (rows.length !== bindings.size) return { kind: 'unavailable' };
+  const now = Date.now();
+  let established: T | undefined;
+  let initial: T | undefined;
+  let initialCount = 0;
+  for (const row of rows) {
+    const { authority } = row;
+    const bindingExpiry = Date.parse(authority.binding_expires_at);
+    if (!bindings.delete(authority.binding_hash) || !Number.isFinite(bindingExpiry)) {
+      return { kind: 'unavailable' };
+    }
+    // An independently delayed bootstrap has no session authority. Never pick among competing
+    // established bindings, even if one credential is absent or one session has since ended.
+    if (authority.state === 'initial') {
+      if (bindingExpiry > now) {
+        initial = row;
+        initialCount++;
+      }
+    } else {
+      if (established !== undefined || bindingExpiry <= now) return { kind: 'unavailable' };
+      established = row;
+    }
+  }
+  const chosen = established ?? (initialCount === 1 ? initial : undefined);
+  if (chosen === undefined) return { kind: 'unavailable' };
+  const { authority } = chosen;
+
+  const expiry = Date.parse(authority.expires_at);
+  if (browserReservation(authority).kind === 'invalid') return { kind: 'unavailable' };
+  if (!Number.isFinite(expiry)) return { kind: 'unavailable' };
+  if (authority.state === 'initial' && credentials.size !== 0) return { kind: 'unavailable' };
+  if (authority.state === 'initial' || authority.state === 'ended') {
+    if (
+      authority.family !== null ||
+      authority.user_id !== null ||
+      authority.credential_hash !== null
+    ) {
+      return { kind: 'unavailable' };
+    }
+    return authority.state === 'ended'
+      ? { kind: 'ended', authority }
+      : { kind: 'initial', authority };
+  }
+  if (
+    authority.state !== 'live' ||
+    (authority.family !== 'uts' && authority.family !== 'nextauth') ||
+    authority.user_id === null ||
+    authority.credential_hash === null
+  )
+    return { kind: 'unavailable' };
+
+  const credential = credentials.get(authority.generation);
+  if (credential !== undefined && hash(credential) !== authority.credential_hash)
+    return { kind: 'unavailable' };
+  if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired' };
+  if (credential !== undefined) return { kind: 'current', chosen, credential };
+  return authority.family === 'nextauth'
+    ? { kind: 'recoverable', authority, retirement: 'local' }
+    : { kind: 'missing_credential', authority };
+}
+
 /**
  * Reads the scoped browser authority row and LEFT JOINs its owning `kilocode_users` row in one
  * primary SELECT so warm authenticated requests avoid separate user and pepper round-trips.
@@ -363,63 +431,14 @@ export async function readBrowserAuthorityWithUser(
       .leftJoin(kilocode_users, eq(kilocode_users.id, web_browser_authorities.user_id))
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
       .limit(bindings.size);
-    if (rows.length !== bindings.size) return { kind: 'unavailable' };
-    const now = Date.now();
-    let established: { authority: BrowserAuthority; user: User | null } | undefined;
-    let initial: { authority: BrowserAuthority; user: User | null } | undefined;
-    let initialCount = 0;
-    for (const row of rows) {
-      const { authority } = row;
-      const bindingExpiry = Date.parse(authority.binding_expires_at);
-      if (!bindings.delete(authority.binding_hash) || !Number.isFinite(bindingExpiry)) {
-        return { kind: 'unavailable' };
-      }
-      if (authority.state === 'initial') {
-        if (bindingExpiry > now) {
-          initial = row;
-          initialCount++;
-        }
-      } else {
-        if (established !== undefined || bindingExpiry <= now) return { kind: 'unavailable' };
-        established = row;
-      }
-    }
-    const chosen = established ?? (initialCount === 1 ? initial : undefined);
-    if (chosen === undefined) return { kind: 'unavailable' };
-    const { authority, user } = chosen;
-
-    const expiry = Date.parse(authority.expires_at);
-    if (browserReservation(authority).kind === 'invalid') return { kind: 'unavailable' };
-    if (!Number.isFinite(expiry)) return { kind: 'unavailable' };
-    if (authority.state === 'initial' && credentials.size !== 0) return { kind: 'unavailable' };
-    if (authority.state === 'initial' || authority.state === 'ended') {
-      if (
-        authority.family !== null ||
-        authority.user_id !== null ||
-        authority.credential_hash !== null
-      ) {
-        return { kind: 'unavailable' };
-      }
-      return authority.state === 'ended'
-        ? { kind: 'ended', authority }
-        : { kind: 'initial', authority };
-    }
-    if (
-      authority.state !== 'live' ||
-      (authority.family !== 'uts' && authority.family !== 'nextauth') ||
-      authority.user_id === null ||
-      authority.credential_hash === null
-    )
-      return { kind: 'unavailable' };
-
-    const credential = credentials.get(authority.generation);
-    if (credential !== undefined && hash(credential) !== authority.credential_hash)
-      return { kind: 'unavailable' };
-    if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired' };
-    if (credential !== undefined) return { kind: 'current', authority, credential, user };
-    return authority.family === 'nextauth'
-      ? { kind: 'recoverable', authority, retirement: 'local' }
-      : { kind: 'missing_credential', authority };
+    const classified = classifySelectedAuthority(rows, bindings, credentials);
+    if (classified.kind !== 'current') return classified;
+    return {
+      kind: 'current',
+      authority: classified.chosen.authority,
+      credential: classified.credential,
+      user: classified.chosen.user,
+    };
   } catch {
     return { kind: 'unavailable' };
   }
@@ -446,63 +465,17 @@ async function selectBrowserAuthority(
     const authorities = await (tx
       ? query.orderBy(web_browser_authorities.binding_hash).for('update')
       : query.limit(bindings.size));
-    if (authorities.length !== bindings.size) return { kind: 'unavailable' };
-    const now = Date.now();
-    let established: BrowserAuthority | undefined;
-    let initial: BrowserAuthority | undefined;
-    let initialCount = 0;
-    for (const authority of authorities) {
-      const bindingExpiry = Date.parse(authority.binding_expires_at);
-      if (!bindings.delete(authority.binding_hash) || !Number.isFinite(bindingExpiry)) {
-        return { kind: 'unavailable' };
-      }
-      // An independently delayed bootstrap has no session authority. Never pick among competing
-      // established bindings, even if one credential is absent or one session has since ended.
-      if (authority.state === 'initial') {
-        if (bindingExpiry > now) {
-          initial = authority;
-          initialCount++;
-        }
-      } else {
-        if (established !== undefined || bindingExpiry <= now) return { kind: 'unavailable' };
-        established = authority;
-      }
-    }
-    const authority = established ?? (initialCount === 1 ? initial : undefined);
-    if (authority === undefined) return { kind: 'unavailable' };
-
-    const expiry = Date.parse(authority.expires_at);
-    if (browserReservation(authority).kind === 'invalid') return { kind: 'unavailable' };
-    if (!Number.isFinite(expiry)) return { kind: 'unavailable' };
-    if (authority.state === 'initial' && credentials.size !== 0) return { kind: 'unavailable' };
-    if (authority.state === 'initial' || authority.state === 'ended') {
-      if (
-        authority.family !== null ||
-        authority.user_id !== null ||
-        authority.credential_hash !== null
-      ) {
-        return { kind: 'unavailable' };
-      }
-      return authority.state === 'ended'
-        ? { kind: 'ended', authority }
-        : { kind: 'initial', authority };
-    }
-    if (
-      authority.state !== 'live' ||
-      (authority.family !== 'uts' && authority.family !== 'nextauth') ||
-      authority.user_id === null ||
-      authority.credential_hash === null
-    )
-      return { kind: 'unavailable' };
-
-    const credential = credentials.get(authority.generation);
-    if (credential !== undefined && hash(credential) !== authority.credential_hash)
-      return { kind: 'unavailable' };
-    if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired' };
-    if (credential !== undefined) return { kind: 'current', authority, credential };
-    return authority.family === 'nextauth'
-      ? { kind: 'recoverable', authority, retirement: 'local' }
-      : { kind: 'missing_credential', authority };
+    const classified = classifySelectedAuthority(
+      authorities.map(authority => ({ authority })),
+      bindings,
+      credentials
+    );
+    if (classified.kind !== 'current') return classified;
+    return {
+      kind: 'current',
+      authority: classified.chosen.authority,
+      credential: classified.credential,
+    };
   } catch {
     return { kind: 'unavailable' };
   }

@@ -163,6 +163,7 @@ export async function authPassesDeletionFence(params: {
   email: string;
   userId?: string;
   executor?: FenceExecutor;
+  precomputed?: PrecomputedDeletionHmac;
 }): Promise<boolean> {
   return (await deletionFenceVerdict(params)) === 'clear';
 }

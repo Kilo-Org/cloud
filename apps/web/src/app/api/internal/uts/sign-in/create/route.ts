@@ -141,16 +141,20 @@ async function create(
   // fetch UTS registration evidence twice (once during planning, once during mirror settlement).
   const readContinuity = createUtsImportContinuityReader();
 
-  // Overlap admission resume lookup and exact-provider lookup (independent read-only queries).
-  const [admitted, exact] = await Promise.all([
+  // Overlap admission resume lookup and exact-provider lookup while preserving ordered failure precedence.
+  const [admittedResult, exactResult] = await Promise.allSettled([
     admittedAccount(admissionId, provider, identity.subject, email),
     db.query.user_auth_provider.findFirst({
       where: exactProviderKey(provider, identity.subject),
       columns: { kilo_user_id: true },
     }),
   ]);
+  if (admittedResult.status === 'rejected') throw admittedResult.reason;
+  const admitted = admittedResult.value;
   if (admitted === 'reused') return refused(provider, 'admission_reused');
   if (admitted !== null) return settleExisting(provider, admitted, identity, readContinuity);
+  if (exactResult.status === 'rejected') throw exactResult.reason;
+  const exact = exactResult.value;
 
   if (exact) {
     // A concurrent request with the same admission id can commit after the lookup above.
@@ -174,17 +178,26 @@ async function create(
 
   const domain = getLowerDomainFromEmail(email);
   // Overlap independent read-only admission gates (blacklist, TLD, SSO authority, existing owner),
-  // then evaluate in exact original precedence order.
-  const [blacklisted, blockedTld, sso, existingByEmail] = await Promise.all([
-    isEmailBlacklisted(email),
-    isBlockedTLD(email),
-    domain ? resolveSsoAuthorityForDomain(domain) : Promise.resolve(null),
-    findUserByNormalizedEmail(email),
-  ]);
-  if (blacklisted || blockedTld) return refused(provider, 'email_domain_blocked');
-  if (!domain || sso === null) return { outcome: 'invalid_email' };
+  // evaluating both results and errors in exact original precedence order.
+  const [blacklistedResult, blockedTldResult, ssoResult, existingByEmailResult] =
+    await Promise.allSettled([
+      isEmailBlacklisted(email),
+      isBlockedTLD(email),
+      domain ? resolveSsoAuthorityForDomain(domain) : Promise.resolve(null),
+      findUserByNormalizedEmail(email),
+    ]);
+  if (blacklistedResult.status === 'rejected') throw blacklistedResult.reason;
+  if (blacklistedResult.value) return refused(provider, 'email_domain_blocked');
+  if (blockedTldResult.status === 'rejected') throw blockedTldResult.reason;
+  if (blockedTldResult.value) return refused(provider, 'email_domain_blocked');
+  if (!domain) return { outcome: 'invalid_email' };
+  if (ssoResult.status === 'rejected') throw ssoResult.reason;
+  const sso = ssoResult.value;
+  if (sso === null) return { outcome: 'invalid_email' };
   if (sso.status === 'required') return { outcome: 'sso_required' };
   if (sso.status === 'misconfigured') return refused(provider, 'sso_policy_misconfigured');
+  if (existingByEmailResult.status === 'rejected') throw existingByEmailResult.reason;
+  const existingByEmail = existingByEmailResult.value;
 
   // A signup never links onto an existing account, however it was created. A concurrent request
   // with our admission id may be the account that just appeared.

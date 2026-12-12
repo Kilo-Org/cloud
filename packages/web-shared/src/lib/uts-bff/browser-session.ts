@@ -156,26 +156,15 @@ export function browserSessionSetup(
     return null;
   }
   // Memoize default process.env setups (key provider still reads STS secret dynamically on each call).
-  if (runtime === process.env && fetchImpl === undefined) {
-    const cacheKey = `${mode}\n${environment}\n${issuer}\n${redirectUri}`;
+  const cacheKey =
+    runtime === process.env && fetchImpl === undefined
+      ? `${mode}\n${environment}\n${issuer}\n${redirectUri}`
+      : null;
+  if (cacheKey !== null) {
     const existing = defaultBrowserSessionSetups.get(cacheKey);
     if (existing !== undefined) return existing;
-    const created: BrowserSessionSetup = {
-      environment,
-      issuer,
-      redirectUri,
-      appOrigin: new URL(redirectUri).origin,
-      cookies: browserSessionCookieNames(environment),
-      client: createKiloWebClient({
-        environment,
-        issuer,
-        signingKey: kiloWebSigningKeyProvider(environment, runtime),
-      }),
-    };
-    defaultBrowserSessionSetups.set(cacheKey, created);
-    return created;
   }
-  return {
+  const setup: BrowserSessionSetup = {
     environment,
     issuer,
     redirectUri,
@@ -188,6 +177,8 @@ export function browserSessionSetup(
       fetch: fetchImpl,
     }),
   };
+  if (cacheKey !== null) defaultBrowserSessionSetups.set(cacheKey, setup);
+  return setup;
 }
 
 /** The setup for serving an already-established session, without new issuance. */
@@ -745,14 +736,17 @@ async function admitSubject(session: BrowserSession): Promise<BrowserSessionAdmi
   if (isBlockedAccount(user)) {
     return { decision: 'refuse', reason: 'account_blocked', userId: user.id };
   }
-  const [blacklisted, sso] = await Promise.all([
+  const [blacklistedResult, ssoResult] = await Promise.allSettled([
     isUserBlacklistedByDomain(user, readDb),
     browserSessionSsoDecision(user, session),
   ]);
-  if (blacklisted) {
+  if (blacklistedResult.status === 'rejected') throw blacklistedResult.reason;
+  if (blacklistedResult.value) {
     return { decision: 'refuse', reason: 'email_domain_blocked', userId: user.id };
   }
-  if (sso.decision === 'refuse') return { decision: 'refuse', reason: sso.reason, userId: user.id };
+  if (ssoResult.status === 'rejected') throw ssoResult.reason;
+  if (ssoResult.value.decision === 'refuse')
+    return { decision: 'refuse', reason: ssoResult.value.reason, userId: user.id };
   return { decision: 'admit', userId: user.id, pepper: user.web_session_pepper ?? null };
 }
 
@@ -1118,6 +1112,11 @@ const sessionTouchLoads = new Map<string, PendingSessionTouch>();
 let countedIssuerRefusalWarnings = 0;
 let sessionReadInvalidationEpoch = 0;
 
+/** Monotonic counter bumped whenever any session read is invalidated (sign-out, hold, fresh read). */
+export function browserSessionReadEpoch(): number {
+  return sessionReadInvalidationEpoch;
+}
+
 /** Test seam: counted refusal warnings written since the last reset. */
 export function countedIssuerRefusalWarningsForTest(): number {
   return countedIssuerRefusalWarnings;
@@ -1130,7 +1129,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
   sessionTouchLoads.clear();
   defaultBrowserSessionSetups.clear();
   countedIssuerRefusalWarnings = 0;
-  sessionReadInvalidationEpoch = 0;
+  sessionReadInvalidationEpoch += 1;
 }
 
 /**

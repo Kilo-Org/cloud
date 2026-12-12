@@ -46,7 +46,7 @@ import {
   session_step_up_proofs,
   type User,
 } from '@kilocode/db/schema';
-import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
 import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
@@ -1028,18 +1028,15 @@ describe('account and SSO policy', () => {
   });
 });
 
-test('a verified UTS session retries a replica account miss without a second issuer read', async () => {
+test('a verified UTS session reads its account row once from the primary without a second issuer read', async () => {
   const user = await insertTestUser();
   requestWith(await signInThroughUts(user));
   const lookup = jest.mocked(UserLookup.findUserById);
-  lookup.mockClear().mockResolvedValueOnce(undefined);
+  lookup.mockClear();
   const before = uts.calls.length;
   const auth = await getUserFromAuth({ adminOnly: false });
   expect(auth.user?.id).toBe(user.id);
-  expect(lookup.mock.calls).toEqual([
-    [user.id, readDb],
-    [user.id, db],
-  ]);
+  expect(lookup.mock.calls).toEqual([[user.id, db]]);
   expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
 });
 
@@ -1058,4 +1055,41 @@ test('credential issuance and staff step-up ask the issuer inside the reuse wind
 
   // The fresh check discredited the cached answer, so ordinary requests stop accepting it too.
   expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
+});
+
+test('in-flight request auth coalescing shares one resolution across concurrent strict and permissive callers for unblocked users, refuses blocked users on strict callers, and bypasses adminOnly', async () => {
+  const user = await insertTestUser();
+  requestWith(await signInThroughUts(user));
+  const lookup = jest.mocked(UserLookup.findUserById);
+  lookup.mockClear();
+
+  const [strictAuth, permissiveAuth] = await Promise.all([
+    getUserFromAuth({ adminOnly: false }),
+    getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true }),
+  ]);
+  expect(strictAuth.user?.id).toBe(user.id);
+  expect(permissiveAuth.user?.id).toBe(user.id);
+  expect(lookup).toHaveBeenCalledTimes(1);
+
+  // Blocked user admitted by permissive caller is still refused by strict caller on the same Headers.
+  const blocked = await insertTestUser();
+  requestWith(await signInThroughUts(blocked));
+  await db
+    .update(kilocode_users)
+    .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+    .where(eq(kilocode_users.id, blocked.id));
+  const [allowedBlocked, refusedBlocked] = await Promise.all([
+    getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true }),
+    getUserFromAuth({ adminOnly: false }),
+  ]);
+  expect(allowedBlocked.user?.id).toBe(blocked.id);
+  expect(refusedBlocked.user).toBeNull();
+  expect(refusedBlocked.authFailedResponse?.status).toBe(403);
+
+  // adminOnly always bypasses in-flight coalescing and reads the issuer freshly.
+  const admin = await insertTestUser({ is_admin: true });
+  requestWith(await signInThroughUts(admin));
+  const readsBefore = uts.calls.filter(call => call.path === READ_PATH).length;
+  await Promise.all([getUserFromAuth({ adminOnly: false }), getUserFromAuth({ adminOnly: true })]);
+  expect(uts.calls.filter(call => call.path === READ_PATH).length - readsBefore).toBe(2);
 });

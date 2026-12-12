@@ -74,6 +74,7 @@ import {
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   advanceUserAuthorityVersion,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, eq, isNotNull, ne, or, sql } from 'drizzle-orm';
@@ -299,12 +300,16 @@ type ExistingAccount = {
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
   if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
-  const [policy, workos] = await Promise.all([
+  const [policyResult, workosResult] = await Promise.allSettled([
     resolveSsoAuthorityForDomain(input.domain),
     lookupWorkosConnection(input.appOrganizationId, input.connection),
   ]);
+  if (policyResult.status === 'rejected') throw policyResult.reason;
+  const policy = policyResult.value;
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
+  if (workosResult.status === 'rejected') throw workosResult.reason;
+  const workos = workosResult.value;
   if (
     !workos ||
     workos.id !== input.organization ||
@@ -328,11 +333,15 @@ async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['e
 
 async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
   const email = getDeliveredEmailAddress(input.email);
-  const [blacklisted, blockedTld] = await Promise.all([
+  const [blacklistedResult, blockedTldResult] = await Promise.allSettled([
     isEmailBlacklisted(email),
     isBlockedTLD(email),
   ]);
-  if (blacklisted || blockedTld)
+  if (blacklistedResult.status === 'rejected') throw blacklistedResult.reason;
+  if (blacklistedResult.value)
+    return { outcome: 'refused', reason: 'email_domain_blocked' } as const;
+  if (blockedTldResult.status === 'rejected') throw blockedTldResult.reason;
+  if (blockedTldResult.value)
     return { outcome: 'refused', reason: 'email_domain_blocked' } as const;
   const provisionedName =
     typeof input.name === 'string' &&
@@ -547,6 +556,7 @@ async function reconcileWorkosSignIn(
 
       // Single SQL statement checks authority version, pending intents/outbox, mailbox correction,
       // active import handoff, and org removal under the row lock (replaces 6 serial DB queries).
+      const authorityOn = webAuthorityEnabled();
       const { rows: fenceRows } = await tx.execute<{
         auth_deleted: boolean | null;
         auth_mailbox_unconfirmed: boolean | null;
@@ -556,20 +566,28 @@ async function reconcileWorkosSignIn(
         has_removal: boolean;
       }>(sql`
         SELECT
-          (
-            SELECT ${uts_web_authority_versions.deleted}
-            FROM ${uts_web_authority_versions}
-            WHERE ${uts_web_authority_versions.stream} = 'user'
-              AND ${uts_web_authority_versions.subject} = ${locked.id}
-            LIMIT 1
-          ) AS auth_deleted,
-          (
-            SELECT ${uts_web_authority_versions.mailbox_unconfirmed}
-            FROM ${uts_web_authority_versions}
-            WHERE ${uts_web_authority_versions.stream} = 'user'
-              AND ${uts_web_authority_versions.subject} = ${locked.id}
-            LIMIT 1
-          ) AS auth_mailbox_unconfirmed,
+          ${
+            authorityOn
+              ? sql`(
+                  SELECT ${uts_web_authority_versions.deleted}
+                  FROM ${uts_web_authority_versions}
+                  WHERE ${uts_web_authority_versions.stream} = 'user'
+                    AND ${uts_web_authority_versions.subject} = ${locked.id}
+                  LIMIT 1
+                )`
+              : sql`NULL::boolean`
+          } AS auth_deleted,
+          ${
+            authorityOn
+              ? sql`(
+                  SELECT ${uts_web_authority_versions.mailbox_unconfirmed}
+                  FROM ${uts_web_authority_versions}
+                  WHERE ${uts_web_authority_versions.stream} = 'user'
+                    AND ${uts_web_authority_versions.subject} = ${locked.id}
+                  LIMIT 1
+                )`
+              : sql`NULL::boolean`
+          } AS auth_mailbox_unconfirmed,
           (
             EXISTS (
               SELECT 1 FROM ${uts_web_authority_intents}
@@ -724,6 +742,7 @@ async function persistLiveMailboxProof(
   if (issuer === undefined || providerClientId === undefined || providerObservedAt === undefined)
     return 'skipped';
   const mailbox = getDeliveredEmailAddress(emailHint);
+  const precomputedHmac = await precomputeDeletionEmailHmac(mailbox);
   return await withWebAuthorityWriter(async tx => {
     const [account] = await tx
       .select({
@@ -741,6 +760,7 @@ async function persistLiveMailboxProof(
       email: account.email,
       userId: accountId,
       executor: tx,
+      precomputed: precomputedHmac,
     });
     if (deletion === 'unavailable') return 'retry';
     if (deletion === 'active') return 'refused';

@@ -44,6 +44,15 @@ jest.doMock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ),
   readBrowserAuthority: (cookieHeader: string | null, secure: boolean) =>
     mockReadBrowserAuthority(cookieHeader, secure),
+  readBrowserAuthorityWithUser: async (cookieHeader: string | null, secure: boolean) => {
+    const result = await mockReadBrowserAuthority(cookieHeader, secure);
+    if (result.kind !== 'current') return result;
+    const user =
+      result.authority.family === 'nextauth' || result.authority.user_id === null
+        ? null
+        : ((await mockFindUserById(result.authority.user_id, db)) ?? null);
+    return { ...result, user };
+  },
 }));
 
 // A static `import './server'` would evaluate the subject before these doMock factories are

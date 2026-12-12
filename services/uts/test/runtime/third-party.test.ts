@@ -1097,9 +1097,9 @@ describe('pre-registered browser consent', () => {
       : pageForm(path, fields, { cookie: COOKIE });
   };
 
-  function fixture(withMembership = true) {
+  function fixture(withMembership = true, cached = registeredClient()) {
     const store = fakeStore({
-      readClient: async () => registeredClient(),
+      readClient: async () => cached,
       consentOrganizations: async () =>
         withMembership ? [{ id: orgId, name: 'Test Org', lastConsented: true }] : [],
       findConsent: async () => CONSENT_ID,
@@ -1215,6 +1215,27 @@ describe('pre-registered browser consent', () => {
     expect(response.headers.get('Location')).toBeNull();
     expect(await response.json()).toMatchObject({ error: 'invalid_request' });
     expect(handoff).not.toHaveBeenCalled();
+  });
+
+  it('still redirects a discovered CIMD client to its exact localhost callback', async () => {
+    const redirectUri = 'http://localhost:49152/callback';
+    const cached = activeClient(true);
+    cached.record = { ...cached.record, redirectUris: [redirectUri] };
+    const { authorize } = fixture(true, cached);
+    const client = { client_id: CLIENT_ID };
+    const review = await authorize(request(redirectUri, client));
+    expect(review.status).toBe(200);
+    const html = await review.text();
+    expect(html).toContain('id="confirm-app"');
+    const consent = await authorize(
+      request(redirectUri, client, { confirmation: confirmationOf(html) })
+    );
+    expect(consent.status).toBe(302);
+    expect(consent.headers.get('Location')).toMatch(/^http:\/\/localhost:49152\/callback\?/u);
+
+    const otherPort = await authorize(request('http://localhost:49153/callback', client));
+    expect(otherPort.status).toBe(400);
+    expect(otherPort.headers.get('Location')).toBeNull();
   });
 
   it.each([

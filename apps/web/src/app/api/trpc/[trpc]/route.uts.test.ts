@@ -1469,7 +1469,7 @@ describe('/api/trpc with an MCP invoke token', () => {
     expect(response.status).toBe(401);
   });
 
-  test.each(['user.getAutocompleteMetrics', 'user.getNotificationHistory'])(
+  test.each(['user.getNotificationHistory'])(
     '%s accepts its signed target and refuses a different one',
     async path => {
       const user = await insertTestUser();

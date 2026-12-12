@@ -20,7 +20,7 @@ import type { AdminStepUpInterstitial as InterstitialComponent } from './AdminSt
 import type { StepUpRequirement } from './step-up-error';
 
 let AdminStepUpInterstitial!: typeof InterstitialComponent;
-const mockBrowserSignOut = jest.fn(async () => true);
+const mockBrowserSignOut = jest.fn(async (_options?: unknown) => true);
 
 beforeAll(async () => {
   ({ AdminStepUpInterstitial } = await import('./AdminStepUpInterstitial'));

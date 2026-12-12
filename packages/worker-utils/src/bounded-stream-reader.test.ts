@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readBoundedStream } from './bounded-stream-reader';
+import { readBoundedBody, readBoundedStream } from './bounded-stream-reader';
 
 function fromChunks(chunks: number[][], cancel = vi.fn()) {
   return new ReadableStream<Uint8Array>({
@@ -97,5 +97,74 @@ describe('readBoundedStream', () => {
     });
     await expect(readBoundedStream(stream, 2)).rejects.toThrow('Expected a byte stream');
     expect(stream.locked).toBe(false);
+  });
+});
+
+describe('readBoundedBody', () => {
+  it('returns the bytes of a stream under the cap', async () => {
+    await expect(readBoundedBody(fromChunks([[1, 2], [3]]), 5)).resolves.toEqual({
+      ok: true,
+      bytes: Uint8Array.from([1, 2, 3]),
+    });
+  });
+
+  it('answers too_large, timeout, aborted, and failed without rejecting', async () => {
+    const overflowing = fromChunks([[1, 2, 3]]);
+    await expect(readBoundedBody(overflowing, 2)).resolves.toEqual({
+      ok: false,
+      reason: 'too_large',
+    });
+    expect(overflowing.locked).toBe(false);
+
+    const corrupt = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('synthetic read failure'));
+      },
+    });
+    await expect(readBoundedBody(corrupt, 2)).resolves.toEqual({ ok: false, reason: 'failed' });
+    expect(corrupt.locked).toBe(false);
+
+    const nonBytes = new ReadableStream({
+      start(controller) {
+        controller.enqueue('not a byte buffer');
+        controller.close();
+      },
+    });
+    await expect(readBoundedBody(nonBytes, 2)).resolves.toEqual({
+      ok: false,
+      reason: 'failed',
+    });
+  });
+
+  it('answers timeout when the deadline passes and cancels the stream', async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const stalled = new ReadableStream<Uint8Array>({ start() {}, cancel });
+      const reading = readBoundedBody(stalled, 5, { deadlineMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(reading).resolves.toEqual({ ok: false, reason: 'timeout' });
+      expect(cancel).toHaveBeenCalled();
+      expect(stalled.locked).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers aborted for a pre-aborted and a mid-read aborting signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const preAborted = fromChunks([[1]]);
+    await expect(
+      readBoundedBody(preAborted, 5, { signal: controller.signal })
+    ).resolves.toEqual({ ok: false, reason: 'aborted' });
+    expect(preAborted.locked).toBe(false);
+
+    const midRead = new AbortController();
+    const stalled = new ReadableStream<Uint8Array>({ start() {} });
+    const reading = readBoundedBody(stalled, 5, { signal: midRead.signal });
+    midRead.abort();
+    await expect(reading).resolves.toEqual({ ok: false, reason: 'aborted' });
+    expect(stalled.locked).toBe(false);
   });
 });

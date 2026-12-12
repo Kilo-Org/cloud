@@ -19,8 +19,7 @@ import {
   stsServiceTokenFrom,
   stsServiceTokenWithin,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { mintStaffCredentials, type StaffBrowserContext } from '@/lib/admin/staff-credentials';
 
 const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:8828';
@@ -59,33 +58,8 @@ async function mintStsToken(
     : stsServiceTokenFrom(localIssuer, grant);
 }
 
-async function mintUtsStaffToken(session: RequestSessionMintSession | undefined): Promise<string> {
-  if (!session || session.generation === null || session.reservationLive) {
-    throw new InternalReadProxyStepUpRequiredError();
-  }
-  const { handle } = session;
-  const setup = existingBrowserSessionSetup();
-  if (setup === null) {
-    throw new InternalReadProxyClientError(
-      503,
-      'not_configured',
-      'UTS browser session not configured'
-    );
-  }
-  const minted = await setup.client.mintAccountToken(handle, {
-    scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
-  });
-  if (minted.kind === 'invalid_session') throw new InternalReadProxyStepUpRequiredError();
-  if (minted.kind === 'failed' && minted.error === 'insufficient_user_authentication') {
-    throw new InternalReadProxyStepUpRequiredError();
-  }
-  if (minted.kind !== 'ok') {
-    throw new InternalReadProxyClientError(
-      minted.kind === 'retryable' ? 503 : 403,
-      minted.kind === 'retryable' ? 'unavailable' : 'identity_rejected'
-    );
-  }
-  return minted.value;
+function unavailable(): InternalReadProxyClientError {
+  return new InternalReadProxyClientError(503, 'unavailable');
 }
 
 async function postProxy(args: {
@@ -121,7 +95,7 @@ async function postProxy(args: {
   const parsed = InternalReadProxyManageResultSchema.safeParse(json);
   if (!parsed.success) {
     throw new InternalReadProxyClientError(
-      response.status || 502,
+      response.ok ? 502 : response.status,
       response.status === 503 ? 'unavailable' : 'unexpected_response'
     );
   }
@@ -129,14 +103,31 @@ async function postProxy(args: {
 }
 
 async function postManage(
-  utsBrowserSession: RequestSessionMintSession | undefined,
+  ctx: StaffBrowserContext,
   path: string,
   body: Record<string, unknown>
 ): Promise<InternalReadProxyManageResult> {
-  const [workloadToken, staffToken] = await Promise.all([
-    mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
-    mintUtsStaffToken(utsBrowserSession),
-  ]);
+  const { workloadToken, staffToken } = await mintStaffCredentials(
+    ctx,
+    { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE },
+    {
+      mintWorkload: () => mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
+      notConfigured: () =>
+        new InternalReadProxyClientError(503, 'not_configured', 'UTS browser session not configured'),
+      unavailable,
+      mapFailure: failure => {
+        if (
+          failure.kind === 'invalid_session' ||
+          (failure.kind === 'refused' && failure.error === 'insufficient_user_authentication')
+        ) {
+          return new InternalReadProxyStepUpRequiredError();
+        }
+        return failure.kind === 'retryable' || failure.reason === 'unavailable'
+          ? unavailable()
+          : new InternalReadProxyClientError(403, 'identity_rejected');
+      },
+    }
+  );
   const parsed = await postProxy({
     path,
     body,
@@ -146,31 +137,32 @@ async function postManage(
     },
     timeoutMs: REQUEST_TIMEOUT_MS,
   });
-  if (parsed.status === 'step_up_required') {
-    throw new InternalReadProxyStepUpRequiredError();
+  if (parsed.status === 'step_up_required') throw new InternalReadProxyStepUpRequiredError();
+  if (parsed.status === 'unavailable' || parsed.status === 'not_configured') {
+    throw new InternalReadProxyClientError(503, parsed.status);
   }
   return parsed;
 }
 
 export function listInternalReadProxyTokens(
-  utsBrowserSession: RequestSessionMintSession | undefined,
+  ctx: StaffBrowserContext,
   input: InternalReadProxyListRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(utsBrowserSession, INTERNAL_READ_PROXY_PATHS.tokensList, input);
+  return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensList, input);
 }
 
 export function mintInternalReadProxyToken(
-  utsBrowserSession: RequestSessionMintSession | undefined,
+  ctx: StaffBrowserContext,
   input: InternalReadProxyMintRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(utsBrowserSession, INTERNAL_READ_PROXY_PATHS.tokensMint, input);
+  return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensMint, input);
 }
 
 export function revokeInternalReadProxyToken(
-  utsBrowserSession: RequestSessionMintSession | undefined,
+  ctx: StaffBrowserContext,
   input: InternalReadProxyRevokeRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(utsBrowserSession, INTERNAL_READ_PROXY_PATHS.tokensRevoke, input);
+  return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensRevoke, input);
 }
 
 export class InternalReadProxyDeadlineExceededError extends Error {

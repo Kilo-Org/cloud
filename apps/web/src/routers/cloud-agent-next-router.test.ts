@@ -3128,7 +3128,7 @@ describe('cloudAgentNextRouter.createWorktreeChat', () => {
       browser: {
         scopedUtsBrowserSession: undefined,
         webSessionId: undefined,
-        webSessionPepper: undefined,
+        utsBrowserSession: undefined,
       },
     });
   });

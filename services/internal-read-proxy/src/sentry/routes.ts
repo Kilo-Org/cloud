@@ -20,7 +20,7 @@ import {
   SENTRY_ORG,
   type SentryResponseMetadata,
 } from './client';
-import { Event, Issue, Project, projectIssues, redactEmailAddresses, Release } from './project';
+import { Event, Issue, Project, projectIssues, Release } from './project';
 
 const ORGANIZATION = ['organizations', SENTRY_ORG];
 const Projects = z.array(Project);
@@ -34,7 +34,7 @@ function auditId(value: string): string {
   if (/kilo_irp_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
   // Email-shaped values (a release version may be one) must not land verbatim in the preview;
   // semver/SHA release identifiers keep their shape via the shared real-domain rule.
-  return redactEmailAddresses(redactSensitive(value));
+  return redactSensitive(value);
 }
 
 type SentryOperation = InternalReadProxyOperation<'sentry'>;

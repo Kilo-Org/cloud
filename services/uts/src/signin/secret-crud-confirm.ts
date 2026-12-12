@@ -9,6 +9,7 @@ import {
   withRpcResult,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { classifyFailure } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
@@ -25,6 +26,7 @@ import { readSameOriginJson } from './requests';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from './limits';
+import type { BrowserSession } from './store';
 
 /**
  * The UTS-origin secret-CRUD approval confirmation (STS Step 14). The operator arrives
@@ -105,6 +107,16 @@ async function canonicalOf(
   }
 }
 
+/**
+ * A store failure on a JSON ceremony route: a retryable one answers 503 with `Retry-After`
+ * (the bounded shape the STS-lookup branch already uses), any other answers a bounded 500.
+ */
+function storeFailureResponse(error: unknown, endpoint: string): Response {
+  return classifyFailure(error, endpoint) === 'retryable'
+    ? jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '2' })
+    : jsonResponse({ error: 'server_error' }, 500);
+}
+
 /** The Web (`kilo-api`) origin plus `path`, or the bare `path` when the environment names no origin. */
 function kiloApiHref(deps: SignInDeps, path: string): string {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
@@ -178,7 +190,16 @@ export async function handleSecretCrudConfirmPage(
   if (ref === null) {
     return invalidLinkPage(deps);
   }
-  const session = await requestSession(request, deps);
+  let session: BrowserSession | null;
+  try {
+    session = await requestSession(request, deps);
+  } catch (error) {
+    const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
+    return unavailablePage(
+      classifyFailure(error, 'secret_crud_confirm_page') === 'retryable',
+      `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`
+    );
+  }
   if (session === null || session.hasHandle !== true) {
     return webRecoveryPage(deps);
   }
@@ -220,7 +241,12 @@ export async function handleSecretCrudConfirmStart(
 ): Promise<Response> {
   const body = await readSameOriginJson(request, StartSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
-  const session = await requestSession(request, deps);
+  let session: BrowserSession | null;
+  try {
+    session = await requestSession(request, deps);
+  } catch (error) {
+    return storeFailureResponse(error, 'secret_crud_start');
+  }
   const sessionTokenHash = await sessionHashOf(request);
   if (session === null || sessionTokenHash === null) {
     return jsonResponse({ error: 'no_session' }, 401);
@@ -240,42 +266,46 @@ export async function handleSecretCrudConfirmStart(
   }
   const { rpId } = deps.config.relyingParty;
   const challenge = await newChallenge();
-  const created = await deps.signIn(async store => {
-    const confirmation = await store.createSecretCrudConfirmation({
-      sessionTokenHash,
-      action: canonical.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
-      requestId: body.requestId,
-      nonce: body.nonce,
-      target: `${canonical.folder}/${canonical.key}`,
-      challengeHash: challenge.hash,
+  try {
+    const created = await deps.signIn(async store => {
+      const confirmation = await store.createSecretCrudConfirmation({
+        sessionTokenHash,
+        action: canonical.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
+        requestId: body.requestId,
+        nonce: body.nonce,
+        target: `${canonical.folder}/${canonical.key}`,
+        challengeHash: challenge.hash,
+      });
+      if (confirmation.outcome !== 'created') {
+        return { outcome: confirmation.outcome, passkeys: [] } as const;
+      }
+      const challengeResult = await store.createChallenge({
+        ceremony: 'step_up',
+        challengeHash: challenge.hash,
+        rpId,
+        sessionTokenHash,
+        newUserHandle: null,
+      });
+      return challengeResult.outcome === 'created'
+        ? ({ outcome: 'created', passkeys: challengeResult.passkeys } as const)
+        : ({ outcome: challengeResult.outcome, passkeys: [] } as const);
     });
-    if (confirmation.outcome !== 'created') {
-      return { outcome: confirmation.outcome, passkeys: [] } as const;
-    }
-    const challengeResult = await store.createChallenge({
-      ceremony: 'step_up',
-      challengeHash: challenge.hash,
-      rpId,
-      sessionTokenHash,
-      newUserHandle: null,
+    if (created.outcome !== 'created') return jsonResponse({ error: created.outcome }, 400);
+    const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
+    const options = await generateAuthenticationOptions({
+      rpID: rpId,
+      challenge: challenge.value,
+      timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
+      userVerification: 'required',
+      allowCredentials: created.passkeys.map(passkey => ({
+        id: base64url(passkey.credentialId),
+        transports: [...passkey.transports],
+      })),
     });
-    return challengeResult.outcome === 'created'
-      ? ({ outcome: 'created', passkeys: challengeResult.passkeys } as const)
-      : ({ outcome: challengeResult.outcome, passkeys: [] } as const);
-  });
-  if (created.outcome !== 'created') return jsonResponse({ error: created.outcome }, 400);
-  const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
-  const options = await generateAuthenticationOptions({
-    rpID: rpId,
-    challenge: challenge.value,
-    timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
-    userVerification: 'required',
-    allowCredentials: created.passkeys.map(passkey => ({
-      id: base64url(passkey.credentialId),
-      transports: [...passkey.transports],
-    })),
-  });
-  return jsonResponse({ options }, 200);
+    return jsonResponse({ options }, 200);
+  } catch (error) {
+    return storeFailureResponse(error, 'secret_crud_start');
+  }
 }
 
 export async function handleSecretCrudConfirmFinish(
@@ -288,62 +318,66 @@ export async function handleSecretCrudConfirmFinish(
   if (sessionTokenHash === null) return jsonResponse({ error: 'no_session' }, 401);
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
-  const outcome = await deps.signIn(async store => {
-    const pendingRead = await store.readSecretCrudConfirmation({
-      sessionTokenHash,
-      challengeHash: challenge.hash,
-    });
-    if (pendingRead.outcome !== 'ok') return pendingRead.outcome;
-    const pending = pendingRead.confirmation;
-    if (pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
-      return 'unknown_challenge' as const;
-    }
-    const local = await store.readAssertion({
-      ceremony: 'step_up',
-      challengeHash: challenge.hash,
-      credentialId: Buffer.from(body.response.rawId, 'base64url'),
-      sessionTokenHash,
-    });
-    if (local.outcome !== 'ok') return local.outcome;
-    const result = await verifyAssertion(
-      body.response,
-      challenge.challenge,
-      local,
-      deps,
-      'step_up'
-    );
-    if (result === null) {
-      await store.recordPasskeyFailure(
-        deps.config.environment,
-        local.passkeyId,
-        'step_up',
-        'assertion invalid'
+  try {
+    const outcome = await deps.signIn(async store => {
+      const pendingRead = await store.readSecretCrudConfirmation({
+        sessionTokenHash,
+        challengeHash: challenge.hash,
+      });
+      if (pendingRead.outcome !== 'ok') return pendingRead.outcome;
+      const pending = pendingRead.confirmation;
+      if (pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
+        return 'unknown_challenge' as const;
+      }
+      const local = await store.readAssertion({
+        ceremony: 'step_up',
+        challengeHash: challenge.hash,
+        credentialId: Buffer.from(body.response.rawId, 'base64url'),
+        sessionTokenHash,
+      });
+      if (local.outcome !== 'ok') return local.outcome;
+      const result = await verifyAssertion(
+        body.response,
+        challenge.challenge,
+        local,
+        deps,
+        'step_up'
       );
-      return 'passkey_refused' as const;
-    }
-    // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
-    // this ceremony counts for this one decision alone.
-    const code = randomCredential();
-    const completed = await store.completeSecretCrudConfirmation({
-      sessionTokenHash,
-      challengeHash: challenge.hash,
-      passkeyId: local.passkeyId,
-      previousCount: local.signCount,
-      newCount: result.newCount,
-      backedUp: result.backedUp,
-      codeHash: await sha256(code),
+      if (result === null) {
+        await store.recordPasskeyFailure(
+          deps.config.environment,
+          local.passkeyId,
+          'step_up',
+          'assertion invalid'
+        );
+        return 'passkey_refused' as const;
+      }
+      // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
+      // this ceremony counts for this one decision alone.
+      const code = randomCredential();
+      const completed = await store.completeSecretCrudConfirmation({
+        sessionTokenHash,
+        challengeHash: challenge.hash,
+        passkeyId: local.passkeyId,
+        previousCount: local.signCount,
+        newCount: result.newCount,
+        backedUp: result.backedUp,
+        codeHash: await sha256(code),
+      });
+      if (completed.outcome === 'confirmed') return { code, pending };
+      return completed.outcome === 'no_session' ? completed.outcome : ('challenge_used' as const);
     });
-    if (completed.outcome === 'confirmed') return { code, pending };
-    return completed.outcome === 'no_session' ? completed.outcome : ('challenge_used' as const);
-  });
-  if (typeof outcome === 'string') {
-    return jsonResponse({ error: outcome }, outcome === 'no_session' ? 401 : 400);
+    if (typeof outcome === 'string') {
+      return jsonResponse({ error: outcome }, outcome === 'no_session' ? 401 : 400);
+    }
+    return jsonResponse(
+      {
+        outcome: 'confirmed',
+        redirect_to: webReturnUrl(deps, outcome.code, outcome.pending),
+      },
+      200
+    );
+  } catch (error) {
+    return storeFailureResponse(error, 'secret_crud_finish');
   }
-  return jsonResponse(
-    {
-      outcome: 'confirmed',
-      redirect_to: webReturnUrl(deps, outcome.code, outcome.pending),
-    },
-    200
-  );
 }

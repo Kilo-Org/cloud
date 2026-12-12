@@ -4,6 +4,7 @@ import {
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
 } from '@kilocode/sts-contracts';
+import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS, GITHUB_FETCH_TIMEOUT_MS } from '../constants';
 
@@ -150,34 +151,18 @@ function unavailableAnswer(
 }
 
 async function readErrorMessage(response: Response): Promise<string | undefined> {
-  const body = response.body;
-  if (body === null) return undefined;
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = '';
-  let complete = false;
+  if (response.body === null) return undefined;
+  const read = await readBoundedBody(response.body, ERROR_BODY_MAX_BYTES);
+  if (!read.ok) return undefined;
+  let parsed: unknown;
   try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        complete = true;
-        const parsed: unknown = JSON.parse(text + decoder.decode());
-        if (typeof parsed !== 'object' || parsed === null) return undefined;
-        const message: unknown = Reflect.get(parsed, 'message');
-        return typeof message === 'string' ? message : undefined;
-      }
-      if (!(chunk.value instanceof Uint8Array)) return undefined;
-      bytes += chunk.value.byteLength;
-      if (bytes > ERROR_BODY_MAX_BYTES) return undefined;
-      text += decoder.decode(chunk.value, { stream: true });
-    }
+    parsed = JSON.parse(new TextDecoder().decode(read.bytes));
   } catch {
     return undefined;
-  } finally {
-    if (!complete) void reader.cancel().catch(() => undefined);
-    reader.releaseLock();
   }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const message: unknown = Reflect.get(parsed, 'message');
+  return typeof message === 'string' ? message : undefined;
 }
 
 /** A transport failure or a timeout; the detail never holds a request or response body. */

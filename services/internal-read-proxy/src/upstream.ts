@@ -3,6 +3,7 @@ import {
   workerSecretsFor,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
@@ -88,52 +89,16 @@ export async function readBoundedBody(
     return { ok: false, kind: 'too_large' };
   }
   if (message.body === null) return { ok: true, bytes: new Uint8Array() };
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    // Inside the `try`: a body already locked or consumed throws here and reads as `failed`.
-    const reader = message.body.getReader();
-    while (true) {
-      const remainingMs = deadlineMs - Date.now();
-      if (remainingMs <= 0) {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'timeout' };
-      }
-      const timeoutGate = Promise.withResolvers<'timeout'>();
-      const timer = setTimeout(() => timeoutGate.resolve('timeout'), remainingMs);
-      let step: ReadableStreamReadResult<unknown> | 'timeout';
-      try {
-        step = await Promise.race([reader.read(), timeoutGate.promise]);
-      } finally {
-        clearTimeout(timer);
-      }
-      if (step === 'timeout') {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'timeout' };
-      }
-      if (step.done) break;
-      const chunk: unknown = step.value;
-      if (!(chunk instanceof Uint8Array)) {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'failed' };
-      }
-      total += chunk.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'too_large' };
-      }
-      chunks.push(chunk);
-    }
-  } catch {
-    return { ok: false, kind: 'failed' };
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    await message.body.cancel().catch(() => undefined);
+    return { ok: false, kind: 'timeout' };
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, bytes };
+  const read = await readSharedBoundedBody(message.body, maxBytes, { deadlineMs: remainingMs });
+  if (read.ok) return read;
+  const kind =
+    read.reason === 'timeout' ? 'timeout' : read.reason === 'too_large' ? 'too_large' : 'failed';
+  return { ok: false, kind };
 }
 
 const RESPONSE_READ_FAILURES = {
@@ -297,13 +262,41 @@ function redactUrlUserinfo(text: string): string {
   }
   return out + text.slice(cursor);
 }
-/** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
+const EMAIL_RE =
+  /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
+
+function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
+  if (encodedAt) return /\p{L}/u.test(domain);
+  const lower = domain.toLowerCase();
+  if (lower === 'localhost') return true;
+  const lastDot = domain.lastIndexOf('.');
+  if (lastDot <= 0) return false;
+  const tld = domain.slice(lastDot + 1);
+  // Require a letter-only 2+ char TLD (or `localhost`) for literal `@` so SHA-256 releases like
+  // `cloud-agent-wrapper@<hex>` and semver prereleases like `web@2.0.0-beta.1` stay intact.
+  return /^\p{L}{2,}$/u.test(tld);
+}
+
+/**
+ * Redacts email-shaped substrings (real domains only, per `isRealEmailDomain`) to `[email]`.
+ * Semver/SHA release identifiers containing `@` keep their shape.
+ */
+export function redactEmailAddresses(value: string): string {
+  return value.replace(EMAIL_RE, address => {
+    const at = address.indexOf('@');
+    const encodedAt = at === -1;
+    const domain = address.slice(encodedAt ? address.lastIndexOf('%40') + 3 : at + 1);
+    return isRealEmailDomain(domain, encodedAt) ? '[email]' : address;
+  });
+}
+
+/** Replaces credentials, connection strings, DSNs, secret query values, emails, and IP addresses. */
 export function redactSensitive(text: string): string {
   let out = redactJwts(text);
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
-  return redactUrlUserinfo(out);
+  return redactEmailAddresses(redactUrlUserinfo(out));
 }
 
 const MAX_REDACT_DEPTH = 32;

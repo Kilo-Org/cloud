@@ -2,14 +2,13 @@ import 'server-only';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { SESSION_INGEST_WORKER_URL, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
   readTextWithinBudget,
-  untilAborted,
 } from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
@@ -17,23 +16,18 @@ import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_MOBILE_CLIENT_ID,
-  KILO_WEB_CLIENT_ID,
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
-  UtsAccessTokenClaimsSchema,
-  audienceOfScope,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import { decodeJwt } from 'jose';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   existingBrowserSessionSetup,
-  decodeBrowserSessionCookie,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
 import {
   assertOrganizationSso,
@@ -323,8 +317,6 @@ async function mintWebTicket(
   return { token: ticket, expiresAt };
 }
 
-const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
-
 function staleBrowserSession(): TRPCError {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
 }
@@ -372,20 +364,11 @@ function retryableMint(
   return new SessionIngestCredentialUnavailableError('mint', reason, retryAfterSeconds);
 }
 
-function accessTokenClaims(token: string) {
-  try {
-    // UTS returned this over its pinned transport; the checks below are shape and binding.
-    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
-  } catch {
-    return undefined;
-  }
-}
-
 type SessionIngestBrowserContext = {
   user: { id: string };
   headersList?: Headers;
   webSessionId?: string;
-  webSessionPepper?: string | null;
+  utsBrowserSession?: RequestSessionMintSession;
 };
 
 /** Mints a relay or tenant-roster scope from the current revocable browser session. */
@@ -408,81 +391,44 @@ async function mintSessionIngestBrowserToken(
   ) {
     throw instancesReadUnavailable();
   }
-  if (
-    !ctx.headersList ||
-    ctx.headersList.has('authorization') ||
-    ctx.webSessionId === undefined ||
-    ctx.webSessionPepper === undefined
-  ) {
+  if (ctx.webSessionId === undefined || ctx.headersList?.has('authorization')) {
     throw staleBrowserSession();
   }
-
-  const authority = await untilAborted(
-    readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER),
+  const mint = await mintFromRequestSession({
+    session: ctx.utsBrowserSession,
+    userId: ctx.user.id,
+    webSessionId: ctx.webSessionId,
+    target:
+      organizationId !== null &&
+      (scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
+        scope === SESSION_INGEST_LIVE_COMMAND_SCOPE)
+        ? { scope, org: organizationId }
+        : { scope },
     signal,
-    instancesReadUnavailable
-  );
-  if (authority.kind === 'unavailable') throw instancesReadUnavailable();
-  if (
-    authority.kind !== 'current' ||
-    authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== ctx.user.id
-  ) {
-    throw staleBrowserSession();
-  }
-  const credential = decodeBrowserSessionCookie(authority.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
-    throw staleBrowserSession();
-  }
-
-  const mint = await setup.client.mintAccountTokenWithDeadline(
-    credential.handle,
-    scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
-      scope === SESSION_INGEST_LIVE_COMMAND_SCOPE
-      ? { scope, ...(organizationId === null ? {} : { org: organizationId }) }
-      : { scope },
-    signal
-  );
+    setup,
+    requireSessionDeadline: true,
+  });
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
-  if (mint.kind === 'retryable') throw retryableMint(mint.reason, mint.retryAfterSeconds);
-  if (mint.kind !== 'ok') {
-    // A refusal of the scope or the target, or a malformed success, is final.
-    if (mint.httpStatus === 403) {
+  if (mint.kind === 'retryable') {
+    throw retryableMint(mint.reason ?? 'unavailable', mint.retryAfterSeconds);
+  }
+  if (mint.kind === 'refused') {
+    if (mint.reason === 'denied') {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session Ingest browser scope denied' });
     }
+    if (mint.rejectedClaim !== undefined) {
+      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
+    }
     if (
-      mint.httpStatus === 400 ||
-      mint.reason === 'malformed_response' ||
-      mint.reason === 'refused'
+      mint.reason === 'invalid_request' ||
+      mint.detail === 'malformed_response' ||
+      mint.detail === 'refused'
     ) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Session Ingest browser mint refused' });
     }
     throw instancesReadUnavailable();
   }
-
-  const sessionDeadline = mint.value.sessionDeadline;
-  // A rolled-back issuer that omits `session_deadline` cannot bound this token, so it is refused.
-  if (sessionDeadline === null) {
-    throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
-  }
-  const claims = accessTokenClaims(mint.value.token);
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== audienceOfScope(scope) ||
-    claims.scope !== scope ||
-    claims.sid !== ctx.webSessionId ||
-    claims.sub !== ctx.user.id ||
-    claims.org !== (organizationId ?? undefined) ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.exp > sessionDeadline
-  ) {
-    throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
-  }
-  return { token: mint.value.token, sid: claims.sid, exp: claims.exp };
+  return { token: mint.token, sid: ctx.webSessionId, exp: mint.claims.exp };
 }
 
 function mintRelayTicket(
@@ -545,13 +491,7 @@ const scopedRosterResponseSchema = z.object({ sessions: z.array(scopedRosterSess
  * selected, so a personal or organization answer can never silently widen.
  */
 async function listScopedRoster(
-  ctx: {
-    user: { id: string };
-    headersList?: Headers;
-    webSessionId?: string;
-    webSessionPepper?: string | null;
-    interactiveUtsBrowser?: true;
-  },
+  ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: true },
   organizationId: string | null,
   signal: AbortSignal
 ) {

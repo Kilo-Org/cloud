@@ -1,8 +1,6 @@
-import { disposeRpcResult, withRpcResult } from '@kilocode/uts-contracts';
+import { raceRpcCall, type SafeParseSchema } from '@kilocode/uts-contracts';
 
-type SafeParseSchema<T> = {
-  safeParse(input: unknown): { success: true; data: T } | { success: false };
-};
+export type { SafeParseSchema };
 
 /**
  * One timed RPC call to a mint Worker binding, validated against `schema` and disposed exactly
@@ -17,36 +15,24 @@ export type TimedRpcResult<T> =
   | { status: 'timed_out' }
   | { status: 'invalid' };
 
-const TIMED_OUT = Symbol('timed out');
-
 export async function timedRpcCall<T>(
   call: () => Promise<unknown>,
   schema: SafeParseSchema<T>,
   timeoutMs: number,
   event: string
 ): Promise<TimedRpcResult<T>> {
-  const pending = Promise.try(call);
-  const timer = Promise.withResolvers<typeof TIMED_OUT>();
-  const handle = setTimeout(() => timer.resolve(TIMED_OUT), timeoutMs);
-  let result: unknown;
-  try {
-    result = await Promise.race([pending, timer.promise]);
-  } catch (error) {
-    console.error(JSON.stringify({ event: `${event}.failed`, error: String(error) }));
+  const raced = await raceRpcCall(call, schema, timeoutMs);
+  if (raced.status === 'failed') {
+    console.error(JSON.stringify({ event: `${event}.failed`, error: String(raced.error) }));
     return { status: 'failed' };
-  } finally {
-    clearTimeout(handle);
   }
-  if (result === TIMED_OUT) {
+  if (raced.status === 'timed_out') {
     console.error(JSON.stringify({ event: `${event}.timed_out` }));
-    void pending.then(disposeRpcResult, () => undefined);
     return { status: 'timed_out' };
   }
-  // The parse copies the plain data out; the result is then disposed, whatever the parse said.
-  const parsed = withRpcResult(result, raw => schema.safeParse(raw));
-  if (!parsed.success) {
+  if (raced.status === 'invalid') {
     console.error(JSON.stringify({ event: `${event}.invalid_answer` }));
     return { status: 'invalid' };
   }
-  return { status: 'ok', data: parsed.data };
+  return { status: 'ok', data: raced.data };
 }

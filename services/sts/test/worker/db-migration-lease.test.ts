@@ -29,7 +29,7 @@ import {
   type DbMigrationPostgresClient,
   type DropLeaseOutcome,
 } from '../../src/db-migration-leases/postgres';
-import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '../../src/db-migration-leases/scram';
+import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '@kilocode/worker-utils';
 import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub, getDenialStub } from '../../src/dos/stubs';
 import { readConfig, type Env } from '../../src/env';

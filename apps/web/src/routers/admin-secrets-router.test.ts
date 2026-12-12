@@ -101,7 +101,10 @@ describe('adminSecretsRouter', () => {
       acknowledgeDuplicateOfShared: false,
     });
     expect(mockCall.mock.calls[0]?.[2]).toMatchObject({
-      session: { handle: 'handle-1', generation: 'generation-1' },
+      ctx: {
+        user: { id: admin.id },
+        utsBrowserSession: { handle: 'handle-1', generation: 'generation-1' },
+      },
     });
   });
 

@@ -27,6 +27,7 @@ import {
   type GithubAppTokenResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
+import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { recordDenial } from './audit/denials';
 import { serveBundle } from './broker';
@@ -161,13 +162,11 @@ export function mintResponse(result: MintResult): Response {
 /** A route's body read deadline: a stalled upload is refused instead of holding the request. */
 const BODY_READ_TIMEOUT_MS = 5_000;
 
-const BODY_TIMED_OUT = Symbol('body read timed out');
-
 /**
  * Reads a request body up to `limit` bytes and stops reading past it, so a chunked body with no
  * Content-Length cannot make the isolate buffer it. Bounded by `timeoutMs`: a body that has not
- * finished arriving by then has its reader cancelled and is reported as `timed_out`. The deadline
- * is raced against each `read()`, so a stream that never settles cannot hold the request open.
+ * finished arriving by then is cancelled and reported as `timed_out`, so a stream that never
+ * settles cannot hold the request open.
  */
 export async function readCappedText(
   request: Request,
@@ -180,34 +179,11 @@ export async function readCappedText(
     return { status: 'too_large' };
   }
   if (request.body === null) return { status: 'ok', text: '' };
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let total = 0;
-  let text = '';
-  const deadline = Promise.withResolvers<typeof BODY_TIMED_OUT>();
-  const timer = setTimeout(() => {
-    deadline.resolve(BODY_TIMED_OUT);
-    // Abandon the upload; a cancel that never settles must not keep the route waiting.
-    void reader.cancel().catch(() => undefined);
-  }, timeoutMs);
-  try {
-    for (;;) {
-      const next = await Promise.race([reader.read(), deadline.promise]);
-      if (next === BODY_TIMED_OUT) return { status: 'timed_out' };
-      if (next.done) break;
-      const chunk: unknown = next.value;
-      if (!(chunk instanceof Uint8Array)) throw new TypeError('request body is not bytes');
-      total += chunk.byteLength;
-      if (total > limit) {
-        void reader.cancel().catch(() => undefined);
-        return { status: 'too_large' };
-      }
-      text += decoder.decode(chunk, { stream: true });
-    }
-  } finally {
-    clearTimeout(timer);
-  }
-  return { status: 'ok', text: text + decoder.decode() };
+  const read = await readBoundedBody(request.body, limit, { deadlineMs: timeoutMs });
+  if (read.ok) return { status: 'ok', text: new TextDecoder().decode(read.bytes) };
+  if (read.reason === 'too_large') return { status: 'too_large' };
+  if (read.reason === 'timeout') return { status: 'timed_out' };
+  throw new TypeError('request body read failed');
 }
 
 /** A route body read as JSON and left unchecked: the route's serve validates it itself. */

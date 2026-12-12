@@ -3,11 +3,14 @@ import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
   hostedRunnerInstanceIDSchema,
+  SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_LIVE_PURPOSE,
   SESSION_SYNC_NOTIFICATION_RESOURCE,
   sessionSyncPresenceResource,
   sessionSyncRelayResource,
   type SessionSyncLiveRole,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { isUtsTicket, redeemUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -22,7 +25,6 @@ import {
 import type { Env } from '../env';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
 import { sameTicket } from './protocol';
-import { isOpaqueUtsTicket, redeemUtsTicket } from './uts-ticket';
 
 export type LiveRole = SessionSyncLiveRole;
 export type LiveAudience = 'session-relay' | 'session-presence' | 'session-notifications';
@@ -271,7 +273,7 @@ export async function redeemLiveTicket(
   role: LiveRole,
   sessionID?: string
 ): Promise<RedeemedLiveTicket> {
-  if (!env.ENVIRONMENT || !isOpaqueUtsTicket(token)) return { ok: false, retryable: false };
+  if (!env.ENVIRONMENT || !isUtsTicket(token)) return { ok: false, retryable: false };
   const resource =
     audience === 'session-relay'
       ? sessionID === undefined
@@ -283,12 +285,24 @@ export async function redeemLiveTicket(
           ? SESSION_SYNC_NOTIFICATION_RESOURCE
           : undefined;
   if (resource === undefined) return { ok: false, retryable: false };
-  const check = await redeemUtsTicket(env, token, resource);
-  if (!check.ok) return { ok: false, retryable: check.retryable };
+  // A deployment without the binding refuses every ticket: no ticket is ever accepted without
+  // a redemption, and the legacy path is unchanged. `includeSourceExpiry: false` keeps the
+  // exact four-argument wire call this Worker's redeemer has always made.
+  const binding = env.UTS_TICKETS;
+  if (binding === undefined) return { ok: false, retryable: false };
+  const check = await redeemUtsTicket(binding, token, {
+    audience: SESSION_SYNC_LIVE_AUDIENCE,
+    purpose: SESSION_SYNC_LIVE_PURPOSE,
+    resource,
+    includeSourceExpiry: false,
+  });
+  if (check.kind === 'invalid') return { ok: false, retryable: false };
+  if (check.kind === 'unavailable') return { ok: false, retryable: true };
+  if (check.accountId.length > 255) return { ok: false, retryable: false };
   const tenant = tenantSchema.safeParse(
-    check.redemption.org === undefined
-      ? { type: 'user', id: check.redemption.sub }
-      : { type: 'organization', id: check.redemption.org }
+    check.organizationId === null
+      ? { type: 'user', id: check.accountId }
+      : { type: 'organization', id: check.organizationId }
   );
   if (!tenant.success) return { ok: false, retryable: false };
   const now = Math.floor(Date.now() / 1000);
@@ -298,9 +312,9 @@ export async function redeemLiveTicket(
     env: env.ENVIRONMENT,
     tenant: tenant.data,
     ...(audience === 'session-relay' ? { sessionID } : {}),
-    userID: check.redemption.sub,
+    userID: check.accountId,
     role,
-    sid: check.redemption.sid,
+    sid: check.sid,
     exp: now + MAX_TICKET_SECONDS,
     iat: now,
   });

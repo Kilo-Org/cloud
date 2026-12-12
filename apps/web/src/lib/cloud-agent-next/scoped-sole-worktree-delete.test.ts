@@ -4,6 +4,7 @@ import type { User } from '@kilocode/db/schema';
 import { deleteScopedSoleWorktree } from './scoped-sole-worktree-delete';
 import { z } from 'zod';
 import { controlPersonalRuntime } from './personal-runtime-control';
+import type * as BrowserSessionModule from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
 const mockMint = jest.fn();
 const mockRequestMint = jest.fn();
@@ -72,7 +73,7 @@ beforeEach(() => {
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountTokenWithDeadline: mockMint },
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
@@ -209,6 +210,10 @@ describe('personal runtime control transport', () => {
   const browser = { ...ctx, scopedUtsBrowserSession: true as const };
 
   beforeEach(() => {
+    const { mintFromRequestSession } = jest.requireActual<
+      typeof BrowserSessionModule
+    >('@kilocode/web-shared/lib/uts-bff/browser-session');
+    mockRequestMint.mockImplementation(mintFromRequestSession);
     legacy.mockResolvedValue({ dropped: false });
   });
 
@@ -234,14 +239,9 @@ describe('personal runtime control transport', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('refuses a selected browser whose authority is no longer current without falling back', async () => {
-    mockReadAuthority.mockResolvedValue({
-      kind: 'current',
-      authority: { family: 'nextauth', user_id: user.id },
-      credential: `${handle}.none`,
-    });
+  it('refuses a selected browser without a scoped session without falling back', async () => {
     await expect(
-      controlPersonalRuntime(browser, operation, target, output, legacy)
+      controlPersonalRuntime({ ...browser, utsBrowserSession: undefined }, operation, target, output, legacy)
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(mockMint).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
@@ -253,7 +253,10 @@ describe('personal runtime control transport', () => {
       cloud_session: target.sessionId,
       amr: ['passkey'],
     });
-    mockMint.mockResolvedValue({ kind: 'ok', value: token });
+    mockMint.mockResolvedValue({
+      kind: 'ok',
+      value: { token, sessionDeadline: browserSession.expiresAt },
+    });
     const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       expect(String(url)).toBe('http://localhost:8794/trpc/cancelQueuedMessage');
       expect(init).toMatchObject({ method: 'POST', redirect: 'error', cache: 'no-store' });
@@ -268,10 +271,11 @@ describe('personal runtime control transport', () => {
     ).resolves.toEqual({
       dropped: true,
     });
-    expect(mockMint).toHaveBeenCalledWith(handle, {
-      scope: controlScope,
-      cloudSession: target.sessionId,
-    });
+    expect(mockMint).toHaveBeenCalledWith(
+      handle,
+      { scope: controlScope, cloudSession: target.sessionId },
+      undefined
+    );
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(legacy).not.toHaveBeenCalled();
   });
@@ -279,11 +283,14 @@ describe('personal runtime control transport', () => {
   it('does not send an issuer token derived from a legacy SSO bridge', async () => {
     mockMint.mockResolvedValue({
       kind: 'ok',
-      value: await tokenWith({
-        scope: controlScope,
-        cloud_session: target.sessionId,
-        amr: ['legacy_session', 'sso'],
-      }),
+      value: {
+        token: await tokenWith({
+          scope: controlScope,
+          cloud_session: target.sessionId,
+          amr: ['legacy_session', 'sso'],
+        }),
+        sessionDeadline: browserSession.expiresAt,
+      },
     });
     const fetch = jest
       .spyOn(globalThis, 'fetch')
@@ -298,11 +305,14 @@ describe('personal runtime control transport', () => {
   it('preserves the scoped Worker reauthorization refusal without trying the previous issuer', async () => {
     mockMint.mockResolvedValue({
       kind: 'ok',
-      value: await tokenWith({
-        scope: 'cloud-agent-next:questions.answer',
-        cloud_session: target.sessionId,
-        amr: ['passkey'],
-      }),
+      value: {
+        token: await tokenWith({
+          scope: 'cloud-agent-next:questions.answer',
+          cloud_session: target.sessionId,
+          amr: ['passkey'],
+        }),
+        sessionDeadline: browserSession.expiresAt,
+      },
     });
     const message = 'Runtime access expired. Your reply was not sent.';
     const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(

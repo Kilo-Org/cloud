@@ -1,6 +1,12 @@
-import { TicketRedemptionSchema, type UtsTicketPurpose } from '@kilocode/uts-contracts';
+import {
+  TicketRedeemResultSchema,
+  rpcCall,
+  type TicketRedeemResult,
+  type UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
 
-export { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
+export { TicketRedeemResultSchema, cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
+export type { TicketRedeemResult } from '@kilocode/uts-contracts';
 
 /**
  * The UTS `TicketRedeemer` entrypoint as a service binding. Its `props.caller` is the binding
@@ -39,45 +45,70 @@ export function isUtsTicket(ticket: string): boolean {
   return /^[A-Za-z0-9_-]{43}$/.test(ticket);
 }
 
+/** How long a ticket redemption waits for UTS before answering `unavailable`. */
+export const UTS_TICKET_REDEEM_TIMEOUT_MS = 5_000;
+
+
+/**
+ * Redeems `ticket` for exactly `expected`, through `rpcCall` bounded by
+ * `UTS_TICKET_REDEEM_TIMEOUT_MS`, so every answer — success, refusal, malformed, or one that
+ * lands after the timeout — is disposed exactly once and a hung binding answers `unavailable`
+ * instead of holding the request open. `includeSourceExpiry` defaults to `true` (the
+ * cloud-agent-next caller reads the source grant's expiry); a caller that passes `false` makes
+ * the exact four-argument wire call, so an older redeemer never sees the fifth argument.
+ */
 export async function redeemUtsTicket(
   binding: UtsTicketRedeemerBinding,
   ticket: string,
-  expected: { audience: string; purpose: UtsTicketPurpose; resource: string }
+  expected: {
+    audience: string;
+    purpose: UtsTicketPurpose;
+    resource: string;
+    includeSourceExpiry?: boolean;
+  }
 ): Promise<UtsTicketRedemption> {
-  let answer: unknown;
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), UTS_TICKET_REDEEM_TIMEOUT_MS);
+  let answer: TicketRedeemResult;
   try {
-    // Old callers do not opt in, so old strict readers never see the new field.
-    answer = await binding.redeem(
-      ticket,
-      expected.audience,
-      expected.purpose,
-      expected.resource,
-      true
+    answer = await rpcCall(
+      () =>
+        expected.includeSourceExpiry === false
+          ? binding.redeem(ticket, expected.audience, expected.purpose, expected.resource)
+          : binding.redeem(
+              ticket,
+              expected.audience,
+              expected.purpose,
+              expected.resource,
+              true
+            ),
+      TicketRedeemResultSchema,
+      controller.signal
     );
   } catch {
+    // A failed call, a malformed answer, and a timeout (whose late result `rpcCall` only
+    // disposes) all leave the ticket's fate unknown to this caller: a retry may fix it.
     return { kind: 'unavailable' };
-  }
-  if (typeof answer !== 'object' || answer === null || !('status' in answer)) {
-    return { kind: 'unavailable' };
+  } finally {
+    clearTimeout(handle);
   }
   if (answer.status === 'invalid_ticket') return { kind: 'invalid' };
-  if (answer.status !== 'redeemed' || !('redemption' in answer)) return { kind: 'unavailable' };
-  const redemption = TicketRedemptionSchema.safeParse(answer.redemption);
+  if (answer.status !== 'redeemed') return { kind: 'unavailable' };
+  const redemption = answer.redemption;
   if (
-    !redemption.success ||
-    redemption.data.audience !== expected.audience ||
-    redemption.data.purpose !== expected.purpose ||
-    redemption.data.resource !== expected.resource
+    redemption.audience !== expected.audience ||
+    redemption.purpose !== expected.purpose ||
+    redemption.resource !== expected.resource
   ) {
-    return { kind: 'unavailable' };
+    return { kind: 'invalid' };
   }
   return {
     kind: 'redeemed',
-    accountId: redemption.data.sub,
-    organizationId: redemption.data.org ?? null,
-    sid: redemption.data.sid,
-    ...(redemption.data.sourceExpiresAt === undefined
+    accountId: redemption.sub,
+    organizationId: redemption.org ?? null,
+    sid: redemption.sid,
+    ...(redemption.sourceExpiresAt === undefined
       ? {}
-      : { sourceExpiresAt: redemption.data.sourceExpiresAt }),
+      : { sourceExpiresAt: redemption.sourceExpiresAt }),
   };
 }

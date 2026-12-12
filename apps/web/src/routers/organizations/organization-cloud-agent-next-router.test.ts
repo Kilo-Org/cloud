@@ -3708,7 +3708,7 @@ describe('organizationCloudAgentNextRouter.createWorktreeChat', () => {
       browser: {
         scopedUtsBrowserSession: undefined,
         webSessionId: undefined,
-        webSessionPepper: undefined,
+        utsBrowserSession: undefined,
       },
     });
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();

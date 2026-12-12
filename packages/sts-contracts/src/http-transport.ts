@@ -155,13 +155,19 @@ function retryAfterSecondsHeader(header: string | null): number | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-/** A 5xx or 429 answer is an upstream failure; every other unusable answer breaks the contract. */
+/**
+ * A 5xx or 429 answer is an upstream failure, a 408 is the request timing out, and every other
+ * unusable answer breaks the contract.
+ */
 export function classifyHttpFailure(response: Response, message: string): StsTransportError {
   if (response.status >= 500 || response.status === 429) {
     return new StsTransportError('upstream_unavailable', message, {
       status: response.status,
       retryAfterSeconds: retryAfterSecondsHeader(response.headers.get('Retry-After')),
     });
+  }
+  if (response.status === 408) {
+    return new StsTransportError('timeout', message, { status: response.status });
   }
   return new StsTransportError('malformed_response', message, { status: response.status });
 }
@@ -196,4 +202,75 @@ export function bodyReadError(
     );
   }
   return classifyHttpFailure(response, `STS answered a ${answer} without a JSON body`);
+}
+
+/**
+ * How one STS answer sits against the identity-retry state machine: the identity was refused, the
+ * answer is an outage a retry may clear (with STS's retry delay, when it named one), or neither.
+ */
+export type StsAnswerKind =
+  | { kind: 'identity_rejected' }
+  | { kind: 'unavailable'; retryAfterSeconds?: number }
+  | { kind: 'other' };
+
+/**
+ * One POST attempt with a fresh identity token after STS refuses the first one: the state machine
+ * both STS HTTP clients share. `attempt` posts once with a token; `classify` reads its answer;
+ * `freshToken` fetches the replacement identity (each client bounds it by its own reserve). When
+ * the source confirms (`dropped`) it dropped the refused token, any failure from there — the
+ * deadline, a fresh identity that never arrives or is empty, or the retry itself — answers
+ * `PendingIdentityDenialError`, so the explicit refusal drops what the rejected identity fetched
+ * instead of degrading into an ordinary outage. A source that keeps the token (`refused`) ends
+ * the attempt with the first answer; one that does not settle by `deadline` (`timed_out`) is a
+ * pending denial. A valid retry `unavailable` answer is likewise a pending denial carrying STS's
+ * retry delay. A second refusal reaches `invalidate` too: `secondRefusalPendingOnDrop` makes a
+ * confirmed drop of the second token pending as well (the bundle client: nothing is left STS
+ * would accept); without it only a `timed_out` second invalidation is pending and a confirmed
+ * drop answers the second refusal itself (the mint client). `retryDeadlineMessage` names the
+ * deadline refusal in the transport error the pending denial replaces.
+ */
+export async function postStsWithIdentityRetry<Answer>(options: {
+  identity: IdentityTokenSource;
+  deadline: number;
+  firstToken: string;
+  attempt: (token: string) => Promise<Answer>;
+  classify: (answer: Answer) => StsAnswerKind;
+  freshToken: () => Promise<string>;
+  secondRefusalPendingOnDrop?: boolean;
+  retryDeadlineMessage: string;
+}): Promise<Answer> {
+  const { identity, deadline, firstToken, attempt, classify, freshToken } = options;
+  const first = await attempt(firstToken);
+  if (classify(first).kind !== 'identity_rejected') return first;
+
+  const invalidation = await invalidateWithin(identity, firstToken, deadline);
+  if (invalidation === 'timed_out') throw new PendingIdentityDenialError();
+  if (invalidation === 'refused') return first;
+
+  try {
+    if (Date.now() >= deadline) {
+      throw new StsTransportError('timeout', options.retryDeadlineMessage);
+    }
+    const fresh = await freshToken();
+    const second = await attempt(fresh);
+    const secondKind = classify(second);
+    if (secondKind.kind === 'unavailable') {
+      throw new PendingIdentityDenialError(secondKind.retryAfterSeconds);
+    }
+    if (secondKind.kind === 'identity_rejected') {
+      const secondInvalidation = await invalidateWithin(identity, fresh, deadline);
+      if (
+        secondInvalidation !== 'refused' &&
+        (options.secondRefusalPendingOnDrop === true || secondInvalidation === 'timed_out')
+      ) {
+        throw new PendingIdentityDenialError();
+      }
+    }
+    return second;
+  } catch (cause) {
+    if (cause instanceof PendingIdentityDenialError) throw cause;
+    throw new PendingIdentityDenialError(
+      cause instanceof StsTransportError ? cause.retryAfterSeconds : undefined
+    );
+  }
 }

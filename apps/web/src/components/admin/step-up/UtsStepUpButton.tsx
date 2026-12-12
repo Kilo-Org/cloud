@@ -7,10 +7,8 @@ import { UTS_PASSKEY_STEP_UP_PATH } from '@kilocode/uts-contracts';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { StepUpSignInAgainButton, resolveStepUpCallbackPath } from './StepUpSignInAgainButton';
+import { safeAdminReturnPath } from './admin-return-path';
 
-/** One `/admin` page path, or an exact `/admin` path with a query or fragment. */
-const ADMIN_RETURN_PATH = /^\/admin(?:\/|\?|#|$)/;
-const MAX_RETURN_PATH_LENGTH = 2048;
 /** The Web session id the issuer page and its verification are bound to (a UUID). */
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -23,15 +21,7 @@ export function buildUtsPasskeyStepUpUrl(
   returnPath: string,
   sessionId?: string
 ): string {
-  const adminPath =
-    returnPath.length <= MAX_RETURN_PATH_LENGTH &&
-    ADMIN_RETURN_PATH.test(returnPath) &&
-    !returnPath.includes('//') &&
-    !returnPath.includes('@') &&
-    !returnPath.includes('\\')
-      ? returnPath
-      : '/admin';
-  const query = new URLSearchParams({ return_to: adminPath });
+  const query = new URLSearchParams({ return_to: safeAdminReturnPath(returnPath) ?? '/admin' });
   if (sessionId !== undefined && SESSION_ID.test(sessionId)) {
     query.set('session_id', sessionId);
   }
@@ -40,8 +30,8 @@ export function buildUtsPasskeyStepUpUrl(
 
 export function currentAdminReturnPath(pathname?: string | null): string {
   if (typeof window !== 'undefined') {
-    const path = `${window.location.pathname}${window.location.search}`;
-    if (ADMIN_RETURN_PATH.test(path)) return path;
+    const path = safeAdminReturnPath(`${window.location.pathname}${window.location.search}`);
+    if (path !== null) return path;
   }
   return resolveStepUpCallbackPath(undefined, pathname);
 }

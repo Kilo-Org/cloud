@@ -6,6 +6,7 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
 import {
   handleSecretCrudConfirmFinish,
   handleSecretCrudConfirmPage,
@@ -28,6 +29,36 @@ const CANONICAL: Exclude<SecretCrudChallengeLookupResult, null> = {
   key: 'APP_SECRET',
   approverSub: 'oauth/runtime-user',
 };
+
+function storeFailure(failure: 'retryable' | 'permanent'): IdentityStoreError {
+  return new IdentityStoreError(failure, {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+function finishRequest(): Request {
+  const clientDataJSON = Buffer.from(
+    JSON.stringify({ type: 'webauthn.get', challenge: randomCredential(), origin: ORIGIN })
+  ).toString('base64url');
+  return pageJson(
+    UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+    {
+      requestId: REQUEST_ID,
+      nonce: NONCE,
+      response: {
+        id: 'AAAA',
+        rawId: 'AAAA',
+        type: 'public-key',
+        clientExtensionResults: {},
+        response: { clientDataJSON, authenticatorData: 'AAAA', signature: 'AAAA' },
+      },
+    },
+    { cookie: COOKIE }
+  );
+}
 
 function session(): BrowserSession {
   return {
@@ -338,5 +369,115 @@ describe('secret-crud confirmation', () => {
     );
     expect(start.status).toBe(429);
     expect(lookups).toBe(10);
+  });
+
+  it('page retries a retryable session-store failure with the same request_id and nonce', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('not available right now');
+    expect(html).toContain(
+      `href="${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}&amp;nonce=${NONCE}"`
+    );
+  });
+
+  it('page answers a permanent session-store failure with a bounded 500', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('permanent');
+      },
+    });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(500);
+    expect(response.headers.get('Retry-After')).toBeNull();
+    const html = await response.text();
+    expect(html).toContain('could not complete');
+    expect(html).toContain(
+      `href="${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}&amp;nonce=${NONCE}"`
+    );
+  });
+
+  it('start answers a retryable session-store failure with a bounded 503', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleSecretCrudConfirmStart(
+      new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+      }),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+  });
+
+  it.each([
+    { failure: 'retryable' as const, status: 503, error: 'temporarily_unavailable' },
+    { failure: 'permanent' as const, status: 500, error: 'server_error' },
+  ])('start answers a $failure store failure with a bounded $status', async ({ failure, status, error }) => {
+    const accountId = `oauth/${crypto.randomUUID()}`;
+    const { deps, calls } = fakeSignIn({
+      readSession: async () => ({ ...session(), accountId }),
+      createSecretCrudConfirmation: async () => {
+        throw storeFailure(failure);
+      },
+    });
+    deps.secretCrudChallenge = async () => ({ ...CANONICAL, approverSub: accountId });
+    const response = await handleSecretCrudConfirmStart(
+      new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+      }),
+      deps
+    );
+    expect(response.status).toBe(status);
+    expect(response.headers.get('Retry-After')).toBe(failure === 'retryable' ? '2' : null);
+    expect(await response.json()).toEqual({ error });
+    expect(calls.map(call => call.method)).toContain('createSecretCrudConfirmation');
+  });
+
+  it.each([
+    { failure: 'retryable' as const, status: 503, error: 'temporarily_unavailable' },
+    { failure: 'permanent' as const, status: 500, error: 'server_error' },
+  ])('finish answers a $failure store failure with a bounded $status', async ({ failure, status, error }) => {
+    const { deps } = fakeSignIn({
+      readSecretCrudConfirmation: async () => {
+        throw storeFailure(failure);
+      },
+    });
+    const response = await handleSecretCrudConfirmFinish(finishRequest(), deps);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('Retry-After')).toBe(failure === 'retryable' ? '2' : null);
+    expect(await response.json()).toEqual({ error });
   });
 });

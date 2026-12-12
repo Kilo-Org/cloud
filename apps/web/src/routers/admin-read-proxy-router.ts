@@ -38,6 +38,13 @@ function toTrpcError(error: unknown): never {
     if (error.status === 400) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: error.code });
     }
+    if (error.status >= 500) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'internal-read-proxy is temporarily unavailable; retrying is safe.',
+        cause: error,
+      });
+    }
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.code });
   }
   throw error;
@@ -51,7 +58,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       try {
         const result = await listInternalReadProxyTokens(
-          ctx.utsBrowserSession,
+          ctx,
           input?.service === undefined ? {} : { service: input.service }
         );
         if (result.status !== 'listed') {
@@ -79,7 +86,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       let minted;
       try {
-        minted = await mintInternalReadProxyToken(ctx.utsBrowserSession, {
+        minted = await mintInternalReadProxyToken(ctx, {
           service: input.service,
           name: input.name,
           ttlDays: input.ttlDays,
@@ -136,7 +143,7 @@ export const adminReadProxyRouter = createTRPCRouter({
       let revoked;
       try {
         revoked = await revokeInternalReadProxyToken(
-          ctx.utsBrowserSession,
+          ctx,
           input.service === undefined
             ? { tokenId: input.tokenId }
             : { tokenId: input.tokenId, service: input.service }

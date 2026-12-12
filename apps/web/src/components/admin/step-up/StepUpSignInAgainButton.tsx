@@ -6,6 +6,7 @@ import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { usePinnedViewerUserId } from '@/components/auth/UtsSessionProvider';
 import { usePathname } from 'next/navigation';
 import { Button } from '@/components/ui/button';
+import { utsStartHref } from '@/lib/auth/uts-start-path';
 
 export function stepUpReauthCallbackUrl(pathname: string): string {
   return `/users/sign_in?callbackPath=${encodeURIComponent(pathname || '/admin')}`;
@@ -72,6 +73,7 @@ export function StepUpSignInAgainButton({
   expectedUserId,
   revokeAllBrowsers = false,
   callbackPath,
+  utsRecovery = false,
 }: {
   size?: 'sm' | 'default';
   className?: string;
@@ -81,6 +83,8 @@ export function StepUpSignInAgainButton({
   revokeAllBrowsers?: boolean;
   /** Same-origin return path after sign-in (for example `/admin/secrets?tab=production`). */
   callbackPath?: string;
+  /** A UTS recovery return, whose admin destination is validated by the UTS start route. */
+  utsRecovery?: boolean;
 }) {
   const pathname = usePathname();
   const signOut = useBrowserSignOut();
@@ -91,8 +95,11 @@ export function StepUpSignInAgainButton({
 
   function handleClick() {
     if (isPending || identityPending) return;
+    const returnPath = resolveStepUpCallbackPath(callbackPath, pathname);
     void signOut({
-      callbackUrl: stepUpReauthCallbackUrl(resolveStepUpCallbackPath(callbackPath, pathname)),
+      callbackUrl: utsRecovery
+        ? utsStartHref({ callbackPath: returnPath })
+        : stepUpReauthCallbackUrl(returnPath),
       revokeAllBrowsers,
       ...(pinnedUserId === undefined ? {} : { expectedUserId: pinnedUserId }),
       onStart: () => setIsPending(true),

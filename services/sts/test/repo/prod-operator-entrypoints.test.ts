@@ -8,14 +8,11 @@ import { describe, expect, it } from 'vitest';
 import {
   PgDbMigrationClient,
   buildMigrationConnectionUrl,
+  newMigrationRoleName,
   type DbMigrationIssuerConnection,
   type DbMigrationTargetConfig,
 } from '../../src/db-migration-leases/postgres';
-import {
-  newMigrationPassword,
-  newMigrationRoleName,
-  scramVerifier,
-} from '../../src/db-migration-leases/scram';
+import { randomPostgresPassword, scramVerifier } from '@kilocode/worker-utils';
 import { repoRoot, serviceRoot } from './repo';
 
 /**
@@ -312,7 +309,7 @@ describe.skipIf(!PG15_SUPER_URL)(
         validUntil: Date
       ): Promise<IssuedLease> => {
         const roleName = newMigrationRoleName(String(Date.now()).slice(-8), target);
-        const password = newMigrationPassword();
+        const password = randomPostgresPassword();
         const created = await pgClient.createLease(issuerConn(DB_NAME), {
           roleName,
           passwordVerifier: await scramVerifier(password),

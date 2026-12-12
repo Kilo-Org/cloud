@@ -1,3 +1,5 @@
+import { disposeRpcResult, withRpcResult } from '@kilocode/uts-contracts';
+
 /** What the deadline settles with when the callee has not answered in time. */
 const DEADLINE = Symbol('deadline');
 
@@ -10,17 +12,7 @@ const DEADLINE = Symbol('deadline');
  * result carries no disposer and is returned as is.
  */
 export function plainCopy<T extends object | null>(result: T): T {
-  try {
-    return result === null ? result : { ...result };
-  } finally {
-    dispose(result);
-  }
-}
-
-/** Runs the disposer workerd puts on the top-level object of an RPC result, if there is one. */
-function dispose(result: object | null): void {
-  const disposer: unknown = result === null ? undefined : Reflect.get(result, Symbol.dispose);
-  if (typeof disposer === 'function') disposer.call(result);
+  return withRpcResult(result, () => (result === null ? result : { ...result }));
 }
 
 export type DeadlineOutcome<T> =
@@ -65,7 +57,7 @@ export async function callWithDeadline<T extends object | null>(
   }
   if (result === DEADLINE) {
     // Once the context ends, workerd has cancelled the call, so no result arrives.
-    void pending.then(dispose, () => undefined);
+    void pending.then(disposeRpcResult, () => undefined);
     return { status: 'deadline' };
   }
   return { status: 'answered', value: plainCopy(result) };

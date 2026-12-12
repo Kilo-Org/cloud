@@ -15,6 +15,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   COMMANDS,
+  SUPPORTED_SERVICES,
+  TOKEN_PATTERN,
   formatCsv,
   formatTable,
   main,
@@ -28,6 +30,29 @@ import {
 } from './kilo-read.mjs';
 
 const tokenFor = (service, fill = 'A') => `kilo_irp_${service}_${fill.repeat(43)}`;
+
+test('CLI service names and token pattern mirror the STS contracts', () => {
+  const contract = readFileSync(
+    new URL('../packages/sts-contracts/src/internal-read-proxy.ts', import.meta.url),
+    'utf8'
+  );
+  const knownServices = /INTERNAL_READ_PROXY_KNOWN_SERVICES = \[([^\]]+)\]/.exec(contract)?.[1];
+  assert.ok(knownServices);
+  const services = [...knownServices.matchAll(/'([^']+)'/g)].map(([, service]) => service);
+  assert.deepEqual(SUPPORTED_SERVICES, services);
+
+  const pattern = /INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp\(\s*`([^`]+)`/.exec(
+    contract
+  )?.[1];
+  assert.ok(pattern);
+  assert.equal(
+    TOKEN_PATTERN.source,
+    new RegExp(
+      pattern.replace("${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')}", services.join('|'))
+    ).source
+  );
+});
+
 test('parseCliArgs parses sql, params, formats, and limits', () => {
   const parsed = parseCliArgs([
     'sql',
@@ -256,6 +281,28 @@ test('main strips terminal escapes from a server error detail', async () => {
       assert.equal(error.message, 'Request failed (400): bad sql');
       return true;
     });
+  } finally {
+    if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
+    else process.env.KILO_READ_TOKEN = prevToken;
+  }
+});
+
+test('main reports validated retry delays and handles non-object error bodies', async () => {
+  const prevToken = process.env.KILO_READ_TOKEN;
+  process.env.KILO_READ_TOKEN = tokenFor('db');
+  try {
+    for (const [status, body, retryAfter, message] of [
+      [429, { status: 'rate_limited', retryAfterSeconds: 12 }, '99', 'rate_limited (retry after 12s)'],
+      [503, { reason: 'unavailable', retryAfterSeconds: -2 }, '45', 'unavailable (retry after 45s)'],
+      [503, null, '0', 'HTTP 503'],
+      [429, 'not an error object', '1.5', 'HTTP 429'],
+    ]) {
+      const fetchImpl = async () =>
+        Response.json(body, { status, headers: { 'Retry-After': retryAfter } });
+      await assert.rejects(main(['sql', 'SELECT 1'], fetchImpl, { write: () => true }), {
+        message: `Request failed (${status}): ${message}`,
+      });
+    }
   } finally {
     if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
     else process.env.KILO_READ_TOKEN = prevToken;

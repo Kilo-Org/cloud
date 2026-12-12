@@ -708,6 +708,19 @@ describe('failure codes', () => {
     });
   });
 
+  it('classifies a 408 answer whose body breaks the contract as a timeout', async () => {
+    const { secrets } = always(() => new Response('upstream proxy error', { status: 408 }));
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ code: 'timeout' });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'StsTransportError',
+      code: 'timeout',
+      status: 408,
+    });
+  });
+
   it('classifies a contract-less answer as malformed', async () => {
     const { secrets } = always(() => json({ status: 'ok', workload: 'o11y' }));
 

@@ -1,7 +1,10 @@
+import { readBoundedBody } from '@kilocode/worker-utils';
+
 /**
- * The body as UTF-8 text, read chunk by chunk with a byte count: null as soon as the count passes
- * `max`, after the rest of the stream is cancelled, so a body without a `Content-Length` (or with
- * a false one) is never held whole in memory.
+ * The body as UTF-8 text, read to its byte cap by `readBoundedBody`: null as soon as the
+ * count passes `max`, after the rest of the stream is cancelled, so a body without a
+ * `Content-Length` (or with a false one) is never held whole in memory. An aborted signal
+ * throws as it did before, and a failed read throws rather than returning a partial body.
  */
 export async function readBoundedText(
   body: ReadableStream<Uint8Array> | null,
@@ -10,34 +13,14 @@ export async function readBoundedText(
 ): Promise<string | null> {
   if (body === null) return '';
   signal?.throwIfAborted();
-  const reader = body.getReader();
-  const cancel = () => void reader.cancel().catch(() => undefined);
-  signal?.addEventListener('abort', cancel, { once: true });
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      signal?.throwIfAborted();
-      if (chunk.done) break;
-      total += chunk.value.byteLength;
-      if (total > max) {
-        cancel();
-        return null;
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-    reader.releaseLock();
+  const result = await readBoundedBody(body, max, { signal });
+  if (result.ok) return new TextDecoder().decode(result.bytes);
+  if (result.reason === 'too_large') return null;
+  if (result.reason === 'aborted' || result.reason === 'timeout') {
+    signal?.throwIfAborted();
+    throw new DOMException('The body read was aborted.', 'AbortError');
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
+  throw new Error('failed to read body');
 }
 
 /** How long a route waits for its whole body: a caller that stalls it gets no admission later. */

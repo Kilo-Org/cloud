@@ -15,6 +15,7 @@ import {
   clearedCookie,
   endBrowserSession,
   nextAuthSessionCookieWrite,
+  safeReturnPath,
   signInNotConfirmedResponse,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -272,8 +273,17 @@ async function handlerInner(
   // Browser sign-in starts at UTS, independent of any older session still on the request.
   if (action === 'signin' && (request.method === 'GET' || provider === undefined)) {
     const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
-    const callbackPath =
-      callbackUrl === null ? null : new URL(callbackUrl, 'http://localhost').pathname;
+    let callbackPath: string | null = null;
+    if (callbackUrl !== null) {
+      try {
+        const callback = new URL(callbackUrl, request.nextUrl.origin);
+        if (callback.origin === request.nextUrl.origin) {
+          callbackPath = safeReturnPath(callback.pathname + callback.search);
+        }
+      } catch {
+        // A malformed callback must not stop sign-in.
+      }
+    }
     return browserSessionResponse({
       status: 303,
       location: `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`,

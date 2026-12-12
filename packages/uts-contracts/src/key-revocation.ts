@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UTS_STAFF_AUTHORIZATION_HEADER } from './browser-sessions';
 import { UtsSignerIndexSchema, UtsTokenKidSchema } from './jwks';
 
 /**
@@ -21,7 +22,7 @@ export const UTS_KEYS_REVOKE_KID_SCOPE = 'uts:keys.revoke-kid';
  * from their live browser session after the passkey step-up. The route admits the `web` STS
  * workload and the staff session together: the workload only proves the admin console asked.
  */
-export const UTS_KEYS_STAFF_TOKEN_HEADER = 'X-Uts-Staff-Authorization';
+export const UTS_KEYS_STAFF_TOKEN_HEADER = UTS_STAFF_AUTHORIZATION_HEADER;
 
 /**
  * The staff list the scope's subjects name (design 4.3). STS decides who may mint the scope; the

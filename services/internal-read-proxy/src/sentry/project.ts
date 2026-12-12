@@ -5,8 +5,6 @@ import { redactSensitive } from '../upstream';
 // For free text, the primary boundary is Sentry's `sendDefaultPii: false` and server-side data
 // scrubbers. This projection drops structured request/user/contexts and source context, and
 // scrubs known credentials, IPs, emails, and cookies as defense in depth.
-const Email =
-  /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
 const AuthorizationHeader = /\b(?:proxy-)?authorization[ \t]*:[^\r\n]+/gi;
@@ -116,44 +114,16 @@ function redactQuotedSecrets(text: string): string {
   return chunks.join('');
 }
 
-function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
-  if (encodedAt) return /\p{L}/u.test(domain);
-  const lower = domain.toLowerCase();
-  if (lower === 'localhost') return true;
-  const lastDot = domain.lastIndexOf('.');
-  if (lastDot <= 0) return false;
-  const tld = domain.slice(lastDot + 1);
-  // Require a letter-only 2+ char TLD (or `localhost`) for literal `@` so SHA-256 releases like
-  // `cloud-agent-wrapper@<hex>` and semver prereleases like `web@2.0.0-beta.1` stay intact.
-  return /^\p{L}{2,}$/u.test(tld);
-}
-
-/**
- * Redacts email-shaped substrings (real domains only, per `isRealEmailDomain`) to `[email]`.
- * Semver/SHA release identifiers containing `@` keep their shape. Shared with the audit preview
- * redaction in `./routes` so an email-shaped release version never lands verbatim in an audit row.
- */
-export function redactEmailAddresses(value: string): string {
-  return value.replace(Email, address => {
-    const at = address.indexOf('@');
-    const encodedAt = at === -1;
-    const domain = address.slice(encodedAt ? address.lastIndexOf('%40') + 3 : at + 1);
-    return isRealEmailDomain(domain, encodedAt) ? '[email]' : address;
-  });
-}
-
 const Text = z
   .string()
   .transform(value =>
-    redactEmailAddresses(
-      redactSensitive(
-        redactQuotedSecrets(
-          redactSensitive(
-            value
-              .replace(CookieHeader, '[secret]')
-              .replace(CredentialHeader, '[secret]')
-              .replace(AuthorizationHeader, 'Authorization: [secret]')
-          )
+    redactSensitive(
+      redactQuotedSecrets(
+        redactSensitive(
+          value
+            .replace(CookieHeader, '[secret]')
+            .replace(CredentialHeader, '[secret]')
+            .replace(AuthorizationHeader, 'Authorization: [secret]')
         )
       )
     )

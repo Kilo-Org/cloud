@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
+import { readBoundedBody } from '@kilocode/worker-utils';
 
 /**
  * Client ID Metadata Documents (design 5.9; MCP 2026-07-28 client registration,
@@ -274,37 +275,26 @@ export function cacheSecondsOf(cacheControl: string | null): number {
   );
 }
 
-/** The body's bytes, or null once it passes `maxBytes`; the stream is cancelled at the limit. */
-async function boundedBytes(response: Response, maxBytes: number): Promise<Uint8Array | null> {
+/**
+ * The body's bytes, or null once it passes `maxBytes`; the stream is cancelled at the limit.
+ * A failed, aborted or timed-out read throws, so the caller answers it as unavailable; only
+ * an overflow is null (a refused, too-large document).
+ */
+async function boundedBytes(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal
+): Promise<Uint8Array | null> {
   const declared = response.headers.get('Content-Length');
   if (declared !== null && Number(declared) > maxBytes) {
     await response.body?.cancel();
     return null;
   }
   if (response.body === null) return new Uint8Array(0);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    // The platform types a body chunk as `any`; a fetch body yields bytes, checked here.
-    const read: ReadableStreamReadResult<unknown> = await reader.read();
-    if (read.done) break;
-    const { value } = read;
-    if (!(value instanceof Uint8Array)) throw new TypeError('a body chunk is not bytes');
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
+  const result = await readBoundedBody(response.body, maxBytes, { signal });
+  if (result.ok) return result.bytes;
+  if (result.reason === 'too_large') return null;
+  throw new TypeError('a metadata body read failed');
 }
 
 function isJsonContentType(value: string | null): boolean {
@@ -358,7 +348,7 @@ export async function fetchClientMetadata(
   }
   let bytes: Uint8Array | null;
   try {
-    bytes = await boundedBytes(response, CLIENT_METADATA_MAX_BYTES);
+    bytes = await boundedBytes(response, CLIENT_METADATA_MAX_BYTES, signal);
   } catch {
     // A body read that fails before the timeout is a transport failure like a connect failure: a
     // retry can succeed, so it is never cached as a refused document.

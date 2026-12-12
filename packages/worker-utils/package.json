@@ -102,6 +102,8 @@
     "./github-authorization": "./src/github-authorization.ts",
     "./pr-observations": "./src/pr-observations.ts",
     "./bounded-stream-reader": "./src/bounded-stream-reader.ts",
+    "./postgres-scram": "./src/postgres-scram.ts",
+    "./serve-favicon": "./src/serve-favicon.ts",
     "./usage-id": "./src/usage-id.ts",
     "./usage-writer-client": "./src/usage-writer-client.ts",
     "./vercel-execution-region": "./src/vercel-execution-region.ts",

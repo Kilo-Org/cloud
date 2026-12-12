@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UTS_STAFF_AUTHORIZATION_HEADER } from './browser-sessions';
 import { SourceVersionSchema, SubjectSchema } from './subjects';
 
 /**
@@ -27,7 +28,7 @@ export const UTS_RECOVERY_CLEAR_SCOPE = 'uts:recovery.clear';
  * the same header the emergency signing-key removal reads: one operator credential serves both
  * staff routes.
  */
-export const UTS_RECOVERY_STAFF_TOKEN_HEADER = 'X-Uts-Staff-Authorization';
+export const UTS_RECOVERY_STAFF_TOKEN_HEADER = UTS_STAFF_AUTHORIZATION_HEADER;
 
 /**
  * The clear request: the account whose quarantine the operator lifts, and the app's authority

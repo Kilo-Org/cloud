@@ -115,6 +115,9 @@ describe('redactSensitive', () => {
     ['client 203.0.113.7 connected', 'client [ip] connected'],
     ['from 2001:db8:85a3::8a2e:370:7334 ok', 'from [ip] ok'],
     ['fe80::1', '[ip]'],
+    ['contact reader@example.test now', 'contact [email] now'],
+    ['élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local', '[email] [email] [email] [email]'],
+    ['release app@1.2.3 and web@2.0.0-beta.1 stay', 'release app@1.2.3 and web@2.0.0-beta.1 stay'],
   ])('redacts %s', (input, expected) => {
     expect(redactSensitive(input)).toBe(expected);
   });

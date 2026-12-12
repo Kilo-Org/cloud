@@ -24,7 +24,7 @@ import {
   type LiveRole,
   type LiveTicket,
 } from './ticket';
-import { isOpaqueUtsTicket } from './uts-ticket';
+import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 
 const SECRET = 'synthetic-live-ticket-signing-key-0123456789';
 const USER = 'usr-ticket-owner';
@@ -369,7 +369,11 @@ describe('UTS one-use live tickets', () => {
   };
 
   function redeemer(status: string, redemption?: Record<string, unknown>) {
-    return { redeem: vi.fn(async () => ({ status, redemption })) };
+    return {
+      redeem: vi.fn(async () =>
+        redemption === undefined ? { status } : { status, redemption }
+      ),
+    };
   }
 
   function redeemed(resource: string, overrides: Record<string, unknown> = {}) {
@@ -385,10 +389,10 @@ describe('UTS one-use live tickets', () => {
   }
 
   it('recognises only a 32-byte opaque credential as a UTS ticket', () => {
-    expect(isOpaqueUtsTicket(OPAQUE)).toBe(true);
-    expect(isOpaqueUtsTicket(`${OPAQUE}A`)).toBe(false);
-    expect(isOpaqueUtsTicket('a.b.c')).toBe(false);
-    expect(isOpaqueUtsTicket(`kilo_pat_${'A'.repeat(49)}`)).toBe(false);
+    expect(isUtsTicket(OPAQUE)).toBe(true);
+    expect(isUtsTicket(`${OPAQUE}A`)).toBe(false);
+    expect(isUtsTicket('a.b.c')).toBe(false);
+    expect(isUtsTicket(`kilo_pat_${'A'.repeat(49)}`)).toBe(false);
   });
 
   it('binds a relay redemption to the exact session, role and device grant', async () => {

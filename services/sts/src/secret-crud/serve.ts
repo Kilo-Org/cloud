@@ -54,6 +54,7 @@ import {
   sha256Hex,
   valueReferencesSecret,
 } from './gates';
+import { plainCopy } from '../rpc';
 import { approverRefusal, type StaffIdentity } from './staff-token';
 import { toView } from './state';
 import type { SecretCrudAuditRecord } from '../audit/events';
@@ -146,6 +147,44 @@ export type SecretCrudDeps = {
   includeRejectedBy?: boolean;
   now?: () => number;
 };
+
+/**
+ * One ledger call with its workerd RPC result disposed: the returned copy is plain data, so no
+ * caller keeps the callee's RPC context open. A `void` answer carries no disposer.
+ */
+async function plainObjectCall<T extends object | null>(pending: Promise<T>): Promise<T> {
+  return plainCopy(await pending);
+}
+
+async function plainOptionalCall<T extends object>(
+  pending: Promise<T | void>
+): Promise<T | void> {
+  const result = await pending;
+  return result === undefined ? result : plainCopy(result);
+}
+
+/** Every ledger method with its RPC result disposed exactly once, at settlement. */
+function disposingLedger(ledger: SecretCrudLedger): SecretCrudLedger {
+  return {
+    submit: params => plainObjectCall(ledger.submit(params)),
+    list: params => plainObjectCall(ledger.list(params)),
+    issueChallenge: params => plainObjectCall(ledger.issueChallenge(params)),
+    approve: params => plainObjectCall(ledger.approve(params)),
+    reject: params => plainObjectCall(ledger.reject(params)),
+    openSlot: params => plainObjectCall(ledger.openSlot(params)),
+    consumeSlot: params => plainObjectCall(ledger.consumeSlot(params)),
+    claimDelete: params => plainObjectCall(ledger.claimDelete(params)),
+    stillEntitled: params => plainObjectCall(ledger.stillEntitled(params)),
+    releaseDeleteClaim: params => plainOptionalCall(ledger.releaseDeleteClaim(params)),
+    releaseExecution: params => plainObjectCall(ledger.releaseExecution(params)),
+    target: params => plainObjectCall(ledger.target(params)),
+    markExecuted: params => plainObjectCall(ledger.markExecuted(params)),
+    markFailed: params => plainObjectCall(ledger.markFailed(params)),
+    recordAudit: (record, reportRefusal) =>
+      plainOptionalCall(ledger.recordAudit(record, reportRefusal)),
+    authorizeDev: params => plainObjectCall(ledger.authorizeDev(params)),
+  };
+}
 
 const DEV_ENVIRONMENT_SLUG = 'dev';
 /**
@@ -510,12 +549,26 @@ export async function serveSecretCrud(
   // The one parse: routing and both audit passes below share this validated result.
   const parsedBody = parseRouteBody(path, body);
   const validated = parsedBody.result.success ? parsedBody.result.data : null;
-  const auditCtx: ServeAuditContext = { devAttempted: false, ledger: deps.ledger };
-  const result = await serveSecretCrudRoutes(parsedBody, staff, deps, auditCtx);
-  const auditRefusal = await auditServeOutcome(path, validated, staff, deps, result, auditCtx);
+  const ledgerDeps: SecretCrudDeps = {
+    ...deps,
+    ledger: disposingLedger(deps.ledger),
+    ...(deps.freshLedger === undefined
+      ? {}
+      : { freshLedger: () => disposingLedger(deps.freshLedger()) }),
+  };
+  const auditCtx: ServeAuditContext = { devAttempted: false, ledger: ledgerDeps.ledger };
+  const result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
+  const auditRefusal = await auditServeOutcome(
+    path,
+    validated,
+    staff,
+    ledgerDeps,
+    result,
+    auditCtx
+  );
   if (auditRefusal === undefined) return result;
   const denied = refused(auditRefusal.reason);
-  await auditServeOutcome(path, validated, staff, deps, denied, auditCtx);
+  await auditServeOutcome(path, validated, staff, ledgerDeps, denied, auditCtx);
   return denied;
 }
 

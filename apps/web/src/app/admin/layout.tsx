@@ -27,7 +27,11 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     if (auth.stepUp) {
       return (
         <main id="main-content" tabIndex={-1}>
-          <AdminStepUpInterstitial requirement={{ code: auth.stepUp.code }} variant="page" />
+          <AdminStepUpInterstitial
+            requirement={{ code: auth.stepUp.code }}
+            variant="page"
+            expectedUserId={auth.stepUpUserId}
+          />
         </main>
       );
     }

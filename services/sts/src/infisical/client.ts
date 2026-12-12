@@ -1,3 +1,4 @@
+import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { isMintingFolder } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
@@ -169,36 +170,16 @@ async function readCappedJson(response: Response, limit: number): Promise<unknow
     await response.body?.cancel();
     return null;
   }
-  // The Workers lib types `body` as an unparameterized stream; the bytes are what we read.
-  const body = response.body as ReadableStream<Uint8Array> | null;
-  const reader = body?.getReader();
-  if (reader === undefined) return null;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel().catch(() => undefined);
-        return null;
-      }
-      chunks.push(value);
-    }
-  } catch {
+  if (response.body === null) return null;
+  const read = await readBoundedBody(response.body, limit);
+  if (!read.ok) {
+    if (read.reason === 'too_large') return null;
     // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
     // their execution claim from this typed error instead of hanging.
     throw new ManagerUnreachableError('manager response stream failed', null);
   }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
   try {
-    return JSON.parse(new TextDecoder().decode(bytes));
+    return JSON.parse(new TextDecoder().decode(read.bytes));
   } catch {
     return null;
   }

@@ -31,8 +31,10 @@ const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 // Mirrors `INTERNAL_READ_PROXY_KNOWN_SERVICES` in `packages/sts-contracts`.
-const SUPPORTED_SERVICES = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'];
-const TOKEN_PATTERN = new RegExp(`^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`);
+export const SUPPORTED_SERVICES = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'];
+export const TOKEN_PATTERN = new RegExp(
+  `^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
+);
 
 export function validateService(service) {
   if (!SUPPORTED_SERVICES.includes(service)) {
@@ -490,6 +492,15 @@ export async function readQueryText(opts, usage) {
   return text;
 }
 
+function nonemptyText(value) {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function positiveRetrySeconds(value) {
+  const seconds = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
 /**
  * Sends authenticated POSTs for one command: the token is the command's own service token, and
  * every request is bounded by the command's client timeout.
@@ -508,11 +519,22 @@ function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      const body = await res.json().catch(() => ({ status: 'invalid_response' }));
-      if (!res.ok || body.status !== 'ok') {
-        const detail = body.message || body.reason || body.status || `HTTP ${res.status}`;
+      const json = await res.json().catch(() => ({ status: 'invalid_response' }));
+      const body = json !== null && typeof json === 'object' && !Array.isArray(json) ? json : null;
+      if (!res.ok || body?.status !== 'ok') {
+        const detail =
+          nonemptyText(body?.message) ??
+          nonemptyText(body?.reason) ??
+          nonemptyText(body?.status) ??
+          `HTTP ${res.status}`;
+        const retryAfterSeconds =
+          res.status === 429 || res.status === 503
+            ? positiveRetrySeconds(body?.retryAfterSeconds) ??
+              positiveRetrySeconds(res.headers.get('retry-after'))
+            : null;
+        const retry = retryAfterSeconds === null ? '' : ` (retry after ${retryAfterSeconds}s)`;
         // The detail is server-controlled: strip escapes so it cannot drive the terminal.
-        throw new Error(`Request failed (${res.status}): ${sanitizeTerminalText(String(detail))}`);
+        throw new Error(`Request failed (${res.status}): ${sanitizeTerminalText(detail)}${retry}`);
       }
       return body;
     },

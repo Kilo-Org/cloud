@@ -69,6 +69,22 @@ describe('createWorkerServiceTokens', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([null, undefined, 'garbage'])(
+    'classifies a %s binding answer as malformed, never a raw TypeError',
+    async answer => {
+      const mintTokens = vi.fn(async () => answer as MintResult);
+      const tokens = createWorkerServiceTokens({ mintTokens });
+
+      const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+      expect(error).toBeInstanceOf(ServiceTokenError);
+      expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
+      expect((error as ServiceTokenError).cause).toMatchObject({
+        name: 'StsTransportError',
+        code: 'malformed_response',
+      });
+    }
+  );
+
   it('reuses one client for one binding and keeps separate bindings apart', () => {
     const binding = { mintTokens: vi.fn(async (request: MintRequest) => issued(request)) };
     const first = workerServiceTokensFor(binding);
@@ -446,6 +462,25 @@ describe('failure codes', () => {
       code: 'upstream_unavailable',
       status: 503,
       retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies a 408 answer whose body breaks the contract as a timeout', async () => {
+    const tokens = http(
+      (async () =>
+        new Response('upstream proxy error', {
+          status: 408,
+        })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'StsTransportError',
+      code: 'timeout',
+      status: 408,
     });
   });
 

@@ -133,6 +133,20 @@ test('an unknown binding fails closed and gives an unavailable status without le
   expect(mockGetServerSession).not.toHaveBeenCalled();
 });
 
+test('stale authority cookies are signed out, not a retry', async () => {
+  mockHeaders.mockResolvedValue(
+    new Headers({
+      cookie:
+        'kilo-web-authority-00000000-0000-4000-8000-000000000001=fixture; ' +
+        'kilo-web-binding-synthetic=fixture',
+    })
+  );
+  mockReadBrowserAuthority.mockResolvedValue({ kind: 'stale' });
+  expect(await server.getUserFromSession()).toBeNull();
+  expect(await server.getBrowserSessionState()).toEqual({ status: 'signed_out' });
+  expect(mockGetServerSession).not.toHaveBeenCalled();
+});
+
 test('a never-established untagged browser keeps the switch-off legacy read', async () => {
   resetReportWindowsForTest();
   resetRetiredNextAuthCookieReportForTest();

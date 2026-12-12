@@ -150,6 +150,7 @@ export async function POST(request: Request): Promise<Response> {
     const current = await readBrowserAuthority(cookieHeader, secure);
     if (
       current.kind === 'unavailable' ||
+      current.kind === 'stale' ||
       current.kind === 'unbound' ||
       current.kind === 'initial' ||
       current.authority.binding_hash !== originalBinding
@@ -168,7 +169,7 @@ export async function POST(request: Request): Promise<Response> {
     if (deleted !== null) return ended(deleted);
     if (expired) return refused();
     if (selected.kind === 'unavailable') return retry();
-    if (selected.kind === 'unbound' || selected.kind === 'initial') {
+    if (selected.kind === 'unbound' || selected.kind === 'initial' || selected.kind === 'stale') {
       if (body.data.action !== 'prepare' || tagged) return refused();
       const rollback = scoped && browserSessionSetup() === null;
       if (rollback && selected.kind !== 'initial') return refused();

@@ -149,7 +149,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     // An unbound browser mints its binding row and cookie here and starts the flow in the same
     // request: the admitted arrival already carries the app origin, so no second hop is needed.
     let authority: BrowserAuthority;
-    if (selected.kind === 'unbound') {
+    if (selected.kind === 'unbound' || selected.kind === 'stale') {
       const created = await createBrowserBindingWithAuthority(secure);
       authority = created.authority;
       expiryCookies = [...expiryCookies, created.cookie];

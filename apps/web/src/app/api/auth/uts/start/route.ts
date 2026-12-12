@@ -279,10 +279,11 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     // the cookie is emitted only after that insert succeeds. Every other arrival keeps its
     // existing authority row and the locked continuation path.
     // The reauth guard above already refused any `reauth.length > 0` arrival when not `current`,
-    // so `selected.kind === 'unbound'` is always a fresh non-reauth sign-in.
-    const freshBinding = selected.kind === 'unbound';
+    // so an unbound or stale `selected` is always a fresh non-reauth sign-in. A stale set names
+    // no session and its presented cookies are expired above, so it is replaced here.
+    const freshBinding = selected.kind === 'unbound' || selected.kind === 'stale';
     const authority: BrowserAuthority | undefined =
-      selected.kind !== 'unbound' && selected.kind !== 'unavailable'
+      selected.kind !== 'unbound' && selected.kind !== 'stale' && selected.kind !== 'unavailable'
         ? selected.authority
         : undefined;
     const missingCredential = selected.kind === 'missing_credential';

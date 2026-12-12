@@ -301,11 +301,13 @@ describe('initial binding after issuer rollback', () => {
     const binding = firstPair(await createBrowserBinding(false));
     const other = firstPair(await createBrowserBinding(false));
     const scoped = await signIn(user.id);
-    for (const [candidate, endStatus] of [
-      [`${binding}; ${other}`, 503],
-      [`${binding}x`, 503],
-      [`${scoped.binding}`, 409],
-      [scoped.cookie, 200],
+    const cleared = (pair: string) =>
+      `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+    for (const [candidate, endStatus, expectedCookies] of [
+      [`${binding}; ${other}`, 409, [cleared(binding), cleared(other)]],
+      [`${binding}x`, 503, []],
+      [`${scoped.binding}`, 409, []],
+      [scoped.cookie, 200, []],
     ] as const) {
       const cookie = `${candidate}; ${legacy}`;
       const refused = await rollbackAction('revoke', cookie);
@@ -314,7 +316,7 @@ describe('initial binding after issuer rollback', () => {
       const preparation = await rollbackAction('end', cookie);
       expect(preparation.status).toBe(endStatus);
       if (endStatus === 200) expect(await preparation.json()).toMatchObject({ status: 'prepared' });
-      expect(preparation.headers.getSetCookie()).toEqual([]);
+      expect(preparation.headers.getSetCookie()).toEqual(expectedCookies);
       expect((await readWebSessionPepper(user.id)) === oldPepper).toBe(true);
     }
   });
@@ -357,6 +359,24 @@ describe('UTS browser session routes', () => {
     const cookies = fresh.headers.getSetCookie().map(firstPair);
     expect(cookies.some(pair => pair.startsWith('kilo-web-binding-'))).toBe(true);
     expect(cookies.some(pair => pair.startsWith('kilo-web-tx-'))).toBe(true);
+  });
+
+  test('start replaces competing unused bindings instead of answering a retry', async () => {
+    const first = firstPair(await createBrowserBinding(false));
+    const second = firstPair(await createBrowserBinding(false));
+    const cookie = `${first}; ${second}`;
+    const response = await start(navigation(`${APP}/api/auth/uts/start`, { cookie }));
+    expect(response.status).toBe(303);
+    const setCookies = response.headers.getSetCookie();
+    const expire = (pair: string) =>
+      `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+    expect(setCookies).toEqual(expect.arrayContaining([expire(first), expire(second)]));
+    const fresh = setCookies
+      .map(firstPair)
+      .filter(pair => pair.startsWith('kilo-web-binding-') && !pair.endsWith('='));
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(first);
+    expect(fresh[0]).not.toBe(second);
   });
 
   test('start redirects to the UTS authorization endpoint with the fixed callback', async () => {

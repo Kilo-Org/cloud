@@ -101,7 +101,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (
       selected.kind === 'unbound' ||
       selected.kind === 'missing_credential' ||
-      selected.kind === 'recoverable'
+      selected.kind === 'recoverable' ||
+      selected.kind === 'stale'
     ) {
       return refused(409, 'fresh_sign_in_required');
     }

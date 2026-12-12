@@ -13,6 +13,10 @@ import {
 } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  REPORT_WINDOW_MS,
+  resetReportWindowsForTest,
+} from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import {
   cleanupExpiredBrowserAuthorityRows,
   consumeBrowserContinuation,
   deleteUserBrowserAuthorities,
@@ -24,6 +28,7 @@ import {
   readBrowserAuthority,
   recoverBrowserAuthority,
   replaceOAuthStartWithVerification,
+  resetBrowserAuthorityReportForTest,
   restoreBrowserContinuation,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
@@ -53,6 +58,8 @@ beforeEach(() => {
   now = Date.parse('2026-01-01T12:00:00Z');
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   jest.clearAllMocks();
+  resetReportWindowsForTest();
+  resetBrowserAuthorityReportForTest();
   mockInsert.mockReset().mockResolvedValue(undefined);
   mockLimit.mockReset();
   mockReturning.mockReset();
@@ -305,7 +312,7 @@ describe('scoped browser binding publication', () => {
 });
 
 describe('scoped browser binding selection', () => {
-  test('two unused candidates fail closed without writes, then their cookie expiry permits a fresh start', async () => {
+  test('two unused candidates are signed out and cleared, then their cookie expiry permits a fresh start', async () => {
     const a = await bootstrap();
     const b = await bootstrap();
     const jar: Jar = new Map();
@@ -318,9 +325,14 @@ describe('scoped browser binding selection', () => {
     expect(hasBrowserBinding(before)).toBe(true);
     expect(hasScopedBrowserAuthority(before)).toBe(false);
     mockLimit.mockResolvedValueOnce([b.row, a.row]);
-    expect(await readBrowserAuthority(`${LEGACY}; ${before}`, true)).toEqual({
-      kind: 'unavailable',
-    });
+    const stale = await readBrowserAuthority(`${LEGACY}; ${before}`, true);
+    expect(stale).toEqual({ kind: 'stale' });
+    const names = [responsePair(a.result), responsePair(b.result)].map(pair =>
+      pair.slice(0, pair.indexOf('='))
+    );
+    expect(staleBrowserAuthorityCookies(stale, `${LEGACY}; ${before}`, true)).toEqual(
+      names.map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`)
+    );
     expect(cookieHeader(jar)).toBe(before);
     expect(mockInsert).toHaveBeenCalledTimes(2);
     expect(mockUpdate).not.toHaveBeenCalled();
@@ -335,6 +347,78 @@ describe('scoped browser binding selection', () => {
     expect(await readBrowserAuthority(cookieHeader(jar), true)).toEqual({
       kind: 'initial',
       authority: fresh.row,
+    });
+  });
+
+  test('a publication in flight still answers retry while unused candidates compete', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const header = `${responsePair(a.result)}; ${responsePair(b.result)}`;
+    mockLimit.mockResolvedValueOnce([
+      {
+        ...a.row,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: new Date(now + 60_000).toISOString(),
+      },
+      b.row,
+    ]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+  });
+
+  test('a past binding deadline is signed out, not a retry', async () => {
+    const initial = await bootstrap();
+    now += INITIAL_TTL + 1000;
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(responsePair(initial.result), true)).toEqual({
+      kind: 'stale',
+    });
+
+    const live = await bootstrap();
+    const published = await publish(live.row, OLD_GENERATION, responsePair(live.result));
+    const expiredBinding = {
+      ...published.row,
+      binding_expires_at: new Date(now - 1000).toISOString(),
+    };
+    mockLimit.mockResolvedValueOnce([expiredBinding]);
+    expect(
+      await readBrowserAuthority(
+        `${responsePair(live.result)}; ${responsePair(published.result)}`,
+        true
+      )
+    ).toEqual({ kind: 'stale' });
+  });
+
+  test('a bounded diagnostic names the reason and no cookie, user or session value', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const initial = await bootstrap();
+    const header = responsePair(initial.result);
+    now += INITIAL_TTL + 1000;
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0]?.[0]);
+    expect(JSON.parse(line)).toEqual({
+      event: 'browser_authority_unreadable',
+      outcome: 'stale',
+      reason: 'expired_binding',
+      count: 1,
+    });
+    expect(line).not.toContain(initial.row.binding_hash);
+    expect(line).not.toContain(initial.row.generation);
+    expect(line).not.toContain(header.slice(header.indexOf('=') + 1));
+
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    now += REPORT_WINDOW_MS;
+    mockLimit.mockResolvedValueOnce([initial.row]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(warn.mock.calls[1]?.[0]))).toMatchObject({
+      reason: 'expired_binding',
+      count: 2,
     });
   });
 
@@ -397,7 +481,7 @@ describe('scoped browser binding selection', () => {
     const valid = responsePair(live.result);
     const header = `${binding}; ${valid}; ${LEGACY}`;
     mockLimit.mockResolvedValueOnce([]);
-    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'stale' });
     mockLimit.mockRejectedValueOnce(new Error('unavailable test primary'));
     expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
     mockLimit.mockResolvedValueOnce([live.row]);

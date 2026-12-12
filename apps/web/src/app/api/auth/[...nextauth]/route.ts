@@ -386,7 +386,8 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
         selected === null ||
         selected.kind === 'initial' ||
         selected.kind === 'ended' ||
-        selected.kind === 'unbound'
+        selected.kind === 'unbound' ||
+        selected.kind === 'stale'
       ) {
         response =
           request.method === 'GET'

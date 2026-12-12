@@ -1520,14 +1520,14 @@ describe('WorkOS SSO', () => {
       freshSso: authorityFixture.sso,
       orgs: authorityFixture.orgs,
     });
-    expect(await live.ssoConnectionCard(liveConnection)).toMatchObject({
+    expect(await ssoConnectionCard(authorityFixture.sso, liveConnection)).toMatchObject({
       organizationId: workosOrganization,
       domains: [firstDomain],
     });
     authorityFixture.domain(organization, secondDomain);
     // A sync added a verified domain. The confirmation POST re-renders the card for what Web
     // answers now, and the start refuses the stale confirmation instead of starting WorkOS.
-    expect(await live.ssoConnectionCard(liveConnection)).toMatchObject({
+    expect(await ssoConnectionCard(authorityFixture.sso, liveConnection)).toMatchObject({
       domains: [firstDomain, secondDomain].sort(),
     });
     const stateHash = sha256(token());

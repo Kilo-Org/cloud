@@ -37,8 +37,8 @@ type Phase =
 /**
  * One of the 8 key-set shards (design 5.7), named `<environment>:keyset:<0-7>`, in the `eu`
  * jurisdiction with the western-Europe hint. Each `SignerKeys` isolate asks one shard, so the 16
- * signer objects and the 2 feed objects see at most 8 reads per 2 seconds, whatever the number of
- * feed isolates (design 3). The shard keeps the 2-second combined copy in memory and every
+ * signer objects and the 2 feed objects see at most 8 reads per 5 seconds, whatever the number of
+ * feed isolates (design 3). The shard keeps the 5-second combined copy in memory and every
  * object's held keys in memory and in its storage, the signers under `held-keys` and the feed
  * objects under `held-feed-keys`: a restarted shard, which a deploy or an eviction causes, still
  * answers a failing object's last good keys until 24 hours after the read they came from, so a
@@ -85,6 +85,14 @@ export class UtsKeySetDO extends DurableObject<Env> {
             console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_feed_keys_invalid' }));
           }
         }
+        // Baseline at the persisted keys' earliest read time, never now, so this instance does
+        // not rewrite identical unchanged records; a read that refreshes a read time still stores.
+        const persisted = [...cache.held.signers, ...cache.held.feeds].flatMap(entry =>
+          entry === null ? [] : [entry.readAt]
+        );
+        if (persisted.length > 0) {
+          cache.stored = { held: cache.held, at: Math.min(...persisted), baseline: true };
+        }
       })
       .catch((error: unknown) => {
         console.error(
@@ -93,7 +101,7 @@ export class UtsKeySetDO extends DurableObject<Env> {
       });
   }
 
-  /** Every signer's keys: the shard's copy while under 2 seconds old, else a new read. */
+  /** Every signer's keys: the shard's copy while under 5 seconds old, else a new read. */
   async signerKeys(): Promise<KeySetShardResult> {
     const phase = this.#phase;
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
@@ -101,10 +109,14 @@ export class UtsKeySetDO extends DurableObject<Env> {
       phase.logged = true;
       this.ctx.waitUntil(this.#logStarted(phase.shard));
     }
+    // Awaited above: `signerKeysAnswer` polls/awaits the fresh read, so `cache.held` is current
+    // before the off-path store below runs.
     const answer = await signerKeysAnswer(phase.cache, startedAt =>
       readSignerObjects(this.env, this.#config, startedAt)
     );
-    await this.#storeHeld(phase.cache);
+    // Off the response path; `#storeHeld` sets its dedup mark before its first await, so
+    // concurrent calls still write the same held keys at most once.
+    this.ctx.waitUntil(this.#storeHeld(phase.cache).catch(() => undefined));
     return { status: 'ok', answer };
   }
 

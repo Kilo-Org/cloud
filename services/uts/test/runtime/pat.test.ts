@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { createSecret, secretHash } from '../../src/pat/format';
+import { INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET } from '../../src/pat/http';
 import { hexOfHash } from '../pat-format-support';
 import {
   PAT_LOOKUP_DEADLINE_MS,
@@ -12,6 +13,7 @@ import {
   identityStorePatLookup,
   lookupLimiter,
   lookupPatHash,
+  patTargetKey,
 } from '../../src/pat/lookup';
 import { storeFailure } from './oauth-support';
 import { config, env } from './test-env';
@@ -70,6 +72,50 @@ describe('the PAT lookup', () => {
         status: 'not_found',
       });
     }
+  });
+
+  it('does not coalesce concurrent lookups of one hash for different targets', async () => {
+    // INFERENCE_TARGET and SANDBOX_V1_PAT_TARGET filter the same hash differently: sharing one
+    // slot would let the inference answer resolve (or refuse) a sandbox lookup.
+    const inferenceKey = patTargetKey(INFERENCE_TARGET);
+    const sandboxKey = patTargetKey(SANDBOX_V1_PAT_TARGET);
+    expect(inferenceKey).not.toBe(sandboxKey);
+    const limiter = lookupLimiter();
+    const hash = await hashOf(createSecret('pat'));
+    const inference = row();
+    const { promise: gate, resolve } = Promise.withResolvers<void>();
+    let inferenceCalls = 0;
+    let sandboxCalls = 0;
+    const first = lookupPatHash(
+      hash,
+      async () => {
+        inferenceCalls += 1;
+        await gate;
+        return inference;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      inferenceKey
+    );
+    const second = lookupPatHash(
+      hash,
+      async () => {
+        sandboxCalls += 1;
+        await gate;
+        return null;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      sandboxKey
+    );
+    resolve();
+    const [inferenceAnswer, sandboxAnswer] = await Promise.all([first, second]);
+    expect(inferenceCalls).toBe(1);
+    expect(sandboxCalls).toBe(1);
+    expect(inferenceAnswer.status).toBe('found');
+    expect(sandboxAnswer).toEqual({ status: 'not_found' });
   });
 
   it('answers unavailable when the identity store fails, whatever the failure', async () => {

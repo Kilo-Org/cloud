@@ -1,5 +1,5 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { maintainAttestationRows } from '../attest/statements';
@@ -34,49 +34,58 @@ export const AuditEventRowSchema = z.strictObject({
  * transaction id at or above that horizon, so no later row can sort before a row this read
  * returned. A repeated read past the same watermark therefore starts with the same rows.
  */
-function relayRead(shard: number | SQL, limit: number | SQL) {
-  return sql`SELECT watermark.last_seq AS watermark_seq, event.*
-  FROM ${auditRelayWatermarks} AS watermark
-  CROSS JOIN LATERAL (
-    SELECT candidate.*
-    FROM ${auditEvents} AS candidate
-    WHERE candidate.shard = watermark.shard
-      AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
-      AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
-    ORDER BY candidate.txid, candidate.id
-    LIMIT ${limit}
-  ) AS event
-  WHERE watermark.shard = ${shard}
-  ORDER BY event.txid, event.id`;
-}
-
-export const RELAY_READ = new PgDialect().sqlToQuery(relayRead(sql.raw('$1'), sql.raw('$2'))).sql;
-
 /**
- * Whether any committed row of the shard stands past its watermark, rows held back behind the
- * oldest open transaction included. The relay's read returns none of those; an empty read asks
- * this so the shard can keep its fast interval while a row waits instead of backing off. It is one
- * index probe per partition that stops at the first row, the shape `UNRELAYED_AGE` uses, and it
- * answers one row even when the watermark row is missing.
+ * The relay's read for one shard plus the waiting probe in one statement: the probe runs only
+ * in the `CASE` branch where no eligible row came back, so an idle alarm costs one round trip
+ * instead of two. The anchor keeps one row (with null event columns) when nothing is eligible.
+ * `RELAY_READ` below is this exact statement with `$1`/`$2` placeholders, so the plan tests
+ * (`test/db/audit-maintenance.test.ts`, `test/db/privileges.test.ts`) exercise the SQL
+ * production executes, not a copy of it.
  */
-function unrelayedExists(shard: number | SQL) {
-  return sql`SELECT EXISTS (
-    SELECT 1
-    FROM ${auditRelayWatermarks} AS watermark
+function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {
+  return sql`
+  WITH watermark AS (
+    SELECT * FROM ${auditRelayWatermarks} WHERE shard = ${shard}
+  ),
+  eligible AS (
+    SELECT event.*
+    FROM watermark
     CROSS JOIN LATERAL (
-      SELECT 1
+      SELECT candidate.*
       FROM ${auditEvents} AS candidate
       WHERE candidate.shard = watermark.shard
         AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
+        AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
+      ORDER BY candidate.txid, candidate.id
+      LIMIT ${limit}
+    ) AS event
+  )
+  SELECT watermark.last_seq AS watermark_seq, event.*,
+    CASE WHEN event.id IS NOT NULL THEN false
+    ELSE (
+      SELECT waiting_candidate.id
+      FROM ${auditEvents} AS waiting_candidate
+      WHERE waiting_candidate.shard = watermark.shard
+        AND (waiting_candidate.txid, waiting_candidate.id) > (watermark.last_txid, watermark.last_id)
+      ORDER BY waiting_candidate.txid, waiting_candidate.id
       LIMIT 1
-    ) AS waiting
-    WHERE watermark.shard = ${shard}
-  ) AS waiting`;
+    ) IS NOT NULL
+    END AS waiting_behind_horizon
+  FROM watermark
+  LEFT JOIN eligible AS event ON true
+  ORDER BY event.txid, event.id`;
 }
 
-const WaitingSchema = z.strictObject({ waiting: z.boolean() });
+export const RELAY_READ = new PgDialect().sqlToQuery(
+  relayReadWithWaiting(sql.raw('$1'), sql.raw('$2'))
+).sql;
 
-export const RelayReadRowSchema = AuditEventRowSchema.extend({ watermark_seq: z.bigint() });
+const CombinedWaitingSchema = z.looseObject({ waiting_behind_horizon: z.boolean() });
+
+export const RelayReadRowSchema = AuditEventRowSchema.extend({
+  watermark_seq: z.bigint(),
+  waiting_behind_horizon: z.boolean(),
+});
 
 const DecimalBigint = z
   .string()
@@ -168,19 +177,28 @@ export type PartitionStep = z.output<typeof PartitionStepSchema>;
 export type OAuthStep = z.output<typeof OAuthStepSchema>;
 export type ShardAge = { shard: number; ageSeconds: number };
 
+type AdvanceRow = {
+  current_seq: string | bigint | null;
+  horizon: string | bigint;
+  moved_seq: string | bigint | null;
+};
+
 /** The relay's outbox port over the identity store. */
 export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
   return {
     async read(shard: number, limit: number): Promise<OutboxRead> {
-      const { rows } = await store.drizzle(db => db.execute(relayRead(shard, limit)));
-      const events = rows.map(row => DrizzleRelayReadRowSchema.parse(row));
-      if (events.length === 0) {
-        const waiting = await store.drizzle(db => db.execute(unrelayedExists(shard)));
+      const { rows } = await store.drizzle(db =>
+        db.execute<Record<string, unknown>>(relayReadWithWaiting(shard, limit))
+      );
+      const first = rows[0];
+      if (first === undefined || first.id === null) {
         return {
           status: 'empty',
-          waitingBehindHorizon: WaitingSchema.parse(waiting.rows[0]).waiting,
+          waitingBehindHorizon:
+            first === undefined ? false : CombinedWaitingSchema.parse(first).waiting_behind_horizon,
         };
       }
+      const events = rows.map(row => DrizzleRelayReadRowSchema.parse(row));
       return {
         status: 'rows',
         watermarkSeq: events[0].watermark_seq,
@@ -192,32 +210,39 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       };
     },
     async advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean> {
-      const watermark = auditRelayWatermarks;
-      return store.transaction(async tx => {
-        const [current] = await tx
-          .select({
-            sequence: watermark.lastSeq,
-            horizon: sql`pg_snapshot_xmin(pg_current_snapshot())::text`,
-          })
-          .from(watermark)
-          .where(eq(watermark.shard, shard))
-          .for('update');
-        if (!current) throw invalidWatermark();
-        if (BigInt(current.sequence) !== fromSeq) return false;
-        if (to.txid >= BigInt(z.string().parse(current.horizon))) throw invalidWatermark();
-
-        // The guard trigger also checks the horizon, exact row count and forward tuple
-        // against the row we hold locked, even for direct SQL and older callers.
-        await tx
-          .update(watermark)
-          .set({
-            lastTxid: to.txid.toString(),
-            lastId: to.id.toString(),
-            lastSeq: to.seq.toString(),
-          })
-          .where(eq(watermark.shard, shard));
-        return true;
-      });
+      // One statement inside a bounded transaction replaces the locked read plus update while
+      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the watermark row: `cur` snapshots the
+      // watermark and horizon for classification, and the conditional `UPDATE` rechecks
+      // `last_seq` on the locked row version itself, so a concurrent move still loses the
+      // compare-and-set. The guard trigger also checks the horizon, exact row count and
+      // forward tuple against the row, even for direct SQL and older callers.
+      const { rows } = await store.transaction(tx =>
+        tx.execute<AdvanceRow>(sql`
+        WITH cur AS (
+          SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
+          FROM ${auditRelayWatermarks}
+          WHERE shard = ${shard}
+        ),
+        moved AS (
+          UPDATE ${auditRelayWatermarks} AS watermark
+          SET last_txid = ${to.txid.toString()}::xid8, last_id = ${to.id.toString()}, last_seq = ${to.seq.toString()}
+          WHERE watermark.shard = ${shard}
+            AND watermark.last_seq = ${fromSeq.toString()}
+            AND ${to.txid.toString()}::xid8 < pg_snapshot_xmin(pg_current_snapshot())
+          RETURNING watermark.last_seq
+        )
+        SELECT
+          (SELECT last_seq FROM cur) AS current_seq,
+          (SELECT horizon FROM cur) AS horizon,
+          (SELECT last_seq FROM moved) AS moved_seq
+      `)
+      );
+      const row = rows[0];
+      if (row === undefined || row.current_seq === null) throw invalidWatermark();
+      if (row.moved_seq !== null) return true;
+      if (BigInt(row.current_seq) !== fromSeq) return false;
+      if (to.txid >= BigInt(row.horizon)) throw invalidWatermark();
+      return false;
     },
   };
 }

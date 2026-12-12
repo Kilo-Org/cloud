@@ -67,16 +67,16 @@ export type BearerCheck =
 /**
  * A signer key list the isolate read is reused for this long for a `kid` it holds. A signer
  * publishes its next key long before it signs with it (design 5.7); a `kid` the copy lacks reads
- * again once the copy is 2 seconds old (`ACCESS_TOKEN_KEYS_RECHECK_MS`).
+ * again once the copy is 5 seconds old (`ACCESS_TOKEN_KEYS_RECHECK_MS`).
  */
 export const ACCESS_TOKEN_KEYS_FRESH_MS = 10 * 1000;
 
 /**
  * A `kid` missing from the copy reads the key set again only once the copy is this old, as old as
  * the key-set shard's own copy, so tokens under made-up kids cost at most one Durable Object call
- * per isolate per 2 seconds.
+ * per isolate per 5 seconds.
  */
-export const ACCESS_TOKEN_KEYS_RECHECK_MS = 2 * 1000;
+export const ACCESS_TOKEN_KEYS_RECHECK_MS = 5 * 1000;
 /** Matches `KEY_SET_SHARD_DEADLINE_MS` so an abandoned Workers request cannot leak a read slot. */
 export const ACCESS_TOKEN_KEYS_LEASE_MS = 8 * 1000;
 /**
@@ -125,7 +125,7 @@ export type KeySetRead = () => Promise<SignerKeysRead>;
 /**
  * The key with `kid` from the key-set shard this isolate reads (the shard the `SignerKeys`
  * entrypoint uses), through the isolate's copy: an account request makes a Durable Object call
- * only when the copy is over 10 seconds old, or over 2 seconds old and lacks `kid`. The check runs
+ * only when the copy is over 10 seconds old, or over 5 seconds old and lacks `kid`. The check runs
  * before the token's signature is verified, so without the copy every request with any token
  * under a well-formed kid would cost a call. A failed shard call or a refused shard is
  * `unavailable` and leaves the copy as it was. A `kid` a signer did not answer for is
@@ -262,6 +262,30 @@ type AccessTokenCheck =
   | { status: 'invalid' }
   | { status: 'unavailable' };
 
+/**
+ * Imported signer keys by `${kid}:${x}`, so a verification does not re-import the same JWK on
+ * every request. Only resolved keys are stored (never a promise), bounded to the newest 128
+ * entries; a signing key is public material, so caching it per isolate leaks nothing.
+ */
+const importedKeyCache = new Map<string, CryptoKey>();
+const IMPORTED_KEY_CACHE_MAX = 128;
+
+async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
+  const cacheKey = `${kid}:${jwk.x}`;
+  const cached = importedKeyCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const imported = await importJWK(jwk, 'EdDSA');
+  if (imported instanceof CryptoKey) {
+    if (importedKeyCache.size >= IMPORTED_KEY_CACHE_MAX) {
+      const oldest = importedKeyCache.keys().next();
+      if (!oldest.done) importedKeyCache.delete(oldest.value);
+    }
+    importedKeyCache.set(cacheKey, imported);
+    return imported;
+  }
+  return imported;
+}
+
 export async function verifyUtsAccessToken(
   token: string,
   config: UtsConfig,
@@ -285,7 +309,7 @@ export async function verifyUtsAccessToken(
 
   let payload;
   try {
-    const verified = await jwtVerify(token, await importJWK(found.key, 'EdDSA'), {
+    const verified = await jwtVerify(token, await importKeyCached(kid.data, found.key), {
       algorithms: ['EdDSA'],
       typ: UTS_ACCESS_TOKEN_TYPE,
       issuer: config.endpoints.issuer,

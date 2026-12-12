@@ -17,14 +17,15 @@ import { writeSessionAudit } from './session-audit';
 import { acceptClientAssertion, byteaParameter, subjectNotRevoked } from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
 
+/** The current handle's sign-in facts of a stored browser session, built once for the isolate. */
+const CurrentHandleSessionSchema = z.object({
+  handleAuthTime: z.string(),
+  handleIssuedAt: z.string(),
+  handleAmr: z.array(z.string()).min(1),
+});
+
 export function currentHandleSession(row: typeof browserSessions.$inferSelect): WebSession {
-  const current = z
-    .object({
-      handleAuthTime: z.string(),
-      handleIssuedAt: z.string(),
-      handleAmr: z.array(z.string()).min(1),
-    })
-    .parse(row);
+  const current = CurrentHandleSessionSchema.parse(row);
   return {
     sessionId: row.id,
     subject: row.accountId,

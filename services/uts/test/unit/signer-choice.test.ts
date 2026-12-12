@@ -13,14 +13,14 @@ import type { UtsConfig } from '../../src/env';
 import { signerForGrant } from '../../src/keys/signer-choice';
 
 describe('signerForGrant', () => {
-  it('picks the same signer for the same grant', async () => {
-    expect(await signerForGrant('grant-a')).toBe(await signerForGrant('grant-a'));
+  it('picks the same signer for the same grant', () => {
+    expect(signerForGrant('grant-a')).toBe(signerForGrant('grant-a'));
   });
 
-  it('spreads grants evenly over the 16 signers', async () => {
+  it('spreads grants evenly over the 16 signers', () => {
     const counts = Array.from({ length: UTS_SIGNER_COUNT }, () => 0);
     for (let index = 0; index < 16_000; index += 1) {
-      const signer = await signerForGrant(`grant-${index}`);
+      const signer = signerForGrant(`grant-${index}`);
       expect(signer).toBeGreaterThanOrEqual(0);
       expect(signer).toBeLessThan(UTS_SIGNER_COUNT);
       counts[signer] = (counts[signer] ?? 0) + 1;

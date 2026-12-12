@@ -105,11 +105,13 @@ function servable(issuedAt: number, now: number): boolean {
  * beside it, so an entry in the cache cannot claim a fresher time than its head carries; the
  * signature is the verifier's check.
  */
+const headDecoder = new TextDecoder();
+
 function headClaims(head: string): { issuedAt: number; listHash: string } | null {
   const parts = head.split('.');
   if (parts.length !== 3) return null;
   try {
-    const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[1] ?? '')));
+    const payload: unknown = JSON.parse(headDecoder.decode(decodeBase64Url(parts[1] ?? '')));
     const parsed = FeedHeadPayloadSchema.safeParse(payload);
     return parsed.success ? { issuedAt: parsed.data.iat, listHash: parsed.data.list_hash } : null;
   } catch {
@@ -133,7 +135,11 @@ const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
 const HTTPS_RESULT_MS = 1_000;
 const HTTPS_LIST_SLOTS = 32;
 const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
-const HTTPS_POLL_MS = 20;
+const HTTPS_POLL_MS = 5;
+/** Header a cached head carries so its reader knows when this deployment put it (design 7 key). */
+const HEAD_PUT_AT_HEADER = 'Kilo-Feed-Put-At';
+/** Isolate list cache bounds: at most this many lists, and at most the held-bytes aggregate. */
+const L1_LIST_MAX_ENTRIES = 8;
 const UNAVAILABLE = { status: 'unavailable' } as const;
 const UPSTREAM_BUSY = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 
@@ -149,6 +155,7 @@ type HttpsReadState = {
   lists: Map<string, ReadSlot<ListRead>>;
 };
 let httpsState: HttpsReadState | undefined;
+let rpcState: HttpsReadState | undefined;
 
 function httpsStateFor(config: FeedConfig): HttpsReadState {
   if (
@@ -163,6 +170,91 @@ function httpsStateFor(config: FeedConfig): HttpsReadState {
     };
   }
   return httpsState;
+}
+
+/** RPC fills have their own plain-data slots: they never spend the HTTPS limiter's budget. */
+function rpcStateFor(config: FeedConfig): HttpsReadState {
+  if (
+    rpcState?.environment !== config.environment ||
+    rpcState.cacheSegment !== config.cacheSegment
+  ) {
+    rpcState = {
+      environment: config.environment,
+      cacheSegment: config.cacheSegment,
+      head: new Map(),
+      lists: new Map(),
+    };
+  }
+  return rpcState;
+}
+
+type HeadL1Entry = { head: string; listHash: string; issuedAt: number; putAt: number };
+
+/** The isolate's last served head, plain data only, keyed by environment and cache segment. */
+let headL1: { key: string; entry: HeadL1Entry } | null = null;
+/** Bounded LRU of verified list bytes by `${environment}:${cacheSegment}:${hash}`, plain data. */
+const listL1 = new Map<string, Uint8Array<ArrayBuffer>>();
+let listL1Bytes = 0;
+
+function headL1Key(config: FeedConfig): string {
+  return `${config.environment}:${config.cacheSegment}`;
+}
+
+function listL1Key(config: FeedConfig, hash: string): string {
+  return `${config.environment}:${config.cacheSegment}:${hash}`;
+}
+
+/** The isolate head while it is inside its cache life and still servable, else null. */
+function headL1Get(config: FeedConfig, now: number): HeadL1Entry | null {
+  if (headL1 === null || headL1.key !== headL1Key(config)) return null;
+  const { entry } = headL1;
+  return now - entry.putAt < FEED_HEAD_CACHE_SECONDS * 1000 && servable(entry.issuedAt, now)
+    ? entry
+    : null;
+}
+
+/**
+ * Remembers a head only when it is at least as new as the one held, unless the held copy has
+ * stopped being servable, so a late older fill never replaces a newer still-servable head.
+ */
+function rememberHead(config: FeedConfig, entry: HeadL1Entry): void {
+  const key = headL1Key(config);
+  const existing = headL1?.key === key ? headL1.entry : null;
+  const now = Date.now();
+  if (existing !== null && entry.issuedAt < existing.issuedAt && servable(existing.issuedAt, now)) {
+    return;
+  }
+  headL1 = { key, entry };
+}
+
+/** The isolate's copy of verified list bytes, moved to newest, or null. */
+function listL1Get(key: string): Uint8Array<ArrayBuffer> | null {
+  const bytes = listL1.get(key);
+  if (bytes === undefined) return null;
+  listL1.delete(key);
+  listL1.set(key, bytes);
+  return bytes;
+}
+
+/** Remembers verified list bytes under the entry and byte bounds, evicting oldest first. */
+function listL1Put(key: string, bytes: Uint8Array<ArrayBuffer>): void {
+  if (bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES) return;
+  const previous = listL1.get(key);
+  if (previous !== undefined) {
+    listL1.delete(key);
+    listL1Bytes -= previous.byteLength;
+  }
+  while (
+    listL1.size >= L1_LIST_MAX_ENTRIES ||
+    listL1Bytes + bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES
+  ) {
+    const [oldest] = listL1.keys();
+    if (oldest === undefined) break;
+    listL1Bytes -= listL1.get(oldest)?.byteLength ?? 0;
+    listL1.delete(oldest);
+  }
+  listL1.set(key, bytes);
+  listL1Bytes += bytes.byteLength;
 }
 
 /**
@@ -195,13 +287,12 @@ async function waitForHttpsRead<T>(
 }
 
 /** Workers cannot await another request's I/O; join a fill by polling plain isolate state. */
-async function coalesceHttpsRead<T extends HeadRead | ListRead>(
+async function coalesceRead<T extends HeadRead | ListRead>(
   slots: Map<string, ReadSlot<T>>,
   key: string,
   maxSlots: number,
-  config: FeedConfig,
-  options: HttpsReadOptions,
   ctx: ExecutionContext,
+  admit: () => Promise<boolean>,
   read: (deadline: number) => Promise<T>
 ): Promise<T | FeedUnavailable> {
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -234,7 +325,7 @@ async function coalesceHttpsRead<T extends HeadRead | ListRead>(
     const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
     slots.set(key, slot);
     const pending = (async () => {
-      if (!(await allowHttpsFill(config, options))) {
+      if (!(await admit())) {
         slot.abandoned = true;
         if (slots.get(key) === slot) slots.delete(key);
         return UPSTREAM_BUSY;
@@ -295,10 +386,43 @@ async function headFromObjects(
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }
 
+/** One head fill: objects, then the isolate copy and the data-center cache under this deployment. */
+async function fillHead(
+  reads: FeedReadsBinding,
+  config: FeedConfig,
+  ctx: ExecutionContext,
+  https: HttpsReadOptions | undefined,
+  deadline?: number
+): Promise<HeadRead> {
+  const result = await headFromObjects(reads, config, deadline);
+  if (result.status === 'ok') {
+    const putAt = Date.now();
+    rememberHead(config, {
+      head: result.head,
+      listHash: result.listHash,
+      issuedAt: result.issuedAt,
+      putAt,
+    });
+    ctx.waitUntil(
+      caches.default.put(
+        feedCacheKey(config, 'head'),
+        new Response(result.head, {
+          headers: {
+            'Cache-Control': `max-age=${FEED_HEAD_CACHE_SECONDS}`,
+            [HEAD_PUT_AT_HEADER]: String(putAt),
+          },
+        })
+      )
+    );
+  }
+  return result;
+}
+
 /**
- * The current head: the data center's cached copy while it is servable, otherwise a read of the
- * feed objects, cached for 5 seconds. The cached entry is the head alone; its time and list hash
- * are read from its payload.
+ * The current head: the isolate's copy while inside its 5-second cache life, then the data
+ * center's cached copy while it is servable, otherwise a read of the feed objects, cached for
+ * 5 seconds. A cached entry's time and list hash are read from its payload, and its put time
+ * from the header this deployment wrote with it.
  */
 export async function serveHead(
   reads: FeedReadsBinding,
@@ -306,39 +430,42 @@ export async function serveHead(
   ctx: ExecutionContext,
   https?: HttpsReadOptions
 ): Promise<HeadRead> {
+  const now = Date.now();
+  const held = headL1Get(config, now);
+  if (held !== null) {
+    return { status: 'ok', head: held.head, listHash: held.listHash, issuedAt: held.issuedAt };
+  }
   const key = feedCacheKey(config, 'head');
   const cached = await caches.default.match(key);
   if (cached !== undefined) {
     const head = await cached.text();
     const claims = headClaims(head);
-    if (claims !== null && servable(claims.issuedAt, Date.now())) {
+    // Re-check servable after the async cache match/decode: the entry may have aged out in flight.
+    const afterIoNow = Date.now();
+    if (claims !== null && servable(claims.issuedAt, afterIoNow)) {
+      const rawPutAt = cached.headers.get(HEAD_PUT_AT_HEADER);
+      const parsedPutAt = rawPutAt === null ? Number.NaN : Number(rawPutAt);
+      const entry: HeadL1Entry = {
+        head,
+        ...claims,
+        putAt: Number.isFinite(parsedPutAt) ? Math.min(parsedPutAt, afterIoNow) : afterIoNow,
+      };
+      rememberHead(config, entry);
       return { status: 'ok', head, ...claims };
     }
   }
-  const read = async (deadline?: number) => {
-    const result = await headFromObjects(reads, config, deadline);
-    if (result.status === 'ok') {
-      ctx.waitUntil(
-        caches.default.put(
-          key,
-          new Response(result.head, {
-            headers: { 'Cache-Control': `max-age=${FEED_HEAD_CACHE_SECONDS}` },
-          })
-        )
-      );
-    }
-    return result;
-  };
-  if (https === undefined) return await read();
-  const result = await coalesceHttpsRead(
-    httpsStateFor(config).head,
-    'head',
-    1,
-    config,
-    https,
-    ctx,
-    read
-  );
+  const read = (deadline?: number) => fillHead(reads, config, ctx, https, deadline);
+  const result =
+    https === undefined
+      ? await coalesceRead(rpcStateFor(config).head, 'head', 1, ctx, async () => true, read)
+      : await coalesceRead(
+          httpsStateFor(config).head,
+          'head',
+          1,
+          ctx,
+          () => allowHttpsFill(config, https),
+          read
+        );
   return result.status === 'ok' && !servable(result.issuedAt, Date.now()) ? UNAVAILABLE : result;
 }
 
@@ -359,21 +486,35 @@ export async function serveList(
 ): Promise<ListRead> {
   const hash = FeedListHashSchema.safeParse(listHash);
   if (!hash.success) return { status: 'not_found' };
+  const l1Key = listL1Key(config, hash.data);
+  const held = listL1Get(l1Key);
+  if (held !== null) return { status: 'ok', bytes: held.slice() };
   const key = feedCacheKey(config, `list/${hash.data}`);
   const cached = await caches.default.match(key);
   if (cached !== undefined) {
     const bytes = new Uint8Array(await cached.arrayBuffer());
-    if ((await feedListHash(bytes)) === hash.data) return { status: 'ok', bytes };
+    if ((await feedListHash(bytes)) === hash.data) {
+      listL1Put(l1Key, bytes.slice());
+      return { status: 'ok', bytes };
+    }
   }
   const read = (deadline?: number) => listFromObjects(reads, config, hash.data, key, ctx, deadline);
-  if (https === undefined) return await read();
-  return await coalesceHttpsRead(
+  if (https === undefined) {
+    return await coalesceRead(
+      rpcStateFor(config).lists,
+      hash.data,
+      HTTPS_LIST_SLOTS,
+      ctx,
+      async () => true,
+      read
+    );
+  }
+  return await coalesceRead(
     httpsStateFor(config).lists,
     hash.data,
     HTTPS_LIST_SLOTS,
-    config,
-    https,
     ctx,
+    () => allowHttpsFill(config, https),
     read
   );
 }
@@ -404,6 +545,7 @@ async function listFromObjects(
       // The copy gives the bytes their own ArrayBuffer, the type the verifier's port takes.
       const bytes = new Uint8Array(encoder.encode(answer.list));
       if ((await feedListHash(bytes)) === hash) {
+        listL1Put(listL1Key(config, hash), bytes.slice());
         ctx.waitUntil(
           caches.default.put(
             key,
@@ -428,8 +570,12 @@ async function listFromObjects(
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }
 
-/** Test seam: clears the state that a new isolate would not have. */
+/** Test seam: clears the state that a new isolate would not have, L1 copies included. */
 export function resetFeedFailures(): void {
   failures = null;
   httpsState = undefined;
+  rpcState = undefined;
+  headL1 = null;
+  listL1.clear();
+  listL1Bytes = 0;
 }

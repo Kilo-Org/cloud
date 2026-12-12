@@ -322,13 +322,13 @@ describe('rotation', () => {
     expect(signed).toMatchObject({ status: 'signed', kid: start.next.kid });
   });
 
-  it('sets a lost alarm again on the next key read', async () => {
+  it('sets a lost alarm again on the next key read past the confirm interval', async () => {
     const state = await storedState();
     await runInDurableObject(signer(), (_instance, objectState) =>
       objectState.storage.deleteAlarm()
     );
     expect(await storedAlarm()).toBeNull();
-    await published();
+    await inObjectAt(Date.now() + 60_000, async instance => await instance.publicKeys());
     expect(await storedAlarm()).toBe(state.next.activatesAt);
   });
 });

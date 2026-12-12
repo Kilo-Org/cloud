@@ -178,8 +178,10 @@ describe('head', () => {
     expect(reads.calls).toEqual(['head 0', 'head 1']);
     expect(again.calls).toEqual(['head 1']);
     await caches.default.delete(feedCacheKey(config, 'head'));
-    clock.mockReturnValue(t0 + FEED_FAILED_OBJECT_MS);
-    const retried = feedReads([okHead('head-0', Math.floor((t0 + FEED_FAILED_OBJECT_MS) / 1000))]);
+    // Advance past both the 30s failed-object backoff and the 5s L1 head TTL of the t0+29.999s read.
+    const retryAt = t0 + FEED_FAILED_OBJECT_MS + 5_000;
+    clock.mockReturnValue(retryAt);
+    const retried = feedReads([okHead('head-0', Math.floor(retryAt / 1000))]);
     expect(await head(retried.binding)).toMatchObject({ head: named('head-0') });
     expect(retried.calls).toEqual(['head 0']);
   });
@@ -210,7 +212,9 @@ describe('list', () => {
     const first = await list(reads.binding, listHash);
     if (first.status !== 'ok') throw new Error(first.status);
     expect(new TextDecoder().decode(first.bytes)).toBe(LIST);
-    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    const second = await list(reads.binding, listHash);
+    if (second.status !== 'ok') throw new Error(second.status);
+    expect(new TextDecoder().decode(second.bytes)).toBe(LIST);
     expect(reads.calls).toEqual(['list 0']);
   });
 

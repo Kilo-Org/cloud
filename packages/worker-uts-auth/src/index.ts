@@ -23,6 +23,8 @@ import {
   PAT_PREFIX,
   createVerifier,
   failureResponse,
+  inspectBearerScope,
+  type BearerInspection,
   type BrowserSessionCheckContext,
   type BrowserSessionRecord,
   type RecordCheckResult,
@@ -52,18 +54,27 @@ function base64UrlJson(segment: string): unknown {
  * reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a compact JWS
  * whose header names `EdDSA` and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies
  * HS256 only. A failure in one family never retries in the other.
+ *
+ * `header` is the bearer's JWS header when the caller already inspected the bearer
+ * (`inspectBearerScope`): the gate decodes a compact JWS once for both this classification and the
+ * verifier's own decode. It is omitted only by a caller that has the bare token.
  */
-export function userBearerFamily(token: string): 'legacy' | 'uts' {
+export function userBearerFamily(
+  token: string,
+  header?: Readonly<Record<string, unknown>> | null
+): 'legacy' | 'uts' {
   if (token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX)) return 'uts';
-  const parts = token.split('.');
-  if (parts.length !== 3 || parts[0] === undefined) return 'legacy';
-  const header = base64UrlJson(parts[0]);
-  return typeof header === 'object' &&
-    header !== null &&
-    'alg' in header &&
-    header.alg === 'EdDSA' &&
-    'typ' in header &&
-    header.typ === 'at+jwt'
+  let parsed: unknown = header ?? null;
+  if (header === undefined) {
+    const parts = token.split('.');
+    parsed = parts.length === 3 ? base64UrlJson(parts[0] ?? '') : null;
+  }
+  return typeof parsed === 'object' &&
+    parsed !== null &&
+    'alg' in parsed &&
+    parsed.alg === 'EdDSA' &&
+    'typ' in parsed &&
+    parsed.typ === 'at+jwt'
     ? 'uts'
     : 'legacy';
 }
@@ -291,9 +302,20 @@ export function createUtsUserGate<Route extends string>(
       throw new Error(`route scope ${route.scope} is not a scope of ${config.audience}`);
     }
   }
-  const originOf =
+  const resolveOrigin =
     config.resourceOriginOf ??
     ((environment: UtsEnvironment) => resourceOriginOf(environment, config.audience));
+  /**
+   * The audience's resource origin per environment. The origins are fixed in the contracts table,
+   * so the reverse lookup runs once per environment instead of on every request.
+   */
+  const resourceOrigins = new Map<UtsEnvironment, string | null>();
+  function originOf(environment: UtsEnvironment): string | null {
+    if (!resourceOrigins.has(environment)) {
+      resourceOrigins.set(environment, resolveOrigin(environment));
+    }
+    return resourceOrigins.get(environment) ?? null;
+  }
   const registry = config.scopeRegistry ?? utsScopeEntry;
   const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(registry);
   const verifiers = new Map<UtsEnvironment, Verifier<false>>();
@@ -326,7 +348,8 @@ export function createUtsUserGate<Route extends string>(
   }
 
   async function verifyUts(
-    token: string,
+    authorization: string,
+    inspection: BearerInspection | null,
     configured: UtsConfig,
     route: UtsUserRoute,
     waitUntil: WaitUntil,
@@ -337,7 +360,7 @@ export function createUtsUserGate<Route extends string>(
     }
     const metadataUrl = `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
     const result = await verifierFor(configured).verify(
-      `Bearer ${token}`,
+      authorization,
       {
         issuer: 'uts',
         scope: route.scope,
@@ -345,7 +368,8 @@ export function createUtsUserGate<Route extends string>(
         ...(route.feed === 'refresh' && { feed: route.feed }),
         ...(requestOrg !== undefined && { org: requestOrg }),
       },
-      { waitUntil }
+      { waitUntil },
+      inspection ?? undefined
     );
     if (!result.ok) {
       return {
@@ -468,10 +492,32 @@ export function createUtsUserGate<Route extends string>(
       }
       // The legacy path answers a missing bearer as it always has.
       if (token === null) return { kind: 'legacy' };
-      if (userBearerFamily(token) === 'legacy') return { kind: 'legacy' };
+      // Classify the long-lived UTS prefixes before inspecting the bearer, so a `kilo_pat_` or
+      // `kilo_bot_` bearer containing whitespace can never fall through to the legacy path when
+      // `inspectBearerScope` returns null for it.
+      const longLivedCredential = token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX);
+      // One inspection of the bearer serves both its classification and, for a UTS bearer, the
+      // verifier's own decode: a compact JWS is decoded once, not once per reader. Passing
+      // `inspection?.header ?? undefined` keeps that single decode on the valid-JWT happy path
+      // (a non-null header), while a null inspection or header (a malformed payload) makes
+      // `userBearerFamily` decode the header segment on its own, so an EdDSA/at+jwt bearer routes
+      // to UTS refusal and never to legacy.
+      const authorization = `Bearer ${token}`;
+      const inspection = inspectBearerScope(authorization);
+      const family = longLivedCredential
+        ? 'uts'
+        : userBearerFamily(token, inspection?.header ?? undefined);
+      if (family === 'legacy') return { kind: 'legacy' };
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
-      return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
+      return await verifyUts(
+        authorization,
+        inspection,
+        configured,
+        config.routes[routeName],
+        waitUntil,
+        requestOrg
+      );
     },
     async checkTokenRecord(record, env, waitUntil, feed) {
       const configured = utsConfig(env);

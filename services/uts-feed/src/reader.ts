@@ -113,11 +113,10 @@ const MintWidgetGrantRevocationsSchema = z.union([
  * a deploy boundary, so a missing, malformed or other value keeps them out: an answer without
  * them is what every earlier reader release parses.
  */
+const IncompleteSignersOptionsSchema = z.object({ incompleteSigners: z.boolean().optional() });
+
 function askedForIncompleteSigners(options: unknown): boolean {
-  return (
-    z.object({ incompleteSigners: z.boolean().optional() }).safeParse(options).data
-      ?.incompleteSigners === true
-  );
+  return IncompleteSignersOptionsSchema.safeParse(options).data?.incompleteSigners === true;
 }
 
 /**

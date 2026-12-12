@@ -17,8 +17,8 @@ import type { JtiUse } from './client-auth';
 import { listWebDevices } from './devices';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
-import { codeBinding, handleAccountId } from '../sso-authority/prefetch';
-import { acceptClientAssertion, readWebSession } from './session-queries';
+import { codeBinding, liveHandleAccountId } from '../sso-authority/prefetch';
+import { readWebSessionWithAssertion } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
 /** Browser-session operations record the proof JTI and related writes atomically. */
@@ -185,22 +185,22 @@ export function identityStoreWebSessions(
     },
 
     async read(input) {
-      return store.transaction(async tx => {
-        // One snapshot decides all three: an ended, expired or revoked session is
-        // `invalid_session` whatever the account says; a live session whose active account a
-        // prepared hold masks is a retryable 503. Answer that before spending the assertion, so
-        // the retrying client's proof still works.
-        const read = await readWebSession(tx, input.handleHash);
-        if (read.outcome === 'temporarily_unavailable') {
-          return { outcome: 'temporarily_unavailable' };
-        }
-        const { jkt, jti, expiresAt } = input.assertion;
-        if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
-          return { outcome: 'assertion_replay' };
-        }
-        if (read.outcome === 'invalid_session') return { outcome: 'invalid_session' };
-        return { outcome: 'active', session: currentHandleSession(read.session) };
-      });
+      // One statement inside a bounded transaction decides all outcomes from one snapshot while
+      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the `uts.dpop_proofs` insert: an ended,
+      // expired or revoked session is `invalid_session` whatever the account says; a live
+      // session whose active account a prepared hold masks is a retryable 503, answered before
+      // the assertion spend so the retrying client's proof still works.
+      const { state, proofAccepted } = await store.transaction(tx =>
+        readWebSessionWithAssertion(tx, input.handleHash, input.assertion)
+      );
+      if (state?.sessionLive && !state.accountActive && state.accountHeld) {
+        return { outcome: 'temporarily_unavailable' };
+      }
+      if (!proofAccepted) return { outcome: 'assertion_replay' };
+      if (state === undefined || !state.sessionLive || !state.accountActive) {
+        return { outcome: 'invalid_session' };
+      }
+      return { outcome: 'active', session: currentHandleSession(state.session) };
     },
 
     async issueTicket(input) {
@@ -209,7 +209,7 @@ export function identityStoreWebSessions(
           ? null
           : await authorityOf(
               ports,
-              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              await store.drizzle(db => liveHandleAccountId(db, input.handleHash)),
               input.orgId
             );
       return store.transaction(tx => issueWebSessionTicket(tx, input, authority));
@@ -221,7 +221,7 @@ export function identityStoreWebSessions(
           ? null
           : await authorityOf(
               ports,
-              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              await store.drizzle(db => liveHandleAccountId(db, input.handleHash)),
               input.orgId
             );
       return store.transaction(tx => mintBrowserToken(tx, input, authority));

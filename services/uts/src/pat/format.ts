@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { createBotKeyString, createPatString } from '@kilocode/verify';
 
 /**
@@ -30,7 +31,8 @@ export function createSecret(kind: SecretKind): string {
 
 /** The SHA-256 of the whole value: what the identity store keeps and looks up. */
 export async function secretHash(value: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+  // Synchronous node:crypto digest, kept behind the async signature every caller awaits.
+  return new Uint8Array(createHash('sha256').update(value).digest());
 }
 
 /** The raw hash a lowercase-hex lookup key names. */

@@ -7,12 +7,39 @@ import type {
 
 const MAX_CACHE_ENTRIES = 1024;
 
+/**
+ * How long an in-flight read may run before a waiting request stops polling it: covers both
+ * `WORKER_ATTEMPT_TIMEOUT_MS` (10 s) for cold STS token minting and `postWeb`'s 8 s HTTP timeout
+ * so a slow-but-healthy cold call does not trigger false `retry` answers or duplicate Web reads.
+ */
+const INFLIGHT_TTL_MS = 18_000;
+/** How often a coalesced request re-reads the in-flight slot it waits on. */
+const INFLIGHT_POLL_MS = 5;
+
+/**
+ * One in-flight read, as plain data. Workers promises do not cross requests, so no promise is
+ * ever stored here: the request that owns the read publishes its plain answer (or its failure)
+ * into the slot, and every other request polls the slot or gives up at the deadline above.
+ */
+type InflightSlot<Result> = {
+  startedAt: number;
+  done: boolean;
+  failed: boolean;
+  result: Result | undefined;
+};
+
 function memoizedPort<Request, Response>(
   keyOf: (request: Request) => string | null,
-  retentionOf: (response: Response) => number | 'clear' | 'skip'
+  retentionOf: (response: Response) => number | 'clear' | 'skip',
+  coalesceTimeout?: () => Response
 ) {
+  const coalesce = coalesceTimeout !== undefined;
   const entries = new Map<string, { response: Response; expiresAt: number }>();
   const generations = new Map<string, number>();
+  // This port's own in-flight reads: one slot per cache key, deleted as soon as its owner
+  // settles or a waiter abandons it. A slot whose owner was cancelled never settles; the TTL
+  // above is what frees its key. Port-local so one port's reset never clears another's slots.
+  const inflightReads = new Map<string, InflightSlot<Response>>();
   let sequence = 0;
 
   const trim = (map: Map<string, unknown>, cap: number) => {
@@ -27,6 +54,7 @@ function memoizedPort<Request, Response>(
     reset: () => {
       entries.clear();
       generations.clear();
+      inflightReads.clear();
     },
     memoize: (inner: (request: Request) => Promise<Response>) => {
       return async (request: Request): Promise<Response> => {
@@ -36,13 +64,86 @@ function memoizedPort<Request, Response>(
         const entry = entries.get(key);
         if (entry !== undefined && now < entry.expiresAt) return entry.response;
 
+        if (coalesce) {
+          // One HTTP read per key at a time: a request that misses while another read of the
+          // same key runs polls that read's plain-data slot instead of opening a second call.
+          // The poll is bounded by the slot's own deadline and this caller's deadline. If an
+          // abandoned slot is replaced by another waiter, subsequent waiters join that single
+          // replacement rather than overwriting it and issuing duplicate upstream HTTP reads.
+          const callerDeadline = now + INFLIGHT_TTL_MS;
+          const pollSlot = async (
+            target: InflightSlot<Response>
+          ): Promise<Response | undefined> => {
+            if (target.done && !target.failed && target.result !== undefined) return target.result;
+            if (!target.done && Date.now() - target.startedAt < INFLIGHT_TTL_MS) {
+              const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, callerDeadline);
+              while (!target.done && Date.now() < deadline) {
+                const slept = Promise.withResolvers<void>();
+                setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+                await slept.promise;
+              }
+              const cached = entries.get(key);
+              if (cached !== undefined && Date.now() < cached.expiresAt) return cached.response;
+              if (target.done && !target.failed && target.result !== undefined) {
+                return target.result;
+              }
+            }
+            return undefined;
+          };
+          const slot = inflightReads.get(key);
+          if (slot !== undefined) {
+            if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
+            const waited = !slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS;
+            if (waited) {
+              const answer = await pollSlot(slot);
+              if (answer !== undefined) return answer;
+            }
+            if (inflightReads.get(key) === slot) inflightReads.delete(key);
+            const replacement = inflightReads.get(key);
+            if (replacement !== undefined) {
+              if (Date.now() < callerDeadline) {
+                const replacedAnswer = await pollSlot(replacement);
+                if (replacedAnswer !== undefined) return replacedAnswer;
+              }
+              // Another waiter already owns a live replacement read: return retryable instead
+              // of overwriting that slot and issuing duplicate upstream HTTP reads.
+              return coalesceTimeout();
+            }
+            if (waited && Date.now() >= callerDeadline) {
+              return coalesceTimeout();
+            }
+          }
+        }
+
         // Store only plain data; promises cannot cross requests. A read that finishes behind a
         // newer request must not overwrite that request's answer.
         const generation = ++sequence;
         generations.delete(key);
         generations.set(key, generation);
         trim(generations, MAX_CACHE_ENTRIES * 2);
-        const response = await inner(request);
+        const slot: InflightSlot<Response> | null = coalesce
+          ? { startedAt: Date.now(), done: false, failed: false, result: undefined }
+          : null;
+        if (slot !== null) {
+          inflightReads.set(key, slot);
+          trim(inflightReads, MAX_CACHE_ENTRIES * 2);
+        }
+        let response: Response;
+        try {
+          response = await inner(request);
+        } catch (error) {
+          if (slot !== null) {
+            slot.failed = true;
+            slot.done = true;
+            if (inflightReads.get(key) === slot) inflightReads.delete(key);
+          }
+          throw error;
+        }
+        if (slot !== null) {
+          slot.result = response;
+          slot.done = true;
+          if (inflightReads.get(key) === slot) inflightReads.delete(key);
+        }
         if (generations.get(key) !== generation) return response;
         const retention = retentionOf(response);
         if (retention !== 'skip') entries.delete(key);
@@ -77,7 +178,8 @@ export const { memoize: memoizeSsoAuthority, reset: resetSsoAuthorityCache } = m
     }
   },
   response =>
-    response.outcome === 'retry' ? 'skip' : response.outcome === 'not_found' ? 15_000 : 60_000
+    response.outcome === 'retry' ? 'skip' : response.outcome === 'not_found' ? 15_000 : 60_000,
+  () => ({ outcome: 'retry' })
 );
 
 /** Only positive, single-organization membership reads are cached. */

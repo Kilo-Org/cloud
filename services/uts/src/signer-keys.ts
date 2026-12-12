@@ -32,9 +32,9 @@ import type { FeedPublicKeysResult } from './feed/UtsFeedDO';
 /**
  * A key-set shard answers from its copy of the last combined answer for this long after that read
  * started. Each of the 8 shards therefore reads the 16 signer objects and the 2 feed objects at
- * most once per 2 seconds, whatever the number of feed isolates (design 3).
+ * most once per 5 seconds, whatever the number of feed isolates (design 3).
  */
-export const SIGNER_KEYS_COPY_MS = 2 * 1000;
+export const SIGNER_KEYS_COPY_MS = 5 * 1000;
 
 /**
  * Every signer and feed object call of one read, retries included, ends by this deadline, so a
@@ -51,7 +51,7 @@ export const SIGNER_READ_DEADLINE_MS = 5 * 1000;
  */
 export const KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
 
-const WAIT_STEP_MS = 20;
+const WAIT_STEP_MS = 5;
 
 /**
  * A shard stores its held keys when any signer's kids change, and otherwise at most once per this
@@ -131,8 +131,12 @@ export type ReadSigners = (startedAt: number) => Promise<SignerAnswers>;
  */
 export type SignerKeysCache = {
   held: HeldKeys;
-  /** The held keys as last stored, and when; null until this shard instance stores them. */
-  stored: { held: HeldKeys; at: number } | null;
+  /**
+   * The held keys as last stored, and when; null until this shard instance stores them. A
+   * `baseline` mark records the persisted keys a restarted shard loaded, with the earliest
+   * persisted read time as `at`, so identical unchanged records are not rewritten.
+   */
+  stored: { held: HeldKeys; at: number; baseline?: boolean } | null;
   copy: { answer: SignerKeysAnswer; readAt: number } | null;
   read: { status: 'idle' } | { status: 'reading'; startedAt: number };
 };
@@ -159,6 +163,15 @@ export function heldKeysToStore(cache: SignerKeysCache, now: number): HeldKeys |
   const { held, stored } = cache;
   const entries = [...held.signers, ...held.feeds];
   if (entries.every(entry => entry === null)) return null;
+  if (stored?.baseline === true) {
+    const earlier = [...stored.held.signers, ...stored.held.feeds];
+    const identical = entries.every(
+      (entry, index) =>
+        kidsOf(entry) === kidsOf(earlier[index]) &&
+        (entry?.readAt ?? null) === (earlier[index]?.readAt ?? null)
+    );
+    return identical ? null : held;
+  }
   if (stored !== null && now - stored.at < HELD_KEYS_STORE_MS) {
     const earlier = [...stored.held.signers, ...stored.held.feeds];
     if (entries.every((entry, index) => kidsOf(entry) === kidsOf(earlier[index]))) return null;
@@ -273,17 +286,8 @@ export function combineSignerKeys(
   };
 }
 
-/**
- * Waits, without sharing its promise, for the read that started at `startedAt`. That read ends by
- * its deadline; a request that still finds no answer from it gets the held keys alone.
- */
-async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<SignerKeysAnswer> {
-  const deadline = startedAt + SIGNER_READ_DEADLINE_MS;
-  while (cache.read.status === 'reading' && Date.now() < deadline) {
-    await scheduler.wait(WAIT_STEP_MS);
-  }
-  if (cache.copy !== null && cache.copy.readAt >= startedAt) return cache.copy.answer;
-  const now = Date.now();
+/** The answer built from the held keys alone, each within its 24-hour hold. */
+function answerFromHeld(cache: SignerKeysCache, now: number): SignerKeysAnswer {
   const fromHeld = (held: ReadonlyArray<HeldSignerKeys | null>) =>
     held.map(entry => heldEntry(entry, now, 'unavailable').entry);
   const heldSigners = cache.held.signers.flatMap((entry, signer) =>
@@ -299,10 +303,43 @@ async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<S
 }
 
 /**
- * The answer for one request to a shard. A copy under 2 seconds old answers at once. Otherwise
- * the request waits for the read in flight, or starts the next read itself; a read that finishes
- * late never replaces a newer copy or newer held keys. A read starts only when the copy is 2
- * seconds old and no read is in flight, so `readSigners` runs at most once per 2 seconds.
+ * Waits, without sharing its promise, for the read that started at `startedAt`. That read ends by
+ * its deadline; a request that still finds no answer from it gets the held keys alone.
+ */
+async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<SignerKeysAnswer> {
+  const deadline = startedAt + SIGNER_READ_DEADLINE_MS;
+  while (cache.read.status === 'reading' && Date.now() < deadline) {
+    await scheduler.wait(WAIT_STEP_MS);
+  }
+  if (cache.copy !== null && cache.copy.readAt >= startedAt) return cache.copy.answer;
+  return answerFromHeld(cache, Date.now());
+}
+
+/** Folds one read's answers into the held keys and the copy, unless a newer read already did. */
+function finishRead(
+  cache: SignerKeysCache,
+  startedAt: number,
+  answers: SignerAnswers
+): SignerKeysAnswer {
+  const combined = combineSignerKeys(answers, cache.held, startedAt, Date.now());
+  cache.held = combined.held;
+  if (cache.copy === null || cache.copy.readAt < startedAt) {
+    cache.copy = { answer: combined.answer, readAt: startedAt };
+  }
+  if (cache.read.status === 'reading' && cache.read.startedAt === startedAt) {
+    cache.read = { status: 'idle' };
+  }
+  return combined.answer;
+}
+
+/**
+ * The answer for one request to a shard. A copy under 5 seconds old answers at once. Otherwise
+ * the request waits for the read in flight, or starts the next read itself and awaits it; a read
+ * that finishes late never replaces a newer copy or newer held keys. A read starts only when the
+ * copy is 5 seconds old and no read is in flight, so `readSigners` runs at most once per 5
+ * seconds. Held keys are used only when that awaited/waited-for read fails or misses its deadline
+ * (`waitForRead`/`combineSignerKeys`), never served stale while a healthy read is in flight, so a
+ * rotation or a removed kid reflects within the copy plus read bound (17 seconds).
  */
 export async function signerKeysAnswer(
   cache: SignerKeysCache,
@@ -316,16 +353,7 @@ export async function signerKeysAnswer(
     return await waitForRead(cache, cache.read.startedAt);
   }
   cache.read = { status: 'reading', startedAt: now };
-  const answers = await readSigners(now);
-  const combined = combineSignerKeys(answers, cache.held, now, Date.now());
-  cache.held = combined.held;
-  if (cache.copy === null || cache.copy.readAt < now) {
-    cache.copy = { answer: combined.answer, readAt: now };
-  }
-  if (cache.read.status === 'reading' && cache.read.startedAt === now) {
-    cache.read = { status: 'idle' };
-  }
-  return combined.answer;
+  return finishRead(cache, now, await readSigners(now));
 }
 
 /**

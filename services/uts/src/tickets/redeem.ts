@@ -1,9 +1,15 @@
 import type { UtsTicketPurpose } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, isNotNull, isNull, lt, lte, notExists, or, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
-import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import { accounts, browserSessions, deviceSessions, refreshGrants, tickets } from '../db/schema';
+import {
+  accounts,
+  browserSessions,
+  deviceSessions,
+  refreshGrants,
+  revocations,
+  tickets,
+} from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
@@ -61,7 +67,24 @@ async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthori
         gt(browserSessions.expiresAt, sql`now()`),
         isNotNull(browserSessions.handleHash),
         eq(accounts.status, 'active'),
-        subjectNotRevoked(tx, browserSessions.accountId, browserSessions.handleIssuedAt)
+        // The accounts row is already joined above, so its fence reads directly off it; the
+        // subject revocations table keeps its fence.
+        or(
+          isNull(accounts.revokedBefore),
+          lt(accounts.revokedBefore, browserSessions.handleIssuedAt)
+        ),
+        notExists(
+          tx
+            .select({ id: revocations.id })
+            .from(revocations)
+            .where(
+              and(
+                eq(revocations.kind, 'subject'),
+                eq(revocations.subjectId, browserSessions.accountId),
+                gte(revocations.revokedBefore, browserSessions.handleIssuedAt)
+              )
+            )
+        )
       )
     );
   return live && browserSessionSatisfiesOrgSso(authority, live) ? live.expiresAt : null;

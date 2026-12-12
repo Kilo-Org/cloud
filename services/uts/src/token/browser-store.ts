@@ -6,7 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import { acceptClientAssertion, byteaParameter, webSessionState } from '../bff/session-queries';
+import { byteaParameter, webSessionStateWithAssertion } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
@@ -39,7 +39,7 @@ export async function mintBrowserToken(
   // same statement carries the transaction `now()` and the freshness flags, so neither the mint
   // time nor a touch/step-up decision needs a second clock read.
   const hash = byteaParameter(input.handleHash);
-  const state = await webSessionState(tx, hash);
+  const { state, proofAccepted } = await webSessionStateWithAssertion(tx, hash, assertion);
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
@@ -49,7 +49,7 @@ export async function mintBrowserToken(
   const live = state.session;
   if (!live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
   const mintTime = new Date(state.at);
-  if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt))) {
+  if (!proofAccepted) {
     return { outcome: 'assertion_replay' };
   }
   // A staff-only scope is minted only for an account on the staff list; the passkey step-up below

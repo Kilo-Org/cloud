@@ -1,3 +1,4 @@
+import { createExecutionContext } from 'cloudflare:test';
 import {
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
@@ -7,6 +8,7 @@ import {
   BrowserSessionTokenSchema,
   DeviceListSchema,
   DeviceRevokeSchema,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -34,6 +36,8 @@ import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bf
 import type { UtsConfig } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
+import { handleRequest } from '../../src/http';
+import { deployedStsCallers } from '../../src/sts-callers';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
@@ -48,7 +52,7 @@ import {
   testScopes,
 } from './oauth-support';
 import { fakeSignIn } from './signin-support';
-import { config } from './test-env';
+import { config, env } from './test-env';
 
 /**
  * The web BFF `kilo-web` at the token endpoint and the browser-session API: client assertions,
@@ -539,6 +543,74 @@ describe('browser-session API', () => {
     ...(await assertionFields(`${ISSUER}${path(name)}`)),
     session_handle: handle,
     ...extra,
+  });
+
+  it('gates the MCP pending-interactions scope on the deployed handleRequest wiring', async () => {
+    // Use an override scope registry that otherwise admits the MCP scope for kilo-web, so the
+    // disabled case proves `gatedScopes` (not `issuance` or `allowedClients`) rejects it, and
+    // the enabled case proves the gate opens when `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE=on`.
+    const baseEntry = utsScopeEntry(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
+    if (baseEntry === null) throw new Error('missing MCP pending-interactions scope entry');
+    const admittedForWeb: UtsScopeEntry = {
+      ...baseEntry,
+      issuance: 'grant',
+      allowedClients: ['kilo-web'],
+    };
+    const registry = (scope: string) =>
+      scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ? admittedForWeb : utsScopeEntry(scope);
+    const resource = resourceOriginOf(config.environment, admittedForWeb.audience) ?? ISSUER;
+    const callers = deployedStsCallers(config, createExecutionContext());
+    const options = {
+      authorizationHandoff: null,
+      signer: async () => ({ status: 'unavailable' as const }),
+      scopes: registry,
+      recordingMailer: null,
+      serviceTokens: callers.serviceTokens,
+      botTokenCallers: callers.botTokenCallers,
+      runtimeDelegationCallers: callers.runtimeDelegationCallers,
+      metadataFetcher: async () => {
+        throw new Error('unexpected metadata fetch');
+      },
+      stsCallers: null,
+    };
+    const blocked = await handleRequest(
+      formRequest(
+        path('token'),
+        await fields('token', {
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          resource,
+          org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        })
+      ),
+      {
+        ...env,
+        KILO_WEB_CLIENT_JWKS: KEY.jwks,
+        UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'off',
+      },
+      createExecutionContext(),
+      options
+    );
+    expect(blocked.status).toBe(400);
+    expect(await errorOf(blocked)).toBe('invalid_scope');
+    // When enabled, the scope clears `gatedScopes` and reaches the dummy identity store (503).
+    const allowed = await handleRequest(
+      formRequest(
+        path('token'),
+        await fields('token', {
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          resource,
+          org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        })
+      ),
+      {
+        ...env,
+        KILO_WEB_CLIENT_JWKS: KEY.jwks,
+        UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on',
+      },
+      createExecutionContext(),
+      options
+    );
+    expect(allowed.status).toBe(503);
   });
 
   it('reads a live session and refuses every other handle with invalid_session', async () => {

@@ -11,6 +11,9 @@ import {
   type WaitUntil,
 } from './flight';
 
+/** One encoder and one decoder for the isolate: both are stateless after construction. */
+const PAT_TEXT_ENCODER = new TextEncoder();
+
 /** In-instance and shared positive lifetime of a PAT lookup answer. */
 export const PAT_POSITIVE_TTL_MS = 60_000;
 /** In-instance and shared lifetime of a "no such PAT" or "no such bot key" answer. */
@@ -150,7 +153,7 @@ export type PatRequest = { clientAddress: string; waitUntil: WaitUntil; scope: C
 
 export type CredentialResolver<R> = {
   /**
-   * Starts the shared-cache read for `hash` when the instance holds no live entry for it, so the
+   * Starts the shared-cache read for `hash` when no held entry can answer the request, so the
    * caller can run it alongside the feed read; null when there is nothing to read. Never rejects.
    */
   prefetch(hash: string, request: PatRequest): Promise<CachedAnswer<R> | null> | null;
@@ -214,7 +217,7 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
     if (held !== undefined && held.secret === key.secret) return held.key;
     const imported = await crypto.subtle.importKey(
       'raw',
-      new TextEncoder().encode(key.secret),
+      PAT_TEXT_ENCODER.encode(key.secret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['sign', 'verify']
@@ -223,7 +226,12 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
     return imported;
   }
 
-  /** The bundle's keys now; imported keys of versions it no longer lists are dropped. */
+  /**
+   * The bundle's keys, read fresh on each shared-cache access so a rotation or a retired key
+   * takes effect at once; imported keys of versions it no longer lists are dropped on every read.
+   * The resolved `CryptoKey`s stay cached in `hmacKeys`, keyed by secret material, so a steady
+   * key is never re-imported.
+   */
   async function currentKeys(waitUntil: WaitUntil): Promise<PatCacheKeys> {
     const keys = await readKeys({ waitUntil });
     for (const version of hmacKeys.keys()) {
@@ -244,6 +252,10 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
       const text = await sharedCache.get(key);
       if (text === null) return null;
       const envelope = EnvelopeSchema.parse(JSON.parse(text));
+      const macText = atob(envelope.m);
+      const mac = new Uint8Array(macText.length);
+      for (let i = 0; i < macText.length; i++) mac[i] = macText.charCodeAt(i);
+      const signed = PAT_TEXT_ENCODER.encode(`${key}\n${envelope.e}`);
       const { current, previous } = await currentKeys(waitUntil);
       const signing =
         current.version === envelope.k
@@ -252,12 +264,7 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
             ? previous
             : null;
       if (signing === null) return null;
-      const valid = await crypto.subtle.verify(
-        'HMAC',
-        await hmacKey(signing),
-        Uint8Array.from(atob(envelope.m), c => c.charCodeAt(0)),
-        new TextEncoder().encode(`${key}\n${envelope.e}`)
-      );
+      const valid = await crypto.subtle.verify('HMAC', await hmacKey(signing), mac, signed);
       if (!valid) return null;
       const entry = SharedEntrySchema.parse(JSON.parse(envelope.e));
       const maxTtl = entry.kind === 'found' ? PAT_POSITIVE_TTL_MS : PAT_NEGATIVE_TTL_MS;
@@ -291,7 +298,7 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
           await crypto.subtle.sign(
             'HMAC',
             await hmacKey(signing),
-            new TextEncoder().encode(`${key}\n${e}`)
+            PAT_TEXT_ENCODER.encode(`${key}\n${e}`)
           )
         );
         const envelope = { v: 1, k: signing.version, e, m: btoa(String.fromCharCode(...mac)) };
@@ -510,6 +517,28 @@ export function createCredentialResolver<R>(
         awaited = null;
         continue;
       }
+      const failure = failures.get(hash);
+      const backingOff = failure !== undefined && now < failure.retryAt;
+
+      // Stale-while-revalidate: an expired positive entry serves up to 10 minutes past its expiry,
+      // refreshed by at most one background lookup at a time. When a refresh is running or can
+      // start now, serve immediately without waiting on the shared cache; when no refresh can
+      // start (backing off, at capacity, or rate-limited), consult the shared cache once first so
+      // a peer-written authenticated `not_found` still takes effect.
+      if (entry?.kind === 'found' && now < entry.expiresAt + PAT_MAX_STALE_MS) {
+        if (
+          attempt === undefined &&
+          !backingOff &&
+          roomToStart(now) &&
+          admit(request.clientAddress, now)
+        ) {
+          start(hash, request, now);
+          return answer(entry);
+        }
+        if (sharedChecked || attempt !== undefined || options.shared === null) {
+          return answer(entry);
+        }
+      }
 
       if (!sharedChecked && attempt === undefined) {
         sharedChecked = true;
@@ -519,24 +548,6 @@ export function createCredentialResolver<R>(
         if (shared !== null) store(hash, { ...shared, attemptStartedAt: now });
         // Another request may have answered or started a lookup meanwhile: look again.
         continue;
-      }
-
-      const failure = failures.get(hash);
-      const backingOff = failure !== undefined && now < failure.retryAt;
-
-      // Stale-while-revalidate: an expired positive entry serves up to 10 minutes past its expiry,
-      // refreshed by at most one background lookup at a time. The caller has already required a
-      // feed head under 60 s.
-      if (entry?.kind === 'found' && now < entry.expiresAt + PAT_MAX_STALE_MS) {
-        if (
-          attempt === undefined &&
-          !backingOff &&
-          roomToStart(now) &&
-          admit(request.clientAddress, now)
-        ) {
-          start(hash, request, now);
-        }
-        return answer(entry);
       }
 
       if (attempt !== undefined) {
@@ -562,9 +573,12 @@ export function createCredentialResolver<R>(
     prefetch(hash, request) {
       const now = Date.now();
       const entry = held(hash);
-      if (options.shared === null || (entry !== undefined && now < entry.expiresAt)) {
-        return null;
-      }
+      // A live entry answers at once, and an expired positive one keeps serving while it refreshes
+      // (see `resolve`): neither waits on the shared cache, so neither starts a read.
+      const staleServes =
+        entry !== undefined &&
+        now < entry.expiresAt + (entry.kind === 'found' ? PAT_MAX_STALE_MS : 0);
+      if (options.shared === null || staleServes) return null;
       return options.shared.read(hash, now, request.waitUntil);
     },
     resolve,

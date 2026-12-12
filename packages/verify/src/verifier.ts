@@ -354,7 +354,15 @@ type SignedTokenSource = string | InspectedJws | null;
 
 const inspections = new WeakMap<BearerInspection, InspectedBearer>();
 
-export type BearerInspection = { readonly scopeHint: string | null };
+export type BearerInspection = {
+  readonly scopeHint: string | null;
+  /**
+   * The bearer's JWS header, decoded once here so a caller can classify it and the verifier can
+   * read it again without decoding the compact form a second time; null when it has none, and
+   * absent only from an inspection a caller builds without one.
+   */
+  readonly header?: Readonly<Record<string, unknown>> | null;
+};
 
 /** Only the verifier can read the parsed claims, and only for the exact header it inspected. */
 export function inspectBearerScope(authorization: string | null): BearerInspection | null {
@@ -370,7 +378,10 @@ export function inspectBearerScope(authorization: string | null): BearerInspecti
     Object.hasOwn(payload, 'scope')
       ? payload.scope
       : null;
-  const inspection = { scopeHint: typeof scope === 'string' ? scope : null };
+  const inspection = {
+    scopeHint: typeof scope === 'string' ? scope : null,
+    header: jws === null || jws.header === null ? null : Object.freeze({ ...jws.header }),
+  };
   inspections.set(inspection, { authorization, token, jws });
   return inspection;
 }
@@ -527,9 +538,22 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     };
   })();
 
+  /**
+   * The scopes this verifier already validated against its one audience. Routes are fixed in route
+   * code, so the same few scopes repeat on every authenticated request; the memo is bounded, and a
+   * scope that fails validation never enters it, so a bad route still throws every time.
+   */
+  const validatedScopes = new Set<string>();
+  /** Bound of `validatedScopes`; past it the memo starts over. */
+  const MAX_VALIDATED_SCOPES = 256;
+
   function assertRoute(route: Route): void {
-    if (!ScopeSchema.safeParse(route.scope).success || scopeAudience(route.scope) !== audience) {
-      throw new Error(`route scope ${route.scope} is not a scope of audience ${audience}`);
+    if (!validatedScopes.has(route.scope)) {
+      if (!ScopeSchema.safeParse(route.scope).success || scopeAudience(route.scope) !== audience) {
+        throw new Error(`route scope ${route.scope} is not a scope of audience ${audience}`);
+      }
+      if (validatedScopes.size >= MAX_VALIDATED_SCOPES) validatedScopes.clear();
+      validatedScopes.add(route.scope);
     }
     if ((route.issuer === 'sts' ? sts : uts) === null) {
       throw new Error(

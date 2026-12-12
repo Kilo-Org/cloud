@@ -300,16 +300,10 @@ type ExistingAccount = {
 /** The proof of the WorkOS identity UTS authenticated, when WorkOS still ties it to this org. */
 async function workosProof(input: WorkosSignIn, environment: WebStsDeployment['environment']) {
   if (getLowerDomainFromEmail(getDeliveredEmailAddress(input.email)) !== input.domain) return null;
-  const [policyResult, workosResult] = await Promise.allSettled([
-    resolveSsoAuthorityForDomain(input.domain),
-    lookupWorkosConnection(input.appOrganizationId, input.connection),
-  ]);
-  if (policyResult.status === 'rejected') throw policyResult.reason;
-  const policy = policyResult.value;
+  const policy = await resolveSsoAuthorityForDomain(input.domain);
   if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId)
     return null;
-  if (workosResult.status === 'rejected') throw workosResult.reason;
-  const workos = workosResult.value;
+  const workos = await lookupWorkosConnection(input.appOrganizationId, input.connection);
   if (
     !workos ||
     workos.id !== input.organization ||

@@ -103,6 +103,7 @@ import {
   browserReservationIsLive,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
+  readBrowserAuthority,
   readBrowserAuthorityWithUser,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -646,7 +647,11 @@ async function resolveScopedBrowserSession(
   if (!tagged && !hasBrowserBinding(cookieHeader)) {
     return null;
   }
-  const authority = await readBrowserAuthorityWithUser(cookieHeader, secure);
+  const authority = freshIssuerRead
+    ? await readBrowserAuthority(cookieHeader, secure).then(read =>
+        read.kind === 'current' ? { ...read, user: undefined } : read
+      )
+    : await readBrowserAuthorityWithUser(cookieHeader, secure);
   if (authority.kind === 'initial' || authority.kind === 'unbound') {
     return tagged
       ? {
@@ -682,7 +687,9 @@ async function resolveScopedBrowserSession(
       null,
       credential,
       freshIssuerRead,
-      current.user_id === null ? undefined : { userId: current.user_id, user: preloadedUser }
+      current.user_id !== null && preloadedUser !== undefined
+        ? { userId: current.user_id, user: preloadedUser }
+        : undefined
     );
     const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
     if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
@@ -2358,7 +2365,9 @@ async function resolveUserFromAuth(
     }
     const prior = perRequest.get(cacheKey);
     if (prior !== undefined && prior.epoch === epoch) {
-      return cloneFailedAuthResponse(await prior.promise);
+      const priorResult = await prior.promise;
+      if (priorResult.user === null) return cloneFailedAuthResponse(priorResult);
+      if (browserSessionReadEpoch() === epoch) return priorResult;
     }
     // Coalesce concurrent in-flight sibling `DANGEROUS_allowBlockedUsers` reads sharing the same
     // request `Headers` (e.g. tRPC batch or concurrent RSC Suspense boundaries) when the sibling

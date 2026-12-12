@@ -156,6 +156,7 @@ it('stops a stalled signing step at the caller deadline without sending a reques
 });
 
 it('opts in when touching a session and accepts a response from the previous issuer', async () => {
+  let includeDeadline = false;
   const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
     expect(body).toBeInstanceOf(URLSearchParams);
     if (body instanceof URLSearchParams) {
@@ -167,11 +168,16 @@ it('opts in when touching a session and accepts a response from the previous iss
         token_type: 'Bearer',
         expires_in: 600,
         scope: 'uts:browser-session.read',
-        session_deadline: 2_000_000_000,
+        ...(includeDeadline ? { session_deadline: 2_000_000_000 } : {}),
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   });
+  await expect(clientWith('development', fetchImpl).touchSession(HANDLE)).resolves.toEqual({
+    kind: 'ok',
+    value: { sessionDeadline: null },
+  });
+  includeDeadline = true;
   await expect(clientWith('development', fetchImpl).touchSession(HANDLE)).resolves.toEqual({
     kind: 'ok',
     value: { sessionDeadline: 2_000_000_000 },

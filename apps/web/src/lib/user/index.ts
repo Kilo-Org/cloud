@@ -1084,21 +1084,6 @@ export async function createOrUpdateUser(
     return failureResult('ADMISSION_REQUIRED');
   }
   const bouncerIp = bareIpLiteral(signupIp ?? undefined);
-  // Start the read-only internal UTS email check before awaiting Bouncer so both upstream waits
-  // overlap while preserving exact Bouncer-first outcome precedence. External Discord Bot API
-  // checks start only after Bouncer and `emailExists` admit the signup.
-  const emailExistsPromise: Promise<
-    { ok: true; value: boolean | null | undefined } | { ok: false; error: unknown }
-  > | null = webAccountCopyEnabled()
-    ? Promise.resolve()
-        .then(() =>
-          webMirrorAccountOperator()?.emailExists(getDeliveredEmailAddress(args.google_user_email))
-        )
-        .then(
-          value => ({ ok: true as const, value }),
-          error => ({ ok: false as const, error })
-        )
-    : null;
 
   // A preview or staging deployment calls no Bouncer, so it admits signups as development does.
   if (!IS_DEVELOPMENT && bouncerEnabledForDeployment() && !options.skipSignupAdmission) {
@@ -1149,26 +1134,14 @@ export async function createOrUpdateUser(
       method: args.provider,
     });
   }
-  if (emailExistsPromise !== null) {
-    const existsOutcome = await emailExistsPromise;
-    if (!existsOutcome.ok) throw existsOutcome.error;
-    if (existsOutcome.value === true) return failureResult('EMAIL-ALREADY-USED');
-    if (existsOutcome.value !== false) return failureResult('SIGNUP-UNAVAILABLE');
+  if (webAccountCopyEnabled()) {
+    const exists = await webMirrorAccountOperator()?.emailExists(
+      getDeliveredEmailAddress(args.google_user_email)
+    );
+    if (exists === true) return failureResult('EMAIL-ALREADY-USED');
+    if (exists !== false) return failureResult('SIGNUP-UNAVAILABLE');
   }
   const newUserId = turnstile_guid ?? randomUUID();
-
-  // Overlap external Discord guild membership check with Stripe customer creation and the DB write
-  // transaction — only after Bouncer and `emailExists` have admitted the signup so rejected
-  // signups never spend Discord Bot API rate-limit quota.
-  const discordMembershipPromise: Promise<
-    { ok: true; isMember: boolean } | { ok: false; error: unknown }
-  > | null =
-    args.provider === 'discord'
-      ? checkDiscordGuildMembership(args.provider_account_id).then(
-          isMember => ({ ok: true as const, isMember }),
-          error => ({ ok: false as const, error })
-        )
-      : null;
 
   // New user creation path — Stripe customer is created before the DB
   // transaction because stripe_customer_id is NOT NULL. Overlap deletion HMAC
@@ -1317,12 +1290,6 @@ export async function createOrUpdateUser(
     outcome: 'created',
   });
 
-  await recordSignupImpactTracking({
-    user: savedUser,
-    affiliateTrackingId,
-    trackingContext,
-  });
-
   // User created event in PostHog
   posthogClient.capture({
     event: 'user_created',
@@ -1352,12 +1319,15 @@ export async function createOrUpdateUser(
     alias: savedUser.id,
   });
 
-  await tryVerifyDiscordGuildMembership(
-    args.provider,
-    args.provider_account_id,
-    savedUser.id,
-    discordMembershipPromise
-  );
+  // Start Discord guild verification only after commit succeeds, overlapping post-commit tracking.
+  await Promise.all([
+    recordSignupImpactTracking({
+      user: savedUser,
+      affiliateTrackingId,
+      trackingContext,
+    }),
+    tryVerifyDiscordGuildMembership(args.provider, args.provider_account_id, savedUser.id),
+  ]);
 
   return successResult({ user: savedUser, isNew: true });
 }
@@ -3184,19 +3154,11 @@ export async function linkAuthProviderToUser(
 async function tryVerifyDiscordGuildMembership(
   provider: AuthProviderId,
   providerAccountId: string,
-  kiloUserId: string,
-  prestarted?: Promise<{ ok: true; isMember: boolean } | { ok: false; error: unknown }> | null
+  kiloUserId: string
 ) {
   if (provider !== 'discord') return;
   try {
-    let isMember: boolean;
-    if (prestarted) {
-      const outcome = await prestarted;
-      if (!outcome.ok) throw outcome.error;
-      isMember = outcome.isMember;
-    } else {
-      isMember = await checkDiscordGuildMembership(providerAccountId);
-    }
+    const isMember = await checkDiscordGuildMembership(providerAccountId);
     if (isMember) {
       await db
         .update(kilocode_users)

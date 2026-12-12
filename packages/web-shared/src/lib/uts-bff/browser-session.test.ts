@@ -1474,7 +1474,7 @@ describe('readBrowserSessionForRequest', () => {
     expect(uts.touches()).toBe(1);
   });
 
-  test('concurrent touches coalesce into one UTS mint and advance idle_expires_at in place without an extra read', async () => {
+  test('a touch with session_deadline advances idle_expires_at in place without an extra read, and fails closed if invalidated mid-flight', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
     uts.ageIdle(11 * 60);
@@ -1484,19 +1484,35 @@ describe('readBrowserSessionForRequest', () => {
     expect(isBrowserSessionTouchDue(aged.session)).toBe(true);
     const readsBeforeTouch = readCalls();
 
-    const outcomes = await Promise.all([
-      touchBrowserSession(setup, aged.handle),
-      touchBrowserSession(setup, aged.handle),
-      touchBrowserSession(setup, aged.handle),
-    ]);
-    expect(outcomes).toEqual([{ kind: 'touched' }, { kind: 'touched' }, { kind: 'touched' }]);
-    expect(uts.touches()).toBe(1);
-
+    expect(await touchBrowserSession(setup, aged.handle)).toEqual({ kind: 'touched' });
     const after = await readBrowserSessionForRequest(setup, sessionCookie);
     if (after.status !== 'active') throw new Error('expected active');
     expect(isBrowserSessionTouchDue(after.session)).toBe(false);
     expect(after.fromCache).toBe(true);
     expect(readCalls()).toBe(readsBeforeTouch);
+
+    // If a local invalidation (e.g. sign-out) lands while a touch is in flight, the touch fails
+    // closed instead of returning `touched`.
+    const releaseTouch = Promise.withResolvers<void>();
+    const touchStarted = Promise.withResolvers<void>();
+    const originalTouch = setup.client.touchSession;
+    const delayedSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession(handle) {
+          const reply = await originalTouch(handle);
+          touchStarted.resolve();
+          await releaseTouch.promise;
+          return reply;
+        },
+      },
+    };
+    const pendingTouch = touchBrowserSession(delayedSetup, aged.handle);
+    await touchStarted.promise;
+    expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
+    releaseTouch.resolve();
+    expect(await pendingTouch).toEqual({ kind: 'account_held', retryAfterSeconds: null });
   });
 });
 

@@ -428,7 +428,13 @@ export async function readBrowserAuthorityWithUser(
         user: kilocode_users,
       })
       .from(web_browser_authorities)
-      .leftJoin(kilocode_users, eq(kilocode_users.id, web_browser_authorities.user_id))
+      .leftJoin(
+        kilocode_users,
+        and(
+          eq(kilocode_users.id, web_browser_authorities.user_id),
+          eq(web_browser_authorities.family, 'uts')
+        )
+      )
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
       .limit(bindings.size);
     const classified = classifySelectedAuthority(rows, bindings, credentials);

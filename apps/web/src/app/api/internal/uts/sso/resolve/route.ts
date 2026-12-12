@@ -87,11 +87,19 @@ async function requiredAuthority(
   policyDomains: readonly string[],
   knownWorkosOrganizationId?: string | null
 ): Promise<UtsSsoResolveResponse> {
-  const [orgName, live] = await Promise.all([
-    liveOrganizationName(sourceOrganizationId),
-    lookupLiveSso(sourceOrganizationId, UTS_SSO_MAX_CONNECTIONS, knownWorkosOrganizationId),
-  ]);
+  const livePromise = lookupLiveSso(
+    sourceOrganizationId,
+    UTS_SSO_MAX_CONNECTIONS,
+    knownWorkosOrganizationId
+  ).then(
+    value => ({ ok: true as const, value }),
+    error => ({ ok: false as const, error })
+  );
+  const orgName = await liveOrganizationName(sourceOrganizationId);
   if (orgName === null) return misconfigured('organization_not_found');
+  const liveOutcome = await livePromise;
+  if (!liveOutcome.ok) throw liveOutcome.error;
+  const live = liveOutcome.value;
   if (live.status === 'not_found') return misconfigured('workos_organization_missing');
   if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
   // A policy domain the provider has not verified would route its sign-ins to a connection that
@@ -136,11 +144,19 @@ async function resolveOrganization(
     );
   // SSO is optional here: the organization needs a live row and its own WorkOS organization, whose
   // connection a member may use, but no sign-in method is refused.
-  const [orgName, live] = await Promise.all([
-    liveOrganizationName(organizationId),
-    lookupLiveSso(organizationId, UTS_SSO_MAX_CONNECTIONS, knownWorkosOrganizationId),
-  ]);
+  const livePromise = lookupLiveSso(
+    organizationId,
+    UTS_SSO_MAX_CONNECTIONS,
+    knownWorkosOrganizationId
+  ).then(
+    value => ({ ok: true as const, value }),
+    error => ({ ok: false as const, error })
+  );
+  const orgName = await liveOrganizationName(organizationId);
   if (orgName === null) return notFound;
+  const liveOutcome = await livePromise;
+  if (!liveOutcome.ok) throw liveOutcome.error;
+  const live = liveOutcome.value;
   if (live.status === 'not_found') return notFound;
   if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
   return authority({

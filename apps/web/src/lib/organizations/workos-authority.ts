@@ -117,22 +117,21 @@ export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthor
 
 /**
  * Targeted WorkOS verification for a single named connection (avoids paging up to 10 pages of
- * `listConnections` when sign-in resolve only needs to verify one connection id). Runs the
- * organization and connection reads concurrently.
+ * `listConnections` when sign-in resolve only needs to verify one connection id). Verifies the
+ * organization first so a missing organization stays authoritative, then reads the live connection
+ * last so deactivation observed before settlement is never masked by an earlier read.
  */
 export async function lookupWorkosConnection(
   appOrganizationId: string,
   connectionId: string
 ): Promise<WorkosAuthority | null> {
   const workos = await getWorkOsClient();
-  const [organization, connection] = await Promise.all([
-    workosOrganization(workos, appOrganizationId),
-    workos.sso.getConnection(connectionId).catch((error: unknown) => {
-      if (isWorkosNotFound(error)) return null;
-      throw error;
-    }),
-  ]);
+  const organization = await workosOrganization(workos, appOrganizationId);
   if (!organization) return null;
+  const connection = await workos.sso.getConnection(connectionId).catch((error: unknown) => {
+    if (isWorkosNotFound(error)) return null;
+    throw error;
+  });
   if (
     !connection ||
     connection.state !== 'active' ||
@@ -168,16 +167,20 @@ export async function lookupLiveSso(
 ): Promise<LiveWorkosAuthority> {
   const workos = await getWorkOsClient();
   if (knownWorkosOrganizationId) {
-    const [orgResult, connResult] = await Promise.allSettled([
-      workosOrganization(workos, appOrganizationId),
-      activeWorkosConnections(workos, knownWorkosOrganizationId, maxActiveConnections),
-    ]);
-    if (orgResult.status === 'rejected') throw orgResult.reason;
-    const organization = orgResult.value;
+    const speculativeConnections = activeWorkosConnections(
+      workos,
+      knownWorkosOrganizationId,
+      maxActiveConnections
+    ).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
+    const organization = await workosOrganization(workos, appOrganizationId);
     if (!organization) return { status: 'not_found' };
     if (organization.id === knownWorkosOrganizationId) {
-      if (connResult.status === 'rejected') {
-        if (!isWorkosNotFound(connResult.reason)) throw connResult.reason;
+      const connResult = await speculativeConnections;
+      if (!connResult.ok) {
+        if (!isWorkosNotFound(connResult.error)) throw connResult.error;
         return readWorkosAuthority(workos, organization, maxActiveConnections);
       }
       if (connResult.value.exceeded) return { status: 'too_many_connections' };

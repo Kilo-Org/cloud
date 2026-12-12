@@ -122,7 +122,10 @@ export type BrowserSessionSetup = {
   client: KiloWebClient;
 };
 
-const defaultBrowserSessionSetups = new Map<string, BrowserSessionSetup>();
+const defaultBrowserSessionSetups = new Map<
+  string,
+  { runtime: Readonly<Record<string, string | undefined>>; setup: BrowserSessionSetup }
+>();
 
 export function browserSessionSetup(
   runtime: Readonly<Record<string, string | undefined>> = process.env,
@@ -164,7 +167,7 @@ export function browserSessionSetup(
       : null;
   if (cacheKey !== null) {
     const existing = defaultBrowserSessionSetups.get(cacheKey);
-    if (existing !== undefined) return existing;
+    if (existing !== undefined && existing.runtime === runtime) return existing.setup;
   }
   const setup: BrowserSessionSetup = {
     environment,
@@ -179,7 +182,7 @@ export function browserSessionSetup(
       fetch: fetchImpl,
     }),
   };
-  if (cacheKey !== null) defaultBrowserSessionSetups.set(cacheKey, setup);
+  if (cacheKey !== null) defaultBrowserSessionSetups.set(cacheKey, { runtime, setup });
   return setup;
 }
 
@@ -1102,14 +1105,13 @@ type PendingSessionRead = {
   invalidated: boolean;
 };
 
-type PendingSessionTouch = {
-  promise: Promise<BrowserSessionTouchResult>;
+type ActiveTouchMarker = {
   invalidated: boolean;
 };
 
 const sessionReadCache = new Map<string, SessionReadCacheEntry>();
 const sessionReadLoads = new Map<string, PendingSessionRead>();
-const sessionTouchLoads = new Map<string, PendingSessionTouch>();
+const activeTouchMarkers = new Map<string, Set<ActiveTouchMarker>>();
 
 let countedIssuerRefusalWarnings = 0;
 
@@ -1122,7 +1124,7 @@ export function countedIssuerRefusalWarningsForTest(): number {
 export function resetBrowserSessionReadCacheForTest(): void {
   sessionReadCache.clear();
   sessionReadLoads.clear();
-  sessionTouchLoads.clear();
+  activeTouchMarkers.clear();
   defaultBrowserSessionSetups.clear();
   countedIssuerRefusalWarnings = 0;
   bumpBrowserSessionReadEpoch();
@@ -1141,10 +1143,10 @@ function invalidateSessionRead(key: string): void {
     pending.invalidated = true;
     sessionReadLoads.delete(key);
   }
-  const pendingTouch = sessionTouchLoads.get(key);
-  if (pendingTouch !== undefined) {
-    pendingTouch.invalidated = true;
-    sessionTouchLoads.delete(key);
+  const touches = activeTouchMarkers.get(key);
+  if (touches !== undefined) {
+    for (const marker of touches) marker.invalidated = true;
+    activeTouchMarkers.delete(key);
   }
 }
 
@@ -1371,19 +1373,24 @@ export async function touchBrowserSession(
   handle: string
 ): Promise<BrowserSessionTouchResult> {
   const key = sessionReadKey(setup, handle);
-  const existing = sessionTouchLoads.get(key);
-  if (existing !== undefined) return existing.promise;
-
-  const epochBefore = browserSessionReadEpoch();
-  const entry: PendingSessionTouch = {
-    promise: Promise.resolve({ kind: 'failed' }),
-    invalidated: false,
-  };
-  entry.promise = (async (): Promise<BrowserSessionTouchResult> => {
+  const marker: ActiveTouchMarker = { invalidated: false };
+  let markers = activeTouchMarkers.get(key);
+  if (markers === undefined) {
+    markers = new Set();
+    activeTouchMarkers.set(key, markers);
+  }
+  markers.add(marker);
+  try {
     const touched = await setup.client.touchSession(handle);
     if (touched.kind === 'ok') {
+      // A local sign-out or authority hold invalidated this handle while the touch was in flight:
+      // fail closed instead of authorizing the request with a pre-hold issuer success.
+      if (marker.invalidated) {
+        invalidateSessionRead(key);
+        return { kind: 'account_held', retryAfterSeconds: null };
+      }
       const deadline = touched.value.sessionDeadline;
-      if (deadline !== null && !entry.invalidated && browserSessionReadEpoch() === epochBefore) {
+      if (deadline !== null) {
         // Advance `idle_expires_at` in place without extending `readAt` (preserving the 60s
         // revocation bound) so the next request skips an extra `/bff/session/read` round-trip.
         const cached = sessionReadCache.get(key);
@@ -1394,7 +1401,7 @@ export async function touchBrowserSession(
           };
         }
       } else {
-        // Rolled-back issuer omitted `session_deadline` or an invalidation occurred mid-flight.
+        // Rolled-back issuer omitted `session_deadline`; drop the cache so the next read refreshes.
         invalidateSessionRead(key);
       }
       return { kind: 'touched' };
@@ -1407,12 +1414,11 @@ export async function touchBrowserSession(
     if (touched.kind !== 'invalid_session') return { kind: 'failed' };
     invalidateSessionRead(key);
     return { kind: 'ended' };
-  })();
-  sessionTouchLoads.set(key, entry);
-  try {
-    return await entry.promise;
   } finally {
-    if (sessionTouchLoads.get(key) === entry) sessionTouchLoads.delete(key);
+    markers.delete(marker);
+    if (markers.size === 0 && activeTouchMarkers.get(key) === markers) {
+      activeTouchMarkers.delete(key);
+    }
   }
 }
 

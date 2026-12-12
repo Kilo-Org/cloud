@@ -1104,6 +1104,32 @@ test('in-flight request auth coalescing shares one resolution across concurrent 
   expect(permissiveEnded.authFailedResponse?.status).toBe(401);
   expect(uts.calls.filter(call => call.path === READ_PATH).length - readsBeforeEnded).toBe(1);
 
+  // An exact-key waiter whose epoch is bumped by a fresh read observing an ended session while it
+  // waits must not return a stale authenticated user.
+  const racedUser = await insertTestUser();
+  requestWith(await signInThroughUts(racedUser));
+  expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(racedUser.id);
+  const releaseLookup = Promise.withResolvers<void>();
+  const lookupStarted = Promise.withResolvers<void>();
+  const realFindUserById = lookup.getMockImplementation();
+  lookup.mockImplementationOnce(async (...args) => {
+    lookupStarted.resolve();
+    await releaseLookup.promise;
+    return realFindUserById
+      ? realFindUserById(...args)
+      : ((await db.select().from(kilocode_users).where(eq(kilocode_users.id, args[0])))[0] ?? null);
+  });
+  const firstCall = getUserFromAuth({ adminOnly: false });
+  await lookupStarted.promise;
+  const waitingCall = getUserFromAuth({ adminOnly: false });
+  for (const session of uts.sessions.values()) {
+    if (session.subject === racedUser.id) session.ended = true;
+  }
+  expect((await getUserFromSessionForCredentialIssuance()).user).toBeNull();
+  releaseLookup.resolve();
+  await firstCall;
+  expect((await waitingCall).user).toBeNull();
+
   // adminOnly always bypasses in-flight coalescing and reads the issuer freshly.
   const admin = await insertTestUser({ is_admin: true });
   requestWith(await signInThroughUts(admin));

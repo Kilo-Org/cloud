@@ -20,7 +20,7 @@ import {
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   ensureInternalBotUser,
@@ -39,9 +39,12 @@ import {
 } from '@kilocode/db/user-soft-delete-reasons';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { blockUser } from '@/lib/user/block';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
   userAuthorityActor,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -346,7 +349,6 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
             isSuperAdmin: kilocode_users.is_super_admin,
             blockedAt: kilocode_users.blocked_at,
             blockedReason: kilocode_users.blocked_reason,
-            blockedByKiloUserId: kilocode_users.blocked_by_kilo_user_id,
           })
           .from(kilocode_users)
           .where(eq(kilocode_users.id, input.userId))
@@ -390,29 +392,39 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
             .set({
               blocked_reason: retiredReason,
               blocked_at: user.blockedAt ?? new Date().toISOString(),
-              blocked_by_kilo_user_id: user.blockedByKiloUserId ?? ctx.user.id,
+              blocked_by_kilo_user_id: ctx.user.id,
+              api_token_pepper: sql`gen_random_uuid()::text`,
             })
             .where(eq(kilocode_users.id, input.userId));
-          await enqueueUserAuthority(tx, input.userId, {
-            kind: 'revoke',
-            body: {
-              actor: userAuthorityActor(ctx.user.id, 'access-block'),
-              reason: 'access_block',
-            },
+          await revokeUserSessions(tx, [input.userId], {
+            stepUp: 'blocked',
+            deviceSession: 'user_blocked',
           });
+          if (webAuthorityEnabled()) {
+            await enqueueUserAuthority(tx, input.userId, {
+              kind: 'revoke',
+              body: {
+                actor: userAuthorityActor(ctx.user.id, 'access-block'),
+                reason: 'access_block',
+              },
+            });
+          } else {
+            await revokeInternalReadProxyForSubjects(tx, [input.userId], 'account_blocked');
+          }
         }
         return {
           blocked,
-          retired: blocked || !alreadyRetired,
+          newlyRetired: blocked || !alreadyRetired,
           membershipsRemoved: removedMemberships.length,
         };
       });
-      if (outcome.blocked || outcome.retired) {
+      if (outcome.newlyRetired || outcome.membershipsRemoved > 0) {
         await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
       }
       addAdminAuditMetadata({
         blocked: outcome.blocked,
-        retired: outcome.retired,
+        newlyRetired: outcome.newlyRetired,
+        retired: true,
         membershipsRemoved: outcome.membershipsRemoved,
       });
       return {

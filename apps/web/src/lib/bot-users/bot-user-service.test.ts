@@ -6,8 +6,18 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
-import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  organization_memberships,
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import {
+  enqueueUserAuthority,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -187,6 +197,70 @@ describe('ensureInternalBotUser', () => {
 
     expect(await membershipsOf(user.id)).toHaveLength(0);
   }, 30_000);
+
+  it('enqueues revoke and unblock for internal bots in account-copy-only mode without creating copy markers', async () => {
+    const saved = {
+      copy: process.env.UTS_WEB_ACCOUNT_COPY,
+      outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+      scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
+    };
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    try {
+      const internalBotId = `bot-internal-copy-${randomUUID().slice(0, 8)}`;
+      const otherBotId = `bot-org-copy-${randomUUID().slice(0, 8)}`;
+      await insertTestUser({ id: internalBotId, is_bot: true });
+      await insertTestUser({ id: otherBotId, is_bot: true });
+
+      await withWebAuthorityWriter(async tx => {
+        await enqueueUserAuthority(tx, internalBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+        await enqueueUserAuthority(tx, internalBotId, {
+          kind: 'unblock',
+          body: { actor: 'user:admin-1', reason: 'access_unblock' },
+        });
+        await enqueueUserAuthority(tx, otherBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+      });
+
+      const versions = await db
+        .select({ subject: uts_web_authority_versions.subject })
+        .from(uts_web_authority_versions)
+        .where(inArray(uts_web_authority_versions.subject, [internalBotId, otherBotId]));
+      expect(versions).toEqual([{ subject: internalBotId }]);
+
+      const ops = await db
+        .select({
+          subject: uts_web_authority_outbox.subject,
+          kind: uts_web_authority_outbox.kind,
+        })
+        .from(uts_web_authority_outbox)
+        .where(inArray(uts_web_authority_outbox.subject, [internalBotId, otherBotId]))
+        .orderBy(uts_web_authority_outbox.source_version);
+      expect(ops).toEqual([
+        { subject: internalBotId, kind: 'revoke' },
+        { subject: internalBotId, kind: 'unblock' },
+      ]);
+
+      const copies = await db
+        .select({ userId: uts_account_import_outbox.user_id })
+        .from(uts_account_import_outbox)
+        .where(inArray(uts_account_import_outbox.user_id, [internalBotId, otherBotId]));
+      expect(copies).toEqual([]);
+    } finally {
+      if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
+      if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+      else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
+      if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+      else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
+    }
+  });
 
   it('adds a membership for an existing bot in a second organization without re-creating it', async () => {
     const [orgA, orgB] = [await newOrganization(), await newOrganization()];

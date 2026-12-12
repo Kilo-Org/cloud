@@ -55,6 +55,17 @@ const mockEnqueueUserAuthority = jest.fn<
 >(async () => {
   callOrder.push('enqueueUserAuthority');
 });
+const mockRevokeUserSessions = jest.fn<
+  (tx: unknown, ids: string[], options: unknown) => Promise<void>
+>(async () => {
+  callOrder.push('revokeUserSessions');
+});
+const mockRevokeReadProxy = jest.fn<(tx: unknown, ids: string[], reason: string) => Promise<void>>(
+  async () => {
+    callOrder.push('revokeReadProxy');
+  }
+);
+const mockWebAuthorityEnabled = jest.fn(() => true);
 const mockTxSelectLimit = jest.fn(async () => [
   {
     id: 'bot-internal-kwf-security-janitors',
@@ -63,7 +74,6 @@ const mockTxSelectLimit = jest.fn(async () => [
     isSuperAdmin: false,
     blockedAt: null as string | null,
     blockedReason: null as string | null,
-    blockedByKiloUserId: null as string | null,
   },
 ]);
 const mockTxForUpdate = jest.fn((mode: string) => ({
@@ -80,6 +90,9 @@ const mockTxDeleteReturning = jest.fn(async () => {
 const mockTxUpdateWhere = jest.fn(async () => {
   callOrder.push('updateRetiredMarker');
 });
+const mockTxUpdateSet = jest.fn((_values: unknown) => ({
+  where: mockTxUpdateWhere,
+}));
 const mockTx = {
   select: () => ({
     from: () => ({
@@ -97,14 +110,16 @@ const mockTx = {
     }),
   }),
   update: () => ({
-    set: () => ({
-      where: mockTxUpdateWhere,
-    }),
+    set: mockTxUpdateSet,
   }),
 };
 
 jest.doMock('@/lib/user/block', () => ({
   blockUser: mockBlockUser,
+}));
+
+jest.doMock('@/lib/user/session-revocation', () => ({
+  revokeUserSessions: mockRevokeUserSessions,
 }));
 
 jest.doMock('@/lib/auth/device-session-realtime', () => ({
@@ -113,8 +128,10 @@ jest.doMock('@/lib/auth/device-session-realtime', () => ({
 
 jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
   enqueueUserAuthority: mockEnqueueUserAuthority,
+  revokeInternalReadProxyForSubjects: mockRevokeReadProxy,
   userAuthorityActor: (id: string | null | undefined, fallback: string) =>
     id ? `user:${id}` : `system:${fallback}`,
+  webAuthorityEnabled: mockWebAuthorityEnabled,
   withWebAuthorityWriter: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
     callback(mockTx)
   ),
@@ -519,6 +536,14 @@ describe('admin internal bot users: remove', () => {
     mockEnqueueUserAuthority.mockReset().mockImplementation(async () => {
       callOrder.push('enqueueUserAuthority');
     });
+    mockRevokeUserSessions.mockReset().mockImplementation(async () => {
+      callOrder.push('revokeUserSessions');
+    });
+    mockRevokeReadProxy.mockReset().mockImplementation(async () => {
+      callOrder.push('revokeReadProxy');
+    });
+    mockWebAuthorityEnabled.mockReset().mockReturnValue(true);
+    mockTxUpdateSet.mockClear();
     mockTxUpdateWhere.mockReset().mockImplementation(async () => {
       callOrder.push('updateRetiredMarker');
     });
@@ -531,7 +556,6 @@ describe('admin internal bot users: remove', () => {
         isSuperAdmin: false,
         blockedAt: null,
         blockedReason: null,
-        blockedByKiloUserId: null,
       },
     ]);
     mockTxLockedMemberships
@@ -568,7 +592,7 @@ describe('admin internal bot users: remove', () => {
     expect(callOrder).toEqual(['deleteMemberships', 'blockUser', 'realtimeClose']);
   });
 
-  it('upgrades an already-blocked non-retired bot with the durable marker and UTS revoke', async () => {
+  it('upgrades an already-blocked non-retired bot with pepper rotation, session revocation, durable marker, and UTS revoke', async () => {
     mockBlockUser.mockImplementationOnce(async () => {
       callOrder.push('blockUser');
       return false;
@@ -581,7 +605,6 @@ describe('admin internal bot users: remove', () => {
         isSuperAdmin: false,
         blockedAt: '2026-12-01T00:00:00.000Z',
         blockedReason: 'manual block',
-        blockedByKiloUserId: 'admin-user-0',
       },
     ]);
 
@@ -595,9 +618,21 @@ describe('admin internal bot users: remove', () => {
       blocked: false,
       membershipsRemoved: 1,
     });
+    expect(mockTxUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        blocked_reason: expect.stringMatching(/^retired-internal-bot at /),
+        blocked_by_kilo_user_id: 'admin-user-1',
+        api_token_pepper: expect.anything(),
+      })
+    );
     expect(mockTxUpdateWhere).toHaveBeenCalledTimes(1);
+    expect(mockRevokeUserSessions).toHaveBeenCalledWith(
+      mockTx,
+      ['bot-internal-kwf-security-janitors'],
+      { stepUp: 'blocked', deviceSession: 'user_blocked' }
+    );
     expect(mockEnqueueUserAuthority).toHaveBeenCalledWith(
-      expect.anything(),
+      mockTx,
       'bot-internal-kwf-security-janitors',
       {
         kind: 'revoke',
@@ -609,7 +644,7 @@ describe('admin internal bot users: remove', () => {
     });
   });
 
-  it('does not re-enqueue UTS revoke or socket close for an already-retired bot', async () => {
+  it('does not re-enqueue UTS revoke or socket close for an already-retired bot with no memberships', async () => {
     mockBlockUser.mockResolvedValueOnce(false);
     mockTxLockedMemberships.mockResolvedValueOnce([]);
     mockTxSelectLimit.mockResolvedValueOnce([
@@ -620,7 +655,6 @@ describe('admin internal bot users: remove', () => {
         isSuperAdmin: false,
         blockedAt: '2026-12-01T00:00:00.000Z',
         blockedReason: 'retired-internal-bot at 2026-12-01T00:00:00.000Z',
-        blockedByKiloUserId: 'admin-user-0',
       },
     ]);
 
@@ -670,7 +704,7 @@ describe('admin internal bot users: remove', () => {
       { id: 'bot-internal-super-admin', isBot: true, isAdmin: false, isSuperAdmin: true },
     ]) {
       mockTxSelectLimit.mockResolvedValueOnce([
-        { ...candidate, blockedAt: null, blockedReason: null, blockedByKiloUserId: null },
+        { ...candidate, blockedAt: null, blockedReason: null },
       ]);
       await expect(
         removeInternalBot({

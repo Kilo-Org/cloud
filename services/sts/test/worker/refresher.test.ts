@@ -356,6 +356,33 @@ describe('manager reads', () => {
     expect(stale.secrets.GROUP_SECRET?.value).toBe('group-value');
   });
 
+  it('shared folder: an opted-out policy never resolves from /workloads/kwf', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-only-value'),
+        secret('/workloads/kwf', 'SHARED_SECRET', 'group-only-shared'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy(false) });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    // No opt-in: the group copy serves nothing, so /shared wins and a group-only name is missing.
+    expect(built.bundle.policyHash).toMatch(/^\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(built.bundle.secrets).not.toHaveProperty('SHARED_SECRET');
+    expect(built.bundle.missing).toContain('SHARED_SECRET');
+    expect(JSON.stringify(built.bundle.secrets)).not.toContain('group-only-value');
+    expect(JSON.stringify(built.bundle.secrets)).not.toContain('group-only-shared');
+  });
+
   it('shared folder: an absent or empty group leaves /shared eligible and the hash untagged', async () => {
     await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
     installManager({

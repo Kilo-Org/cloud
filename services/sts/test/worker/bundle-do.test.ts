@@ -564,6 +564,82 @@ environmentGrants:
     });
   });
 
+  it('shared folder: a stored group row under a legacy or superseded hash is projected to missing', async () => {
+    const policies = loadPolicies({
+      'kwf-janitor.yaml': `
+workload: kwf-janitor
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [GROUP_SECRET, ALIASED_GROUP, SHARED_SECRET]
+sharedFolder: /workloads/kwf
+`,
+    });
+    class GroupProjectionBundleDO extends BundleDO {
+      static override readonly policies = policies;
+    }
+    const stub = getBundleStub(env, config, 'kwf-janitor');
+    const cases = [
+      // A row sealed before the group marker existed: the untagged legacy prefix matches, but
+      // the stored group value cannot be attributed to the current group.
+      '/workloads/kwf-janitor:legacy-digest',
+      // A group-bearing row for a superseded group hash, carrying alias metadata.
+      'group:/workloads/kwf:/workloads/kwf-janitor:older-digest',
+    ];
+    for (const [index, policyHash] of cases.entries()) {
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec('DELETE FROM bundle');
+        const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
+        // The second case carries alias metadata, which a group entry may never hold.
+        const aliasMetadata = index === 1 ? { sharedTarget: 'CANONICAL' } : {};
+        const secrets = {
+          GROUP_SECRET: {
+            value: 'group-value',
+            version: 1,
+            id: 'group-1',
+            source: 'group' as const,
+            ...aliasMetadata,
+          },
+          ALIASED_GROUP: {
+            value: 'aliased-group-value',
+            version: 1,
+            id: 'group-2',
+            source: 'group' as const,
+            ...aliasMetadata,
+          },
+          SHARED_SECRET: {
+            value: 'shared-value',
+            version: 1,
+            id: 'shared-1',
+            source: 'shared' as const,
+          },
+        };
+        const etag = await computeBundleEtag(keys.etagKey, policyHash, secrets, []);
+        const sealed = await sealJson(keys.sealKey, secrets);
+        state.storage.kv.put('bundle-keys', keys);
+        state.storage.sql.exec(
+          `INSERT INTO bundle (id, workload, environment, etag, policy_hash, fetched_at, stale, missing, iv, ciphertext)
+           VALUES (1, ?, 'development', ?, ?, ?, 0, '[]', ?, ?)`,
+          'kwf-janitor',
+          etag,
+          policyHash,
+          new Date().toISOString(),
+          sealed.iv,
+          sealed.ciphertext
+        );
+        const object = new GroupProjectionBundleDO(state, env);
+        const served = await object.getBundle('kwf-janitor', 'development', {});
+        if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
+        // Projection drops both group rows to missing and keeps the shared one.
+        expect(served.secrets).toEqual({
+          SHARED_SECRET: { value: 'shared-value', version: 1 },
+        });
+        expect(served.missing).toEqual(['GROUP_SECRET', 'ALIASED_GROUP']);
+        expect(served.etag).not.toBe(etag);
+      });
+    }
+  });
+
   it('shared folder: serves a legacy warm row, replaces it at the same generation with a tagged group row, and busts the old ETag', async () => {
     const policies = loadPolicies({
       'kwf-janitor.yaml': `

@@ -11,10 +11,9 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
-import type { Env, UtsConfig } from '../env';
+import type { UtsConfig } from '../env';
 import { PAT_PREFIX } from '../pat/format';
 import { identifyClient } from '../oauth/clients';
-import { readKeySetShard, readThroughIsolateShard } from '../signer-keys';
 
 /**
  * The account API's check of a UTS access token (design 7, the rows that apply to a UTS token
@@ -101,35 +100,7 @@ export type AccessTokenKeyCopy = {
 
 let nextReadOrder = 0;
 
-type KeyCopyOptions = { freshMs?: number; recheckMs?: number; failureHoldMs?: number };
-const isolateCopies = new WeakMap<UtsConfig, Map<string, AccessTokenKeyCopy>>();
-
-export function shardAccessTokenKeys(
-  env: Env,
-  config: UtsConfig,
-  options?: KeyCopyOptions
-): AccessTokenKeys {
-  let copies = isolateCopies.get(config);
-  if (copies === undefined) {
-    copies = new Map();
-    isolateCopies.set(config, copies);
-  }
-  const policy =
-    options === undefined
-      ? 'default'
-      : `${options.freshMs}:${options.recheckMs}:${options.failureHoldMs}`;
-  let held = copies.get(policy);
-  if (held === undefined) {
-    held = { copy: null };
-    copies.set(policy, held);
-  }
-  return cachedAccessTokenKeys(
-    config,
-    held,
-    () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard)),
-    options
-  );
-}
+export type KeyCopyOptions = { freshMs?: number; recheckMs?: number; failureHoldMs?: number };
 
 /** One read of the signer keys a key-set shard holds. */
 export type KeySetRead = () => Promise<SignerKeysRead>;

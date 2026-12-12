@@ -18,7 +18,7 @@ import {
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
-import { shardAccessTokenKeys } from '../account/bearer';
+import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
 import { webClientKeys } from '../bff/client-auth';

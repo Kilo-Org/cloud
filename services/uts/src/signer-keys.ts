@@ -17,6 +17,12 @@ import {
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
+import {
+  cachedAccessTokenKeys,
+  type AccessTokenKeyCopy,
+  type AccessTokenKeys,
+  type KeyCopyOptions,
+} from './account/bearer';
 import { callerOf } from './callers';
 import type { KeySetShardResult } from './dos/UtsKeySetDO';
 import type { PublicKeysResult } from './dos/UtsSignerDO';
@@ -467,6 +473,36 @@ export async function readKeySetShard(
     return { status: 'misconfigured' };
   }
   return { status: 'answered', answer: result.answer };
+}
+
+const isolateCopies = new WeakMap<UtsConfig, Map<string, AccessTokenKeyCopy>>();
+
+/** Isolate-cached access-token key lookup backed by this isolate's key-set shard. */
+export function shardAccessTokenKeys(
+  env: Env,
+  config: UtsConfig,
+  options?: KeyCopyOptions
+): AccessTokenKeys {
+  let copies = isolateCopies.get(config);
+  if (copies === undefined) {
+    copies = new Map();
+    isolateCopies.set(config, copies);
+  }
+  const policy =
+    options === undefined
+      ? 'default'
+      : `${options.freshMs}:${options.recheckMs}:${options.failureHoldMs}`;
+  let held = copies.get(policy);
+  if (held === undefined) {
+    held = { copy: null };
+    copies.set(policy, held);
+  }
+  return cachedAccessTokenKeys(
+    config,
+    held,
+    () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard)),
+    options
+  );
 }
 
 /**

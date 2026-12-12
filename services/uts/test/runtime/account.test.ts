@@ -22,10 +22,13 @@ import {
   type AccessTokenKeyCopy,
   type AccessTokenKeys,
   checkAccountBearer,
-  shardAccessTokenKeys,
   cachedAccessTokenKeys,
 } from '../../src/account/bearer';
-import { readKeySetShard, readThroughIsolateShard } from '../../src/signer-keys';
+import {
+  readKeySetShard,
+  readThroughIsolateShard,
+  shardAccessTokenKeys,
+} from '../../src/signer-keys';
 import type { CredentialNotice } from '../../src/notices/credential';
 import { type AccountDeps, handleAccountRequest } from '../../src/account/routes';
 import type { AccountAccess, AccountStore } from '../../src/account/store';

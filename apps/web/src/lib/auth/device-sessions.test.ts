@@ -599,7 +599,7 @@ describe('device-sessions', () => {
     });
 
     test('the consume time of a recovered token does not move', async () => {
-      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+      const { refreshToken } = await createDeviceSessionWithCredentials({
         userId: testUserId,
         user: fakeUser,
       });
@@ -835,7 +835,7 @@ describe('device-sessions', () => {
     });
 
     test('refresh for a blocked user returns USER_BLOCKED', async () => {
-      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+      const { refreshToken } = await createDeviceSessionWithCredentials({
         userId: testUserId,
         user: fakeUser,
       });
@@ -854,7 +854,7 @@ describe('device-sessions', () => {
     });
 
     test('refresh returns USER_BLOCKED when the block timestamp is set', async () => {
-      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+      const { refreshToken } = await createDeviceSessionWithCredentials({
         userId: testUserId,
         user: fakeUser,
       });

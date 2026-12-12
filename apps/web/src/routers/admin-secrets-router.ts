@@ -411,12 +411,12 @@ export const adminSecretsRouter = createTRPCRouter({
       const results: SecretCrudOkResult[] = [];
       for (let i = 0; i < input.folders.length; i += 4) {
         const now = Date.now();
-        const needsRefresh =
+        if (
           credentials === null ||
           (expiresAtMs !== null
             ? now + DEV_EXPORT_CREDENTIAL_MARGIN_MS >= expiresAtMs
-            : now - resolvedAt >= DEV_EXPORT_CREDENTIAL_FALLBACK_REFRESH_MS);
-        if (needsRefresh) {
+            : now - resolvedAt >= DEV_EXPORT_CREDENTIAL_FALLBACK_REFRESH_MS)
+        ) {
           resolvedAt = now;
           try {
             credentials = await resolveSecretCrudCredentials(ctx.utsBrowserSession);
